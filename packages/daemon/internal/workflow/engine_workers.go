@@ -24,7 +24,6 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// OpenStepWorkers reads workers from the supplied open runs, never from a role's latest phase row.
 func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, runs []record.Run) ([]OpenStepWorker, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -80,8 +79,6 @@ func (e *Engine) claimWorksOn(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	return err == nil && worker == of, err
 }
 
-// OpenStepWorker keeps a step's task scope, stored run, worker and report row together.
-// Run is zero only before the step's first run has been inserted.
 type OpenStepWorker struct {
 	Step  record.RunningStep
 	Scope TaskScope
@@ -194,16 +191,6 @@ func roleRowIn(rows []record.PhaseRow, w Walk, role claim.Role) (record.PhaseRow
 	return record.RoleRowAt(rows, role, w.storedTask(), w.Place, w.Steps, w.Merges, w.placePhase())
 }
 
-// StepWorker is the claim of the agent that works step, a running step of issue
-// (record.Issue.Running), read from runs, the open runs of issue as one read the caller made in its
-// fact or pass gave them (record.Store.OpenRuns): the claim of the open run at step's place
-// (record.RunOfStep), where it is a claim of project, the project's token (record.Run.ClaimOf). A
-// keyed agent on a step of another role runs that step's run under the claim it started on its
-// first. Where no run of the step is open, a merge GitHub made, which no agent runs, among them, or
-// the run names another project's claim (a run of that project's issue on the database the two
-// share, whose claim this daemon does not run), no run of this project's is the step's, and its
-// worker is the role's own claim (claim.NewToken), the claim the role's start runs under. Of roles,
-// claim.NewToken refuses only a name claim.IsRole refuses.
 func StepWorker(project, issue string, step record.RunningStep, runs []record.Run) (claim.Token, error) {
 	run, open := record.RunOfStep(runs, issue, step)
 	return record.RunWorker(project, issue, step.Role, run, open)
@@ -229,11 +216,6 @@ func roleWorkers(project, issue string, role claim.Role, runs []record.Run) ([]c
 	return []claim.Token{own}, nil
 }
 
-// RoleWorker is the one claim that works role's step of issue (roleWorkers over runs, the issue's
-// open runs), for a reader that names a role and no task: what the engine tells a role's worker
-// reaches that agent, a keyed agent on a step of another role included. Where role works open runs
-// of issue on two claims, the steps of two tasks, it refuses, naming both, rather than pick one
-// task's worker: such a reader names the task's step (StepWorker, taskWorker) instead.
 func RoleWorker(project, issue string, role claim.Role, runs []record.Run) (claim.Token, error) {
 	workers, err := roleWorkers(project, issue, role, runs)
 	if err != nil {

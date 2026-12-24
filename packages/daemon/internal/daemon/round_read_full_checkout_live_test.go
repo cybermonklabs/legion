@@ -100,7 +100,6 @@ const fullCheckoutProbe = `start=$(date +%s%N) && out=$(jj log -R "$PWD" -r @ --
 const fullCheckoutSnapshotTemplate = `commit_id ++ " " ++ empty`
 
 func TestThePodUpdateRoundReadsAFullCheckoutLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
 	f := newFullCheckoutRun(t)
 	defer f.writeReport()
 	f.step("origin", f.serveOrigin)

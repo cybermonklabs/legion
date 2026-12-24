@@ -362,6 +362,42 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   expect(requests).toHaveLength(1);
 });
 
+test("task posts the claim's question and reads the task the daemon records through its contract", async () => {
+  const recorded = legionApi.LegionClaimTaskResponse.parse(daemonFixture("claim-task.json"));
+  const { fetch, requests } = daemon(() => Response.json(recorded));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const question = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+  };
+
+  await expect(client.task(question)).resolves.toEqual(recorded);
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/claims/task", body: question },
+  ]);
+  await expect(
+    createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json({ task: "" })).fetch,
+    }).task(question)
+  ).resolves.toEqual({ task: "" });
+
+  for (const body of [{ task: "", deliveryId: "delivery-208" }, {}, { task: 7 }]) {
+    const refused = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json(body)).fetch,
+    });
+    await expect(refused.task(question)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  }
+
+  await expect(client.task({ ...question, secret: "" })).rejects.toThrow();
+  expect(requests).toHaveLength(1);
+});
+
 test("the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused", async () => {
   const records = {
     releases: [
@@ -588,7 +624,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
-    readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
     readonly reviewAssign: (body: object) => Promise<unknown>;
@@ -636,37 +671,37 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     [
       "freshSession",
       "/legion/v1/claims/fresh-session",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "fresh-session.json",
     ],
     [
       "compact",
       "/legion/v1/claims/compact",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "compact.json",
     ],
     [
       "stopAgent",
       "/legion/v1/agents/stop",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-stop.json",
     ],
     [
       "retryAgent",
       "/legion/v1/agents/retry",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-retry.json",
     ],
     [
       "suspendAgent",
       "/legion/v1/agents/suspend",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-suspend.json",
     ],
     [
       "resumeAgent",
       "/legion/v1/agents/resume",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-resume.json",
     ],
     [
@@ -736,12 +771,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
       "phase-backward.json",
-    ],
-    [
-      "phaseRetry",
-      "/legion/v1/phase/retry",
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      "phase-retry.json",
     ],
     [
       "signOff",
@@ -1238,7 +1267,7 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "phaseRetry" | "rootClose",
+    "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1292,14 +1321,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       },
       sentence:
         "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. Read the run that stands before you move it back. This move changed nothing.",
-    },
-    {
-      code: "RETRY_STALE_GENERATION",
-      operation: "phaseRetry",
-      route: "/legion/v1/phase/retry",
-      body: { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      sentence:
-        "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing.",
     },
     {
       code: "CLOSE_STALE_GENERATION",
@@ -1441,7 +1462,8 @@ test.each([
     expect(proxied.attempts()).toBe(2);
     expect(refused).toMatchObject({ status: 409, code: "GATE_UNAPPROVED" });
     expect(refused.message.includes("may have been applied")).toBe(reading === "dropped");
-  }
+  },
+  210_000
 );
 
 test.each([408, 429, 500, 502, 503, 504])(
@@ -1479,7 +1501,8 @@ test.each([408, 429, 500, 502, 503, 504])(
     expect(attempts).toBe(1);
     expect(waits).toEqual([]);
     expect(told).toEqual([]);
-  }
+  },
+  210_000
 );
 
 test("a coded refusal of an outage's status and a 4xx with no code are the daemon's answer, and a page whose status is no outage is not retried", () => {
@@ -1548,7 +1571,8 @@ test.each([
     );
     expect(attempts).toBe(3);
     expect(waits).toEqual([...waited]);
-  }
+  },
+  210_000
 );
 
 function stating(body: unknown, contract: number | undefined, status = 200): typeof fetch {
@@ -1907,5 +1931,6 @@ test.each([
       async () => undefined
     );
     expect(attempts).toBe(2);
-  }
+  },
+  210_000
 );

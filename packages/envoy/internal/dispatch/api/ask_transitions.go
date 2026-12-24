@@ -238,8 +238,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if err != nil {
 			return model.Ask{}, err
 		}
-		if err := queuePersonMentions(ledger, inbox.MentionWrite{
-			ThreadID: written.ID, Kind: "ask", IssueKey: written.IssueKey, ArtifactID: written.ArtifactID,
+		if err := queuePersonMentions(ctx, tx, ledger, inbox.MentionWrite{
+			ThreadID: written.ID, Kind: "ask", ItemKind: "ask", IssueKey: written.IssueKey, ArtifactID: written.ArtifactID,
 			ID: written.ID, At: written.Answer.At, Author: actor,
 		}, named.people, nil, people); err != nil {
 			return model.Ask{}, err
@@ -483,7 +483,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 
 func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition askTransition) (model.Ask, []*model.Event, error) {
 	var held graphstore.Uncaused
-	ask, scope, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
+	ask, scope, blockHeld, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -505,7 +505,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		}
 	}
 	at := refs.AskPartsAt(ask)
-	changes, err := s.queueAskParts(ctx, ledger, ask, nil, at, false, model.ReferenceChanges{})
+	changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, at, false, model.ReferenceChanges{})
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -556,43 +556,43 @@ func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 	return ownerOf(issueKey, artifactID), nil
 }
 
-func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, error) {
+func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
 	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
-	ask, document, scope, err := readTransitionAsk(ctx, tx, ledger, id)
+	ask, document, scope, blockHeld, err := readTransitionAsk(ctx, tx, ledger, id)
 	if err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
 	if err := document.deletedError(); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
 	switch ask.State {
 	case "open":
 		if transition.ReplacesAnswer != nil {
-			return model.Ask{}, "", errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+			return model.Ask{}, "", false, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
 		}
 	case "answered":
 		switch {
 		case transition.EventType != "ask.answered":
-			return model.Ask{}, "", errorf(apicode.AskAnswered, "ask is already answered")
+			return model.Ask{}, "", false, errorf(apicode.AskAnswered, "ask is already answered")
 		case transition.ReplacesAnswer == nil:
-			return model.Ask{}, "", errorf(apicode.AskClosed, "ask is already answered")
+			return model.Ask{}, "", false, errorf(apicode.AskClosed, "ask is already answered")
 		}
 	case "resolved":
-		return model.Ask{}, "", errorf(apicode.AskResolved, "ask is already resolved")
+		return model.Ask{}, "", false, errorf(apicode.AskResolved, "ask is already resolved")
 	default:
-		return model.Ask{}, "", errorf(apicode.AskStateInvalid, "ask has an invalid state")
+		return model.Ask{}, "", false, errorf(apicode.AskStateInvalid, "ask has an invalid state")
 	}
 	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
-	return applied, scope, err
+	return applied, scope, blockHeld, err
 }
 
-func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, error) {
+func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, bool, error) {
 	canonical := id
 	if parsed, err := uuid.Parse(id); err == nil {
 		canonical = parsed.String()
@@ -602,22 +602,23 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	var block, approval askDocument
 	var blockProject string
 	var now time.Time
+	var blockHeld bool
 	opened := make(map[string]int64, 1)
 	b := &pgx.Batch{}
-	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name`+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
+	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name, `+refs.AskBlockHeldSQL("a")+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName)...)
+		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName, &blockHeld)...)
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
 	if err := ledger.QueueAskReads(b, canonical); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", false, err
 	}
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", false, err
 	}
 	ledger.SeedNow(now)
 	if ask.BlockArtifact != nil && blockName != nil {
@@ -626,7 +627,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 			Primary: ask.BlockArtifact.Primary,
 		})
 	}
-	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
+	return ask, documentOfAsk(ask, &block, &approval), deref(scope), blockHeld, nil
 }
 
 func selectedOptions(options []model.AskOption, selected []string) bool {

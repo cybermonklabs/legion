@@ -1,11 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of proven sessions end to end: scripts/e2e/proven-sessions.sh builds it
-// with `-tags e2e` and starts the nats-server it runs against; LEGION_TEST_PG_DSN names its
-// PostgreSQL. Dispatch is the real server this checkout builds (startHandoffDispatch), on a
-// database of its own with NATS off, and the daemon is the whole daemon on dispatch_token_broker
-// with dispatch_url at it, as the walk's rig boots it (provenSessionsRun, over stepRecordsRig). The
-// checks are provenSessionsRun's.
 package daemon
 
 import (
@@ -21,11 +15,7 @@ const provenSessionsSettingEnv = "LEGION_E2E_PROVEN_SESSIONS"
 
 const provenSessionsControlMatched = "PROVEN_SESSIONS_CONTROL_MATCHED"
 
-// TestProvenSessionsLive runs each check of the proof, printing `== <name>`, what it drove and
-// read, and `ok <name> (<s>s)` or `FAIL <name>: <why>`. The control's expected failures are
-// still printed as failures, and the control exits 1 even when it behaves as expected.
 func TestProvenSessionsLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live gives the process back the operator's own environment.
 	var controlMatched bool
 	t.Cleanup(func() {
 		if controlMatched && !t.Failed() {

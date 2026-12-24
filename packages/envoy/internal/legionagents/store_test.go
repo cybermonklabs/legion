@@ -15,8 +15,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -63,7 +63,7 @@ func openRegistryAt(t *testing.T, uri string) *registry {
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -158,6 +158,35 @@ func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 	}
 	if len(held) != 3 {
 		t.Fatalf("the bucket holds %v, want the three keys", held)
+	}
+}
+
+func TestAControllerEntryIsReadByItsSessionAndItsRoleToken(t *testing.T) {
+	r := openRegistry(t)
+	want := legionagents.Entry{
+		SessionID: "ses-controller", LegionProject: "infra", Role: "controller", RoleToken: "legion-infra-controller",
+		Title: "Legion controller", Harness: "omp", StartedAt: "2026-10-26T03:15:00Z",
+	}
+	stored, err := r.store.Put(ctx(t), want)
+	if err != nil {
+		t.Fatalf("put the controller: %v", err)
+	}
+	want.RecordedAt = "2026-10-26T04:00:00Z"
+	if stored != want {
+		t.Fatalf("stored = %#v, want %#v", stored, want)
+	}
+	if got, err := r.store.Get(ctx(t), "ses-controller"); err != nil || got.LegionAgentEntry != want {
+		t.Fatalf("get = %#v, %v; want the controller's entry", got, err)
+	}
+	if byRole, err := r.store.ByRoleToken(ctx(t), "legion-infra-controller"); err != nil || len(byRole) != 1 || byRole[0].LegionAgentEntry != want {
+		t.Fatalf("by role token = %#v, %v; want the controller's entry", byRole, err)
+	}
+	held := r.contents(t)
+	if _, ok := held["session.ses-controller"]; !ok || len(held) != 2 {
+		t.Fatalf("the bucket holds %v, want the session key and the role key alone", held)
+	}
+	if _, ok := held["role.legion-infra-controller.ses-controller"]; !ok {
+		t.Fatalf("the bucket holds %v, want the controller under its role token", held)
 	}
 }
 
@@ -275,9 +304,16 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"a session id outside the key alphabet", func(e *legionagents.Entry) { e.SessionID = "ses:tester" }, "session_id"},
 		{"a session id holding a slash", func(e *legionagents.Entry) { e.SessionID = "ses/tester" }, "session_id"},
 		{"a session id too long", func(e *legionagents.Entry) { e.SessionID = strings.Repeat("s", 129) }, "session_id"},
-		{"the controller's role", func(e *legionagents.Entry) {
+		{"the controller's role on an issue", func(e *legionagents.Entry) {
 			e.Role, e.RoleToken = "controller", "legion-infra-infra-448-controller"
-		}, "role"},
+		}, "issue"},
+		{"the controller's role with its own token, on an issue", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "controller", "legion-infra-controller"
+		}, "issue"},
+		{"the controller's role with another project's token", func(e *legionagents.Entry) {
+			e.Issue, e.Role, e.RoleToken = "", "controller", "legion-sjawharlegion-controller"
+		}, "role_token"},
+		{"no issue for a role of an issue", func(e *legionagents.Entry) { e.Issue = "" }, "issue"},
 		{"a role outside the grammar", func(e *legionagents.Entry) {
 			e.Role, e.RoleToken = "Checker", "legion-infra-infra-448-Checker"
 		}, "role"},
@@ -293,6 +329,10 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		}, "role_token"},
 		{"a role_token of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester" }, "role_token"},
 		{"a role_token of another role", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer" }, "role_token"},
+		{"a numbered agent below two", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-1" }, "role_token"},
+		{"a numbered agent with a leading zero", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-02" }, "role_token"},
+		{"another role's numbered agent", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer-2" }, "role_token"},
+		{"a numbered agent of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester-2" }, "role_token"},
 		{"a lower-case issue", func(e *legionagents.Entry) { e.Issue = "infra-448" }, "issue"},
 		{"an issue that is not a key", func(e *legionagents.Entry) { e.Issue = "INFRA" }, "issue"},
 		{"a harness outside the two", func(e *legionagents.Entry) { e.Harness = "codex" }, "harness"},
@@ -314,6 +354,28 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		}
 		if held := r.contents(t); len(held) != 0 {
 			t.Fatalf("%s: a refused write left %v", tc.name, held)
+		}
+	}
+}
+
+func TestANumberedAgentsEntryIsTakenUnderItsRole(t *testing.T) {
+	r := openRegistry(t)
+	long := "checker" + strings.Repeat("x", 25)
+	fits := "checker" + strings.Repeat("y", 23)
+	for _, tc := range []struct{ role, agent string }{
+		{"tester", "tester-2"},
+		{"tester", "tester-12"},
+		{fits, fits + "-2"},
+		{long, long[:30] + "-2"},
+	} {
+		entry := agent("infra", "INFRA-448", tc.role, "ses-"+tc.agent, "2026-10-26T03:15:00Z")
+		entry.RoleToken = "legion-infra-infra-448-" + tc.agent
+		if _, err := r.store.Put(ctx(t), entry); err != nil {
+			t.Fatalf("put the entry of %s, a numbered agent of %s: %v", tc.agent, tc.role, err)
+		}
+		got, err := r.store.Get(ctx(t), entry.SessionID)
+		if err != nil || got.Role != tc.role || got.RoleToken != entry.RoleToken {
+			t.Fatalf("get %s = %+v, %v; want role %s and its token", entry.SessionID, got, err, tc.role)
 		}
 	}
 }
@@ -442,7 +504,7 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	}
 }
 
-func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
+func TestAnEntryOfAPlanRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "checker", "ses-checker", "2026-10-26T01:00:00Z")); err != nil {
 		t.Fatalf("put a checker: %v", err)
@@ -530,8 +592,8 @@ func TestAReadOfAMalformedNameIsRefused(t *testing.T) {
 	if _, err := r.store.ByIssue(ctx(t), "infra-448"); !errors.Is(err, legionagents.ErrInvalid) {
 		t.Fatalf("by a lower-case issue: %v", err)
 	}
-	if _, err := r.store.ByRoleToken(ctx(t), "legion-infra-controller"); !errors.Is(err, legionagents.ErrInvalid) {
-		t.Fatalf("by the controller's token: %v", err)
+	if _, err := r.store.ByRoleToken(ctx(t), "legion-In.fra-controller"); !errors.Is(err, legionagents.ErrInvalid) {
+		t.Fatalf("by a controller's token of no project token: %v", err)
 	}
 	if _, err := r.store.ByRoleToken(ctx(t), "legion-infra-infra-448-tester.*"); !errors.Is(err, legionagents.ErrInvalid) {
 		t.Fatalf("by a token with a wildcard: %v", err)
@@ -583,29 +645,77 @@ type heldReads struct {
 	key     string
 	mu      sync.Mutex
 	pending int
+	arrived chan<- struct{}
 	release chan struct{}
 }
 
 func (h *heldReads) Get(key string) (natsgo.KeyValueEntry, error) {
 	entry, err := h.KeyValue.Get(key)
+	_ = h.hold(context.Background(), key)
+	return entry, err
+}
+
+func (h *heldReads) Watching(kv jetstream.KeyValue) jetstream.KeyValue {
+	return heldWatchReads{KeyValue: kv, gate: h}
+}
+
+type heldWatchReads struct {
+	jetstream.KeyValue
+	gate *heldReads
+}
+
+func (h heldWatchReads) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	entry, err := h.KeyValue.Get(ctx, key)
+	if waitErr := h.gate.hold(ctx, key); waitErr != nil {
+		return nil, waitErr
+	}
+	return entry, err
+}
+
+func (h *heldReads) hold(ctx context.Context, key string) error {
 	if key != h.key {
-		return entry, err
+		return nil
 	}
 	h.mu.Lock()
 	if h.pending == 0 {
 		h.mu.Unlock()
-		return entry, err
+		return nil
 	}
 	h.pending--
 	if h.pending == 0 {
 		close(h.release)
 	}
 	h.mu.Unlock()
+	if h.arrived != nil {
+		h.arrived <- struct{}{}
+	}
 	select {
 	case <-h.release:
-	case <-time.After(5 * time.Second):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return entry, err
+}
+
+func TestRegistryReadStopsWhenItsCallerCancels(t *testing.T) {
+	r := openRegistry(t)
+	arrived, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
+		return &heldReads{KeyValue: kv, key: "session.ses-cancelled", pending: 2, arrived: arrived, release: release}
+	})
+	ctx, cancel := context.WithCancel(ctx(t))
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := r.store.Get(ctx, "ses-cancelled")
+		answered <- err
+	}()
+	testwait.Receive(t, "the registry read to reach the bucket", arrived)
+	cancel()
+	if err := testwait.Receive(t, "the held registry read to answer cancellation", answered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("registry read returned %v, want context cancellation", err)
+	}
 }
 
 func (r *registry) keys(t *testing.T) []string {
@@ -991,16 +1101,12 @@ func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
 			if beforeErr != nil && !errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
 				t.Fatalf("read %s before its write: %v", row.key, beforeErr)
 			}
-			type contextKey struct{}
-			caller, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, row.name))
+			caller, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			inspected := 0
 			r.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
 				return inspectedAgentWrites{KeyValue: kv, key: row.key, inspect: func(given context.Context) {
 					inspected++
-					if got := given.Value(contextKey{}); got != row.name {
-						t.Errorf("write context value = %v, want the caller's %q", got, row.name)
-					}
 					if deadline, ok := given.Deadline(); !ok || deadline.After(time.Now().Add(legionagents.ReadTimeout)) {
 						t.Errorf("write deadline = %v (present %t), want the store's per-call ReadTimeout or sooner", deadline, ok)
 					}

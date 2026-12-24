@@ -14,7 +14,7 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-const margin = 30 * time.Second
+const marginCeiling = 30 * time.Second
 
 const pace = 10 * time.Millisecond
 
@@ -24,11 +24,10 @@ const eventuallySpare = time.Second
 
 func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
-	waits := currentClock()
-	began := waits.Now()
+	began := time.Now()
 	end, when, description := eventuallyEnd(t, began)
-	if !askedBy(waits, end, holds) {
-		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: began, End: end, GaveUp: waits.Now(), EndDescription: description})
+	if !askedBy(end, holds) {
+		shared.Fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: description})
 	}
 }
 
@@ -79,14 +78,14 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 		if holds {
 			return value
 		}
-		if over || bounded && !currentClock().Now().Before(end) {
+		if over || bounded && !time.Now().Before(end) {
 			gaveUp(t, what, began, end, func() string { return shared.Describe(value) })
 			return value
 		}
 		if bounded && expired == nil {
-			var stop func() bool
-			expired, stop = currentClock().Timer(end)
-			defer stop()
+			timer := time.NewTimer(time.Until(end))
+			expired = timer.C
+			defer timer.Stop()
 		}
 		if _, woke := received(changed, expired); !woke {
 			over = true
@@ -221,7 +220,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -274,7 +273,7 @@ func InHelper(helper, what string, holds func() bool) error {
 	if asked(end, bounded, holds) {
 		return nil
 	}
-	return errors.New(announce(helper, what, beforeTheDeadline, nil))
+	return errors.New(announce(helper, what, beforeTheDeadline(), nil))
 }
 
 func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
@@ -282,9 +281,20 @@ func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		return value, errors.New(announce(helper, what, beforeTheDeadline, nil))
+		return value, errors.New(announce(helper, what, beforeTheDeadline(), nil))
 	}
 	return value, nil
+}
+
+func ReceiveInCleanup[T any](t testing.TB, what string, ch <-chan T) {
+	t.Helper()
+	if !t.Failed() {
+		Receive(t, what, ch)
+		return
+	}
+	if _, answered := Within(ch, CleanupShare()); !answered {
+		t.Errorf("%s: not within %s of the failed test's cleanup", what, CleanupShare())
+	}
 }
 
 const whyNoProofReaches = "which of the test's state, synctest.Wait and a later action's effect does not reach the code, and why"
@@ -307,7 +317,7 @@ func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 
 func asked(end time.Time, bounded bool, holds func() bool) bool {
 	for !holds() {
-		if bounded && !currentClock().Now().Before(end) {
+		if bounded && !time.Now().Before(end) {
 			return false
 		}
 		time.Sleep(pace)
@@ -315,26 +325,26 @@ func asked(end time.Time, bounded bool, holds func() bool) bool {
 	return true
 }
 
-func askedBy(waits waitsClock, end time.Time, holds func() bool) bool {
+func askedBy(end time.Time, holds func() bool) bool {
 	if holds() {
 		return true
 	}
-	if !waits.Now().Before(end) {
+	if !time.Now().Before(end) {
 		return false
 	}
-	expired, stop := waits.Timer(end)
-	defer stop()
+	expired := time.NewTimer(time.Until(end))
+	defer expired.Stop()
 	pacer := time.NewTimer(pace)
 	defer pacer.Stop()
 	for {
 		select {
 		case <-pacer.C:
-		case <-expired:
+		case <-expired.C:
 		}
 		if holds() {
 			return true
 		}
-		if !waits.Now().Before(end) {
+		if !time.Now().Before(end) {
 			return false
 		}
 		pacer.Reset(pace)
@@ -345,14 +355,15 @@ func beganAt(bounded bool) time.Time {
 	if !bounded {
 		return time.Time{}
 	}
-	return currentClock().Now()
+	return time.Now()
 }
 
 func expiryAt(end time.Time, bounded bool) (<-chan time.Time, func() bool) {
 	if !bounded {
 		return nil, func() bool { return false }
 	}
-	return currentClock().Timer(end)
+	timer := time.NewTimer(time.Until(end))
+	return timer.C, timer.Stop
 }
 
 func MainGiveUpAt() (time.Time, bool) {
@@ -370,38 +381,58 @@ func MainDeadline() (time.Time, bool) {
 }
 
 func DeadlineGivingUpAt(end time.Time) time.Time {
-	return end.Add(margin)
+	return end.Add(Margin())
 }
 
 func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-margin), true
+	return deadline.Add(-Margin()), true
+}
+
+// Margin is how long before the test binary's deadline a wait gives up, and so what its test keeps
+// for its cleanup to end and report: 30 s, or a quarter of the binary's -test.timeout where that is
+// shorter, so a 60-second test's binary keeps three quarters of its time for its waits.
+func Margin() time.Duration {
+	if span, ok := timeoutFlag(); ok && span/4 < marginCeiling {
+		return span / 4
+	}
+	return marginCeiling
 }
 
 func flagDeadline() (time.Time, bool) {
 	if at, set := shared.AlarmDeadline(); set {
 		return at, true
 	}
-	timeout := flag.Lookup("test.timeout")
-	if timeout == nil {
-		return time.Time{}, false
-	}
-	getter, ok := timeout.Value.(flag.Getter)
+	span, ok := timeoutFlag()
 	if !ok {
-		return time.Time{}, false
-	}
-	span, ok := getter.Get().(time.Duration)
-	if !ok || span <= 0 {
 		return time.Time{}, false
 	}
 	return started.Add(span), true
 }
 
+func timeoutFlag() (time.Duration, bool) {
+	timeout := flag.Lookup("test.timeout")
+	if timeout == nil {
+		return 0, false
+	}
+	getter, ok := timeout.Value.(flag.Getter)
+	if !ok {
+		return 0, false
+	}
+	span, ok := getter.Get().(time.Duration)
+	if !ok || span <= 0 {
+		return 0, false
+	}
+	return span, true
+}
+
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-var beforeTheDeadline = fmt.Sprintf("%s before the test binary's deadline", margin)
+func beforeTheDeadline() string {
+	return fmt.Sprintf("%s before the test binary's deadline", Margin())
+}
 
 const afterTheMinute = "after Eventually's one minute"
 
@@ -419,6 +450,6 @@ func announce(name, what, when string, reading func() string) string {
 
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
-	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(margin)})
+	text := announce(t.Name(), what, beforeTheDeadline(), reading)
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(Margin())})
 }

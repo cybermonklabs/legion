@@ -66,10 +66,6 @@ func seedAdmittedChild(t *testing.T, pool *pgxpool.Pool, key string) {
 		Generation: 4, Status: "todo", Rank: "V", LastDispatchSeq: 1})
 }
 
-// A child released into a tree whose gate is open, but which waits on an issue Dispatch has not
-// finished, is recorded and left at phase.Admitted with nothing queued for it — exactly where a
-// child whose tree's gate is still closed is left. A sibling that waits on nothing is released as
-// it always was.
 func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -101,14 +97,9 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the unblocked child = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
-// The close of the last issue a held child waited on starts it: its branch row, its own
-// architect's start behind that row, the in_progress its entry into planning writes to Dispatch,
-// one child-status notice to the architect above it (here the tree's) naming the issues it waited
-// on and saying that the child's own architect owns it while that architect holds its role, and its
-// planner's start behind the branch row, which the workflow core decides at the fact's settle.
 func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -132,9 +123,8 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once every issue it waited on is done, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
-	assertBranchRow(t, pool, "LEGION-209", 4)
-	assertPlannerStart(t, pool, "LEGION-209")
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertPlannerStart(t, pool, "LEGION-209", 4)
 	want := "LEGION-209 starts planning under LEGION-208: it no longer waits on LEGION-300, LEGION-301: " +
 		"each is done or has its required merges on the default branch" + childStartedOwnership
 	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
@@ -142,13 +132,6 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	}
 }
 
-// A held child whose links a person takes off while it waits is held by nothing any longer, and
-// starts at the next look: left admitted, it would stand unstarted with nothing naming it, since
-// the state's `blocked` names only a child with an unfinished blocker and the edit, which changes
-// no status, is not one the engine's handling of the event acts on. It starts as a child its tree's
-// gate opened onto does, and the architect above it (here its tree's) is told so by the same
-// child-status notice a blocker's close sends, its reason saying it reached the front of the
-// waiting line, since no issue it waited on closed.
 func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -177,8 +160,7 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once it names no blocker, want planning", got)
 	}
-	assertBranchRow(t, pool, "LEGION-209", 4)
-	assertPlannerStart(t, pool, "LEGION-209")
+	assertPlannerStart(t, pool, "LEGION-209", 4)
 	want := "LEGION-209 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership
 	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
 		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
@@ -204,13 +186,6 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool) []record.BlockedIssue {
 	return blocked
 }
 
-// The opening of a tree's design gate tells every phase worker of the tree and the root's
-// architect, and releases every admitted member it was holding, and the waiting line then starts
-// each of them at its own slot — except one that waits on an unfinished issue of its own, whose own
-// blockers hold it where the gate left it. The opening queues the reconcile of the tree's news, and
-// the root's planner, whose record knows no version it took, is owed that news and is told the
-// opening by the task that carries it, where the root's architect, whose view begins at this first
-// opening, is sent the opened message.
 func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -231,11 +206,9 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
-// An unblocked child whose tree would not start it now is in no line either: the tree's gate is
-// what holds it, and the line reads that gate (record.Waiting's LineFirstPhase).
 func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -252,17 +225,6 @@ func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// A root whose tree already runs and whose design gate opens while Dispatch shows it blocked by an
-// issue that is not done does not start its first phase: that phase is what waits now, so the
-// release for a wait takes the row its architect wrote the design in back (admit's
-// releaseSlotsForWaits, judged by blockers.waitsOf), marks it (record.Issue.ReleasedForWaitAt),
-// and the root stands in the line as an issue whose work came back, which nothing starts while
-// its blocker is open (record.LineWaitingOnIssue). A tree Legion took back after it finished and
-// lingered is no exception: blockers.Exempt, which names it, is the promotion's rule about what
-// a candidate may start in spite of its links, and the release does not read it. Only three
-// roots keep their slot through such a wait, and neither case here is one of them
-// (blockers.waitsOf). This replaces an older test that said the root's first phase starts
-// whatever its links say, which held only because its stand-in pass never ran the release.
 func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -312,10 +274,6 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 	}
 }
 
-// R2: the notice that reports the move out of admitted carries no role. The gate's opening is
-// the one move out of that phase (Table), and admitted is the architect's own, which no step of
-// the task's line names, so a role on the notice would tell the architect that its own phase ended. noticeFor writes the
-// notice of a move out of admitted with no role.
 func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -345,14 +303,6 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	}
 }
 
-// A child still waiting on an unfinished issue when its tree finishes is handed to Legion as a
-// root of its own, though it never started under its tree's design: its blockers outlive the
-// tree, and leaving it admitted inside a closed tree would park it for good. Its sibling, also
-// admitted but waiting on nothing, goes with it: the expiry decides by the member's own state —
-// in the workflow and never started — and not by what held it there (unfinishedHandOvers),
-// because nothing would start either of them where they stand. The sibling was waiting for a
-// slot its tree will never offer again, which the cap leaves an ordinary member doing because
-// it counts issues; left behind it would stand todo at admitted in a closed tree for good.
 func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -389,13 +339,6 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	}
 }
 
-// An issue's run earns its mark (record.Issue.TakenBack) as it moves into a phase of its own, and
-// the mark belongs to that run: a child's re-entry into its next generation in its own tree opens a
-// new run, which starts without it — held there by a blocker, it is checked like any child that
-// never ran — while the root's leave into a linger opens no run, and its record keeps it. So the record
-// a tree that ran leaves for its taken-back root is already one promotion exempts
-// (blockers.Exempt), whatever re-admission later writes of its phase and generation, which keeps
-// the mark of a root whose own tree comes back — while a member that never started carries none.
 func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -505,26 +448,16 @@ func phaseOf(t *testing.T, pool *pgxpool.Pool, key string) phase.Phase {
 	return phase.Phase(got)
 }
 
-func assertBranchRow(t *testing.T, pool *pgxpool.Pool, issue string, generation int) {
-	t.Helper()
-	var gotIssue string
-	var gotGeneration int
-	if err := pool.QueryRow(t.Context(), "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&gotIssue, &gotGeneration); err != nil {
-		t.Fatalf("read the branch row: %v", err)
-	}
-	if gotIssue != issue || gotGeneration != generation {
-		t.Fatalf("branch row = %s at generation %d, want %s at %d", gotIssue, gotGeneration, issue, generation)
-	}
-}
-
-func assertPlannerStart(t *testing.T, pool *pgxpool.Pool, issue string) {
+func assertPlannerStart(t *testing.T, pool *pgxpool.Pool, issue string, generation int) {
 	t.Helper()
 	var gotIssue, op, role string
-	if err := pool.QueryRow(t.Context(), "select issue, payload->>'op', payload->>'role' from outbox where kind = 'supervise' and coalesce(payload->>'task', '') <> ''").Scan(&gotIssue, &op, &role); err != nil {
+	var gotGeneration int
+	if err := pool.QueryRow(t.Context(), `select issue, payload->>'op', payload->>'role', (payload->>'generation')::int
+		from outbox where kind = 'supervise' and coalesce(payload->>'task', '') <> ''`).Scan(&gotIssue, &op, &role, &gotGeneration); err != nil {
 		t.Fatalf("read the supervise row: %v", err)
 	}
-	if gotIssue != issue || op != "start" || role != "planner" {
-		t.Fatalf("supervise row = %s %s %s, want a planner start for %s", gotIssue, op, role, issue)
+	if gotIssue != issue || op != "start" || role != "planner" || gotGeneration != generation {
+		t.Fatalf("supervise row = %s %s %s at generation %d, want a planner start for %s at generation %d", gotIssue, op, role, gotGeneration, issue, generation)
 	}
 }
 

@@ -9,7 +9,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -244,6 +244,9 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
     }),
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
+  const listCommentThreads = spyOn(api, "listCommentThreads").mockResolvedValue(
+    commentThreadPage([comment])
+  );
   const queryClient = documentClient(specArtifact);
   queryClient.setQueryData(["comments", issue.key], [comment]);
   const { view } = renderDocument({
@@ -254,7 +257,9 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
 
   try {
     await waitFor(() => expect(route()).toBe(`/issues/CORE-1/spec?comment=${WHOLE_COMMENT}`));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_COMMENT}`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_COMMENT}`, {
+      view: "node",
+    });
     expect(getReferences).toHaveBeenCalledTimes(1);
     await waitFor(() =>
       expect(screen.getByLabelText("Selected margin item").textContent).toBe(WHOLE_COMMENT)
@@ -264,6 +269,7 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
   } finally {
     view.unmount();
     listComments.mockRestore();
+    listCommentThreads.mockRestore();
     getReferences.mockRestore();
   }
 });
@@ -288,7 +294,7 @@ test("a project document's `?ask=` written short reads the ask under its whole i
 
   try {
     await waitFor(() => expect(route()).toBe(`/projects/CORE/documents/plan-md?ask=${WHOLE_ASK}`));
-    expect(getReferences).toHaveBeenCalledWith(reference);
+    expect(getReferences).toHaveBeenCalledWith(reference, { view: "node" });
     await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toEqual([WHOLE_ASK]));
   } finally {
     view.unmount();

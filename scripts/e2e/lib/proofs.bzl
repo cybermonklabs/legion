@@ -21,9 +21,7 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 """
 
-load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//packages/envoy/scripts:defs.bzl", "dispatch_release_source")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -45,7 +43,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, part = None, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -59,6 +57,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
       driver: the Go test binary that drives the proof.
+      part: one part of a script that can run directly from the read-only runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -76,10 +75,14 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         "//:go.work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
+    name = script[:-len(".sh")] + ("_" + part if part else "")
+    name = name.replace("-", "_") + "_test"
     if cli:
+        if part:
+            fail("%s: a proof that uses the checkout's CLI cannot run a part from runfiles" % name)
         script_path = "e2e/" + script
         with_tools_test(
-            name = script[:-len(".sh")].replace("-", "_") + "_test",
+            name = name,
             test = "//bazel/sh:checkout.sh",
             args = ["scripts/" + script_path],
             size = size,
@@ -97,8 +100,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         )
         return
     tool_harness_test(
-        name = script[:-len(".sh")].replace("-", "_") + "_test",
-        src = "e2e/" + script,
+        name = name,
+        args = [part] if part else [],
+        src = "//scripts:e2e/" + script if part else "e2e/" + script,
         size = size,
         deadline = deadline,
         data = declared,
@@ -109,24 +113,36 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     )
 
 DAEMON_PROOFS = {
-    "behind-entry-fence.sh": "medium",
+    "behind-entry-fence.sh": "small",
     "child-adoption.sh": "medium",
-    "conflict-accepting.sh": "medium",
     "conflict-merger.sh": "medium",
     "conflict-no-takeover.sh": "medium",
-    "conflict-retro.sh": "medium",
-    "held-merge-close.sh": "medium",
+    "held-merge-close.sh": "small",
     "left-issue-reads.sh": "large",
     "merge-wait-readable.sh": "medium",
-    "parent-waits.sh": "large",
     "phase-entry-converge.sh": "medium",
     "production-check-look-id.sh": "large",
     "retro-after-close.sh": "large",
-    "sub-architect.sh": "medium",
+    "sub-architect.sh": "small",
     "task-copies.sh": "medium",
 }
 
-_DEADLINES = {"large": 840, "medium": 280}
+_DEADLINES = {"large": 840, "medium": 280, "small": 60}
+
+PARENT_WAITS_PARTS = [
+    "released-and-closed",
+    "testing-echoes",
+    "reopen-before-close-echo",
+    "restart-late-testing-echo",
+    "restart-histories",
+    "restart-caught-up-listing",
+    "held-boot",
+    "held-boot-listing",
+    "held-retry",
+    "retry-person",
+    "retry-echo",
+    "mirror-reads",
+]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
     """The entry script scripts/e2e/<script>, over its judges and scripts/e2e/testdata/<fixtures>.
@@ -157,6 +173,15 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    for part in PARENT_WAITS_PARTS:
+        daemon_proof_test(
+            script = "parent-waits.sh",
+            size = "small",
+            deadline = 60,
+            env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
+            part = part,
+            tools = ["gh", "git", "tmux"],
+        )
     composed_readers()
     daemon_proof_test(
         script = "composed-workflows.sh",
@@ -182,13 +207,8 @@ def live_proofs():
         size = "small",
         deadline = 60,
     )
-    dispatch_release_source(
-        name = "owner_previous_source",
-        commit = "4bb561fdbb395fface52f7d130aee2ffe2c73d7d",
-        floor = PINS["FLOOR_COMMIT"],
-        include_pi_shared = True,
-        remote = "https://github.com/cybermonklabs/legion.git",
-    )
+    owner_archive = "@dispatch_owner_source//:source.tar"
+    owner_install = "@dispatch_owner_source//:node_modules.tar"
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",
@@ -197,13 +217,17 @@ def live_proofs():
         driver = "//packages/daemon/internal/daemon:owner_client_binary",
         tools = ["gh", "git", "jq", "tmux"],
         data = [
-            ":owner_previous_source",
+            owner_archive,
+            owner_install,
             "e2e/owner-steps-client.ts",
             "//packages/claude-envoy:owner_client",
             "//packages/contracts:daemon_api_fixtures",
             "//packages/pi-legion:owner_client",
             "//packages/pi-shared:srcs",
         ],
-        env = {"LEGION_E2E_PREVIOUS_CLIENT": _runfile(":owner_previous_source")},
+        env = {
+            "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+            "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+        },
         cli = True,
     )

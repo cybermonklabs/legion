@@ -11,15 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// refuseResultsCommitAtCut refuses a read of the results at a cut that names a commit (?at=,
-// refuseParameterAtCut): the read compares a result with the commit through GitHub now, and a
 func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "at",
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
 }
 
+// The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
 func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
+	version, err := approvedVerificationVersion(ctx, s.deps.Store.Pool, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, version, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
@@ -67,6 +70,7 @@ func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 		place := at(index)
 		leaveOut(ctx, place+"/version", place+"/sha256")
 		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
+		leaveOut(ctx, place+"/repo")
 		if validCICheck(*check, len(check.Results) > 0) {
 			leaveOut(ctx, place+"/ci")
 		}

@@ -13,9 +13,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -196,7 +196,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 			quoted[i] = fmt.Sprintf("%q", subject)
 		}
 		entry := fmt.Sprintf("{nkey: %q, permissions: {publish: {allow: [%s]}}}", user, strings.Join(quoted, ", "))
-		return "trace: true\n" + nkeyAuthorization(admin, entry)
+		return "trace: true\n" + nkeyAuthorization(t, admin, entry)
 	}
 	cluster := testnats.StartClusterConfig(t, 3, config(before))
 	bustest.ProvisionURL(t, cluster.URL(), 3)

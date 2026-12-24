@@ -422,6 +422,14 @@ func (s *server) createStoredMessage(
 	}
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
+	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
+	var mentionTargets []string
+	if input.mentionPeople != nil {
+		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	var attempt model.MessageDelivery
 	var intentIDs []string
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -429,7 +437,7 @@ func (s *server) createStoredMessage(
 			queueReplyParentMessageLock(b, parent.ID)
 		}
 		if marksAgentRead {
-			b.Queue("lock the Agent thread root", ownAgentReplyLockRoot, root)
+			queueOwnAgentReplyRootLock(b, root)
 		}
 		if block != nil {
 			parentRepair.Queue(b)
@@ -439,10 +447,8 @@ func (s *server) createStoredMessage(
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
-		if input.mentionPeople != nil {
-			inbox.RecordMentions(b, inbox.MentionWrite{
-				ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor,
-			}, bodyPersonMentions(input.Body, s.deps.Origins), nil, mentionedPeople(input.mentionPeople))
+		if len(mentionTargets) != 0 {
+			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
 		if input.sendRequestKey != nil {
 			b.Queue("", `

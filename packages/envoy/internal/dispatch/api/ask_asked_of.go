@@ -44,7 +44,13 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		writeError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
 		return model.Ask{}, false
 	}
-	askedOf, err := s.allowedLogin(r.Context(), named)
+	askedOf, err := s.allowedProjectLogin(r.Context(), named, func() (string, error) {
+		if hidesID(r.Context(), askID) {
+			return "", nil
+		}
+		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
+		return project, err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
