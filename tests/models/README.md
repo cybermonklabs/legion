@@ -434,5 +434,5 @@ See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoc
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.
-The [role epoch test target](../../packages/envoy/modelreplay/roleepoch/BUILD.bazel) names `//tests/models:role-epoch/role_epoch.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/roleepoch`.
+The [role epoch test target](../../packages/envoy/modelreplay/roleepoch/BUILD.bazel) names the filegroup `//tests/models:role_epoch_model`, which [`tests/models/BUILD.bazel`](BUILD.bazel) declares over `role-epoch/` with `//packages/envoy/modelreplay/roleepoch` in its `visibility`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.
