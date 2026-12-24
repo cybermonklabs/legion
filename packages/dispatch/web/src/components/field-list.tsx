@@ -198,7 +198,9 @@ export function FieldClear({
         onClick={heldPress(held, onPress).onClick}
         onClickCapture={onClickCapture}
         onMouseDown={(event: MouseEvent) => event.preventDefault()}
-        refused={held || disabled ? words : undefined}
+        refused={
+          held ? "Nothing is picked, so there is nothing to clear." : disabled ? words : undefined
+        }
         variant="ghost"
       >
         {words}

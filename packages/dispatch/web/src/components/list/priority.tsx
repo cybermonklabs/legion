@@ -346,7 +346,7 @@ export function PriorityBadge({
   const singleBadge = linkedSource && from === null;
   const face = linkedSource
     ? badgeSelectBadge
-    : "inline-flex shrink-0 items-center rounded-sm px-1 text-xs leading-5 font-semibold whitespace-nowrap";
+    : "inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap";
   const badge = (
     <span
       className={`${face} ${tone.bg} ${tone.text}`}
