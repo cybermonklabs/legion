@@ -262,7 +262,6 @@ func readerSelectedPlan(root string) string {
 func readerHistory(r *ownerStepsRig, planned, defaults readerTree, now time.Time) {
 	r.t.Helper()
 	ctx := r.t.Context()
-	// Register the plans first; seed the history of their tasks without driving hundreds of worker turns.
 	var workers []supervise.Claim
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, tree := range []readerTree{planned, defaults} {

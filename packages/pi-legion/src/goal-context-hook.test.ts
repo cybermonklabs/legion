@@ -48,7 +48,6 @@ async function startRig({ overloadFirst = false, compactBetweenTools = false } =
     await writeFile(path.join(workspace, "fixture.txt"), "goal tool fixture\n");
   await mkdir(state);
   const bridge = path.join(scratch, "bridge.ts");
-  // The test drives the host's wake and side turn without an external Envoy broker.
   await writeFile(
     bridge,
     `const key = Symbol.for(${JSON.stringify(ENVOY_PLUGIN_INTERFACE_KEY.description)});
@@ -119,8 +118,6 @@ export default function (pi) {
         }
         if (compactBetweenTools && starts > 1 && toolRunRequests < 2) {
           toolRunRequests += 1;
-          // The first reply crosses the compaction threshold. The second keeps the
-          // tool loop going after the host has compacted.
           if (toolRunRequests === 1) version += 1;
           return new Response(
             messageStream(

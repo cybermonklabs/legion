@@ -57,7 +57,6 @@ export function createGoalContextHook() {
   return {
     read,
     replyCompleted(sessionID: string, stopReason: string | undefined): void {
-      // Oh My Pi rebuilds context for a provider retry, even within the same turn.
       if (
         pending?.sessionID !== sessionID ||
         stopReason === undefined ||

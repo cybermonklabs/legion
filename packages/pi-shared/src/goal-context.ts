@@ -95,7 +95,6 @@ async function approvedSpec(input: GoalContextInput, path: string) {
   const { primary_artifact_id: id } = await json(input, path, issueSpec);
   const base = `/api/v1/artifacts/${encodeURIComponent(id)}`;
   const reviews = await json(input, `${base}/reviews`, reviewList);
-  // Dispatch orders reviews by commit, newest first. A verdict changes only the version it names.
   const decided = new Set<number>();
   let version = 0;
   for (const review of reviews) {
@@ -168,7 +167,6 @@ async function lastOutcome(input: GoalContextInput, route: string): Promise<stri
 }
 
 function headlines(spec: z.output<typeof versionDocument>): Line[] {
-  // Dispatch indexes canonical Markdown in UTF-8 bytes, not JavaScript's UTF-16 units.
   const encoded = encoder.encode(spec.markdown);
   return spec.blocks
     .filter((item) => item.type === "requirement")
@@ -267,7 +265,6 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
       }
     }
   }
-  // Date.parse compares only milliseconds, but two Go time values can differ below that precision.
   ordered.sort(
     (a, b) => a.millis - b.millis || order(a.fractional, b.fractional) || order(a.id, b.id)
   );
@@ -386,7 +383,6 @@ function render(root: string, read: GoalBoard) {
     "unlinked",
     GOAL_CONTEXT_CAPS.unlinked
   );
-  // Six sections separated by two newlines; any omitted headlines or tasks name their cut at the end.
   const room =
     GOAL_CONTEXT_LIMIT -
     characters(head) -

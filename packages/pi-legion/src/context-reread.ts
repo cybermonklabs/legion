@@ -40,7 +40,6 @@ export interface RereadMemory {
   text: string | undefined;
   due: boolean;
   readAt: string | undefined;
-  /** A side turn reuses the main loop's request, even if that request dropped the re-read. */
   mainCompacting?: boolean;
 }
 
@@ -57,7 +56,6 @@ function isReread(data: unknown, marker: string): data is Reread {
   );
 }
 
-/** The request-only messages are rebuilt by their own hooks, so they cannot anchor this one. */
 function anchorOf(messages: readonly unknown[]): unknown {
   return messages.findLast((message) => !isPerRequestMessage(message)) ?? messages.at(-1);
 }
@@ -99,13 +97,11 @@ function ownTurnStart(messages: readonly unknown[]): number | undefined {
   return sideTurnStart(messages) ?? (isHandoffPrompt(messages) ? messages.length - 1 : undefined);
 }
 
-/** The fresh read belongs only to its main request, not to the transcript or later requests. */
 export async function withFreshReread(
   { messages, branch, compacting }: Pick<RereadRequest, "messages" | "branch" | "compacting">,
   read: () => Promise<string | undefined>
 ): Promise<unknown[] | undefined> {
   if (compacting) return undefined;
-  // A request-only note from another hook does not turn a handoff or cut into a main request.
   const last = messages.findLastIndex((message) => !isPerRequestMessage(message));
   const hostMessages =
     last >= 0 && last < messages.length - 1 ? messages.slice(0, last + 1) : messages;
@@ -119,8 +115,6 @@ export async function withFreshReread(
   return text === undefined ? undefined : [...messages, userTextMessage(text)];
 }
 
-/** A side turn or handoff keeps the main loop's recorded messages at their anchors for the
- * provider cache, but only the main loop reads or records new data. */
 export async function rereadMessages(
   request: RereadRequest,
   memory: RereadMemory,

@@ -123,8 +123,6 @@ func TestGoalContextRecoveryLive(t *testing.T) {
 		r.expectContext("compact", request, 2, 1, recoverySummaryV2, recoveryOutcomeV1)
 	})
 
-	// Judge the saved pre-recovery request after compact so a missing hook fails at the
-	// compaction boundary, not before the control has exercised that boundary.
 	r.expectContext("warm-architect", warm, 1, 1, recoverySummaryV1, recoveryOutcomeV1)
 
 	r.step("restart", func() {
@@ -149,7 +147,6 @@ func TestGoalContextRecoveryLive(t *testing.T) {
 	})
 
 	r.step("handoff", func() {
-		// Change a source without waking the old session so a replay at handoff cannot pass.
 		r.edit(r.outcome, recoveryOutcomeV1, recoveryOutcomeV2)
 		previous := r.claim(r.token)
 		mark := r.mark()
@@ -245,7 +242,6 @@ func (r *goalContextRecovery) seed() {
 		t.Fatalf("Dispatch returned no root or spec: %+v", issue)
 	}
 	r.root, r.spec = issue.Key, issue.PrimaryArtifactID
-	// Verification is not approved, so the open goal has no phase worker to start.
 	status := sessionsStatus(phase.Admitted)
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.root, map[string]any{"status": status, "labels": []string{"legion"}}, &issue)
 	planBlock := fmt.Sprintf(":::plan_task{#%s steps=\"implementer tester\" serves=\"dispatch://%s/spec#b-r-retention\"}\n%s\n:::\n",
