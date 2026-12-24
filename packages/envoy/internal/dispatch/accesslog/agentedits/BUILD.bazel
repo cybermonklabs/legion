@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "agentedits_test",
+    size = "small",
     srcs = ["scan_test.go"],
     data = glob(["testdata/**"]),
     deps = [

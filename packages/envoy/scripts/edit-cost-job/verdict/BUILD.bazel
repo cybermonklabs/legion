@@ -22,6 +22,7 @@ go_binary(
 
 go_test(
     name = "verdict_test",
+    size = "small",
     srcs = [
         "linear_test.go",
         "outcomes_test.go",
