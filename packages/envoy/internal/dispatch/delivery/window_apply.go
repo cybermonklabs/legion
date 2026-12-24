@@ -359,7 +359,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err != nil {
 		return err
 	}
-	if _, err := recordWindowFields(ctx, tx, repos, check, source.p, source.fields); err != nil {
+	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields, check); err != nil {
 		return err
 	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}

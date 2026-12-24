@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -28,16 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-func (startup *startupState) startGitHubLoops() {
+func (startup *startupState) startGitHubLoops() func() {
+	stopCIPolling := func() {}
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
-	reconciler, ciReconcileInterval := startup.reconciler, startup.ciReconcileInterval
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	approvalCheck := startup.approvalCheck
 	leases, wakes := startup.leases, startup.wakes
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
 	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
-	redeliverLeases, ciReconcileLeases, ciVerifyLeases := leases.redeliver, leases.ciReconcile, leases.ciVerify
+	redeliverLeases := leases.redeliver
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
 	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
@@ -89,25 +89,21 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	if reconciler != nil {
-		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
-		if boot.VerdictAppID == "" {
-			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
+	if startup.ciPollingAvailable {
+		pollCtx, cancel := context.WithCancel(ctx)
+		stopped := make(chan struct{})
+		var endWatch func(time.Time)
+		go func() {
+			defer close(stopped)
+			endWatch = startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
+		}()
+		stopCIPolling = func() {
+			cancel()
+			<-stopped
+			if endWatch != nil {
+				endWatch(startup.exitDeadline)
+			}
 		}
-		reconciler.GitHubReads = recordGitHubRead
-		reconciler.PassDeadline = boot.CIReconcilePassDeadline
-		ciReconcileFirstTick := duty.TickAfterInterval
-		if boot.CIReconcileAtStart {
-			ciReconcileFirstTick = duty.TickAtStart
-		}
-		go duty.RunLeased(ctx, ciReconcileLeases, cireconcile.Lease, ciReconcileInterval, ciReconcileFirstTick, reconciler.Pass)
-		reconciler.VerifyLeases = ciVerifyLeases
-		go duty.RunWoken(ctx, duty.WokenLoop{
-			MinGap: cireconcile.VerifyInterval,
-			Pass:   reconciler.Verify,
-		})
-	} else {
-		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
 	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
 	if err != nil {
@@ -126,7 +122,8 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
+			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 		if natsClient != nil {
@@ -189,11 +186,12 @@ func (startup *startupState) startGitHubLoops() {
 	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
 	if natsClient != nil {
 		identity := githubrateevents.NewIdentity(githubrateevents.ProgramDispatch, "", processStarted)
+		period := cmp.Or(boot.GitHubRatePublishPeriod, githubrateevents.Interval)
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
 		go func() {
 			defer close(gitHubRateStopped)
 			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).Run(rates)
+				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
 		}()
 	} else {
 		gitHubCalls.SetAccumulator(nil, false)
@@ -206,6 +204,7 @@ func (startup *startupState) startGitHubLoops() {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
+	return stopCIPolling
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter) (*githubapp.CancelClient, error) {

@@ -90,7 +90,7 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 		t.Fatalf("the cold start's read: %v", err)
 	}
 	requests := fake.requests.Load()
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelopes := []*contracts.Envelope{
 		windowBodyEnvelope(t, "delivery-synchronize", "pr.7", "pull_request", windowPullRequestBody("synchronize", 7, "head-7b", "2026-09-03T12:02:00Z", 3, 40, 2)),
 		windowBodyEnvelope(t, "delivery-review", "pr.7.review", "pull_request_review", windowReviewBody(7, 701, "bob", "approved", "head-7b", "head-7b", "2026-09-03T12:03:00Z")),

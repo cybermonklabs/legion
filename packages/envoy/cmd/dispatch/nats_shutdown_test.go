@@ -184,7 +184,7 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	logger := logging.NewWithWriter("ci-reconcile", &logged)
+	logger := logging.NewWithWriter("dispatch", &logged)
 	requests := cistore.NewVerifyWatch(logger)
 	writer, err := cistore.OpenWriter(conn, publisher.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {

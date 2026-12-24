@@ -82,7 +82,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			}
 		}},
 		{"a marker", func(t *testing.T, r *WindowReconcile) {
-			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			marker := &contracts.Envelope{EventID: "delivery-marker-7", Source: "github", SourceEventID: "delivery-marker-7",
 				Topic: contracts.GithubTopicPrefix + "acme.widgets.pr.7", GithubEvent: "pull_request",
 				GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "pull_request",
@@ -92,7 +92,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			}
 		}},
 		{"a settlement at a head the window does not hold", func(t *testing.T, r *WindowReconcile) {
-			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			settlement := &contracts.Envelope{EventID: "settlement-7b", Source: "github", SourceEventID: "settlement-7b",
 				Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
 				Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"head-7b","failed":{"checks":["ci-ok"]}}`}
@@ -145,7 +145,7 @@ func windowRepairTestRig(t *testing.T) (*WindowReconcile, *windowTestGitHub, *In
 		t.Fatalf("the cold start: %v", err)
 	}
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
-		windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	return r, fake, in
 }
 
@@ -516,7 +516,7 @@ func TestAFilesRowWithNoCountsIsReadAgainOnceABodyGivesThem(t *testing.T) {
 	g.files[7] = append(g.files[7], file("go.mod", ""), file("go.sum", ""))
 	g.mu.Unlock()
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
-		windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-labeled-7", "pr.7", "pull_request",
 		windowPullRequestBody("labeled", 7, "head-7", "2026-12-31T12:00:00Z", 3, 40, 2))); err != nil {
 		t.Fatalf("route #7's labeled: %v", err)
@@ -614,7 +614,7 @@ func TestAnAnswerTheListCannotGiveOwesNoRetry(t *testing.T) {
 	}
 	seedWindowHead(t, ctx, r.pool, "acme/widgets", 9, "main")
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
-		windowCI: &windowTestCI{present: true}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-opened-9", "pr.9", "pull_request",
 		windowPullRequestBody("opened", 9, "head-9", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
 		t.Fatalf("route #9's opened: %v", err)

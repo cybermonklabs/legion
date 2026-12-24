@@ -15,8 +15,8 @@ import (
 // Paths from different trees can include several generations of file/directory conflicts.
 // Every path survives selection, including duplicates and names that require NUL records.
 func TestSelectPathsLayers(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"tracked.txt": "untouched\n"})
 	r := open(t, dir)
 	before, err := os.ReadFile(filepath.Join(r.GitDir, "index"))
@@ -71,8 +71,8 @@ func TestSelectPathsLayers(t *testing.T) {
 
 // DiffNames distinguishes equality, differences and failures, and never hides a pure rename.
 func TestDiffNamesExitCodes(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"old.txt": "same bytes\n", "registry/map.json": "old\n"})
 	r := open(t, dir)
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -54,8 +55,12 @@ type Reconcile struct {
 	attributor      *Attributor
 	branches        *Branches
 	prCloses        PullRequestCloses
+	ciRepair        *cievents.RepairStep
 	atStart         bool
 	interval        time.Duration
+	ciResults       *CIResultsRepair
+	PassTimeout     time.Duration
+	PassDeadline    clock.Deadline
 	gitHubReads     githubreads.Recorder
 	clock           reconcileClock
 	parentReadEvery time.Duration
@@ -194,6 +199,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
+	r.repairCIResults(ctx, now)
+	r.runCIRepair(caller)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string

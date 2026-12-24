@@ -1,11 +1,13 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -52,19 +56,24 @@ func windowJournal(ctx context.Context, db windowDB, ci CIRecords, log *slog.Log
 	case "review":
 		return windowReviewEvents(e)
 	case "checks":
-		return windowCheckRunEvents(ctx, db, ci, log, e)
+		if ci == nil {
+			return nil, nil
+		}
+		event, err := cievents.Serving(ctx, db)
+		if err != nil || event {
+			return nil, err
+		}
+		return legacyWindowCheckRunEvents(ctx, db, ci, log, e)
 	case "push":
 		return windowMainPush(ctx, db, e)
 	}
 	return nil, nil
 }
 
-// RecordWindowEvents writes the journal's rows of one decoded payload p of a repository in repos
-// (windowJournal), with formerBase the base its facts held before it, in one transaction on pool,
-// reading GitHub's time of a queue move through github first (windowQueueMoveAt). It writes no
-// fact and claims no delivery: the intake's apply (applyWindowSource) does both with the journal.
-// It is the journal's write for a caller outside the intake, as RecordWindowEnvelope is the facts'.
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
+// RecordWindowEvents journals an envelope without writing facts or claiming delivery.
+// Intake writes all three in one transaction. When event CI serves, required checks
+// are journalled by the CI intake, not from legacy settlements.
+func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string, legacy ...CIRecords) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
 		return nil
@@ -75,6 +84,10 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	var ci CIRecords
+	if len(legacy) > 0 {
+		ci = legacy[0]
+	}
 	journal, err := windowJournal(ctx, tx, ci, slog.Default(), windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
 	if err != nil {
 		return err
@@ -85,6 +98,57 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func legacyWindowCheckRunEvents(ctx context.Context, db windowDB, reader CIRecords, log *slog.Logger, e windowEnvelope) ([]windowEvent, error) {
+	number, err := e.number()
+	if err != nil {
+		return nil, err
+	}
+	view, err := decodeLegacyWindowSettlement(e.fields)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errWindowMalformed, err)
+	}
+	var required []string
+	head := e.p["sha"]
+	if err := db.QueryRow(ctx, `
+		select w.required_checks from merge_window_repositories w
+		join pull_request_window_facts f on f.repo = w.repo
+		where w.repo = $1 and f.number = $2 and f.head_sha = $3
+			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		e.repo, number, head).Scan(&required); errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	owner, repo, err := refs.SplitGitHubRepo(e.p["repo"])
+	if err != nil {
+		return nil, err
+	}
+	state, _, readErr := reader.Head(ctx, owner, repo, e.p["number"], head)
+	if readErr != nil {
+		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "checks", "error", readErr)
+	}
+	completed := make(map[uint64]*time.Time)
+	for _, run := range state.Checks {
+		if run.Status == "completed" {
+			completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
+		}
+	}
+	for _, apps := range state.ChecksByApp {
+		for _, run := range apps {
+			if run.Status == "completed" {
+				completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
+			}
+		}
+	}
+	var journal []windowEvent
+	for _, run := range windowAppRuns(view) {
+		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
+			journal = append(journal, windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run.ID, 10), at: completed[run.ID]})
+		}
+	}
+	return journal, nil
 }
 
 func windowRepoOf(repos []string, repo string) (string, bool) {
@@ -232,80 +296,49 @@ func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windo
 	return []windowEvent{{head: after, kind: "main_push", id: after, at: envelopeTime(e.p["pushed_at"])}}, nil
 }
 
-func windowCheckRunEvents(ctx context.Context, db windowDB, ci CIRecords, log *slog.Logger, e windowEnvelope) ([]windowEvent, error) {
-	number, err := e.number()
-	if err != nil {
-		return nil, err
-	}
-	settlement, err := decodeWindowSettlement(e.fields)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errWindowMalformed, err)
-	}
-	head := e.p["sha"]
+func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
-	err = db.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 		select w.required_checks from merge_window_repositories w
 		join pull_request_window_facts f on f.repo = w.repo
 		where w.repo = $1 and f.number = $2 and f.head_sha = $3
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		e.repo, number, head).Scan(&required)
+		repo, number, head).Scan(&required)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var runs []uint64
-	for _, run := range windowAppRuns(settlement) {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
-			runs = append(runs, run.ID)
+	type appRun struct {
+		name string
+		app  int64
+	}
+	newest := map[appRun]cievidence.CheckRun{}
+	for _, run := range record.Runs {
+		k := appRun{run.Name, run.AppID}
+		if held, found := newest[k]; !found || run.ID > held.ID {
+			newest[k] = run
 		}
 	}
-	if len(runs) == 0 {
-		return nil, nil
-	}
-	completed, readErr := windowRunsCompleted(ctx, ci, e.p["repo"], e.p["number"], head)
-	if readErr != nil {
-		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "checks", "error", readErr)
-	}
-	journal := make([]windowEvent, 0, len(runs))
-	for _, run := range runs {
-		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run, 10)}
-		if at, ok := completed[run]; ok {
+	keys := slices.SortedFunc(maps.Keys(newest), func(a, b appRun) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.app, b.app))
+	})
+	for _, k := range keys {
+		run := newest[k]
+		if run.Status != cievidence.RunCompleted || run.Conclusion == "" || !slices.Contains(required, run.Name) || mergewindow.IsMergeOutputCheck(run.Name) {
+			continue
+		}
+		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatInt(run.ID, 10)}
+		if !run.CompletedAt.IsZero() {
+			at := run.CompletedAt
 			event.at = &at
 		}
-		journal = append(journal, event)
-	}
-	return journal, nil
-}
-
-func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head string) (map[uint64]time.Time, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
-	if err != nil {
-		return nil, err
-	}
-	state, _, err := ci.Head(ctx, owner, name, number, head)
-	if err != nil {
-		return nil, fmt.Errorf("read the CI record of %s#%s at %s, so its runs are journalled at the time written: %w", repo, number, head, err)
-	}
-	completed := map[uint64]time.Time{}
-	for _, check := range state.Checks {
-		if check.Status == "completed" {
-			if at := envelopeTime(check.ObservedAt); at != nil {
-				completed[uint64(check.CheckRunID)] = *at
-			}
+		if err := writeWindowEvent(ctx, pool, repo, event); err != nil {
+			return err
 		}
 	}
-	for _, runs := range state.ChecksByApp {
-		for _, run := range runs {
-			if run.Status == "completed" {
-				if at := envelopeTime(run.ObservedAt); at != nil {
-					completed[uint64(run.CheckRunID)] = *at
-				}
-			}
-		}
-	}
-	return completed, nil
+	return nil
 }
 
 func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windowEvent) error {

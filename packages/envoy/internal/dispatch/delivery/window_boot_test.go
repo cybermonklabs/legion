@@ -90,7 +90,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			start := func() func() {
 				in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-				in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+				in.windowRepos = []string{"acme/widgets"}
 				return runIntake(t, in)
 			}
 			observer := intakeTestClient(t)
@@ -150,7 +150,7 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	github := newFakeGitHub(t).newTestClient()
 	start := func() func() {
 		in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-		in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+		in.windowRepos = []string{"acme/widgets"}
 		return runIntake(t, in)
 	}
 	observer := intakeTestClient(t)
@@ -218,7 +218,7 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 	fake.direct[7] = windowTestPull(7, "main")
 	fake.mu.Unlock()
 	in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, r.pool), NewAttributor())
-	in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+	in.windowRepos = []string{"acme/widgets"}
 	stop := runIntake(t, in)
 	defer stop()
 	observer := intakeTestClient(t)
