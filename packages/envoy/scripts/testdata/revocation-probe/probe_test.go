@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 func TestRevocationPhaseRejectsLateSend(t *testing.T) {
@@ -133,6 +134,29 @@ func TestBaselineRefusalRequiresActiveAnswerWithoutValidity(t *testing.T) {
 	}
 	if !baselineRefused(directAnswer{status: 200, active: true}, "broker_unreachable") {
 		t.Fatal("active answer without validity did not establish refusal")
+	}
+}
+
+func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.T) {
+	t.Parallel()
+	ranOut := fmt.Errorf("%w: %s", ciphertoken.ErrBrokerUnreachable, ranOutText)
+	otherCause := fmt.Errorf("%w: the introspection's context ended", ciphertoken.ErrBrokerUnreachable)
+	carried := flight{active: true, validFor: 8 * time.Second, hasValid: true}
+	bare := flight{active: true}
+	for _, row := range []struct {
+		name    string
+		flights []flight
+		errs    []error
+		passed  bool
+	}{
+		{"a ran-out refusal of each request after an answer that carried valid_for", []flight{carried}, []error{ranOut, ranOut, ranOut, ranOut}, true},
+		{"an answer with no valid_for, refused for another cause", []flight{bare}, []error{otherCause, otherCause, otherCause, otherCause}, false},
+		{"an answer that carried valid_for, refused for another cause", []flight{carried}, []error{otherCause, otherCause, otherCause, otherCause}, false},
+		{"three ran-out refusals of four", []flight{carried}, []error{ranOut, ranOut, ranOut, nil}, false},
+	} {
+		if got := exhaustedPassed(row.flights, row.errs, len(row.errs)); got != row.passed {
+			t.Errorf("%s: exhaustedPassed = %t, want %t", row.name, got, row.passed)
+		}
 	}
 }
 
