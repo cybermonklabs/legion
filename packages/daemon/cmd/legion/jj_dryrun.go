@@ -25,7 +25,7 @@ var (
 func parseJJDryRun(stderr string) ([]string, error) {
 	var sends []string
 	heading, placed := "", 0
-	blocks, nothing := 0, false
+	blocks, ended := 0, false
 	end := func() error {
 		if heading != "" && placed == 0 {
 			return errors.New(heading + " with no line under it")
@@ -54,14 +54,14 @@ func parseJJDryRun(stderr string) ([]string, error) {
 			if err := end(); err != nil {
 				return nil, err
 			}
-			nothing = nothing || line == "Nothing changed."
+			ended = ended || line == "Nothing changed." || line == "Dry-run requested, not pushing."
 		}
 	}
 	if err := end(); err != nil {
 		return nil, err
 	}
-	if blocks == 0 && !nothing {
-		return nil, errors.New("the dry run printed neither a block of changes nor `Nothing changed.`")
+	if blocks == 0 && !ended {
+		return nil, errors.New("the dry run printed no block of changes and neither `Nothing changed.` nor `Dry-run requested, not pushing.`")
 	}
 	return sends, nil
 }

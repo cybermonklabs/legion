@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
 const capturedConfigLists = "testdata/jj-config-list"
@@ -55,8 +56,8 @@ func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(releases) != 3 {
-		t.Errorf("%s holds %d releases, want 3: 0.38.0, 0.45.1-sami and 0.46.0", capturedConfigLists, len(releases))
+	if len(releases) != 4 {
+		t.Errorf("%s holds %d releases, want 4: 0.38.0, 0.45.1-sami, 0.46.0 and 0.48.0", capturedConfigLists, len(releases))
 	}
 	for _, release := range releases {
 		files, err := filepath.Glob(filepath.Join(capturedConfigLists, release.Name(), "*.txt"))
@@ -129,6 +130,23 @@ func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTheAliasReadIsCapturedForTheJJCIPins(t *testing.T) {
+	t.Parallel()
+	version := fixturegit.PinnedJJVersion(t)
+	releases, err := os.ReadDir(capturedConfigLists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, release := range releases {
+		if strings.HasPrefix(version, release.Name()) {
+			return
+		}
+		names = append(names, release.Name())
+	}
+	t.Errorf("%s holds the releases %q, none a prefix of jj %s, the release .github/ci-tools.yaml pins: capture each shape of capturedShapes with that jj", capturedConfigLists, names, version)
 }
 
 func TestTheBuiltinListIsJJs(t *testing.T) {

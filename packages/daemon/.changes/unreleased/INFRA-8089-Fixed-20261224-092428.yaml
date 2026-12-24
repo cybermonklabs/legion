@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Under jj 0.48, which the worker image installs, `legion jj` reads the dry run of a push that
+  sends nothing, such as a push of a bookmark its remote already holds. jj 0.48 ends that dry run
+  with `Dry-run requested, not pushing.` where jj 0.46 printed `Nothing changed.`, so the push step
+  printed `legion jj: could not read what the push sends` and ran the push as written. The step now
+  reads either line as the end of a dry run that sends nothing.
+time: 2026-12-24T09:24:28Z
+custom:
+  Issue: INFRA-8089

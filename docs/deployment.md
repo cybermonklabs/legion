@@ -773,8 +773,8 @@ The expansion has four limits.
 An alias that a `[[--scope]]` defines for `jj config` alone is expanded as the worker image's
 wrapper expands it, so its push runs with the step where jj alone refuses it.
 A table-form alias with `enabled = false` runs as written, in a pod as in a pane: jj 0.45.1-sami
-pushes it with no step, and jj 0.46.0, which the worker image pins as 0.46.0-sami, refuses it with
-exit 2 and pushes nothing.
+pushes it with no step, and jj 0.46.0 and jj 0.48.0, which the worker image pins as 0.48.0-sami,
+refuse it with exit 2 and push nothing.
 jj 0.38 refuses every table-form alias, that one included; the pane expands one without
 `enabled = false`, so its push runs with the step there.
 jj 0.38 refuses an alias of options alone used twice, which the pane expands, so the step runs and

@@ -90,8 +90,8 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 				}
 				fallthrough
 			case form == "conflicted-bookmark", form == "two-remotes" && len(blocks) == 0:
-				if err == nil || !strings.Contains(err.Error(), "neither a block of changes nor `Nothing changed.`") {
-					t.Errorf("parseJJDryRun of jj's refusal = %q, %v, want the error that the output has neither a block nor `Nothing changed.`", got, err)
+				if err == nil || !strings.Contains(err.Error(), "no block of changes and neither `Nothing changed.` nor `Dry-run requested, not pushing.`") {
+					t.Errorf("parseJJDryRun of jj's refusal = %q, %v, want the error that the output has no block and neither line that ends a dry run", got, err)
 				}
 				return
 			}
@@ -101,8 +101,8 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseJJDryRun: %v\nof:\n%s", err, stderr)
 			}
-			if len(blocks) == 0 && !strings.Contains(stderr, "\nNothing changed.\n") {
-				t.Fatalf("the fixture holds neither a line in a block nor `Nothing changed.`:\n%s", stderr)
+			if len(blocks) == 0 && !strings.Contains(stderr, "\nNothing changed.\n") && !strings.Contains(stderr, "\nDry-run requested, not pushing.\n") {
+				t.Fatalf("the fixture holds no line in a block and neither `Nothing changed.` nor `Dry-run requested, not pushing.`:\n%s", stderr)
 			}
 			if want := capturedSends(t, blocks); !slices.Equal(got, want) {
 				t.Errorf("parseJJDryRun = %q, want %q, the commit ids its block lines add or move a ref to, each once:\n%s", got, want, stderr)
