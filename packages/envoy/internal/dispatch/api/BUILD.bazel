@@ -452,7 +452,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,
     shared = True,
-    tags = _API_PART_TAGS,
+    tags = _API_PART_TAGS + ["cpu:4"],
 )
 
 # keep
