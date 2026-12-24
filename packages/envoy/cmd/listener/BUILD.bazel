@@ -995,6 +995,7 @@ go_test(
         "wake_test.go",
         "wake_without_project_test.go",
         "warning_cache_test.go",
+        "watcher_stop_test.go",
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
