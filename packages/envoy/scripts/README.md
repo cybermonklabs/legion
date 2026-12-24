@@ -996,7 +996,7 @@ for a new test's.
 `GO_TEST_SKIP` is go test's `-skip` pattern: the negative control
 `GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
-The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report` ([What the backend count counts](../../../.github/ci-notes/envoy-go-tests.md#what-the-backend-count-counts)).
+The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report`.
 Where `RUNNER_TEMP` is set, a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run.
 Elsewhere it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -1011,7 +1011,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh`, the `check` of the Go targets [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests) names, converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it so, in the target's sandbox, with no `go` command.
+`database-skips-check.sh` converts the calling Go test target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it in the target's sandbox, with no `go` command.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
@@ -1024,8 +1024,6 @@ A report that is missing, empty or no test2json stream, one that holds no test o
 A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
 A failure prints, on stderr, each failed test, each test a failed package never finished, that package's output from its first `panic: ` on, that of its tests that did not pass, and any line test2json files under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary's goroutine dump and a data race report among them), and the build output.
-
-Its CI callers are in [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests).
 
 ## forced-order.sh
 
@@ -1108,8 +1106,6 @@ The v2.10.29 target runs `./consumernames/` alone. The session consumers and the
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-`.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
-
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.

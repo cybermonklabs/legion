@@ -1,8 +1,8 @@
 // Package metrics provides minimal Prometheus-compatible metrics without
-// third-party dependencies. It supports counters (with labels), histograms
-// (with labels and configurable buckets), gauges, gauge functions evaluated at
-// scrape time, and labelled gauge sets whose series a function computes at
-// scrape time.
+// third-party dependencies. It supports counters (with labels), seconds counters
+// (with series bound once and charged in milliseconds), histograms (with labels
+// and configurable buckets), gauges, gauge functions evaluated at scrape time,
+// and labelled gauge sets whose series a function computes at scrape time.
 //
 // It also supports metrics whose labels take their values from fixed lists
 // that each hold Other (fixed.go): counters, gauges, gauge functions and
@@ -53,15 +53,16 @@ var LimitBuckets = []float64{
 
 // Registry collects metrics and serves them in Prometheus text exposition format.
 type Registry struct {
-	mu          sync.RWMutex
-	counters    []*Counter
-	histograms  []*Histogram
-	gauges      []*Gauge
-	gaugeFuncs  []*GaugeFunc
-	floatFuncs  []*floatGaugeFunc
-	gaugeSets   []*gaugeSet
-	gaugeGroups []*gaugeGroup
-	metrics     []metric
+	mu              sync.RWMutex
+	counters        []*Counter
+	secondsCounters []*SecondsCounter
+	histograms      []*Histogram
+	gauges          []*Gauge
+	gaugeFuncs      []*GaugeFunc
+	floatFuncs      []*floatGaugeFunc
+	gaugeSets       []*gaugeSet
+	gaugeGroups     []*gaugeGroup
+	metrics         []metric
 }
 
 type metric interface {
@@ -147,6 +148,60 @@ func (c *Counter) entry(labels [][2]string) *counterEntry {
 		c.names = addNames(c.names, labels)
 	}
 	return e
+}
+
+// SecondsCounter is a counter of seconds whose series a caller binds once (Series) and then adds
+// to in milliseconds (SecondsSeries.AddMilliseconds), the unit its time is charged in. Counter
+// builds a label key and takes its lock on every labelled add; a bound series takes neither, so an
+// add allocates nothing, for a caller that adds on every request. A scrape writes each series in
+// seconds, Prometheus's base unit, with three decimals, from the scrape after it is bound, so a
+// series bound and never added to reads 0.000.
+type SecondsCounter struct {
+	name   string
+	help   string
+	mu     sync.Mutex
+	series map[string]*SecondsSeries
+	names  []string
+}
+
+// SecondsSeries is one series of a SecondsCounter, bound to its labels once.
+type SecondsSeries struct {
+	formatted    string
+	milliseconds atomic.Int64
+}
+
+// NewSecondsCounter creates, registers, and returns a new seconds counter with no series.
+func (r *Registry) NewSecondsCounter(name, help string) *SecondsCounter {
+	c := &SecondsCounter{name: name, help: help, series: make(map[string]*SecondsSeries)}
+	r.mu.Lock()
+	r.secondsCounters = append(r.secondsCounters, c)
+	r.mu.Unlock()
+	return c
+}
+
+// Series is the counter's series for labels, bound on its first call and the same series on every
+// later call with the same labels.
+func (c *SecondsCounter) Series(labels ...[2]string) *SecondsSeries {
+	key := labelKey(labels)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.series[key]
+	if !ok {
+		s = &SecondsSeries{formatted: labelFormat(labels)}
+		c.series[key] = s
+		c.names = addNames(c.names, labels)
+	}
+	return s
+}
+
+// AddMilliseconds advances the series by milliseconds. A counter only ever rises, so a value of
+// zero or less adds nothing, as Counter.Add drops a negative delta. A nil series counts nothing,
+// as a nil Counter does.
+func (s *SecondsSeries) AddMilliseconds(milliseconds int64) {
+	if s == nil || milliseconds <= 0 {
+		return
+	}
+	s.milliseconds.Add(milliseconds)
 }
 
 // Histogram records the distribution of observed values in pre-defined buckets.
@@ -400,7 +455,8 @@ func (r *Registry) Text(names ...string) []byte {
 
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
-	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
+	counters, secondsCounters := slices.Clone(r.counters), slices.Clone(r.secondsCounters)
+	histograms, gauges := slices.Clone(r.histograms), slices.Clone(r.gauges)
 	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
 	r.mu.RUnlock()
 
@@ -414,6 +470,20 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		for _, key := range sortedKeys(c.series) {
 			e := c.series[key]
 			fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
+		}
+		c.mu.Unlock()
+	}
+
+	for _, c := range secondsCounters {
+		if !keep(c.name) {
+			continue
+		}
+		writeType(&w, c.name, c.help, "counter")
+		c.mu.Lock()
+		for _, key := range sortedKeys(c.series) {
+			s := c.series[key]
+			milliseconds := s.milliseconds.Load()
+			fmt.Fprintf(&w, "%s%s %d.%03d\n", c.name, s.formatted, milliseconds/1000, milliseconds%1000)
 		}
 		c.mu.Unlock()
 	}
@@ -519,12 +589,19 @@ type Series struct {
 // function for its samples, as a scrape does, to name the labels they carry.
 func (r *Registry) Series() []Series {
 	r.mu.RLock()
-	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
+	counters, secondsCounters := slices.Clone(r.counters), slices.Clone(r.secondsCounters)
+	histograms, gauges := slices.Clone(r.histograms), slices.Clone(r.gauges)
 	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
 	r.mu.RUnlock()
 
-	list := make([]Series, 0, len(counters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(floatFuncs)+len(gaugeSets)+len(gaugeGroups)+len(ms))
+	list := make([]Series, 0, len(counters)+len(secondsCounters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(floatFuncs)+len(gaugeSets)+len(gaugeGroups)+len(ms))
 	for _, c := range counters {
+		c.mu.Lock()
+		labels := namedLabels(c.names)
+		c.mu.Unlock()
+		list = append(list, Series{Name: c.name, Type: "counter", Labels: labels})
+	}
+	for _, c := range secondsCounters {
 		c.mu.Lock()
 		labels := namedLabels(c.names)
 		c.mu.Unlock()

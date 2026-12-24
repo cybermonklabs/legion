@@ -19,15 +19,13 @@ func (w *workflowRuntime) launchStarted(c supervise.Claim) bool {
 		return false
 	}
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
-	if err := w.applyLaunch(ctx, intake.ClaimLaunched{Issue: c.Issue, Claim: c.Token, Generation: c.Generation, Profile: c.LaunchProfile}); err != nil {
-		w.log.Error("apply actual launch fact", "claim", c.Token, "generation", c.Generation, "error", err)
-		select {
-		case w.failed <- err:
-		default:
-		}
+	fact := intake.ClaimLaunched{Issue: c.Issue, Claim: c.Token, Generation: c.Generation, Profile: c.LaunchProfile}
+	f := launchFact(fact, c.Role)
+	if w.heldBack(f) {
 		return false
 	}
-	return true
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyLaunch(ctx, fact) })
+	return w.settleLive(ctx, launchUnappliedLine, launchFactFailedAlert, f, err)
 }
 
 func launchEventID(token claim.Token, generation uint64) string {
@@ -57,11 +55,18 @@ func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Durati
 		return err
 	}
 	for _, fact := range facts {
+		if w.heldBack(launchFact(fact, "")) {
+			continue
+		}
 		applying, stop := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyLaunch(applying, fact)
+		ends := err != nil && replayEnds(ctx, applying, err)
 		stop()
-		if err != nil {
+		if ends {
 			return fmt.Errorf("replay actual launch %s/%d: %w", fact.Claim, fact.Generation, err)
+		}
+		if err != nil {
+			w.factUnapplied(ctx, launchUnappliedLine, launchFactFailedAlert, launchFact(fact, ""), err)
 		}
 	}
 	return nil

@@ -8,10 +8,10 @@ component its providers, and write a host's NATS seed is in [the module's README
 instead of one VM: [The clustered hub](#the-clustered-hub-gcpclusterednatshub), at the end of this
 document, says how it differs in running, updating and watching it.
 
-## Purging the notification stream
+## Purging the CI copy stream
 
 Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
-`ENVOY_NOTIFICATIONS`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+`ENVOY_CI_COPIES`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
 The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
 entry of kind `operator`: it presents the operator's platform identity token, read once from
 `<file>`, as the password of the user `service`, and takes its replies under the operator's inbox
@@ -24,10 +24,9 @@ database, from the first `dispatch-ci` message above its acknowledgement floor t
 sequence. It needs `DATABASE_URL` and the hub's NATS URLs. That span may hold messages already
 acknowledged out of order, since NATS does not report those message identities. Do not replace
 the stream or change the `dispatch-ci` consumer while the command runs:
-its identity recheck and purge are not atomic. It is the only purge that writes gap rows; the one
-other documented purge of the stream, `legacy-subjects-purge.sh`
-(`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its
-literal subject, none under `dispatch-ci`'s filters.
+its identity recheck and purge are not atomic. Dispatch checks that the copy stream's first
+retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
+touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
 ## What `gcp:NatsHub` deploys
 
@@ -253,6 +252,20 @@ Each is granted to every one of these users, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
 until the grant reaches it ([Permission sets](../README.md#permission-sets)).
+
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which hold
+the session consumers' calls, and `DispatchPermissions` beside them, hold the read of a page of
+the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which a listener's start that
+moves the role lanes off a stream an older listener created with them lists the stream's consumers.
+`DispatchPermissions` holds it for the listener beside `envoy-dispatch`, which connects as
+Dispatch's user; `envoy-dispatch` itself owns no stream.
+A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
+Render the hubs' users with that read first, and, where listeners connect through the auth
+callout, move the auth service to a release that grants it
+(`packages/envoy/internal/cipher/natscallout/decide.go`), and only then deploy a listener that
+lists the consumers this way: on a hub whose grant lacks the read, such a listener's start fails at
+its first page while the stream still carries the role lanes.
 
 The listener's send route asks whether a session's plugin still holds a NATS connection with one
 core request on the session's relay subject, `notifications.envoy.deliver.<session id>`, answered
@@ -559,6 +572,11 @@ with a `Nats-Rollup: all` write to a key it may write
 and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
 (see [Permission sets](../README.md#permission-sets)).
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
+
+The listener's user also has the [refusal-history grant](nats-permissions.md#listener-grant).
+It can request a read or write of its own machine's refusal records by key. A shared host
+user cannot create or update the bucket, and an edge listener has no access to it. The grant
+does not open the bucket or change which subjects the notification stream stores.
 
 ### The listener's broker check
 
@@ -1004,6 +1022,13 @@ keeps its VM. A clustered hub reloads its users instead
 where the notification stream and the buckets it opens already exist.
 The release that adds the `clickHouse` kind changes no rendered user of a hub that names none, so
 such a hub keeps its VM; adding a `clickHouse` user is a change to the hub's users like any other.
+The release that adds the read of the stream's consumer names,
+`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, adds it to `ListenerPermissions`, and so to
+`ListenerHostPermissions` and `WebhookListenerHostPermissions`, and to `DispatchPermissions`,
+while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothing; it changes the
+rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
+and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
+reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
