@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-var errPeerReadPending = errors.New("the window is waiting for another pull request's facts")
+var errPeerReadPending = errors.New("the window is waiting for facts that decide admission")
 
 func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) error {
 	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
@@ -20,26 +20,16 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if pr.Head != member.Head || pr.ChecksHead != member.Head {
 		return fmt.Errorf("member #%d head or checks changed", member.Number)
 	}
-	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
-	peerRead := (!found || admission.Kind == mergewindow.NotJudged) && peerReadPending(seen.evaluation, member, b.now)
-	gate := &admission
-	if peerRead {
-		gate = nil
-	} else if !found {
+	r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, nil)
+	switch {
+	case err == errPeerReadPending:
+		return err
+	case err == errNoWindowAdmission:
 		return fmt.Errorf("member #%d has no current window admission", member.Number)
-	}
-	if r := readyAtSnapshot(pr, gate, IssueResults{Read: true}, seen.snapshot); !r.Ready {
-		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
-	}
-	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef])
-	if err != nil {
+	case err != nil:
 		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
-	}
-	if r := readyAtSnapshot(pr, gate, results, seen.snapshot); !r.Ready {
+	case !r.Ready:
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
-	}
-	if peerRead {
-		return errPeerReadPending
 	}
 	return nil
 }

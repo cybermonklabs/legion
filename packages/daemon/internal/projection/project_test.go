@@ -42,7 +42,6 @@ type projectionStore struct {
 	assignments    map[string][]record.Assignment
 	planTasks      []record.PlanTask
 	taskActs       map[string]map[string]record.RunningStep
-	branchRefusals []record.BranchRefusal
 	runs           storedRunSet
 }
 
@@ -56,10 +55,6 @@ func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.
 
 func (s projectionStore) TaskActsOf(context.Context, pgx.Tx, string) (map[string]map[string]record.RunningStep, error) {
 	return s.taskActs, nil
-}
-
-func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
-	return s.branchRefusals, nil
 }
 
 func (s projectionStore) Assignments(context.Context, pgx.Tx, string) (map[string][]record.Assignment, error) {
@@ -1347,8 +1342,6 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 }
 
-// LEGION-216 has a nonzero invalidation stamp, not a GitHub answer. The view must not
-// expose that stamp as stateReadAt.
 func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	read := projectedAt.Add(-20 * time.Minute)
 	updated := projectedAt.Add(-3 * time.Hour)

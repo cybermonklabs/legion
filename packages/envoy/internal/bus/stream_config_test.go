@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -65,9 +65,6 @@ func (js *streamInfoJetStream) PurgeStream(_ string, opts ...nats.JSOpt) error {
 	return nil
 }
 
-// heldNoConsumer is the page sender of the stream's consumer names for a start whose stream holds
-// no consumer, or that moves no role lane and so lists none: one page with none, as the server
-// answers a stream with none (TestCaptureConsumerNamesPages' empty page), which ends the list.
 func heldNoConsumer(context.Context, int) (consumerNamesPage, error) {
 	return consumerNamesPage{Limit: namesPage}, nil
 }
