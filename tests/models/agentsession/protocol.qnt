@@ -64,8 +64,8 @@ module protocol {
   var startCancelled: Set[str]
   var results: str -> int
   var statuses: str -> Set[str]
-  // Terminal results written because the driver could not obtain an outcome from the route
-  // (expired registration or unconfirmed stop), not because Reconcile reported no record.
+  // Results with evidence of an expired registration, an unconfirmed stop, or an
+  // ambiguous Run followed by a missing-record answer. Ordinary recovery has no such tag.
   var unreachableSettled: Set[str]
   var maxEpoch: int
   var unfenced: bool
