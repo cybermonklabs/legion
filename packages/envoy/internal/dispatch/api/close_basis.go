@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,6 +22,13 @@ const (
 	closeDeliverySet = "delivery_set"
 	closeDelivery    = "delivery"
 	closeRequest     = "request"
+
+	causeNotMerged            = "not_merged"
+	causeBaseNotProtected     = "base_not_protected"
+	causeRepositoryUnreadable = "repository_unreadable"
+	causeNoRepositoryChange   = "no_repository_change"
+
+	deliversNoRepositoryChange = "no_repository_change"
 )
 
 type closeChecks struct {
@@ -27,6 +36,12 @@ type closeChecks struct {
 	approved   *int64
 	checks     []displaymodel.CheckBlock
 	inputs     string
+	defaults   map[string]defaultBranchRead
+}
+
+type defaultBranchRead struct {
+	branch   string
+	readable bool
 }
 
 type engineCloseBasis struct {
@@ -41,6 +56,10 @@ func (b *engineCloseBasis) miss(condition, ref string) {
 	b.unmet = append(b.unmet, engineevent.EngineCloseCondition{Condition: condition, Ref: ref})
 }
 
+func (b *engineCloseBasis) missFor(condition, ref, cause string) {
+	b.unmet = append(b.unmet, engineevent.EngineCloseCondition{Condition: condition, Ref: ref, Cause: &cause})
+}
+
 var errCloseInputsMoved = errors.New("the check results of the close moved while it was read")
 
 func (s *server) closeChecks(ctx context.Context, key string) (closeChecks, error) {
@@ -52,6 +71,20 @@ func (s *server) closeChecks(ctx context.Context, key string) (closeChecks, erro
 	held := closeChecks{artifactID: read.VerificationArtifactID, checks: read.Checks}
 	if held.approved, err = closeApproval(ctx, pool, held.artifactID); err != nil {
 		return closeChecks{}, err
+	}
+	rows, err := pool.Query(ctx, `select distinct lower(pr->>'repo') from work_delivery_sets s
+		cross join jsonb_array_elements(s.pull_requests) pr where s.issue_key = $1`, key)
+	if err != nil {
+		return closeChecks{}, err
+	}
+	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return closeChecks{}, err
+	}
+	held.defaults = make(map[string]defaultBranchRead, len(repos))
+	for _, repo := range repos {
+		branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), repo, s.resultsNow())
+		held.defaults[repo] = defaultBranchRead{branch: branch, readable: read == delivery.RepositoryReadable}
 	}
 	held.inputs, err = closeInputs(ctx, pool, key, held.artifactID)
 	return held, err
@@ -87,7 +120,8 @@ func closeInputs(ctx context.Context, q store.Queryer, key, artifactID string) (
 	err := q.QueryRow(ctx, `select concat_ws('/',
 			(select count(*) from check_results where check_artifact_id::text = $2),
 			(select count(*) from check_result_retractions x join check_results c on c.id = x.result_id where c.check_artifact_id::text = $2),
-			(select count(*) from pull_request_heads where issue_key = $1 and state = 'merged'))`, key, artifactID).Scan(&inputs)
+			(select count(*) from pull_request_heads where issue_key = $1 and state = 'merged'),
+			(select coalesce(max(record_revision), 0) from work_delivery_sets where issue_key = $1))`, key, artifactID).Scan(&inputs)
 	return inputs, err
 }
 
@@ -128,16 +162,14 @@ func (s *server) engineCloseBasis(ctx context.Context, tx pgx.Tx, issue workreco
 	if !present || invalidated || checks.approved == nil || set.VerificationVersion != *checks.approved {
 		basis.miss(closeDeliverySet, issue.Key)
 	}
+	if present && set.Delivers == deliversNoRepositoryChange {
+		basis.missFor(closeDelivery, issue.Key, causeNoRepositoryChange)
+	}
 	for _, pr := range set.PullRequests {
-		var delivered bool
-		if err := tx.QueryRow(ctx, `select exists (
-				select 1 from pull_request_heads h
-				join repository_protected_bases b on b.repo = lower(h.repo) and b.base_ref = h.base_ref
-				where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'merged')`, pr.Repo, pr.Number).Scan(&delivered); err != nil {
+		if cause, err := deliveryCause(ctx, tx, pr, checks.defaults); err != nil {
 			return basis, err
-		}
-		if !delivered {
-			basis.miss(closeDelivery, fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
+		} else if cause != "" {
+			basis.missFor(closeDelivery, fmt.Sprintf("%s#%d", pr.Repo, pr.Number), cause)
 		}
 	}
 	rows, err := tx.Query(ctx, `select a.action_id::text from work_actions a
@@ -155,6 +187,27 @@ func (s *server) engineCloseBasis(ctx context.Context, tx pgx.Tx, issue workreco
 		basis.miss(closeRequest, request)
 	}
 	return basis, nil
+}
+
+func deliveryCause(ctx context.Context, tx pgx.Tx, pr engineevent.EngineDeliveryPullRequest, defaults map[string]defaultBranchRead) (string, error) {
+	var base string
+	var listed bool
+	err := tx.QueryRow(ctx, `select h.base_ref, exists (select 1 from repository_protected_bases b
+			where b.repo = lower(h.repo) and b.base_ref = h.base_ref)
+		from pull_request_heads h where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'merged'`,
+		pr.Repo, pr.Number).Scan(&base, &listed)
+	switch read := defaults[strings.ToLower(pr.Repo)]; {
+	case errors.Is(err, pgx.ErrNoRows):
+		return causeNotMerged, nil
+	case err != nil:
+		return "", err
+	case listed || read.readable && base == read.branch:
+		return "", nil
+	case read.readable:
+		return causeBaseNotProtected, nil
+	default:
+		return causeRepositoryUnreadable, nil
+	}
 }
 
 const creditedReportOf = `select 1 from handoffs h

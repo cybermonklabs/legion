@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "cause": {
+      "type": "string"
+    },
     "condition": {
       "type": "string"
     },
