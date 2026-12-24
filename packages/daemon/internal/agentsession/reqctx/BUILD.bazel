@@ -31,8 +31,8 @@ go_test(
         "reqctx_test.go",
         "window_changes_test.go",
     ],
-    embed = [":reqctx"],
     data = glob(["testdata/fuzz/**"]),
+    embed = [":reqctx"],
     # Its log test uses a Postgres server of the target's own (services) and reaches no server a job runs.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
