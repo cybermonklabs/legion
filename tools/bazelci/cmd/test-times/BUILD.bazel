@@ -6,6 +6,7 @@ go_test(
         "reach_test.go",
         "table_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/test-times/test-times_test.tsv",
     embed = [":test-times_lib"],
 )
 

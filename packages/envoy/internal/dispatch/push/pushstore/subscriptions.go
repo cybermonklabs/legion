@@ -22,8 +22,11 @@ const subscriptionLimit = 20
 // LockWaits orders the sender's comparison and the enrollment snapshot. Both transactions
 // use read committed so their reads see the preceding holder's writes.
 func LockWaits(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`)
+}
+
+func lockPerson(ctx context.Context, tx pgx.Tx, login string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for no key update`, login)
 }
 
 type ReadWaitingIDs func(context.Context, store.Queryer, string, time.Time) ([]string, error)
@@ -40,7 +43,7 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 		if err := LockWaits(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select 1 from people where email = $1 for no key update`, s.Login); err != nil {
+		if err := lockPerson(ctx, tx, s.Login); err != nil {
 			return err
 		}
 		var alreadyEnrolled bool

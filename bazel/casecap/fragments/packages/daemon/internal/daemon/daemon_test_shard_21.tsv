@@ -1,0 +1,14 @@
+["TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer"]	120
+["TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess"]	120
+["TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery"]	120
+["TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored"]	120
+["TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead"]	120
+["TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken"]	120
+["TestProjectReleaseTakesEachPodOfTheProject"]	120
+["TestSandboxOptionsCarryTheProjectsSlackChannels"]	120
+["TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes"]	120
+["TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence"]	120
+["TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord"]	120
+["TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn"]	120
+["TestTheResumesPassIsAFactOfItsOwnAppliedOnce"]	120
+["TestTheTurnReadsABlockerOutsideTheProject"]	120

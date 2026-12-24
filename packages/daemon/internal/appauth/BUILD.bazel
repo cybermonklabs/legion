@@ -66,4 +66,5 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/githubrate",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/appauth/appauth_test.tsv",
 )

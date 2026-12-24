@@ -18,6 +18,7 @@ go_test(
         "main_test.go",
         "privateprojects_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/privateprojects/privateprojects_test.tsv",
     embed = [":privateprojects"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],

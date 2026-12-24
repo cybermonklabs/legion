@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch serves each project's database privacy state and revision to verified service accounts
+  listed in `DISPATCH_PRIVACY_STORES`. A store can acknowledge only its own hold at the project's
+  open revision. These routes do not open preparations or let owners switch a project to private.
+time: 2026-12-23T09:09:59Z
+custom:
+  Issue: INFRA-7414

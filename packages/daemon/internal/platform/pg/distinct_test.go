@@ -18,7 +18,6 @@ func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key
 		t.Fatal("UNKNOWN: the key registry is empty")
 	}
 	fixed, names, ids := map[int64]string{}, map[string]bool{}, map[uint8]bool{}
-	// The kept pull-request identity migration owns this two-key namespace in SQL.
 	namespaces := map[int64]string{1208005: "pull request identity"}
 	var texts []string
 	var problems []string

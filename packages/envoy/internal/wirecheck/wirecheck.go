@@ -1,10 +1,3 @@
-// Package wirecheck is the test that holds a wire package's clients to its types (Check). It
-// type-checks the client packages and names every value they encode into a request, or decode
-// from an answer, whose type the wire package does not declare. The rule is type identity, not
-// field likeness: a struct of the client's own with one field of the wire body is a finding as
-// surely as a copy of the whole body, and so are a map, an anonymous struct and a value held as an
-// interface. It reads only the standard library, and the compiler's export data for every
-// package the clients import (go list -deps -export), so it adds no module to the one it runs in.
 package wirecheck
 
 import (
@@ -30,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 )
 
-// Finding is one value a call to the other party encodes or decodes with a type the wire package
-// does not declare: Pos is the value's place in the source, relative to the directory Check ran
-// in where it lies under it; Type is the value's type as its package spells it (envoy.Session),
-// through one pointer, then one slice, then one pointer, or Untyped for a value whose static type
-// is an interface; Call is the JSON call or transport helper it was passed to.
 type Finding struct {
 	Pos  token.Position
 	Type string
@@ -45,8 +33,6 @@ func (f Finding) String() string {
 	return fmt.Sprintf("%s: %s passed to %s", f.Pos, f.Type, f.Call)
 }
 
-// Untyped is Finding.Type for a value whose static type is an interface: it names no type the
-// check could hold to the wire package, so it is a finding of its own.
 const Untyped = "UNTYPED"
 
 var jsonCalls = map[string]int{
@@ -62,32 +48,6 @@ var requestBuilders = map[string]bool{
 	"net/http.NewRequestWithContext": true,
 }
 
-// Check type-checks pkgs, the patterns go list resolves in dir, and returns every value their
-// party calls encode or decode whose type wirePkg, an import path, does not declare.
-//
-// A party call is a function or method of pkgs (its function literals included) that sends a
-// request to the other party or reads its answer: one that calls net/http.NewRequest or
-// NewRequestWithContext, one of transport (each the go/types full name of a function of pkgs,
-// such as "(*github.com/sjawhar/envoy/cmd/cipher.client).do"), or any function whose results
-// include a *net/http.Response; one that takes a *net/http.Request or *net/http.Response; and a
-// body reader that a party call calls: a function that hands one of its own parameters, or a
-// value made from one, to json.Unmarshal's data or json.NewDecoder, such as a helper that decodes
-// the answer bytes it was handed. In a party call, each value given to encoding/json's Marshal,
-// MarshalIndent, Unmarshal, (*Decoder).Decode or (*Encoder).Encode is judged, but a Marshal or
-// MarshalIndent whose result is used only converted to a string that goes into a field of a wire
-// type's value is not: that string is taken as a payload carried inside a body, whatever is done
-// with that field afterwards. A marshal used any other way, sent as the request body itself or put
-// into a map or a struct of the client's own, is judged.
-//
-// A transport helper is a function of pkgs that hands one of its own parameters of type any to one
-// of those JSON calls, directly or through another transport helper. The argument a caller gives
-// for that parameter is judged at the call, wherever the helper or its caller is a party call, so
-// a helper's out any is held to the caller's static type.
-//
-// A value passes when its type, through one pointer, then one slice, then one pointer, is a named
-// type declared in wirePkg (an alias of one included). Check fails the test, rather than return,
-// when go list or a type check fails, when a transport names no function of pkgs, and, as
-// UNKNOWN, when any package of pkgs holds no party call: a check that saw nothing has not passed.
 func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []string) []Finding {
 	t.Helper()
 	dir, err := testcheckout.Path(dir)

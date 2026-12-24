@@ -15,13 +15,14 @@ import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
-import { PARSER_BUILD, rowWithLimit } from "./test-limit";
+import { onScenarioClock, PARSER_BUILD } from "./test-limit";
 
 let parser: DispatchBlocks;
 beforeAll(
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     parser = repositoryParser();
-  }, PARSER_BUILD)
+  }, PARSER_BUILD),
+  965_000
 );
 
 const fresh = temporaryDirectories("skill-stage-reads");

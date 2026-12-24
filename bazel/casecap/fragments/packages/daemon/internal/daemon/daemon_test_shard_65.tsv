@@ -1,0 +1,16 @@
+["TestADrainingDriftOpensNoRound"]	120
+["TestAKnownMergeItsReadCannotConfirmEndsWithANotice"]	120
+["TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree"]	120
+["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
+["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
+["TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry"]	120
+["TestBatchAndSingleReadsRefineTheExactHeadsRunningContexts"]	120
+["TestGatedStepsPublishAtBoot"]	120
+["TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath"]	120
+["TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain"]	120
+["TestProjectVisibilityExpiresFromTheGitHubRead"]	120
+["TestReconnectWatchdogEndsWhenItsConnectionCloses"]	120
+["TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect"]	120
+["TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds"]	120
+["TestTheLaunchReadIsOneSnapshot"]	120
+["TestTheOutboxFencesEachTaskAgainstItsOwnPhase"]	120

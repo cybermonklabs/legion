@@ -26,4 +26,5 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubreads/githubreads_test.tsv",
 )

@@ -1,24 +1,3 @@
-// Package threadwrites holds the inventory of the writes into a thread: each write in a non-test
-// file under internal/dispatch or cmd/dispatch-seed that inserts a comment, a message or an ask,
-// writes an ask's answer, or calls one of the writers named below is at a site Sites lists, one
-// write to a site, and each site Sites lists still makes its write.
-//
-// A person's own answer, review or decline takes the thread out of their Inbox, and their own
-// reply keeps it there. TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt
-// (internal/dispatch/api/own_dismiss_test.go) gives each site of Sites a row that names the route
-// reaching it and whether it dismisses, and drives it, or says why no person's write reaches it.
-// A new write into a thread is refused until it is listed here and given its row, so a system
-// writer behind the same SQL as a person's write is never passed over.
-//
-// A site is "<file>#<function> <write>": the file from internal/dispatch, or from the module for
-// a file of cmd/dispatch-seed; the top-level function that holds the write by its own name (a
-// method's without its receiver), or "(package level)" outside any function; and the write. A
-// write is read as it is written: a string literal whose statement inserts into comments, messages
-// or asks ("insert comments") or sets an ask's answer ("set asks.answer"); a bare call of
-// queueCommentRow by that name; a call of the method closeAskTx or createStoredMessage, through a
-// selector ("s.closeAskTx"), so a bare call of a function of that name is not read; and a call of
-// Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts qualified by the name asks
-// ("asks.Answered").
 package threadwrites
 
 import (
@@ -36,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each write into a thread at a site Sites does not list, a second write at one
-// site, and each listed site that makes no write.
 var Analyzer = newAnalyzer(Sites)
 
 func newAnalyzer(sites []string) *analysis.Analyzer {
@@ -48,9 +25,6 @@ func newAnalyzer(sites []string) *analysis.Analyzer {
 	}
 }
 
-// Sites is every site under internal/dispatch and cmd/dispatch-seed that writes into a thread,
-// sorted. Each has a row of ownDismissInventory (internal/dispatch/api/own_dismiss_test.go), which
-// holds this list to its rows.
 var Sites = []string{
 	"api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
 	"api/ask_transitions.go#answerTransition asks.Answered",

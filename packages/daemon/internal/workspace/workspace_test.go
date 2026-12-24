@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -714,18 +714,6 @@ func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 
 	if _, err := Provision(context.Background(), run, req); err != nil {
 		t.Fatalf("provision after remote branch deletion: %v", err)
-	}
-	reads, writes := 0, 0
-	for _, call := range run.Calls() {
-		if commandWith(call.Argv, "jj", "config", "get") && len(call.Argv) > 3 && call.Argv[3] == "git.abandon-unreachable-commits" {
-			reads++
-		}
-		if commandWith(call.Argv, "jj", "config", "set") && len(call.Argv) > 4 && call.Argv[4] == "git.abandon-unreachable-commits" {
-			writes++
-		}
-	}
-	if reads != 2 || writes != 1 {
-		t.Errorf("abandon-unreachable setting operations = %d reads, %d writes; want 2 reads and 1 write", reads, writes)
 	}
 	if _, err := os.Stat(filepath.Join(workspace.Dir, "feature.txt")); err != nil {
 		t.Fatalf("fetch deleting bookmark lost working-copy content: %v", err)

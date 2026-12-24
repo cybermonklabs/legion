@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A joined task whose savepoint rolls back must not retain a before-next hook in the outer task.
 func TestBeforeNextHookOfRolledBackJoinedTaskDoesNotRun(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -47,8 +46,6 @@ func TestBeforeNextHookOfRolledBackJoinedTaskDoesNotRun(t *testing.T) {
 	}
 }
 
-// Savepoint rollback discards only the hook registered in that savepoint, not hooks registered
-// before or after it. Both typed savepoints and nested pool writes use the transaction's scope.
 func TestBeforeNextHooksFollowSavepointRollback(t *testing.T) {
 	t.Parallel()
 	for _, nested := range []bool{false, true} {
@@ -159,7 +156,6 @@ func TestJoinedBeforeNextHookRunsAfterOuterCommitBeforeNextTask(t *testing.T) {
 			testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the next task waits on the key", func() bool {
 				return e.Series().QueuedTasks == 2
 			})
-			// Hold the ordinary hook list until the scheduler admits the next task.
 			pg.OnCommit(txCtx, func() {
 				timer := time.NewTimer(5 * time.Second)
 				defer timer.Stop()

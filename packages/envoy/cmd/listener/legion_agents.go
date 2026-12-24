@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -223,16 +224,36 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, listenerwire.APIError{Code: code, Error: message})
 }
 
-func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) bool {
+func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) (project string, refused bool) {
 	if refusal := edgeLegionWriteRefusal(r); refusal != nil {
 		refusal.write(w)
-		return true
+		return "", true
 	}
-	if refusal := registryWriteBySession(r, logger); refusal != "" {
+	refusal, project := registryWriteRule(r, logger)
+	if refusal != "" {
 		writeJSONError(w, http.StatusForbidden, refusal)
-		return true
+		return "", true
 	}
-	return false
+	return project, false
+}
+
+func refuseOtherProject(w http.ResponseWriter, project, written string) bool {
+	if project == "" || written == project {
+		return false
+	}
+	writeJSONError(w, http.StatusForbidden, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry of project %s", project, written))
+	return true
+}
+
+// refuseOtherProjectIssue answers 400, not 403, so the daemon's mirror drops this one entry and
+// writes the rest of its batch (agenthistory's Mirror splits a batch the listener refuses 400).
+func refuseOtherProjectIssue(w http.ResponseWriter, project, issue string) bool {
+	cut := strings.LastIndexByte(issue, '-')
+	if project == "" || cut < 1 || legionclaim.ProjectToken(issue[:cut]) == project {
+		return false
+	}
+	writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry entry of issue %s", project, issue), "issue")
+	return true
 }
 
 func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -279,7 +300,8 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
 		case http.MethodPut:
-			if refuseRegistryWrite(w, r, logger) {
+			project, refused := refuseRegistryWrite(w, r, logger)
+			if refused {
 				return
 			}
 			if err := legionagents.ValidateSessionID(sessionID); err != nil {
@@ -292,6 +314,9 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			if entry.SessionID != sessionID {
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
+				return
+			}
+			if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
 				return
 			}
 			registry, ok := d.legionAgents.serving(w)
@@ -397,7 +422,8 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			}
 			writeJSON(w, http.StatusOK, list)
 		case http.MethodPut:
-			if refuseRegistryWrite(w, r, logger) {
+			project, refused := refuseRegistryWrite(w, r, logger)
+			if refused {
 				return
 			}
 			var body listenerwire.LegionAgentBatch
@@ -407,6 +433,11 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			if body.Entries == nil {
 				writeJSONError(w, http.StatusBadRequest, "entries is required", "entries")
 				return
+			}
+			for _, entry := range body.Entries {
+				if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
+					return
+				}
 			}
 			registry, ok := d.legionAgents.serving(w)
 			if !ok {
@@ -430,12 +461,16 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		if refuseRegistryWrite(w, r, logger) {
+		writable, refused := refuseRegistryWrite(w, r, logger)
+		if refused {
 			return
 		}
 		project := strings.TrimPrefix(r.URL.Path, "/v1/legion/projects/")
 		if project == "" {
 			writeJSONError(w, http.StatusBadRequest, "legion_project is required", "legion_project")
+			return
+		}
+		if refuseOtherProject(w, writable, project) {
 			return
 		}
 		if err := legionagents.ValidateProject(project); err != nil {

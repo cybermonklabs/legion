@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -38,25 +38,6 @@ type deliverySubscription struct {
 	readerEpoch <-chan struct{}
 }
 
-// Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
-// frame's view. The socket has refused a frame with no sub (subscribeLive). A view the matching GET
-// route would refuse is an error frame naming the sub and carrying the code that route answers; a
-// malformed view, or a resume seq that is not a decimal change position, is INVALID_FRAME; and a
-// sub id conn already holds is then left as it was. Otherwise conn's sub follows the view from now
-// on: it is answered a snapshot, or, on a resume, the delta against the revisions the page holds
-// (a snapshot when the page applied nothing since before the oldest kept change,
-// OldestChangeSeq() - 1), and later only the deltas.
-// Right after that first answer, or where it would be for a resume with nothing to catch up, conn
-// is sent the freshness verdict the hub knows: the hub sends its open pages a verdict only when it
-// changes, and a page keeps the last one it was sent, so a socket that was down at a change, or a
-// page that held no delivery view then, would otherwise show the old one for good. Nothing follows
-// before the hub knows a verdict: the first is set silently, from the read that answers the first
-// snapshot, and the verdict of a freshness row the hub heard while that read ran follows it when
-// the two differ (recompute).
-// While delivery is not configured the sub is told DELIVERY_NOT_CONFIGURED once and stays open,
-// and the settings' first save answers its snapshot. A sub id conn already holds is replaced. The
-// first sub of a hub with none starts a generation (deliveryHub); once the server's lifetime has
-// ended no generation starts and the frame is answered nothing, as the socket closes with 1012.
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
 	if refusal == nil && spec.kind == legionBoardView {
@@ -126,15 +107,12 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	return true
 }
 
-// Unsubscribe drops conn's sub; a view's last sub drops the view, and the hub's last its generation.
 func (h *deliveryHub) Unsubscribe(conn deliveryLiveConn, sub string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.dropLocked(conn, sub)
 }
 
-// Close drops every sub conn holds. The socket calls it however it ends: shutdown (1012), its
-// caller no longer resolving (1008), a full queue (1013), a read error.
 func (h *deliveryHub) Close(conn deliveryLiveConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

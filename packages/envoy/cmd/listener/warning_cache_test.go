@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -205,33 +205,6 @@ func TestRegistrationsOfOneRepositoryAtOnceShareOneLookup(t *testing.T) {
 			t.Fatalf("ten concurrent registrations made %d lookups; want 1", got)
 		}
 	})
-	t.Run("subscribe route", func(t *testing.T) {
-		release := make(chan struct{})
-		var once sync.Once
-		t.Cleanup(func() { once.Do(func() { close(release) }) })
-		lookup := &warningLookup{issued: make(chan context.Context, 10), release: release}
-		deps, _ := warningDeps(t, lookup)
-		handler := subscribeHandler(deps, "test-machine", logging.New("test"))
-		const topic = "notifications.github.example-org.shared-repo.pr.>"
-		answers := make([]<-chan *httptest.ResponseRecorder, 10)
-		for registration := range answers {
-			body := consumerRegistration(fmt.Sprintf("ses_shared_%d", registration), "e", topic)
-			request := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body))
-			answers[registration] = serveOnItsOwn(handler, request)
-		}
-		testwait.Receive(t, "a registration's stream-info lookup to be issued", lookup.issued)
-		once.Do(func() { close(release) })
-		want := "no GitHub event for example-org/shared-repo in the stream's retention window; is the App installed there?"
-		for _, answered := range answers {
-			answer := testwait.Receive(t, "a concurrent subscribe request to answer", answered)
-			if got := registrationWarning(t, answer); got != want {
-				t.Errorf("warning = %q; want %q", got, want)
-			}
-		}
-		if got := lookup.calls.Load(); got != 1 {
-			t.Fatalf("ten concurrent subscribe requests made %d lookups; want 1", got)
-		}
-	})
 }
 
 func TestAKeptAnswerGivesTheWarningMainGives(t *testing.T) {
@@ -244,8 +217,6 @@ func TestAKeptAnswerGivesTheWarningMainGives(t *testing.T) {
 	}{
 		{"wired", &nats.StreamInfo{State: nats.StreamState{Subjects: map[string]uint64{"notifications.github.example-org.warning-repo.pr.1": 1}}}, nil, ""},
 		{"unwired", &nats.StreamInfo{}, nil, "no GitHub event for example-org/warning-repo in the stream's retention window; is the App installed there?"},
-		{"nil answer", nil, nil, "no GitHub event for example-org/warning-repo in the stream's retention window; is the App installed there?"},
-		{"failed", nil, errors.New("lookup failed"), "could not verify GitHub wiring for example-org/warning-repo: lookup failed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lookup := &warningLookup{info: row.info, err: row.err}

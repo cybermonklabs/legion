@@ -116,8 +116,8 @@ func TestMergedFailureTable(t *testing.T) {
 				"evidence a<-t fail"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task u: at=1 state=running wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=running wait=join pass=1 pull=open joinAttempt=2",
-				"evidence a<-t fail", "effect join task=t attempt=2"}},
+				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=2",
+				"evidence a<-t fail", "effect start_carried_task task=t"}},
 		{name: "a_held_attesters_gate_opens_over_a_failure_of_work_on_main",
 			start: mfHeld(true, true), controlStart: ptrTo(mfHeld(true, false)), on: []string{"a"}, event: NewSettle(300),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
@@ -128,8 +128,8 @@ func TestMergedFailureTable(t *testing.T) {
 				"effect end_step task=t result=failed returnedTo=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task u: at=1 state=done wait= pass=0 pull= joinAttempt=0",
-				"task t: at=1 state=running wait=join pass=1 pull=open joinAttempt=2",
-				"evidence a<-t fail", "effect join task=t attempt=2"}},
+				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=2",
+				"evidence a<-t fail", "effect start_carried_task task=t"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,7 +171,9 @@ func TestReloadedMergedFailureDoesNotRejoinItsAttester(t *testing.T) {
 			RestoreMergedFailure(&s, row, map[int64][]string{1: {"a"}})
 			got, effects := Step(s, NewSettle(300))
 			task := taskIn(t, got, "t")
-			if task.At != 2 || task.Wait != "" || task.JoinAttempt != 1 || len(joinsOf(effects, "t")) != 0 {
+			if task.At != 2 || task.Wait != "" || task.JoinAttempt != 1 || slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectStartCarriedTask && e.CarriedTask == "t"
+			}) {
 				t.Fatalf("reloaded failure left t at %+v with effects %v; want the merge without a rejoin", task, effectKinds(effects))
 			}
 		})

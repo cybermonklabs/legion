@@ -85,6 +85,7 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
 )
 
 # keep

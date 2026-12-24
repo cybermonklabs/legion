@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -22,7 +21,7 @@ func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(stri
 	root := stepRoot(t, pool, phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
+		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "y", steps: []string{"implementer:k", "tester:y"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -47,6 +46,8 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 	return pool, engine, root, apply
 }
 
+// y and d restarts them at their first steps: y still waits for busy agent k, while d's new
+// implementer starts without a wait or a daemon request for branch preparation.
 func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 	t.Parallel()
 	lateEnd := func(root record.Issue) intake.TaskJoined {
@@ -100,9 +101,13 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), stepPlace(1), record.TaskDone)
+		})
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
 			return records.ReleaseTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"))
 		})
-		joinFactSpent(t, "the end of d's join after its release", apply("task-joined:released", lateEnd(root)))
+		settleOnce(t, pool, engine, root.Key)
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
 		if len(starts) != 1 {
 			t.Fatalf("the tester's starts of %s after the end of d's join of the released task = %+v, want d's one", root.Key, starts)
@@ -112,16 +117,24 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 	t.Run("a later version that changes y and d", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, root, apply := stoppedWaiters(t)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), stepPlace(1), record.TaskDone)
+		})
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k", "tester:y"}),
-			keyed(t, "d", " Again.", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "m", "y", "d"))))
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}),
+			keyed(t, "y", " Again.", []string{"implementer:k", "tester:y"}),
+			keyed(t, "d", " Again.", []string{"implementer:d", "tester"}, "c"), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "m", "y", "d"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)
-		assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitJoin)
-		if rows := joinRowsOf(t, pool, root.Key); !slices.Contains(rows, "y at 1") || !slices.Contains(rows, "d at 1") {
-			t.Fatalf("the task_branch rows of %s after version 2 = %v, want one for y and one for d: each starts again and joins its needs", root.Key, rows)
+		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
+		assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitNone)
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "d"); len(starts) != 1 {
+			t.Fatalf("version 2 queued d's implementer starts %+v, want one", starts)
+		}
+		if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+			t.Fatalf("the task_branch rows of %s after version 2 = %v, want none", root.Key, rows)
 		}
 	})
 }

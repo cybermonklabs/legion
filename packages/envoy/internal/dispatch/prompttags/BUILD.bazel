@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "prompttags_test",
     srcs = ["prompttags_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/prompttags/prompttags_test.tsv",
     embed = [":prompttags"],
 )

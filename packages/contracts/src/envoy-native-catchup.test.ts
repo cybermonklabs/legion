@@ -265,14 +265,17 @@ describe("TestInheritedReadVectors", () => {
       expect(asVector(decodeInheritedReadAnswer(textBytes(vector.encoded)))).toEqual(vector.answer);
     });
   }
-  for (const [vectors, decode] of [
-    [inherited.progress_report_refusals, decodeProgressReport],
-    [inherited.predecessor_mail_refusals, decodePredecessorMail],
-    [inherited.request_refusals, decodeInheritedReadRequest],
-    [inherited.answer_refusals, decodeInheritedReadAnswer],
+  const refusalNames = new Set<string>();
+  for (const [kind, vectors, decode] of [
+    ["progress report", inherited.progress_report_refusals, decodeProgressReport],
+    ["predecessor mail", inherited.predecessor_mail_refusals, decodePredecessorMail],
+    ["request", inherited.request_refusals, decodeInheritedReadRequest],
+    ["answer", inherited.answer_refusals, decodeInheritedReadAnswer],
   ] as const) {
     for (const vector of vectors) {
-      test(`refuses ${vector.name}`, () => {
+      const name = refusalNames.has(vector.name) ? `${vector.name} (${kind})` : vector.name;
+      refusalNames.add(vector.name);
+      test(`refuses ${name}`, () => {
         const body = vectorBody(vector.encoded, vector.splice);
         expect(refusalOf(() => decode(body))).toEndWith(vector.reason ?? "");
       });

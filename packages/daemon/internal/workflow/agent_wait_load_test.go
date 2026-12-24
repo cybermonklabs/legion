@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -74,9 +73,9 @@ func TestTheLoadedRunningAgentsStandInByteOrder(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	mustTake(t, "version 1", applyFacts(t, pool, engine)("plan-1", laterVersion(t, root.Key, root.Generation, 1,
-		plan.Task{ID: "ab", Text: "Do ab.", Steps: []plan.Step{{Role: "implementer", Key: "k1"}}},
-		plan.Task{ID: "a-c", Text: "Do a-c.", Steps: []plan.Step{{Role: "implementer", Key: "k2"}}},
-		plan.Task{ID: "z", Text: "Do z.", Needs: []string{"ab", "a-c"}, Steps: []plan.Step{{Role: "tester"}}})))
+		keyed(t, "ab", "", []string{"implementer:k1", "tester"}),
+		keyed(t, "a-c", "", []string{"implementer:k2", "tester"}),
+		keyed(t, "z", "", []string{"implementer:z", "tester"}, "ab", "a-c"))))
 	firstStep(t, pool, engine, root.Key)
 
 	var occupants []string

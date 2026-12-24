@@ -28,6 +28,8 @@ The Envoy plugin ships these skills in its `dist/skills`:
 
 - `asking-well`
 
+- `dispatch-decision-support`
+
 - `dispatch-first`
 
 - `dispatch-writing-specs`

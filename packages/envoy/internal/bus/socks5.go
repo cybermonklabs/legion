@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// SOCKS5ProxyEnvVar names the setting that sends bus connections through a SOCKS5 proxy.
 const SOCKS5ProxyEnvVar = natscred.SOCKS5ProxyEnvVar
 
-// CheckSOCKS5Proxy validates a proxy address without printing its value.
 var CheckSOCKS5Proxy = natscred.CheckSOCKS5Proxy
 
 type socks5Dialer struct {
@@ -32,8 +30,6 @@ func (d *socks5Dialer) bounded(remaining time.Duration) *socks5Dialer {
 	return &socks5Dialer{address: d.address, proxy: d.proxy, timeout: remaining, lastErr: d.lastErr}
 }
 
-// DialContext connects through the proxy, until ctx ends or timeout passes, and records the error it
-// returns.
 func (d *socks5Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
@@ -52,7 +48,6 @@ func (d *socketRecordingDialer) DialContext(ctx context.Context, network, addres
 	return conn, err
 }
 
-// LastError is the error the latest dial returned, or nil.
 func (d *socks5Dialer) LastError() error {
 	if err := d.lastErr.Load(); err != nil {
 		return *err
@@ -60,7 +55,6 @@ func (d *socks5Dialer) LastError() error {
 	return nil
 }
 
-// Address is the proxy's host:port.
 func (d *socks5Dialer) Address() string {
 	return d.address
 }

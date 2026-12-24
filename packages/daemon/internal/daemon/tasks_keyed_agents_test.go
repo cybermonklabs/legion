@@ -23,13 +23,14 @@ import (
 var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
-		"x": "implementer:k", "y": "implementer:k", "e": "reviewer"}}
+		"x": "implementer:k reviewer", "y": "implementer:k reviewer", "e": "implementer input-check"}}
 
+// x's implementer runs, y waits for its agent; when y starts, x's implementer has passed.
 func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan runs with its keyed agents", func(t *testing.T) {
 		r := newTasksRig(t, false)
-		r.giveTasksPlan(keyedAgentsPlan)
+		r.giveTasksPlanWithInputCheck(keyedAgentsPlan)
 		r.openGate(phase.Implementing)
 		r.changesAsked["a"] = 1
 		r.walkOn(func() bool {
@@ -83,8 +84,8 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 		if x.tasks["y"].wait != record.StepWaitAgent {
 			t.Fatalf("while the step of x ran, y stood %+v: want its step waiting for its agent, k", x.tasks["y"])
 		}
-		if stood := y.tasks["x"]; !stood.state.StepsPassed() || stood.wait != record.StepWaitNone || stood.open {
-			t.Fatalf("when the step of y started, x stood %+v: want x passed or done, with no open run of its step and no step wait", stood)
+		if stood := y.tasks["x"]; (stood.position < 2 && !stood.state.StepsPassed()) || stood.implementing {
+			t.Fatalf("when y started implementing, x stood %+v; want its implementation passed with no open implementation run", stood)
 		}
 		if y.session != x.session || y.token != x.token {
 			t.Fatalf("the step of y ran on %s in session %s, want the claim %s and the session %s of the step of x", y.token, y.session, x.token, x.session)
@@ -93,7 +94,7 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 
 	t.Run("the same plan again, the session file of cd deleted before d starts", func(t *testing.T) {
 		again := newTasksRig(t, false)
-		again.giveTasksPlan(keyedAgentsPlan)
+		again.giveTasksPlanWithInputCheck(keyedAgentsPlan)
 		again.openGate(phase.Implementing)
 		var lost string
 		var cd claim.Token

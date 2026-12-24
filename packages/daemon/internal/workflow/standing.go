@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +22,11 @@ import (
 type Standing struct {
 	workingCopy, lines, owners  string
 	offer                       string
+	offerCopy                   string
+	offerKind                   copyOfferKind
+	legacyJoin                  bool
+	branchInputs                string
+	offerHeader                 string
 	phase                       phase.Phase
 	pull, own, pullNotes, links string
 	where                       string
@@ -40,29 +47,104 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	if !ok {
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
-	standing := workingCopyOf(issue, at, name, dir)
-	if name != issue.Key {
-		standing.offer = workingCopyOffer(claim.IssueBranch(name), name)
+	return workingCopyOf(issue, at, name, dir), nil
+}
+
+func workingCopyOffer(issue record.Issue, branch, name, revision, startRef string) string {
+	from := shellprefix.Word(revision)
+	var resolve string
+	resolveInput := revision == "" && startRef != ""
+	if from == "" {
+		if startRef == "" {
+			startRef = "HEAD"
+			if issue.DefaultBranch != "" {
+				startRef = "refs/heads/" + issue.DefaultBranch
+			}
+		}
+		from = "<revision>"
+		resolve = " First run `git ls-remote --exit-code --heads origin " + shellprefix.Word("refs/heads/"+branch) +
+			"`. Exit 0: open the branch without `--from`. Exit 2: run `git ls-remote --exit-code origin " + shellprefix.Word(startRef) +
+			"`. Use the commit ID it returns as `<revision>`. If the start lookup returns no commit ID, or the branch check gives another exit code, tell the architect what the command printed and stop."
 	}
-	return standing, nil
+	offer := "Run " + workingCopyCommand(branch) + " --from " + from + branchPrepareDescription + resolve
+	if name != issue.Key {
+		offer += " If your `legion` does not support `working-copy --from`, run `" + taskCopyFallback(branch, name, revision, startRef, true) + "`."
+		if resolveInput {
+			offer += " If that command creates the branch, use the `object.sha` in the creation response as the first input commit for the merge. Do not look up that input ref again."
+		}
+	}
+	return offer + workingCopyEnd
 }
 
-func workingCopyOffer(branch, name string) string {
-	return workingCopyOfferOpening(branch) + " makes this task's working copy where it is not there yet and prints its directory." +
-		" With a `legion` that has no working-copy command: `" + taskCopyFallback(branch, name) + "`." + workingCopyEnd
+const branchPrepareDescription = "` to create the branch on origin if missing and prepare this working copy."
+const preparedCopyOpening = "Open this task's working copy: `"
+const legacyCheckoutOpening = "` makes this task's working copy where it is not there yet and prints its directory." +
+	" With a `legion` that has no working-copy command: `"
+
+func preparedCopyOffer(branch, name string) string {
+	return preparedCopyOpening + taskCopyFallback(branch, name, "", "", false) + "`." +
+		" The command keeps an existing copy. If there is no copy, it checks out the branch from origin." + workingCopyEnd
 }
 
-func workingCopyOfferOpening(branch string) string {
-	return "`legion working-copy --branch " + branch + "`"
+func workingCopyCommand(branch string) string {
+	return "`legion working-copy --branch " + shellprefix.Word(branch)
 }
 
-func taskCopyFallback(branch, name string) string {
+type copyOfferKind uint8
+
+const (
+	noCopyOffer copyOfferKind = iota
+	branchPrepareOffer
+	checkoutCopyOffer
+	legacyCheckoutCopyOffer
+	keepIssueBranchDeletedOffer
+	readInputsOffer
+)
+
+func pastCopyOffer(text, name string) (string, copyOfferKind) {
+	line, rest, ok := strings.Cut(text, workingCopyEnd)
+	if !ok {
+		return text, noCopyOffer
+	}
+	if strings.HasPrefix(line, preparedCopyOpening) {
+		return rest, checkoutCopyOffer
+	}
+	if strings.HasPrefix(line, readInputsOpening) {
+		return rest, readInputsOffer
+	}
+	command := workingCopyCommand(claim.IssueBranch(name))
+	switch {
+	case strings.HasPrefix(line, "Run "+command+" --from ") && strings.Contains(line, branchPrepareDescription):
+		return rest, branchPrepareOffer
+	case strings.HasPrefix(line, command+legacyCheckoutOpening) && strings.HasSuffix(line, "`."):
+		return rest, legacyCheckoutCopyOffer
+	default:
+		return text, noCopyOffer
+	}
+}
+
+func taskCopyFallback(branch, name, revision, startRef string, create bool) string {
 	dir := shellprefix.Word(strings.ToLower(name))
-	at, origin, row := shellprefix.Word(branch), shellprefix.Word(branch+"@origin"), shellprefix.Word(jjrevset.OneOrigin(branch))
-	return `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/` + dir +
-		` && { test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch ` + at +
-		` && jj --ignore-working-copy log --no-graph -r ` + row + ` -T commit_id >/dev/null && jj --ignore-working-copy bookmark track ` + origin +
+	at, origin := shellprefix.Word(branch), shellprefix.Word(branch+"@origin")
+	setup := `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/` + dir
+	checkout := `jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch ` + at +
+		` && jj --ignore-working-copy log --no-graph -r ` + shellprefix.Word(jjrevset.OneOrigin(branch)) +
+		` -T commit_id >/dev/null && jj --ignore-working-copy bookmark track ` + origin +
 		` && jj workspace add "$d" --name ` + dir + ` --revision ` + at + ` --sparse-patterns full; }; })`
+	if !create {
+		return setup + ` && { test -d "$d" || { cd "${c%/*}" && ` + checkout
+	}
+	ref := shellprefix.Word("refs/heads/" + branch)
+	sha := shellprefix.Word(revision)
+	var resolve string
+	if revision == "" {
+		resolve = `tip=$(git ls-remote --exit-code origin ` + shellprefix.Word(startRef) + `) && `
+		sha = `"${tip%%[[:space:]]*}"`
+	}
+	return setup + ` && cd "${c%/*}" && { if git ls-remote --exit-code --heads origin ` + ref +
+		` >/dev/null; then :; else test "$?" -eq 2 && ` + resolve +
+		`gh api --method POST 'repos/{owner}/{repo}/git/refs' -f ref=` + ref + ` -f sha=` + sha + `; fi; }` +
+		` && { test -d "$d" || { ` + checkout
 }
 
 const issueWorkingCopyArg = `"$LEGION_WORKSPACE"`
@@ -151,10 +233,8 @@ func WithTaskPreface(task, key, preface string) string {
 	start, end, ok := workingCopyLine(before, name)
 	if ok && start == 0 {
 		at := end + len(workingCopyEnd)
-		if name != key && strings.HasPrefix(before[at:], workingCopyOfferOpening(claim.IssueBranch(name))) {
-			if offer, _, found := strings.Cut(before[at:], workingCopyEnd); found {
-				at += len(offer) + len(workingCopyEnd)
-			}
+		if rest, kind := pastCopyOffer(before[at:], name); kind != noCopyOffer {
+			at = len(before) - len(rest)
 		}
 		return task[:at] + preface + task[at:]
 	}
@@ -335,9 +415,12 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if err != nil {
 		return Standing{}, err
 	}
-	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
+	pull, err = e.readTaskPull(ctx, tx, s, pull)
+	if err != nil {
 		return Standing{}, err
 	}
+	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
+	told.hasOwnPull = pull.row != nil
 	pr := pull.row
 	if pull.first {
 		pr = nil
@@ -440,38 +523,43 @@ func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull 
 }
 
 type planTold struct {
-	base      string
-	join      string
-	conflicts []joinConflict
-	unmerged  bool
-}
-
-type joinConflict struct {
-	task, branch string
+	inputs                 map[string]string
+	inputRefs              map[string]string
+	implements             bool
+	implementerAt          int
+	legacyJoin             bool
+	hasOwnPull             bool
+	keepIssueBranchDeleted bool
 }
 
 func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (planTold, error) {
 	if stored == nil {
 		return planTold{}, nil
 	}
-	base, err := stored.BaseOf(issue, task)
-	if err != nil {
-		return planTold{}, err
+	of, ok := stored.TaskOf(task)
+	if !ok {
+		return planTold{}, fmt.Errorf("the brief of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
-	of, _ := stored.TaskOf(task)
-	var told planTold
-	if base != issue.DefaultBranch {
-		told.base = base
+	if stored.Implements(task) {
+		inputs := of.JoinedInputs
+		if len(inputs) == 0 {
+			inputs, _ = stored.JoinInputs(task)
+		}
+		implementerAt := slices.IndexFunc(stored.Steps[task], func(step record.PlanStep) bool {
+			return step.Role == string(claim.RoleImplementer)
+		}) + 1
+		told := planTold{inputs: inputs, implements: true, implementerAt: implementerAt, legacyJoin: of.JoinAttempt != 0}
+		if len(inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
+			told.inputRefs = make(map[string]string, len(of.Needs))
+			for _, id := range of.Needs {
+				if need, ok := stored.TaskOf(id); ok {
+					told.inputRefs[id] = "refs/heads/" + need.BranchOf(issue.Key)
+				}
+			}
+		}
+		return told, nil
 	}
-	if len(of.Needs) > 1 {
-		told.join = of.JoinBranchOf(issue.Key)
-		told.unmerged = of.JoinUnmerged
-	}
-	for _, need := range of.JoinConflicts {
-		row, _ := stored.TaskOf(need)
-		told.conflicts = append(told.conflicts, joinConflict{task: need, branch: row.BranchOf(issue.Key)})
-	}
-	return told, nil
+	return planTold{inputs: of.JoinedInputs}, nil
 }
 
 func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (pull, links string, err error) {
@@ -524,7 +612,15 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
 	works := w.workPhase(issue)
-	at, err := taskWorkingCopy(issue, works, w.Branch, dir)
+	var place record.TaskPlace
+	if w.Stored {
+		var ok bool
+		place, ok = w.placeIn(works)
+		if !ok {
+			return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, works, w.Task, works)
+		}
+	}
+	at, err := taskBranchStanding(issue, works, dir, w, place, told)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
@@ -534,94 +630,117 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if !w.Stored {
 		return at, nil
 	}
-	place, ok := w.placeIn(works)
-	if !ok {
-		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, works, w.Task, works)
-	}
-	lines := taskSentence(w)
 	words := plan.Words(record.NamedSteps(w.Steps))
+	lines := taskStepText(w, words, place)
+	if at.offerKind == readInputsOffer {
+		at.offerHeader = lines
+	}
 	switch place.Kind {
 	case record.PlaceMerge:
-		at.lines = lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
+		at.lines = lines
 		return at, nil
 	case record.PlaceRetro:
-		at.lines, at.owners = lines+stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge), ownersText(strings.TrimSpace(w.Text))
+		at.lines, at.owners = lines, ownersText(strings.TrimSpace(w.Text))
 		return at, nil
 	}
-	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
-	if place.Position == 1 {
-		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
-	}
-	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
-		lines += pullRequestBase(told.base)
+	lines += at.branchInputs
+	if !told.implements && at.offerKind != readInputsOffer {
+		lines += inputRevisions(w.Needs, told.inputs)
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
 	at.lines, at.owners, at.reports = lines, ownersText(strings.TrimSpace(w.Text)), priorReports{task: w.Task, place: place.Position}
 	return at, nil
 }
 
-func joinToRepair(key, branch, where string, needs []string, told planTold) string {
-	if len(told.conflicts) == 0 && !told.unmerged {
-		return ""
+func keepIssueBranchDeleted(issue record.Issue, branch string, own *record.PullRequest) bool {
+	issueBranch := claim.IssueBranch(issue.Key)
+	if (branch != "" && branch != issueBranch) || record.OnNextChange(issue) ||
+		!record.IssueMerged(own) || own.Branch != issueBranch {
+		return false
 	}
-	jj := "jj"
-	if where != "" {
-		jj = "jj -R " + shellprefix.Word(where)
+	repo := issue.GitHubRepo
+	if repo == "" {
+		repo = issue.Repo
 	}
-	resolve := fmt.Sprintf("repair each path that `%s resolve --list` lists", jj)
-	push := func(to string) string {
-		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
-	}
-	var joinRev, joinWord string
-	if told.join != "" {
-		joinRev = jjrevset.OneOrigin(told.join)
-		joinWord = shellprefix.Literal(joinRev)
-	}
-	var lines string
-	if len(told.conflicts) > 0 {
-		tasks := make([]string, len(told.conflicts))
-		heads := make([]string, len(told.conflicts))
-		for i, conflict := range told.conflicts {
-			tasks[i] = "task " + conflict.task
-			heads[i] = jjrevset.OneOriginShell(conflict.branch)
-		}
-		named := strings.Join(tasks, ", ")
-		joins := fmt.Sprintf("%s: join the work of %s", key, named)
-		if told.join == "" {
-			return fmt.Sprintf(" GitHub could not join the work of %s into this branch: their changes conflict."+
-				" Before your own work, join it in your working copy: `%s git fetch`, then `%s new @- %s -m \"%s\"`, %s, %s."+
-				" That join is the first commit of your step: start your own work after it with `%s new`.",
-				named, jj, jj, strings.Join(heads, " "), joins, resolve, push(branch), jj)
-		}
-		base, alone := "", ""
-		if told.base == told.join {
-			base, alone = ", the base of this task's pull request", ", so the pull request shows this task's own work alone"
-		}
-		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict."+
-			" Before your own work, repair that join on %s%s:"+
-			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s %s -m \"%s\"`, %s, %s.",
-			named, told.join, base, told.join, alone, jj, jj, told.join, jj, joinWord, strings.Join(heads, " "), joins, resolve, push(told.join))
-		if !told.unmerged {
-			heads := "heads(" + jjrevset.OneOrigin(branch) + " | " + joinRev + ")"
-			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new %s`,"+
-				" and %s there; your first commit on %s is from that join.", branch, jj, shellprefix.Literal(heads), resolve, branch)
-		}
-		lines += " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"
-	} else {
-		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work."+
-			" Before your own work, merge it here: `%s git fetch`, then", told.join, jj)
-	}
-	return lines + fmt.Sprintf(" `%s new %s %s -m \"%s: join the work of tasks %s\"`, %s, %s."+
-		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",
-		jj, jjrevset.OneOriginShell(branch), joinWord, key, strings.Join(needs, ", "), resolve, push(branch), jj)
+	return repo == "" || strings.EqualFold(repo, own.Repo)
 }
 
-func pullRequestBase(base string) string {
-	if base == "" {
-		return ""
+func taskStepText(w Walk, words []string, place record.TaskPlace) string {
+	lines := taskSentence(w)
+	if place.Kind == record.PlaceStep {
+		lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	}
-	return fmt.Sprintf(" Open the pull request of this task against %s: gh pr create --base %s.", base, base)
+	return lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
+}
+
+const readInputsOpening = "Use the issue's working copy for read-only inspection."
+const missingInputRevisions = " Ask the architect for the missing input revisions before you continue."
+
+func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir WorkspaceDir, w Walk, place record.TaskPlace, told planTold) (Standing, error) {
+	branch := w.Branch
+	if branch == "" {
+		branch = claim.IssueBranch(issue.Key)
+	}
+	name, ok := workingCopyName(issue.Key, branch)
+	if !ok {
+		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
+	}
+	needs := w.Needs
+	step, hasStep := record.StepAt(w.Steps, place)
+	prepares := hasStep && step.Type == plan.TypeImplementation
+	singleInputCheck := !told.implements && !w.Merges && len(needs) == 1 && workPhase == phase.Step
+	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.implementerAt || singleInputCheck) {
+		at := workingCopyOf(issue, workPhase, issue.Key, dir)
+		if name == issue.Key && len(needs) == 0 {
+			return at, nil
+		}
+		at.offerCopy, at.offerKind = name, readInputsOffer
+		at.offer = readInputsOpening
+		at.branchInputs = inputRevisions(needs, told.inputs)
+		if at.branchInputs != "" {
+			at.offer += " If an input commit is missing locally, fetch it with `git -C \"$LEGION_WORKSPACE\" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`." +
+				" Replace `<revision>` with the listed commit ID. Inspect the commit with `git -C \"$LEGION_WORKSPACE\" show <revision>`."
+		}
+		if slices.ContainsFunc(needs, func(id string) bool { return told.inputs[id] == "" }) {
+			at.branchInputs += missingInputRevisions
+		}
+		at.offer += " Do not create or check out the task branch. Leave merges and pushes to the implementer."
+		if workPhase == phase.Step {
+			at.offer += " In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked."
+		}
+		at.offer += workingCopyEnd
+		return at, nil
+	}
+	at := workingCopyOf(issue, workPhase, name, dir)
+	if name != issue.Key {
+		at.offerCopy = name
+	}
+	if !told.implements {
+		return at, nil
+	}
+	if !prepares {
+		if name != issue.Key {
+			at.offer = preparedCopyOffer(branch, name)
+			at.offerKind = checkoutCopyOffer
+		}
+		return at, nil
+	}
+	if told.keepIssueBranchDeleted {
+		at.offerCopy, at.offerKind = name, keepIssueBranchDeletedOffer
+		at.branchInputs = inputRevisions(needs, told.inputs)
+		return at, nil
+	}
+	if len(needs) == 0 {
+		at.offer = workingCopyOffer(issue, branch, name, "", "")
+	} else if first := needs[0]; told.inputs[first] != "" || told.inputRefs[first] != "" {
+		at.offer = workingCopyOffer(issue, branch, name, told.inputs[first], told.inputRefs[first])
+	}
+	at.branchInputs = startsFrom(needs, told.inputs, told.inputRefs)
+	if at.offer != "" {
+		at.offerCopy, at.offerKind = name, branchPrepareOffer
+	}
+	at.legacyJoin = told.legacyJoin
+	return at, nil
 }
 
 func pullRequestPart(at phase.Phase, pr *record.PullRequest, pulls scopedPulls) string {
@@ -706,14 +825,51 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
-func startsFrom(needs []string) string {
-	switch len(needs) {
-	case 0:
+const mergeBranchInputs = " Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+const keepFirstInput = " Read each ref once. Use the same first input commit for `--from` and the merge."
+
+func startsFrom(needs []string, inputs, refs map[string]string) string {
+	if len(needs) == 0 {
 		return ""
-	case 1:
-		return fmt.Sprintf(" This task starts from the work of task %s.", needs[0])
 	}
-	return fmt.Sprintf(" This task starts from the joined work of tasks %s.", strings.Join(needs, ", "))
+	var missing strings.Builder
+	for _, id := range needs {
+		if inputs[id] != "" {
+			continue
+		}
+		ref := refs[id]
+		if ref == "" {
+			return " Ask the architect for the missing input commits for tasks " + strings.Join(needs, ", ") +
+				" before you prepare this branch."
+		}
+		fmt.Fprintf(&missing, " For task %s, read its input commit with `git ls-remote --exit-code origin %s`.", id, shellprefix.Word(ref))
+	}
+	if missing.Len() != 0 {
+		missing.WriteString(keepFirstInput)
+	}
+	return inputRevisions(needs, inputs) + missing.String() + mergeBranchInputs
+}
+
+func inputRevisions(needs []string, inputs map[string]string) string {
+	if len(needs) == 0 || len(inputs) == 0 {
+		return ""
+	}
+	var text strings.Builder
+	for _, id := range needs {
+		if revision := inputs[id]; revision != "" {
+			fmt.Fprintf(&text, " %s at `%s`.", id, revision)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(inputs)) {
+		_, carriedWork := strings.CutPrefix(id, "work:")
+		if !slices.Contains(needs, id) && (carriedWork || !strings.Contains(id, ":")) && inputs[id] != "" {
+			fmt.Fprintf(&text, " %s at `%s`.", id, inputs[id])
+		}
+	}
+	if text.Len() == 0 {
+		return ""
+	}
+	return " Input revisions:" + text.String()
 }
 
 func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) string {

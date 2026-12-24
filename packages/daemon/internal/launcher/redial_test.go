@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 var redialStart = time.Date(2026, 12, 19, 15, 10, 20, 0, time.UTC)

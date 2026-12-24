@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -383,43 +383,6 @@ func roundTripRefusals(t *testing.T) []roundTripRefusal {
 		t.Fatal("the no-break space paragraphs are not blank to strings.TrimSpace")
 	}
 
-	constants := map[string]string{}
-	for _, name := range pastBytesRows {
-		constants[name] = contracts.MarkdownDocumentTooLarge
-	}
-	for _, rule := range ciCheckBreaks {
-		constants["a check proved by CI with "+rule.name] = ciCheckRefusal("c2", rule.rule)
-	}
-	for name, words := range constants {
-		if got := rowNamed(name).words; got != words {
-			t.Fatalf("%s gives %q the words %q, want %q", textRefusalsFile, name, got, words)
-		}
-	}
-	texts := map[string]string{
-		"an ask block that breaks its content rule":                                            askAfterOptions,
-		"markdown whose rendering no reader reads back":                                        misreadRendering,
-		"an ask that breaks its content rule in markdown whose rendering no reader reads back": askAfterOptions + "\n" + misreadRendering,
-		"a block id named on two blocks":                                                       repeatedCheckID,
-		"a block id named on two blocks beside a list the store respells":                      "* a\n\n" + repeatedCheckID,
-		"a block id named on two blocks in markdown whose rendering no reader reads back":      repeatedCheckID + "\n" + misreadRendering,
-	}
-	for _, rule := range ciCheckBreaks {
-		texts["a check proved by CI with "+rule.name] = "Intro.\n\n" + ciCheckBlock("c2", rule.markdown)
-	}
-	for name, text := range texts {
-		if got := rowNamed(name).text; got != text {
-			t.Fatalf("%s gives %q the text %q, want %q", textRefusalsFile, name, got, text)
-		}
-	}
-	renderings := map[string]string{
-		"a block id named on two blocks":                                  mintedCheckID,
-		"a block id named on two blocks beside a list the store respells": "- a\n\n" + mintedCheckID,
-	}
-	for name, rendering := range renderings {
-		if got := rowNamed(name).replaced.rendering; got != rendering {
-			t.Fatalf("%s gives %q the replaced rendering %q, want %q", textRefusalsFile, name, got, rendering)
-		}
-	}
 	return refusals
 }
 

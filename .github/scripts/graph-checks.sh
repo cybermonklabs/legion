@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 bazel=${BAZEL:-bazel}
 execution=""
@@ -46,5 +46,6 @@ check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
 check "the deadline timeouts" 360 python3 .github/scripts/deadline_timeouts.py --rules "$rules"
 check "the planted file modes" 60 .github/scripts/check-planted-modes.sh
+check "the failed-target graph query" 120 .github/scripts/ci-leg.test.sh --failed-targets-graph
 check "the remote configuration" 120 bash -c 'out=$("$BAZEL" test --config=remote //bazel/remote:all_files 2>&1); status=$?; [ "$status" -eq 4 ] && exit 0; printf "%s\n" "$out" >&2; echo "::error::bazel test --config=remote exited $status where a run that takes every option of the remote lines and finds no test exits 4: its ERROR line above names what it refused" >&2; exit 1'
 exit "$failed"

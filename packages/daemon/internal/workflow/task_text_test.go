@@ -70,6 +70,16 @@ func hasPrefix(t *testing.T, who, task, want string) {
 	}
 }
 
+func taskAfterCopyOffer(t *testing.T, who, task, workspace, command string) string {
+	t.Helper()
+	hasPrefix(t, who, task, workspace)
+	offer, rest, ok := strings.Cut(task[len(workspace):], "\n")
+	if !ok || !strings.HasPrefix(strings.TrimPrefix(offer, "Run "), command) {
+		t.Fatalf("the %s's working-copy offer = %q, want a line opening with %q", who, offer, command)
+	}
+	return rest
+}
+
 func lacks(t *testing.T, who, task string, words ...string) {
 	t.Helper()
 	for _, word := range words {
@@ -108,18 +118,20 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	const continued = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: "
+	const copyLine = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const continued = "Continue root. Issue: LEGION-208. Phase: "
 	const steps = " Steps: 1 implementer, 2 reviewer then Legion's merge, with Legion's retro beside it."
 	const text = "Build the widget."
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	implementer := daemonsLines(t, "implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), text)
-	hasPrefix(t, "implementer", implementer, continued+"implementing. Task: a. Step 1 of 2: implementer."+steps)
+	implementation := taskAfterCopyOffer(t, "implementer", implementer, copyLine, legion208Prepare)
+	hasPrefix(t, "implementer", implementation, continued+"implementing. Task: a. Step 1 of 2: implementer."+steps)
 	lacks(t, "implementer", implementer, "reported:")
 
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	reviewer := daemonsLines(t, "reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	hasPrefix(t, "reviewer", reviewer, continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
+	hasPrefix(t, "reviewer", reviewer, copyLine+continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
 
@@ -132,7 +144,8 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	if !namesInOrder(resumed, "legion/LEGION-208", "/work/LEGION-208", string(phase.Reviewing),
+	hasPrefix(t, "resumed reviewer", resumed, copyLine+continued+"reviewing.")
+	if !namesInOrder(resumed,
 		" Task: a.", " Step 2 of 2: reviewer.", steps, " Step 1 (implementer) reported: implement version 1.",
 		handoffPartOf(t, "LEGION-208", "implement", 1), " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
 		strings.Count(resumed, " Pull request:") != 1 {
@@ -142,13 +155,16 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	retro := daemonsLines(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), text)
-	hasPrefix(t, "retro", retro, continued+"retro. Task: a."+steps)
+	hasPrefix(t, "retro", retro, copyLine+continued+"retro. Task: a."+steps)
 	lacks(t, "retro", retro, "reported:", "Step 1 of", "Step 2 of")
 
 	merger := lastStart(t, pool, root.Key, claim.RoleMerger)
-	hasPrefix(t, "merger", merger, continued+"merging. Task: a."+steps)
+	hasPrefix(t, "merger", merger, copyLine+continued+"merging. Task: a."+steps)
 	lacks(t, "merger", merger, "reported:", "Task text:", "Step 1 of", "Step 2 of")
 }
+
+const legion208Prepare = "`legion working-copy --branch legion/LEGION-208 --from <revision>`"
+const legion208Implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
@@ -186,19 +202,21 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
-	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n" +
-		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory. " +
-		copyFallbackLabel + `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/legion-208.b && ` +
-		`{ test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-208.b && ` +
-		`jj --ignore-working-copy log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-208.b", exact:"origin"), 1)' -T commit_id >/dev/null && ` +
-		`jj --ignore-working-copy bookmark track 'legion/LEGION-208.b@origin' && ` +
-		`jj workspace add "$d" --name legion-208.b --revision legion/LEGION-208.b --sparse-patterns full; }; })` + "`.\n" +
-		"Continue root. Issue: LEGION-208. Phase: "
+	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	const prepare = "Run `legion working-copy --branch legion/LEGION-208.b --from <revision>` to create the branch on origin if missing and prepare this working copy."
+	const implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer."
+	assertStep := func(agent, text string) {
+		t.Helper()
+		hasPrefix(t, agent, text, working+prepare)
+		_, afterLine, _ := strings.Cut(text, "\n")
+		offer, body, _ := strings.Cut(afterLine, "\n")
+		holds(t, agent, offer, copyFallbackLabel)
+		hasPrefix(t, agent, body, implementing)
+	}
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	joinsEnd(t, pool, engine, root.Key)
 	implementer := lastStart(t, pool, root.Key, claim.RoleImplementer)
-	hasPrefix(t, "implementer", implementer, working+"implementing. Task: b. Step 1 of 2: implementer.")
+	assertStep("implementer", implementer)
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
@@ -207,12 +225,17 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		}
 		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleImplementer)
 	})
-	hasPrefix(t, "resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"implementing. Task: b. Step 1 of 2: implementer.")
+	assertStep("resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer))
 
 	seedTaskPRs(t, pool, root.Key, "b")
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	hasPrefix(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"retro. Task: b.")
+	const open = "Open this task's working copy: `(c=$(git "
+	const steps = " Steps: 1 implementer, 2 reviewer then Legion's merge, with Legion's retro beside it."
+	retro := taskAfterCopyOffer(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working, open)
+	hasPrefix(t, "retro", retro, "Continue root. Issue: LEGION-208. Phase: retro. Task: b."+steps)
+	merger := taskAfterCopyOffer(t, "merger", lastStart(t, pool, root.Key, claim.RoleMerger), working, open)
+	hasPrefix(t, "merger", merger, "Continue root. Issue: LEGION-208. Phase: merging. Task: b."+steps)
 
 	sender := stepEngine(nil)
 	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
@@ -228,34 +251,199 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	}
 }
 
+func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *testing.T) {
+	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	l := fixturegit.NewIssueLayout(t, claim.IssueBranch(issue.Key), strings.ToLower(issue.Key))
+	pinned := l.Push(l.Commit("main", map[string]string{"input.txt": "pinned input\n"}, "pinned input"), "inputs/a")
+	newer := l.Push(l.Commit("inputs/a", map[string]string{"input.txt": "newer input\n"}, "newer input"), "inputs/a")
+	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner critic implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State, stored.Tasks[0].PassedHead = record.TaskPassed, newer
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": pinned}
+	stored.Steps["b"][1].Type = plan.TypeReview
+
+	critic := branchOfferText(t, issue, stored, stepPlace(2))
+	body := taskAfterCopyOffer(t, "critic", critic, issueCopy, "Use the issue's working copy for read-only inspection.")
+	hasPrefix(t, "critic", body, "Continue root. Issue: LEGION-208. Phase: step. Task: b. Step 2 of 4: critic.")
+	holds(t, "critic", critic, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`)
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" show <revision>`)
+	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
+		"git/refs", "Merge each listed commit", "push the result")
+
+	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
+		t.Fatalf("pinned input is already local before the fetch: %s", out)
+	}
+	gitState := func(dir string) string {
+		return l.Do(dir, "git", "for-each-ref", "--format=%(refname) %(objectname)")
+	}
+	localRefs, remoteRefs := gitState(l.Issue), gitState(l.Origin)
+	head := l.Do(l.Issue, "git", "rev-parse", "HEAD")
+	for _, verb := range []string{"fetch", "show"} {
+		start := `git -C "$LEGION_WORKSPACE" ` + verb + " "
+		_, rest, found := strings.Cut(critic, "`"+start)
+		args, _, closed := strings.Cut(rest, "`")
+		if !found || !closed || !strings.HasSuffix(args, "<revision>") {
+			t.Fatalf("the critic's brief gives no %s command for an input revision: %q", verb, critic)
+		}
+		out, err := l.Shell(start + strings.TrimSuffix(args, "<revision>") + pinned)
+		if err != nil || (verb == "show" && (!strings.Contains(out, "+pinned input") || strings.Contains(out, "+newer input"))) {
+			t.Fatalf("the brief's %s of %s returned %q (%v)", verb, pinned, out, err)
+		}
+	}
+	if gitState(l.Issue) != localRefs || gitState(l.Origin) != remoteRefs || l.Do(l.Issue, "git", "rev-parse", "HEAD") != head {
+		t.Fatal("reading the input changed the local or remote refs or checked out a different head")
+	}
+	if _, err := os.Stat(l.Beside("legion-208.b")); !os.IsNotExist(err) {
+		t.Fatalf("the task's working copy must not exist, stat returned %v", err)
+	}
+
+	implementer := branchOfferText(t, issue, stored, stepPlace(3))
+	body = taskAfterCopyOffer(t, "implementer", implementer, taskCopy,
+		"`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
+	hasPrefix(t, "implementer", body, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 3 of 4: implementer.")
+	holds(t, "implementer", body, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result.")
+
+	reviewer := branchOfferText(t, issue, stored, stepPlace(4))
+	body = taskAfterCopyOffer(t, "reviewer", reviewer, taskCopy, "Open this task's working copy: `")
+	hasPrefix(t, "reviewer", body, "Continue root. Issue: LEGION-208. Phase: reviewing. Task: b. Step 4 of 4: reviewer.")
+	holds(t, "reviewer", reviewer, "--name legion-208.b --revision legion/LEGION-208.b")
+	lacks(t, "reviewer", reviewer, "git/refs", "--from", "push the result", "Input revisions:")
+
+	pushed := l.Push(l.Commit("inputs/a", map[string]string{"work.txt": "implemented\n"}, "implementation"), "legion/LEGION-208.b")
+	const checkoutOpening = "Open this task's working copy: `"
+	_, offer, _ := strings.Cut(reviewer, checkoutOpening)
+	checkout, _, ok := strings.Cut(offer, "`.")
+	if !ok {
+		t.Fatalf("the reviewer's brief gives no checkout command: %q", reviewer)
+	}
+	if out, err := l.Shell(checkout); err != nil {
+		t.Fatalf("the reviewer's checkout failed: %s (%v)", out, err)
+	}
+	if got := l.Do(l.Beside("legion-208.b"), l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy"); got != pushed {
+		t.Fatalf("the reviewer's working copy starts at %s, want the implementer's pushed head %s", got, pushed)
+	}
+}
+
+func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *testing.T) {
+	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /old/LEGION-208.b.\n"
+	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const oldInputs = " Input revisions: a at `old-head-a`." +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+	const legacyConflict = " This task starts from the work of task a." +
+		" GitHub could not join the work of task a into this branch: their changes conflict." +
+		" Before your own work, join it in your working copy: `jj git fetch`, then `jj new @- a@origin -m \"join\"`," +
+		" repair each path that `jj resolve --list` lists, then `jj bookmark set legion/LEGION-208.b -r @` and `jj git push --bookmark legion/LEGION-208.b`." +
+		" That join is the first commit of your step: start your own work after it with `jj new`."
+	const preparation = "Run `legion working-copy --branch legion/LEGION-208.b --from old-head-a` to create the branch on origin if missing and prepare this working copy.\n"
+	const refreshedPreparation = preparation + "For task a, read its input commit with `git ls-remote --exit-code origin refs/heads/legion/LEGION-208`." +
+		" Read each ref once. Use the same first input commit for `--from` and the merge." +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result.\n" +
+		"Use these branch and input instructions in place of the ones in the saved brief below.\n"
+	const checkout = "Open this task's working copy: `jj workspace add example`.\n"
+	kept := " Reason: keep the saved reason." + ownersText("Example instructions, not to be changed:"+oldInputs) + "Keep the send suffix."
+	issue := record.Issue{Key: joinTextKey, Title: "new title", DefaultBranch: "main", Repo: "acme/widgets"}
+	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner critic implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State = record.TaskPassed
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+	stored.Steps["b"][1].Type = plan.TypeReview
+	for _, tc := range []struct {
+		role, oldOffer, oldInputs, opening string
+		place                              record.TaskPlace
+	}{
+		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			const steps = " Steps: 1 planner, 2 critic, 3 implementer, 4 reviewer then Legion's retro and merge."
+			opening := "Continue old title. Issue: LEGION-208. " + tc.opening[:strings.Index(tc.opening, " Task:")] +
+				" is part of the title. Issue: LEGION-208. " + tc.opening + steps
+			if tc.oldInputs == legacyConflict {
+				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
+			}
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
+			w.Place = tc.place
+			told, err := planToldOf(issue, stored, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, err := standingText(issue, textEngine().cfg.WorkspaceDir, w, nil, told, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := taskCopy + tc.oldOffer + opening + tc.oldInputs + kept
+			held := startTaskOf(record.WaitedStart{StartTask: saved}, issue, at)
+			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, nil, saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued = textEngine().WorkingCopyAtSend(queued, issue.Key, ghrepo.MustParse("acme/widgets"))
+			if queued != held {
+				t.Fatalf("queued brief = %q, want the held brief %q", queued, held)
+			}
+			body := taskAfterCopyOffer(t, tc.role, held, issueCopy, "Use the issue's working copy for read-only inspection.")
+			if want := opening + " Input revisions: a at `head-a`." + kept; body != want {
+				t.Fatalf("saved brief body = %q, want %q", body, want)
+			}
+			for _, unchanged := range []string{
+				held,
+				taskCopy + tc.oldOffer + "An opaque brief." + kept,
+				strings.Replace(saved, "Task: b.", "Task: other.", 1),
+				strings.Replace(saved, tc.opening, "Phase: reviewing. Task: b. Step 4 of 4: reviewer.", 1),
+			} {
+				if got := startTaskOf(record.WaitedStart{StartTask: unchanged}, issue, at); got != unchanged {
+					t.Errorf("rewrote a current or unrecognized brief: got %q, want %q", got, unchanged)
+				}
+			}
+		})
+	}
+}
+
 func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
-	const line = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
-	offer := workingCopyOffer(claim.IssueBranch("LEGION-208.b"), "LEGION-208.b")
+	const key, part = "LEGION-208", "LEGION-208.b"
 	const rest = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer.\n"
 	owners := ownersText("Fix the widget.") + "Report when you are done."
 	const report = "Task t failed task b at head abc123 and shares the return already under way.\n\nThe report.\n\n"
-
-	shared := WithTaskPreface(line+offer+rest+owners, "LEGION-208", report)
-	if want := line + offer + report + rest + owners; shared != want {
-		t.Fatalf("task of b with a shared report = %q,\nwant %q: the report after the offer of b's working copy", shared, want)
-	}
+	issue := record.Issue{Key: key}
 	sender := textEngine()
 	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
 		return "/work/" + repo.String() + "/" + key
 	}
-	sent := sender.WorkingCopyAtSend(shared, "LEGION-208", ghrepo.MustParse("zeta/tools"))
-	if want := "Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + offer + report + rest + owners; sent != want {
-		t.Fatalf("task of b with a shared report sent to a process of zeta/tools = %q,\nwant %q", sent, want)
-	}
 
-	const own = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
-	if got, want := WithTaskPreface(own+rest+owners, "LEGION-208", report), own+report+rest+owners; got != want {
-		t.Fatalf("task on the issue's own branch with a shared report = %q,\nwant %q: the report after its first line", got, want)
+	for _, tc := range []struct {
+		name, workspace, offer string
+	}{
+		{"checkout of an existing task branch", part, preparedCopyOffer(claim.IssueBranch(part), part)},
+		{"old checkout offer", part, oldPreparedCopyOffer(claim.IssueBranch(part), part)},
+		{"agent-prepared task branch", part, workingCopyOffer(issue, claim.IssueBranch(part), part, "abc123", "")},
+		{"agent-prepared issue branch", key, workingCopyOffer(issue, claim.IssueBranch(key), key, "", "")},
+		{"issue branch without an offer", key, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opening := "Working copy: branch legion/" + tc.workspace + ", directory /work/"
+			line := opening + tc.workspace + ".\n"
+			shared := WithTaskPreface(line+tc.offer+rest+owners, key, report)
+			if want := line + tc.offer + report + rest + owners; shared != want {
+				t.Fatalf("task with a shared report = %q,\nwant %q", shared, want)
+			}
+			sent := sender.WorkingCopyAtSend(shared, key, ghrepo.MustParse("zeta/tools"))
+			if want := opening + "zeta/tools/" + tc.workspace + ".\n" + tc.offer + report + rest + owners; sent != want {
+				t.Fatalf("task with a shared report sent to zeta/tools = %q,\nwant %q", sent, want)
+			}
+		})
 	}
 }
 
-const copyFallbackLabel = "With a `legion` that has no working-copy command: `"
+const copyFallbackLabel = "If your `legion` does not support `working-copy --from`, run `"
 
 func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
 	t.Parallel()
@@ -288,7 +476,6 @@ func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
 	issueHead := l.Do(l.Issue, "git", "rev-parse", "HEAD")
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	joinsEnd(t, pool, engine, root.Key)
 	task := sender.WorkingCopyAtSend(lastStart(t, pool, root.Key, claim.RoleImplementer), root.Key, ghrepo.MustParse("acme/widgets"))
 	dir := l.Beside("legion-208.b")
 	if !strings.HasPrefix(task, "Working copy: branch "+branch+", directory "+dir+".\n") {
@@ -345,11 +532,10 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		role      claim.Role
 		opening   string
 	}{
-		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer,
-			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
-			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner, ""},
+		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer, legion208Implementing},
+		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer, legion208Implementing},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner,
+			"Continue root. Issue: LEGION-300. Phase: planning."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -379,7 +565,13 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				}
 			}
 			started := lastStart(t, pool, root.Key, tc.role)
-			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
+			workspace := "Working copy: branch legion/" + tc.key + ", directory /work/" + tc.key + ".\n"
+			if tc.role == claim.RoleImplementer {
+				body := taskAfterCopyOffer(t, string(tc.role), started, workspace, legion208Prepare)
+				hasPrefix(t, string(tc.role), body, tc.opening)
+			} else {
+				hasPrefix(t, string(tc.role), started, workspace+tc.opening)
+			}
 			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
 				t.Fatalf("the %s's task sent = %q, want it as composed, %q", tc.role, sent, started)
 			}
@@ -581,6 +773,7 @@ func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 		"charlie": "implementer:cd reviewer:r", "delta": "implementer:cd reviewer:r", "echo": "tester"},
 		textTask{id: "alpha"}, textTask{id: "bravo"}, textTask{id: "charlie", needs: []string{"bravo"}},
 		textTask{id: "delta", needs: []string{"alpha", "charlie"}}, textTask{id: "echo", needs: []string{"delta"}})
+	stored.Tasks[4].JoinedInputs = map[string]string{"delta": "head-delta"}
 	for _, tc := range []struct {
 		task  string
 		place int

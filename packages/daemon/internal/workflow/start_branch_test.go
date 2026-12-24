@@ -210,7 +210,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				}
 			case "task joined":
 				joinWaits(t, pool, key, 1, "b")
-				joinEnds(t, pool, engine, key, "b")
+				settleOnce(t, pool, engine, key)
 			default:
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					switch kind {
@@ -231,9 +231,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					}
 					return nil
 				})
-			}
-			if kind == "first start" {
-				joinEnds(t, pool, engine, key, "b")
 			}
 			for _, got := range superviseRowsOf(t, pool, key, "start") {
 				if got.Role != role {

@@ -4066,7 +4066,7 @@ async function failToTheDeadline(): Promise<void> {
 const stoppedText = new SendStoppedError().message;
 
 test.each([false, true])(
-  "a send kept failing shows Stop trying once late, which stops it for Retry or Discard (Inbox: %s)",
+  "a send kept failing shows Stop trying once late, which stops it for Retry or Discard (Inbox: %j)",
   async (inbox) => {
     const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
       new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })

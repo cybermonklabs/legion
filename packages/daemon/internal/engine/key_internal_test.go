@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// The in-process scheduler sorts a task's keys by text and removes duplicates.
 func TestATasksKeysAreSortedAndDeduplicated(t *testing.T) {
 	t.Parallel()
 	named := []Key{Tree("b"), Admission("p"), Tree("a"), Tree("b"), Base("r", "main"), Tree("a/x")}

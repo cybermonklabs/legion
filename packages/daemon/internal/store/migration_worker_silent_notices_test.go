@@ -8,9 +8,6 @@ import (
 
 const obsoleteWorkerSilentNotice = "worker-silent"
 
-// The upgrade drops the two obsolete notice kinds the silence sweep wrote, worker-silent and
-// worker-background-stalled, from both outbox lanes, and leaves every other row: a notice of a kind
-// still written, and a row of another outbox kind whose payload happens to carry the same kind.
 func TestMigrationDropsTheSilenceSweepsNotices(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

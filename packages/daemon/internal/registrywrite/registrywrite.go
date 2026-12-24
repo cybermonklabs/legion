@@ -27,6 +27,7 @@ const (
 	Sent Outcome = iota
 	NotFound
 	Refused
+	CredentialRefused
 	Failed
 )
 
@@ -37,18 +38,17 @@ const (
 )
 
 type Writer struct {
-	baseURL, token  string
-	client          *http.Client
-	log             *slog.Logger
-	logged404       map[string]bool
-	loggedMalformed map[string]bool
+	baseURL, token   string
+	client           *http.Client
+	log              *slog.Logger
+	logged404        map[string]bool
+	loggedCredential map[string]bool
+	loggedMalformed  map[string]bool
 }
 
-func New(baseURL, token string, client *http.Client, log *slog.Logger) *Writer {
-	if client == nil {
-		client = &http.Client{Timeout: requestTimeout}
-	}
-	return &Writer{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: client, log: log, logged404: map[string]bool{}, loggedMalformed: map[string]bool{}}
+func New(baseURL, token string, transport http.RoundTripper, log *slog.Logger) *Writer {
+	return &Writer{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Transport: transport, Timeout: requestTimeout},
+		log: log, logged404: map[string]bool{}, loggedCredential: map[string]bool{}, loggedMalformed: map[string]bool{}}
 }
 
 func (w *Writer) Batch(ctx context.Context, batch listenerwire.LegionAgentBatch) Outcome {
@@ -104,6 +104,13 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 				"route", route, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
 		}
 		return NotFound
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		if !w.loggedCredential[route] {
+			w.loggedCredential[route] = true
+			w.log.Error("the Envoy listener refuses the daemon's credential on "+route+"; the daemon tries again each minute, and the registry takes none of its writes until the credential or the listener's rule changes",
+				"route", route, "status", status, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
+		}
+		return CredentialRefused
 	case malformed && session != "":
 		if !w.loggedMalformed[session] {
 			w.loggedMalformed[session] = true

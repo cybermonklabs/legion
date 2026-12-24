@@ -96,7 +96,7 @@ func (r *tasksRig) siblingDescribe() string {
 
 func siblingWalk(t *testing.T, p tasksPlan, testers []string, ownCommit bool) *tasksRig {
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(p)
+	r.seedLegacyTasksPlan(p)
 	r.openGate(phase.Implementing)
 	completed := map[string]bool{}
 	checked := false
@@ -109,13 +109,20 @@ func siblingWalk(t *testing.T, p tasksPlan, testers []string, ownCommit bool) *t
 		for _, id := range testers {
 			tester = tester || id == step.task
 		}
-		if tester && step.phase == string(phase.Testing) && ownCommit {
-			r.siblingTestAtOwnCommit(c, step)
+		if tester && step.phase == string(phase.Testing) {
+			inputs := make([]string, 0, len(p.needs[step.task]))
+			for _, id := range p.needs[step.task] {
+				inputs = append(inputs, r.lasts[id])
+			}
+			r.prepareLegacyTask(c, step, inputs...)
+			if ownCommit {
+				r.siblingTestAtOwnCommit(c, step)
+			} else {
+				r.workStep(c, step)
+			}
+			completed[step.task] = true
 		} else {
 			r.workStep(c, step)
-		}
-		if tester && step.phase == string(phase.Testing) {
-			completed[step.task] = true
 		}
 		if !checked && len(completed) == len(testers) {
 			checked = true
@@ -189,7 +196,7 @@ func TestSiblingTestersOfDifferentNeedsFinish(t *testing.T) {
 func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(tasksPlan{order: []string{"w", "x", "v", "d", "m"},
+	r.seedLegacyTasksPlan(tasksPlan{order: []string{"w", "x", "v", "d", "m"},
 		needs: map[string][]string{"v": {"w", "x"}, "d": {"w"}, "m": {"d", "v"}},
 		steps: map[string]string{"w": "implementer", "x": "implementer", "v": "tester", "d": "implementer reviewer", "m": "implementer reviewer"}})
 	r.openGate(phase.Implementing)
@@ -200,6 +207,9 @@ func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
 		}
 		c, step := r.nextStep("the next step of " + r.key)
 		switch {
+		case step.phase == string(phase.Testing) && step.task == "v":
+			r.prepareLegacyTask(c, step, r.lasts["w"], r.lasts["x"])
+			r.workStep(c, step)
 		case step.phase == string(phase.Implementing) && step.task == "d" && r.took("d", phase.Implementing) > 1:
 			r.siblingImplementMerging(c, step, []string{"v"})
 		case step.phase == string(phase.Implementing) && step.task == "m" && r.took("m", phase.Implementing) > 1:

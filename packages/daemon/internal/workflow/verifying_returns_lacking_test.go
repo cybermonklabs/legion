@@ -86,17 +86,17 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 				t.Fatalf("the tree lingers until %s before a's read, and the settle returns nothing in a linger, whatever verifies", until)
 			}
 
-			var read record.TaskBranch
-			for _, row := range issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindTaskBranch)) {
-				payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskBranch, Issue: waitRoot, Payload: row.payload})
+			var read record.TaskAttestationRead
+			for _, row := range issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindTaskAttestationRead)) {
+				payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskAttestationRead, Issue: waitRoot, Payload: row.payload})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if queued := payload.(record.TaskBranch); queued.ReadAttestations && queued.Task == "a" {
+				if queued := payload.(record.TaskAttestationRead); queued.Task == "a" {
 					read = queued
 				}
 			}
-			if !read.ReadAttestations {
+			if read.Task == "" {
 				t.Fatal("no read of a's own head is queued after the retro and a settle")
 			}
 			var sources map[string]string

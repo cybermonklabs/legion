@@ -2,8 +2,6 @@ package engine
 
 import "testing"
 
-// A task started, through the scheduler's own start, on a key a running task holds is counted
-// once in KeysOnTwoWorkers: the count can see the fault it exists to catch.
 func TestTheCountOfKeysOnTwoWorkersCountsAKeyStartedTwice(t *testing.T) {
 	t.Parallel()
 	e, err := New(Config{Workers: 2})

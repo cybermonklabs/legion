@@ -60,9 +60,6 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 	return carries
 }
 
-// run as, the zero Account being no pane user. broker is dispatch_token_broker.
-// runtime sets on a tree or controller pane itself, under dispatch_token_broker the broker
-// variables it sets on each Oh My Pi pane, and under a pane user the three of that
 func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured, broker bool) error {
 	carries := everyPaneCarries(environ, account, dispatchConfigured, broker)
 	carried := func(name string) bool { return carries[name] || sudoSets(name, account) }

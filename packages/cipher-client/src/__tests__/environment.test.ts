@@ -127,7 +127,7 @@ test.each([
   "canary-pasted-into-the-broker-url",
   "nats://broker.example:4222",
   `https://u:${CANARY_PW}@broker.example:99999`,
-])("an AGENT_SECRETS_URL of %p is refused naming the variable alone", async (pasted) => {
+])("invalid AGENT_SECRETS_URL case %# names the variable alone", async (pasted) => {
   const refusal = await brokerTokenClient({
     [BROKER_URL_VAR]: pasted,
     [IDENTITY_VAR]: "kubernetes",

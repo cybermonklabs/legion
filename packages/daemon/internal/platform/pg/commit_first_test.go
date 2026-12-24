@@ -102,8 +102,6 @@ func TestFirstCommitHooksRunBeforeOrdinaryHooksAfterUnknownOutcome(t *testing.T)
 	}
 }
 
-// A write that declared first statements and lost its commit reply settles by its id, as any
-// write does: the outcome read declares nothing, so its read-only transaction is not refused.
 func TestADeclaredFirstWriteWhoseReplyIsLostSettlesByItsID(t *testing.T) {
 	t.Parallel()
 	t.Run("committed", func(t *testing.T) {
@@ -136,8 +134,6 @@ func TestADeclaredFirstWriteWhoseReplyIsLostSettlesByItsID(t *testing.T) {
 	})
 }
 
-// Opened, in a concurrent worker's own transaction, is that transaction's: a worker started in the
-// body of a write that declared first statements does not read the outer write's tags.
 func TestOpenedInAConcurrentWorkersTransactionIsItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())

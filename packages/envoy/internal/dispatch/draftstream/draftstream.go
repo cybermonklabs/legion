@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // Source reads the run's draft so far (JSON null for none) and whether the run is done.

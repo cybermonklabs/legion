@@ -200,8 +200,6 @@ const (
 	measuredDrift = 1795202521 - measuredReset
 )
 
-// Resets within five minutes of the window's first reset retain its calls. A non-idle answer
-// outside that range conflicts until expiry; an idle answer moves no window at all.
 func TestCountsStartAgainAtANewReset(t *testing.T) {
 	t.Run("an hour's drift and the next hour", testCountsStartAgainAtANewReset)
 	first := time.Unix(measuredReset, 0).UTC()
@@ -253,7 +251,6 @@ func TestCountsStartAgainAtANewReset(t *testing.T) {
 	}
 }
 
-// Idle answers neither establish nor move a window, and still count calls in a live window.
 func TestIdleAnswersKeepTheEstablishedWindow(t *testing.T) {
 	at := func(value string) time.Time {
 		t.Helper()
@@ -356,10 +353,6 @@ func TestAnUnregisteredTokenIsNotCounted(t *testing.T) {
 	wantCounts(t, "graphql", graphql, map[string]int{})
 }
 
-// A registration lasts past the life GitHub gives an installation token, and no longer, whether
-// or not anything registers another token after it: the count reads the registration's age
-// itself. The window's reset is four hours out, so an empty count is the lapsed registration's
-// and not a window that ended.
 func TestARegistrationLapsesWithNoLaterRegister(t *testing.T) {
 	registered := time.Now().Truncate(time.Second)
 	_, server := newLimitServer(t, answering("core", registered.Add(4*time.Hour)))
@@ -379,8 +372,6 @@ func TestARegistrationLapsesWithNoLaterRegister(t *testing.T) {
 	wantCounts(t, "a token three hours old", core, map[string]int{"outbox": 1})
 }
 
-// GitHub charges an authenticated conditional read that it answers 304 Not Modified nothing
-// (its REST best practices), so no 304 is counted; the same read answered 200 is.
 func TestANotModifiedAnswerIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", time.Now().Add(time.Hour)))
 	counter := NewCounter()
@@ -395,11 +386,6 @@ func TestANotModifiedAnswerIsNotCounted(t *testing.T) {
 	wantCounts(t, "a 200 and a 304", core, map[string]int{"ci_reconcile": 1})
 }
 
-// GET /rate_limit costs nothing, under GitHub's API base or under a GitHub Enterprise Server's
-// /api/v3 base, written with or without a slash at its end, so it is counted by no client at that
-// base. A repository named rate_limit is a repository like any other: a read of it is charged and
-// counted under either base, as is a read of a path under it, and so is the other base's
-// endpoint, which is no endpoint of this client's.
 func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", time.Now().Add(time.Hour)))
 	for _, base := range []struct {
@@ -437,9 +423,6 @@ func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 	}
 }
 
-// Each installation's core and GraphQL windows start again at their own reset alone: the core
-// window of one installation rolling into its next hour leaves that installation's GraphQL window
-// and the other installation's core window counting where they were.
 func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	coreReset := time.Now().Add(20 * time.Minute).Truncate(time.Second)
 	graphQLReset := coreReset.Add(25 * time.Minute)
@@ -482,8 +465,6 @@ func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	wantCounts(t, "installation 202's GraphQL", graphql, map[string]int{"ci_reconcile": 1})
 }
 
-// Calls counted from many goroutines at once, as a process's loops and requests make them, add up
-// exactly: every call of every installation and kind, none lost and none counted twice.
 func TestCallsCountedAtOnceAddUpExactly(t *testing.T) {
 	_, server := newLimitServer(t, byPath(time.Now().Add(time.Hour)))
 	counter := NewCounter()
@@ -526,12 +507,6 @@ func TestCallsCountedAtOnceAddUpExactly(t *testing.T) {
 	}
 }
 
-// Next's contract: its caller passes only the resets it has not yet read in their last minute
-// (InLastMinute at the read that named each). A reset in the future and within LastMinute of now
-// is due at once; otherwise the earliest reset less BeforeReset, when that comes first, is due
-// with beforeReset true; otherwise the next reading is an Interval out. A reset the caller already
-// read in its last minute is not passed, so it asks for nothing, whatever a later header names it
-// as: the last row is the caller's whose every reset was read there, drift and all.
 func TestNextReadsInTheLastMinuteBeforeAReset(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	soon := now.Add(5 * time.Minute)
@@ -577,10 +552,6 @@ func TestNextReadsInTheLastMinuteBeforeAReset(t *testing.T) {
 	}
 }
 
-// A reading is in its last minute by its own resets alone, which a line's before_reset is: in one
-// pass, the reading of an installation whose core reset is 40 s out is in it, and the reading of
-// another whose resets are an hour and two out is not, though the first's reset is in the same
-// pass. The rows hold the window's edges.
 func TestInLastMinuteUsesTheReadingsOwnReset(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	for _, row := range []struct {
@@ -776,14 +747,6 @@ func refusingServer(t *testing.T, status int, header http.Header, body string) s
 	}}).URL
 }
 
-// A secondary limit GitHub answers a registered token with is noted for that token's installation
-// until the end GitHub asked for, from the answer alone: a 403 or 429 whose message names the
-// secondary limit, whatever X-RateLimit-Remaining says, or, with requests remaining, one that
-// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After,
-// else the reset when no requests remain, else a minute. A primary limit, no requests remaining
-// and no secondary wording, is not noted, since its refusal still names the spent counter;
-// neither is a 403 that is a refusal and no limit, nor an answer to a token nobody registered.
-// A body the noting read is still the caller's to read whole.
 func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T) {
 	now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 	secondary := `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
@@ -913,8 +876,6 @@ func TestCorruptGzipDoesNotStartASecondaryHold(t *testing.T) {
 	}
 }
 
-// A later secondary limit that asks for less never shortens one already noted: the end noted is
-// the latest any answer asked for.
 func TestASecondaryLimitNotedIsNeverShortened(t *testing.T) {
 	now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 	long := refusingServer(t, http.StatusForbidden, http.Header{"Retry-After": {"300"}, "X-Ratelimit-Remaining": {"4000"}}, `{}`)
@@ -930,12 +891,6 @@ func TestASecondaryLimitNotedIsNeverShortened(t *testing.T) {
 	}
 }
 
-// A line's error is held to ErrorLimit bytes, as a recorded GitHub read's cause is: a refusal
-// carries GitHub's whole body, up to a megabyte, which a log store cuts or drops. It is cut at a
-// whole character, so its head is a prefix of the error and no broken character is written, and
-// ends with the length it was cut from; a shorter error is written whole. The two long errors put
-// their two-byte characters at odd and at even offsets, so one of them would be cut inside a
-// character wherever the limit falls.
 func TestWriteHoldsTheErrorToItsLimit(t *testing.T) {
 	for _, prefix := range []string{"GET /repos/acme/widgets: status 502: ", "GET /repos/acme/widgets: status 502:  "} {
 		long := prefix + strings.Repeat("é", 1<<19)

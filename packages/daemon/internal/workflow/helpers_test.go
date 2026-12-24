@@ -84,13 +84,7 @@ func mergingEngineAt(now time.Time) *Engine {
 }
 
 func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
-	raw := applyFactsRaw(t, pool, engine)
-	return func(id string, fact intake.Fact) intake.Result {
-		t.Helper()
-		result := raw(id, fact)
-		joinsEndAll(t, pool, engine)
-		return result
-	}
+	return applyFactsRaw(t, pool, engine)
 }
 
 func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
@@ -114,9 +108,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 
 func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
 	t.Helper()
-	result := completeRaw(t, pool, engine, id, fact)
-	joinsEndAll(t, pool, engine)
-	return result
+	return completeRaw(t, pool, engine, id, fact)
 }
 
 func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {

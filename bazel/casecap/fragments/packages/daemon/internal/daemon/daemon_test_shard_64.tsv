@@ -1,0 +1,16 @@
+["TestABootEnablesStreamPasses"]	120
+["TestAHandoffCompletionReadsThatIssuesPullRequestAlone"]	120
+["TestAMergeReadJudgesTheKnownMergesPullRequest"]	120
+["TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug"]	120
+["TestAQueuedDispatchCheckDoesNotHoldTheReviewRound"]	120
+["TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree"]	120
+["TestAnAssignedReviewLaunchesAtTheAssignedHead"]	120
+["TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox"]	120
+["TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch"]	120
+["TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAndAtMostItsBound"]	120
+["TestTheBootTransactionThatTakesTheFactLockCountsAsFacts"]	120
+["TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds"]	120
+["TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePhaseTask"]	120
+["TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"]	120
+["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120
+["TestTwoPodsShareDaemonVisibilityAndFallBack"]	120

@@ -55,11 +55,6 @@ func draw(t *testing.T, spec string, results ...going.Result) (string, error) {
 	return string(rows), nil
 }
 
-// TestEachTransformMakesItsNumber: each of the eight steps of a chain, and a chain of them, makes
-// the rows a block draws from a run's saved results (settlement 9, R3), and every number in them
-// is one a result held or a step made. A spec that carries a number is refused, and so is a chain
-// over a result the server cut or over a list read the run did not read to its last page, each
-// saying the data was not whole.
 func TestEachTransformMakesItsNumber(t *testing.T) {
 	whole := func(t *testing.T) going.Result { return issuePage(t, 2, 0, 50) }
 	for _, row := range []struct {
@@ -217,10 +212,6 @@ func runChain(t *testing.T, chain, rows string) (string, error) {
 	return string(encoded), nil
 }
 
-// TestAGroupHoldsEachRowOnce: a row is counted once in each group it belongs to, though its list
-// holds a value twice or two times of one week; a row whose list is empty is in the group none,
-// with a period as without one, so no count drops it; and a refusal that names a value cuts the
-// value where a character starts.
 func TestAGroupHoldsEachRowOnce(t *testing.T) {
 	for _, row := range []struct{ name, chain, rows, want string }{
 		{
@@ -252,10 +243,6 @@ func TestAGroupHoldsEachRowOnce(t *testing.T) {
 	})
 }
 
-// TestAFilterOnPresentReadsAnEmptyListAsNoValue: present keeps the rows whose field holds a value,
-// and an empty list holds none, as null and missing hold none and as a group puts such a row in
-// none. So blocked_by is present on DEMO-31 alone, which DEMO-30 blocks, and a count after the
-// filter counts it alone; present false keeps every other row.
 func TestAFilterOnPresentReadsAnEmptyListAsNoValue(t *testing.T) {
 	const rows = `[{"key":"DEMO-30","blocked_by":[]},{"key":"DEMO-31","blocked_by":["DEMO-30"]},{"key":"DEMO-32","blocked_by":null},{"key":"DEMO-33"}]`
 	for _, row := range []struct{ name, chain, want string }{
@@ -284,9 +271,6 @@ func TestAFilterOnPresentReadsAnEmptyListAsNoValue(t *testing.T) {
 	}
 }
 
-// TestARunsMetricKeepsTheLabelsItsSpecWrites: a metric of a run draws the label its spec writes for
-// its field and the one it writes for the field it is compared with, and each is the field's own
-// name where the spec writes none.
 func TestARunsMetricKeepsTheLabelsItsSpecWrites(t *testing.T) {
 	const spec = `{"kind":"metric","title":"Estimates","steps":[{"step":2,"call":1}],` +
 		`"chain":[{"op":"sum","field":"estimate","as":"total"},{"op":"max","field":"estimate","as":"largest"}],"field":"total","compare":"largest"%s}`
@@ -317,11 +301,6 @@ func TestARunsMetricKeepsTheLabelsItsSpecWrites(t *testing.T) {
 	}
 }
 
-// TestANumberIsRefusedInEveryNameABlockDraws: a block draws the column each step of its chain
-// names (as), and a metric draws the name of its field, and of the field it is compared with,
-// where its spec writes no label for them, so a number written on its own in any of them is the
-// model's and is refused as one in the title is, naming where the spec writes it. The same spec
-// without that number is held.
 func TestANumberIsRefusedInEveryNameABlockDraws(t *testing.T) {
 	for _, row := range []struct{ name, spec, number, says string }{
 		{
@@ -355,12 +334,6 @@ func TestANumberIsRefusedInEveryNameABlockDraws(t *testing.T) {
 	}
 }
 
-// TestASpecOfAnotherShapeIsToldDrawBlocksArguments: a block spec the model wrote in a shape of its
-// own - its results under data, or a chart's kind under chart - is refused for the field
-// draw_block does not take, not for the step and
-// call numbers under it, and the refusal names every argument draw_block takes, so the model can
-// write the spec again in one call. A number of the model's own under such a field is still
-// refused as a number.
 func TestASpecOfAnotherShapeIsToldDrawBlocksArguments(t *testing.T) {
 	for name, row := range map[string]struct{ spec, field string }{
 		"its results under data": {field: `unknown field "data"`,
@@ -381,9 +354,6 @@ func TestASpecOfAnotherShapeIsToldDrawBlocksArguments(t *testing.T) {
 	}
 }
 
-// TestAGroupAfterACountSaysToGroupFirst: a count before the chain's group reads every row as one
-// group, so the group after it is refused; the refusal says to put the group first, which is the
-// chain the model meant. The chain in that order draws one row a group.
 func TestAGroupAfterACountSaysToGroupFirst(t *testing.T) {
 	const rows = `[{"key":"A","labels":["bug","ui"]},{"key":"B","labels":["bug"]}]`
 	_, err := runChain(t, `[{"op":"count","as":"issues"},{"op":"group","field":"labels"}]`, rows)
@@ -396,12 +366,6 @@ func TestAGroupAfterACountSaysToGroupFirst(t *testing.T) {
 	}
 }
 
-// TestASecondGroupSplitsEachGroup: a group after a group splits each of its groups by
-// its own field: one row of each pair of values, holding both columns, a row whose list holds a
-// value twice counted once in its pair, and a row with no value in none. A group after a count,
-// which has written each group's number already, is refused, saying to put every group first; so
-// is a group that would write over an earlier group's column, and a group whose per names a field
-// is told to write a second group.
 func TestASecondGroupSplitsEachGroup(t *testing.T) {
 	const rows = `[{"project":"DEMO","status":"todo","labels":["bug","bug","ui"]},{"project":"OPS","status":"todo","labels":[]},` +
 		`{"project":"DEMO","status":"done","labels":["bug"]},{"project":"DEMO","status":"todo","labels":["ui"]}]`
@@ -446,12 +410,6 @@ func TestASecondGroupSplitsEachGroup(t *testing.T) {
 	}
 }
 
-// TestALaterAggregateReadsTheRowsOfTheGroups: a count, sum, mean, min or max that follows a group
-// with no other step between them reads each group's members and writes a number in each group's
-// row. One that Chain.readsRows marks reads the rows of the groups as the members of one group, as
-// an outer sum reads the rows of a group by, and answers one row, whose rows the aggregates after
-// it read too. A table of such a chain draws the columns of that one row. The blocked issues of a
-// project are summed by the two chains that sum a count's column after a filter of its groups.
 func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
 	const rows = `[{"key":"A","status":"done","estimate":1},{"key":"B","status":"done","estimate":1},{"key":"C","status":"todo","estimate":2},` +
 		`{"key":"D","status":"todo","estimate":6},{"key":"E","status":"todo","estimate":6},{"key":"F","status":"in_progress","estimate":6},{"key":"G","status":"todo"}]`
@@ -554,13 +512,6 @@ func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
 	})
 }
 
-// TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused: the pages of one list read
-// are one read whatever they were read with beside its filter - offset and limit, which page the
-// list, all, which reads it unpaged, and json, which prints it, none of which picks a row
-// (argumentsBesidePaging) - so any split of a list into pages, each read with or without each of
-// those, named in any order, draws the list's length as its count, and the same split with any one
-// of its pages left out is refused as not whole (wholeRows). The 200 splits, of lists of 1 to 60
-// rows into 1 to 60 pages, are drawn from a fixed seed, so every run checks the same ones.
 func TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused(t *testing.T) {
 	t.Parallel()
 	const count = `{"kind":"metric","title":"Issues","steps":[%s],"chain":[{"op":"count"}],"field":"count"}`

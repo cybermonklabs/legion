@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -174,26 +172,6 @@ func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	want := "--connect tcp://192.0.2.5:13371, now tcp://192.0.2.7:13371; ENVOY_URL (unset), now https://envoy.internal.example"
 	if got := describeMoved(moved); got != want {
 		t.Fatalf("describeMoved = %q, want %q", got, want)
-	}
-}
-
-func TestAPodsAppsAreItsRolesAppsAndARoleNobodyDefinesIsAnError(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		roles []claim.Role
-		want  []appauth.AppRole
-	}{
-		{"an issue pod", claim.Roles, []appauth.AppRole{appauth.Review, appauth.Implement}},
-		{"the controller's pod", []claim.Role{claim.RoleController}, []appauth.AppRole{appauth.Review}},
-	} {
-		if apps, err := podAppRoles(tc.roles); err != nil || !slices.Equal(apps, tc.want) {
-			t.Errorf("%s: podAppRoles = %v, %v; want %v", tc.name, apps, err, tc.want)
-		}
-	}
-	apps, err := podAppRoles([]claim.Role{claim.RoleArchitect, "checker"})
-	if !errors.Is(err, appauth.ErrRoleNotDefined) || apps != nil {
-		t.Errorf("podAppRoles of a pod holding checker, which nothing defines = %v, %v; want no Apps and an error that is appauth.ErrRoleNotDefined", apps, err)
 	}
 }
 

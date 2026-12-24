@@ -1,6 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/main_test.go
-//
-// Shared process helpers for the stand-in command's tests.
 package main
 
 import (

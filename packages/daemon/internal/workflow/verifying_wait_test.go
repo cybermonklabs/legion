@@ -56,6 +56,7 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 				t.Fatalf("while m verifies t is %s waiting for %q (loaded %q), joins %v; want %s waiting for %q, not rejoined",
 					stored.State, stored.StepWait, loaded["t"].Wait, joinRowAttempts(t, rig.pool, waitRoot, "t"), tc.state, tc.wantWait)
 			}
+			attempt := stored.JoinAttempt
 
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				_, err := tx.Exec(t.Context(), `update issues set issue_state = '' where key = $1`, waitRoot)
@@ -64,14 +65,14 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 			settleFact(t, rig)
 			stored = tasksOf(t, rig.pool, rig.engine, waitRoot)["t"]
 			switch {
-			case tc.rejoins && (stored.State != record.TaskRunning || stored.StepWait != record.StepWaitJoin ||
-				len(joinRowAttempts(t, rig.pool, waitRoot, "t")) != 1):
-				t.Errorf("after the verifying ended t is %s waiting for %q, joins %v; want t rejoined, waiting for its join",
-					stored.State, stored.StepWait, joinRowAttempts(t, rig.pool, waitRoot, "t"))
-			case !tc.rejoins && (stored.State != tc.state || stored.StepWait != record.StepWaitNone ||
-				len(joinRowAttempts(t, rig.pool, waitRoot, "t")) != 0):
-				t.Errorf("after the verifying ended t is %s waiting for %q, joins %v; want it %s with no wait, not rejoined",
-					stored.State, stored.StepWait, joinRowAttempts(t, rig.pool, waitRoot, "t"), tc.state)
+			case tc.rejoins && (stored.State != record.TaskRunning || stored.StepWait != record.StepWaitNone ||
+				stored.JoinAttempt != attempt+1 || stored.JoinedInputs["a"] != "head-a2"):
+				t.Errorf("after verifying ended t = %+v; want a restart reading head-a2 at attempt %d", stored, attempt+1)
+			case !tc.rejoins && (stored.State != tc.state || stored.StepWait != record.StepWaitNone || stored.JoinAttempt != attempt):
+				t.Errorf("after verifying ended t = %+v; want it %s at attempt %d with no wait", stored, tc.state, attempt)
+			}
+			if rows := joinRowsOf(t, rig.pool, waitRoot); len(rows) != 0 {
+				t.Errorf("the verifying release queued daemon branch rows: %v", rows)
 			}
 		})
 	}

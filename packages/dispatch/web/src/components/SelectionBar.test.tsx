@@ -921,7 +921,7 @@ test("a landing on a row the list draws a frame later holds the focus on the lis
 });
 
 test.each([false, true])(
-  "a named undrawn target is requested, focused when drawn, and cancelled if the reader moves (cancel=%s)",
+  "a named undrawn target is requested, focused when drawn, and cancelled if the reader moves (cancel=%j)",
   async (cancel) => {
     const user = userEvent.setup();
     const laidOut = layRowsOut("[data-row]", 9);

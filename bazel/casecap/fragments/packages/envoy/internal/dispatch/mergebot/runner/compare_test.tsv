@@ -1,0 +1,5 @@
+["TestCompareGroupAgreesWithAFaithfulRunner"]	300
+["TestMutatedRunsAreRedAndDisagree"]	300
+["TestNativeVerdictAdmitsWhatCiOkAdmits"]	300
+["TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes"]	300
+["TestNativeVerdictReproducesCiOk"]	300

@@ -74,6 +74,7 @@ Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
+from functools import cache
 import itertools
 import json
 import re
@@ -194,6 +195,13 @@ def module_of(directory: Path) -> Path:
     raise ValueError(f"{directory} is in no Go module")
 
 
+@cache
+def file_test_names(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """Parse each compiled source once for the declared and build-specific name checks."""
+    code = go_code_only(path.read_text(errors="replace"))
+    return frozenset(name for _, name in tests_of(code)), frozenset(GO_BENCHMARK_FUNC.findall(code))
+
+
 def declared_by_package(packages: set) -> tuple:
     """({package: frozenset of declared test names}, {package: frozenset of declared benchmark
     names}) for each package of `packages` (rules 1 and 4).
@@ -215,9 +223,9 @@ def declared_by_package(packages: set) -> tuple:
         names, benches = set(), set()
         for path in sorted(Path(package).glob("*_test.go")):
             if str(path.resolve()) in built:
-                code = go_code_only(path.read_text(errors="replace"))
-                names |= {name for _, name in tests_of(code)}
-                benches |= set(GO_BENCHMARK_FUNC.findall(code))
+                tests, benchmarks_in_file = file_test_names(path)
+                names.update(tests)
+                benches.update(benchmarks_in_file)
         declared[package] = frozenset(names)
         benchmarks[package] = frozenset(benches)
     return declared, benchmarks
@@ -236,16 +244,13 @@ def built_tests(builds: set) -> dict:
         dirs.setdefault(key, set()).add(Path(package))
     listed = {key: compiled(key[0], GOOS, GOARCH, list(key[1]), sorted(held), CGO_ENABLED="1")
               for key, held in dirs.items()}
-    names_in: dict = {}
     tests = {}
     for build in builds:
         names = set()
         for path in sorted(Path(build[0]).glob("*_test.go")) if build in listing else ():
             resolved = str(path.resolve())
             if resolved in listed[listing[build]]:
-                if resolved not in names_in:
-                    names_in[resolved] = {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}
-                names |= names_in[resolved]
+                names.update(file_test_names(path)[0])
         tests[build] = frozenset(names)
     return tests
 
@@ -348,6 +353,29 @@ def build_of(attributes: dict) -> tuple:
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 
+def check_model_inner(label, package, data, held, inners, raw):
+    """Precompiled model tests take their selection from the CI model manifest."""
+    try:
+        declaration = json.loads(raw)
+        binary = LABEL_VARIABLE.fullmatch(declaration["binary"])
+        converter = LABEL_VARIABLE.fullmatch(declaration["test2json"])
+        model_package = (Path(declaration["module"]) / declaration["package"]).as_posix()
+        model = declaration["model"]
+        if (
+            len(held) == 1 and binary and converter
+            and absolute(binary.group(1), package) == held[0]
+            and absolute(converter.group(1), package) in data
+            and inners[held[0]].package == model_package
+            and any(key == model and path == model_package and in_ci
+                    for key, _, path, _, in_ci in model_go_tests())
+        ):
+            return
+    except (KeyError, TypeError, ValueError):
+        pass
+    problems.append(f"{label}: MODELS_GO_TEST_BINARY does not name its held inner and converter "
+                    "for a CI Go test in the model manifest")
+
+
 def go_tests(saved=None, *, graph=None) -> dict:
     """Each Go test target CI runs, by its public label: label -> GoTest.
 
@@ -389,12 +417,16 @@ def go_tests(saved=None, *, graph=None) -> dict:
                     internal.add(absolute(value, package))
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         elif rule.get("ruleClass") == "sh_test":
+            env = env_of(attributes)
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
-    for label, package, args, data, wrapped in wrappers:
+                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
+        if model_binary is not None:
+            check_model_inner(label, package, data, held, inners, model_binary)
+            continue
         if not held:
             continue
         named = [at for at, word in enumerate(args)

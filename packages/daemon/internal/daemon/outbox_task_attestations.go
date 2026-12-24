@@ -5,16 +5,73 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
+func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubrest.Client, error) {
+	recorded, err := issue.Repository()
+	if err != nil {
+		return githubrest.Client{}, err
+	}
+	repo := r.repositories.serving(recorded)
+	github, err := implementClient(ctx, r.tokens, r.githubAPI, repo)
+	if err != nil {
+		return githubrest.Client{}, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
+	}
+	return github, nil
+}
+
+func (r *outbox) readBranchTask(ctx context.Context, row record.OutboxRow, generation uint64, id string) (record.Issue, *record.StoredPlan, record.PlanTask, error) {
+	issue, err := r.issue(ctx, row.Issue)
+	if err != nil {
+		return record.Issue{}, nil, record.PlanTask{}, err
+	}
+	if generation != issue.Generation {
+		return issue, nil, record.PlanTask{}, nil
+	}
+	root, err := r.root(ctx, issue)
+	if err != nil || root != nil && root.Lingers() {
+		return issue, nil, record.PlanTask{}, err
+	}
+	var stored *record.StoredPlan
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err = r.records.Plan(ctx, tx, issue.Key, generation)
+		return err
+	}); err != nil {
+		return issue, nil, record.PlanTask{}, fmt.Errorf("read task %s of %s for outbox row %d: %w", id, issue.Key, row.ID, err)
+	}
+	task, ok := stored.TaskOf(id)
+	if !ok {
+		return issue, nil, record.PlanTask{}, nil
+	}
+	return issue, stored, task, nil
+}
+
+func inputsNotContained(sources, contained map[string]string) string {
+	var missing []string
+	for _, id := range slices.Sorted(maps.Keys(sources)) {
+		if _, ok := contained[id]; !ok {
+			missing = append(missing, id+"="+sources[id])
+		}
+	}
+	return strings.Join(missing, ", ")
+}
+
+func (r *outbox) readTaskAttestations(ctx context.Context, row record.OutboxRow, payload record.TaskAttestationRead) error {
+	issue, stored, task, err := r.readBranchTask(ctx, row, payload.Generation, payload.Task)
+	if err != nil || stored == nil {
+		return err
+	}
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
 		return nil
@@ -56,7 +113,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	head := task.JoinedHead
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, _, err := r.branchClient(ctx, issue)
+	github, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return err
 	}

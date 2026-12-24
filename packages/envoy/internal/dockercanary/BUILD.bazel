@@ -4,6 +4,7 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 go_test(
     name = "dockercanary_test",
     srcs = ["canary_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dockercanary/dockercanary_test.tsv",
     env = {
         "LEGION_TEST_CANARY_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
         "LEGION_TEST_CANARY_UNDECLARED_IMAGE": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c",

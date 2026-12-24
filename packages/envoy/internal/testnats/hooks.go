@@ -34,6 +34,16 @@ const (
 
 	ServerShutdown Point = "server.shutdown"
 	ServerDown     Point = "server.down"
+
+	// LastSeqCheck and LastSeqRead are a read of a subject's last sequence that has loaded one
+	// block's per-subject state, with the store's read lock and the block's lock held:
+	// LastSeqCheck the read of a publish's expected-last-subject-sequence check
+	// (fileStore.LoadLastSeq, which drops the read's error and answers "no message"), LastSeqRead
+	// the read of a message get by subject (LoadLastMsg, which returns it). Event.Subject is the
+	// subject read, Event.Stream its stream, Event.Path the block's file, Event.Seq the block's
+	// index and Event.Err the load's error. Hooks.Fail fails one such load.
+	LastSeqCheck Point = "lastseq.check"
+	LastSeqRead  Point = "lastseq.read"
 )
 
 var missing = map[string]map[Point]string{
@@ -43,9 +53,13 @@ var missing = map[string]map[Point]string{
 		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
 		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
 		VoteRequest:                  "its Raft vote is not hooked: the one row that holds it runs only where the info of a consumer no member has applied answers not found (forcedorder.InfoFindsAnUnappliedConsumer is false), and this version's answers it with the assignment's config",
+		LastSeqCheck:                 lastSeqNotHooked,
+		LastSeqRead:                  lastSeqNotHooked,
 	},
 	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
+
+const lastSeqNotHooked = "its reads of a subject's last sequence are not hooked: the rows that fail them run on the linked server alone"
 
 const sendQMadeWithAccount = "its Raft send queue is made with the system account, so no start leaves the queue's client without one and the point is not hooked"
 
@@ -66,6 +80,7 @@ type Event struct {
 	State                                                           *natsserver.ConsumerState
 	Seq                                                             uint64
 	Err                                                             string
+	Failed                                                          bool
 	Server, ServerID, Account, Subject, Stream, Client, Kind, Group string
 	Recovering                                                      bool
 	Window, NewWindow                                               time.Duration
@@ -104,6 +119,9 @@ func (e Event) String() string {
 	}
 	if e.Recovering {
 		b.WriteString(" recovering")
+	}
+	if e.Failed {
+		b.WriteString(" failed-by-test")
 	}
 	return b.String()
 }
@@ -204,6 +222,7 @@ type Hooks struct {
 	mu       sync.Mutex
 	events   []Event
 	holds    []*Hold
+	fails    []*Failure
 	stopping map[string]string
 	down     map[string]bool
 	onRead   atomic.Pointer[func(point Point, match []Match, found int)]
@@ -221,14 +240,20 @@ func Hook(t testing.TB) *Hooks {
 		natsserver.MeasureHook.Store(nil)
 		h.mu.Lock()
 		holds := append([]*Hold(nil), h.holds...)
+		fails := append([]*Failure(nil), h.fails...)
 		h.mu.Unlock()
 		for _, hold := range holds {
 			hold.Release()
 		}
 		installed.Store(false)
 		for _, hold := range holds {
-			if !hold.wasReached() {
+			if !hold.wasReached() && !hold.disarmed.Load() {
 				t.Errorf("the hold at %s was armed and never reached", hold)
+			}
+		}
+		for _, fail := range fails {
+			if !fail.wasReached() && !fail.wasDisarmed() {
+				t.Errorf("the failure at %s was armed and never reached", fail)
 			}
 		}
 	})
@@ -240,6 +265,16 @@ func (h *Hooks) report(me *natsserver.MeasureEvent) {
 	var released []*Hold
 	h.mu.Lock()
 	e.N = len(h.events) + 1
+	for _, fail := range h.fails {
+		if fail.fired || !accepts(e, fail.point, fail.match) {
+			continue
+		}
+		me.Err = fail.err
+		e.Err, e.Failed = fail.err.Error(), true
+		fail.fired, fail.event = true, e
+		close(fail.reached)
+		break
+	}
 	h.events = append(h.events, e)
 	switch {
 	case e.Point == ServerShutdown && !h.down[e.ServerID]:
@@ -384,6 +419,7 @@ type Hold struct {
 	fired     bool
 	event     Event
 	onReached atomic.Pointer[func()]
+	disarmed  atomic.Bool
 }
 
 func SetOnReached(hold *Hold, f func()) { hold.onReached.Store(&f) }
@@ -407,6 +443,13 @@ func (hold *Hold) wasReached() bool {
 
 func (hold *Hold) Release() { hold.once.Do(func() { close(hold.release) }) }
 
+// Disarm takes back a hold, as Release does, and the test's end does not fail for it if it was
+// never reached: a writer that, by what it read, answers before it reaches the hold's point.
+func (hold *Hold) Disarm() {
+	hold.disarmed.Store(true)
+	hold.Release()
+}
+
 func (hold *Hold) Released() bool {
 	select {
 	case <-hold.release:
@@ -415,3 +458,75 @@ func (hold *Hold) Released() bool {
 		return false
 	}
 }
+
+// Fail arms a failure at point: the first event at it that every match accepts carries err back
+// to the server in place of the error the server's own code had there (natsserver.MeasureEvent's
+// Err), once; later events at the point carry their own. Only a point whose server code reads the
+// event's error back takes it: LastSeqCheck and LastSeqRead, where it fails the block's load. It
+// fails the test when the linked nats-server has no such point, and a failure never reached by the
+// test's end fails the test too.
+func (h *Hooks) Fail(point Point, err error, match ...Match) *Failure {
+	h.t.Helper()
+	if ok, why := point.Exists(); !ok {
+		h.t.Fatalf("nats-server %s has no point %s: %s", natsserver.VERSION, point, why)
+	}
+	fail := &Failure{hooks: h, point: point, match: match, err: err, reached: make(chan struct{})}
+	h.mu.Lock()
+	h.fails = append(h.fails, fail)
+	h.mu.Unlock()
+	return fail
+}
+
+// Failure is one armed failure.
+type Failure struct {
+	hooks   *Hooks
+	point   Point
+	match   []Match
+	err     error
+	reached chan struct{}
+	// fired, event and disarmed are written under the Hooks' lock; event is read after reached is
+	// closed.
+	fired    bool
+	event    Event
+	disarmed bool
+}
+
+func (fail *Failure) String() string { return describe(fail.point, fail.match) }
+
+// Taken answers the event that took the failure, and whether one has.
+func (fail *Failure) Taken() (Event, bool) {
+	if !fail.wasReached() {
+		return Event{}, false
+	}
+	return fail.event, true
+}
+
+// Disarm takes back a failure not yet reached, so no event takes it and the test's end does not
+// fail for it: a control that arms a failure some run never reaches. A reached failure is left as
+// it was.
+func (fail *Failure) Disarm() {
+	fail.hooks.mu.Lock()
+	defer fail.hooks.mu.Unlock()
+	if !fail.fired {
+		fail.fired, fail.disarmed = true, true
+	}
+}
+
+func (fail *Failure) wasDisarmed() bool {
+	fail.hooks.mu.Lock()
+	defer fail.hooks.mu.Unlock()
+	return fail.disarmed
+}
+
+func (fail *Failure) wasReached() bool {
+	select {
+	case <-fail.reached:
+		return true
+	default:
+		return false
+	}
+}
+
+// NATSServer is the member's running nats-server, or nil while it is stopped: a row built only
+// against one hooked version calls that version's own helpers on it (internal/lastseqfault).
+func (s *Server) NATSServer() *natsserver.Server { return s.natsServer() }

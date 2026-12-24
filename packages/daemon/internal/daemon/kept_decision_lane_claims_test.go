@@ -90,19 +90,6 @@ func keptBrokenRule(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now ti
 			return fmt.Sprintf("the issue's lifecycle lane runs row %d", running), nil
 		}
 	}
-	if payload, err := record.DecodeOutboxPayload(row); err == nil {
-		if request, ok := payload.(record.SuperviseRequest); ok && request.Op == "start" {
-			var branch int64
-			err := tx.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2 and id < $3 order by id limit 1",
-				row.Issue, string(record.OutboxKindIssueBranch), row.ID).Scan(&branch)
-			if err == nil {
-				return fmt.Sprintf("an older issue_branch row of its issue, row %d", branch), nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return "", err
-			}
-		}
-	}
 	return "another rule of outboxClaimable", nil
 }
 

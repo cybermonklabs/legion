@@ -116,7 +116,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertBroughtBack(t, rows, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
@@ -133,7 +132,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertBroughtBack(t, rows, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
@@ -167,7 +165,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertCarriesThePhase(t, rows, claim.RoleTester)
 		assertBroughtBack(t, rows, claim.RolePlanner)
@@ -190,7 +187,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		runBranchRows(t, pool, member)
 		if rows := startRows(t, pool, member); len(rows) != 0 {
 			t.Fatalf("the starts of %s = %+v, want none: no role of a waiting parent is brought back", member, rows)
 		}

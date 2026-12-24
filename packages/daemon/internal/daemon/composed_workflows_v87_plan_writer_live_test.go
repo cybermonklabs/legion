@@ -22,8 +22,6 @@ import (
 
 var obsoleteHoldsLoadedRevision string
 
-// This overlay compiles in the archived plan and planner releases, where step_starts and phases
-// still store the place separately from the entry. The fixture writes plans through those releases.
 func TestComposedWorkflowsCaptureV87Plan(t *testing.T) {
 	// Not parallel: the driver owns both transfer databases and the dedicated broker.
 	form := os.Getenv("LEGION_E2E_COMPOSED_FORMS")

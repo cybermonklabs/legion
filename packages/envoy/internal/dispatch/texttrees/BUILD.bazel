@@ -23,6 +23,7 @@ go_test(
         "generic_plan_locks_test.go",
         "texttrees_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/texttrees/texttrees_test.tsv",
     embed = [":texttrees"],
     services = ["postgres"],
     deps = [

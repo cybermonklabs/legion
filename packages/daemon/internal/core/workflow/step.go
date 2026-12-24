@@ -542,10 +542,6 @@ func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 	}
 }
 
-// SubjectOf is the subject of the obligation of a task owed for the run of role at place of task, at
-// entry: one run's task, which the issue's key makes the project's. It is the one spelling of that
-// subject: the core writes it, and the loader's reads of the kept obligations
-// (corerun/workflowcore's owed and the step effects it reads back) compare against it.
 func SubjectOf(issue, task string, place int64, role string, entry int64) string {
 	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
 }

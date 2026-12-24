@@ -25,8 +25,6 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 	return promptFile
 }
 
-// alike, and a fresh launch carries no such flag. A fresh launch under a session the runtime chose
-// starts under `--session-id <it>`; a resume names its file and no chosen session.
 func TestInnerCommand(t *testing.T) {
 	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-architect-system-prompt.md"

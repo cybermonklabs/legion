@@ -22,8 +22,6 @@ var privateProjectsWrites = []string{
 	"$KV.envoy_private_projects.PRIV",
 }
 
-// The listener's read has five calls and no stream or key write. The writer's key grant is the
-// control for the key-write collision.
 func TestThePrivateProjectsReadIsItsFiveReadsAndNoWrite(t *testing.T) {
 	t.Parallel()
 	read := natsgrant.PrivateProjectsRead()
@@ -44,7 +42,6 @@ func TestThePrivateProjectsReadIsItsFiveReadsAndNoWrite(t *testing.T) {
 	})
 }
 
-// Dispatch can read and write keys, but cannot create or update the bucket's stream.
 func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *testing.T) {
 	t.Parallel()
 	write := natsgrant.PrivateProjectsWrite()
@@ -62,8 +59,6 @@ func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *test
 	require.Empty(t, collisions(natsgrant.Permissions{Publish: write}, privateProjectsWrites[:2]), "Dispatch must not create or update the stream")
 }
 
-// Static serving grants do not reach the bucket. The topology service may configure its stream,
-// and broad inspection or operator grants reach the calls named below, but none reads a key.
 func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	subjects := append(append([]string{}, privateProjectsReads...), privateProjectsWrites...)

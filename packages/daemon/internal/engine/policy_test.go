@@ -16,8 +16,6 @@ type (
 	factJudge struct{}
 )
 
-// policyRig is an engine whose owner table holds one fact type of each policy, over a clone with
-// a table of the facts' writes.
 type policyRig struct {
 	e  *engine.Engine
 	st *store.Store
@@ -39,9 +37,6 @@ func newPolicyRig(t *testing.T) *policyRig {
 	return &policyRig{e: newEngine(t, engine.Config{Pool: st.PG(), Owners: owners}), st: st}
 }
 
-// deliver submits one delivery of a fact of kind under eventID. Where the turn applies, the body
-// writes eventID to applied, unless unspent, in which case it writes nothing and leaves the fact
-// unspent. It returns the turn the body saw.
 func (r *policyRig) deliver(t *testing.T, fact any, repeat engine.Repeat, eventID string, unspent bool) (engine.Done, engine.Turn, error) {
 	t.Helper()
 	var seen engine.Turn
@@ -67,8 +62,6 @@ func (r *policyRig) applied(t *testing.T, eventID string) int {
 	return count(t, r.st, `select count(*) from applied where v = $1`, eventID)
 }
 
-// A Final fact applies on its first delivery and marks its id; the second delivery of the id runs
-// its body with Applies false and writes nothing.
 func TestAFinalFactAppliesOnce(t *testing.T) {
 	t.Parallel()
 	r := newPolicyRig(t)
@@ -85,7 +78,6 @@ func TestAFinalFactAppliesOnce(t *testing.T) {
 	}
 }
 
-// A Final fact its body leaves unspent fails its task and commits nothing: no mark and no write.
 func TestAFinalFactLeftUnspentCommitsNothing(t *testing.T) {
 	t.Parallel()
 	r := newPolicyRig(t)
@@ -100,8 +92,6 @@ func TestAFinalFactLeftUnspentCommitsNothing(t *testing.T) {
 	}
 }
 
-// A RetryUnspent fact its body leaves unspent keeps no mark, so its next delivery applies; once a
-// delivery spends it, it is marked and the one after is a duplicate.
 func TestARetryUnspentRefusalAppliesOnItsNextDelivery(t *testing.T) {
 	t.Parallel()
 	r := newPolicyRig(t)
@@ -122,8 +112,6 @@ func TestARetryUnspentRefusalAppliesOnItsNextDelivery(t *testing.T) {
 	}
 }
 
-// A Judge fact applies on every delivery: the second sees Applies with FirstSeen false, and leaving
-// it unspent then keeps the mark the first made.
 func TestAJudgeFactIsJudgedAgain(t *testing.T) {
 	t.Parallel()
 	r := newPolicyRig(t)

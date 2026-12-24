@@ -16,6 +16,10 @@ func TestWrapperShard(t *testing.T) {
 	t.Setenv("TEST_TOTAL_SHARDS", "0")
 	t.Setenv("TEST_UNDECLARED_OUTPUTS_DIR", outputs)
 	t.Setenv("TEST_TMPDIR", outputs)
+	t.Setenv("LEGION_CASE_CAPS", "default")
+	t.Setenv("LEGION_CASE_CAP_TARGET", "//bazel/go:shard_fixture_test")
+	t.Setenv("LEGION_CASE_CAP_CHECK", os.Getenv("SHARD_CASE_CHECKER"))
+	t.Setenv("XML_OUTPUT_FILE", filepath.Join(outputs, "inner.xml"))
 	t.Setenv("SHARD_EXECUTED", filepath.Join(outputs, "ran"))
 	const raceOptions = "halt_on_error=1 atexit_sleep_ms=40"
 	t.Setenv("GORACE", raceOptions)

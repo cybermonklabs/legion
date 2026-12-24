@@ -15,28 +15,6 @@ import (
 	"testing"
 )
 
-// StallRelay relays each TCP connection a client makes to a NATS server, and reads what the client
-// sends through a socket whose receive buffer is the smallest the kernel allows (about a kilobyte of
-// window on loopback). Stall stops it reading what the clients of the connections it relays now send:
-// once the relay's window is full, everything those clients write stays in their own kernel send
-// queues, unacknowledged, where nothing in user space has read it, as on a link that has stalled.
-// What the server sends a stalled connection is read and dropped from then on, so a client's kernel
-// is never handed bytes for a socket it has closed, which it would answer with a reset of its own.
-// Connections the clients make after Stall are relayed as usual. Move reads the stalled connections
-// again: a socket its client closed normally then sends everything its kernel still held, and one it
-// reset sends nothing more. A stalled connection is for a client that gives it up; Move does not
-// make it whole again. Freeze stalls a connection the client keeps: it holds what the server sends
-// rather than dropping it, so after Move the connection carries on, both ways, as a link that
-// recovered does.
-//
-// The relay forwards to the server only whole operations. It reads the client's stream as the
-// relay of a server this package runs reads it (protocolStream), and keeps the bytes of an
-// operation it has not read to its end until the rest comes. So a stall that stops the relay's
-// reader part-way through an operation, such as a large PUB, leaves the server between two
-// operations, where a Reload of a server this package runs holds each of its clients (relay.hold):
-// the Reload, and with it every other client of the server, never waits on the stalled connection.
-// The part of an operation a stall leaves in the relay goes out with its rest once Move has the
-// relay read it, and is dropped if the client's side ends first.
 type StallRelay struct {
 	listener net.Listener
 	target   string
@@ -58,8 +36,6 @@ type stallConn struct {
 	ended          chan struct{}
 }
 
-// StartStallRelay relays to the NATS server at target, a client URL such as URL returns, on a
-// loopback port of its own, until the test ends. URL is the same server through the relay.
 func StartStallRelay(t testing.TB, target string) *StallRelay {
 	t.Helper()
 	server, err := url.Parse(target)
@@ -87,23 +63,16 @@ func StartStallRelay(t testing.TB, target string) *StallRelay {
 	return r
 }
 
-// URL is the NATS URL of the relay: the target's, credentials included, with the relay's host and
-// port.
 func (r *StallRelay) URL() string { return r.url }
 
-// Accepted is how many connections the relay has accepted from its clients.
 func (r *StallRelay) Accepted() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.accepted
 }
 
-// Stall stops the relay reading what the clients of every connection it relays now send, and drops
-// what the server sends them from now on.
 func (r *StallRelay) Stall() { r.stall(true) }
 
-// Freeze stops the relay reading what the clients of every connection it relays now send, and holds
-// what the server sends them until Move, which then relays both again.
 func (r *StallRelay) Freeze() { r.stall(false) }
 
 func (r *StallRelay) stall(dropServer bool) {
@@ -118,12 +87,6 @@ func (r *StallRelay) stall(dropServer bool) {
 	}
 }
 
-// AwaitParked waits until the reader of every stalled connection has stopped at its stall, and fails
-// the test, naming the connection whose reader had not, at the end of a wait on a server's own fact
-// (receive, testDeadline, read once for every connection). A reader waiting inside a read as the
-// stall began reads what its client sends next, at most stallReadBuffer bytes, forwards the
-// operations those bytes end and keeps the rest (toServer), and stops after it; a client that
-// sends nothing keeps it there.
 func (r *StallRelay) AwaitParked(t testing.TB) {
 	t.Helper()
 	end := boundOf(t)
@@ -137,11 +100,6 @@ func (r *StallRelay) AwaitParked(t testing.TB) {
 	}
 }
 
-// ReadByRelay is what the relay read from stalled connections' clients after their stall began,
-// forwarded or kept as the part of an operation whose end has not come (toServer), and what their
-// sockets' kernel receive queues hold now, which the relay has acknowledged and not read (peeked,
-// so the relay still reads it after Move). A client's byte in neither is in its own kernel's send
-// queue, or still in its process.
 func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 	t.Helper()
 	var read bytes.Buffer
@@ -171,8 +129,6 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 	return read.Bytes()
 }
 
-// Move reads the stalled connections' clients again: the part of an operation a stall left in the
-// relay goes out once the relay has read the rest of it.
 func (r *StallRelay) Move() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -184,11 +140,6 @@ func (r *StallRelay) Move() {
 	}
 }
 
-// AwaitEnded waits until every stalled connection has ended at both ends: its client's side has
-// ended -- a normal close once the relay has read everything it sent, or a reset -- and the server has
-// closed its side after reading everything the relay forwarded, which it handles before it closes. It
-// fails the test, naming the connection that had not ended, at the end of a wait on a server's own
-// fact (receive, testDeadline, read once for every connection).
 func (r *StallRelay) AwaitEnded(t testing.TB) {
 	t.Helper()
 	conns := r.stalledConns()
