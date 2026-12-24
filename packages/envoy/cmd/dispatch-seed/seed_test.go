@@ -1338,9 +1338,11 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 
 // The seed's bulk steps finish when each of their statements runs past the role's default
 // statement_timeout, as they do over a seed at --scale 1: a trigger before each write of issues,
-// artifacts, projects and search_items holds the statement past a short role default. The event
-// counters the test zeroes first must match the events again, the search items queue it fills
-// must be drained, and a reading of the report (figure) that sleeps past the default must answer.
+// artifacts, projects and search_items holds the statement past a short role default, and the
+// drain's count of the search items queue waits past it for a lock the test holds on the queue.
+// The event counters the test zeroes first must match the events again, the search items queue it
+// fills must be drained, and a reading of the report (figure) that sleeps past the default must
+// answer.
 //
 //nolint:paralleltest // it gives its database's role a 200 ms default statement_timeout (storetest.SetRoleDefault with LockWaitRoleDefault), a wall-clock bound parallel tests' load could push the settle's own short statements past.
 func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
@@ -1375,8 +1377,34 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	if err := run.settleEventCounters(ctx); err != nil {
 		t.Fatalf("settle the event counters with each update past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
 	}
-	if err := run.settleSearchItems(ctx); err != nil {
-		t.Fatalf("drain the search items queue with each write past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the search items queue: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		t.Fatalf("lift the holder's statement_timeout: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+		t.Fatalf("hold the search items queue: %v", err)
+	}
+	connection, err := run.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the settle's connection: %v", err)
+	}
+	pid := connection.Conn().PgConn().PID()
+	connection.Release()
+	drained := make(chan error, 1)
+	go func() { drained <- run.settleSearchItems(ctx) }()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
+		t.Fatalf("the drain answered %v before its count queued behind the held search items queue", answer)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the search items queue go: %v", err)
+	}
+	if err := testwait.Receive(t, "the drain to answer once the search items queue was let go", drained); err != nil {
+		t.Fatalf("drain the search items queue with its count waiting and each write held past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
 	}
 	if _, err := run.figure(ctx, fmt.Sprintf(`select pg_sleep(%g)::text`, storetest.LockWaitPastTheDefault.Seconds())); err != nil {
 		t.Fatalf("read a figure past the role's %s default: %v", storetest.LockWaitRoleDefault, err)

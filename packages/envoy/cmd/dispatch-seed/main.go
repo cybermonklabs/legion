@@ -35,11 +35,13 @@
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
 //
-// Each transaction the seed opens (seedRun.inTransaction) runs with no statement_timeout, as its
-// closing vacuum does on a connection of its own: the role that migrates the database gets a 30 s
-// default (migration 20261224031500_role_statement_timeout), which bounds a server's statements,
-// while the seed is a one-off bulk load of a database it alone writes, whose statements grow with
-// --scale.
+// Each transaction opened through seedRun.inTransaction runs with no statement_timeout, as the
+// seed's closing vacuum does on a connection of its own: the role that migrates the database gets
+// a 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
+// statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// statements grow with --scale. The transaction that rebuilds a project's search term statistics
+// on the schema before snapshots (refreshSearchTermStatsBeforeSnapshots) is opened without
+// inTransaction: it is not lifted, and its rebuild runs under the role's default.
 //
 // Usage:
 //

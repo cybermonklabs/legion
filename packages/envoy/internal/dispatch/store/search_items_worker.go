@@ -42,7 +42,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 	}
 	defer tx.Rollback(ctx)
 	taken, err := DrainSearchItemsQueueIn(ctx, tx, form)
-	if err != nil || taken == 0 {
+	if err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -51,11 +51,9 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 	return taken, nil
 }
 
-// DrainSearchItemsQueueIn is DrainSearchItemsQueue's batch in tx, a transaction of the caller's,
-// which the caller commits, so the batch runs under the caller's bounds: dispatch-seed drains the
-// queue it filled in transactions that lift the role's default statement_timeout
-// (RoleStatementTimeout), with the form it read of the database. It answers how many queue rows it
-// took.
+// DrainSearchItemsQueueIn runs one batch of the search items worker in tx, a transaction of the
+// caller's that the caller commits: the batch holds the search items lock until tx ends, and the
+// queue rows it takes go only with tx's commit. It answers how many queue rows it took.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form) (int, error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return 0, err
