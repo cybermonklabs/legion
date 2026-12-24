@@ -180,7 +180,7 @@ const BoardColumnView = memo(function BoardColumnView({
       )}
       {read.hasMore ? (
         <button
-          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${boardFocusRing}`}
+          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${listFocusRing}`}
           data-board-next
           disabled={read.loadingMore}
           onClick={() => {
