@@ -495,8 +495,8 @@ func TestEveryClaimWriteOverAHolderThatIsNotLiveAsksTheLeaderForItsMark(t *testi
 }
 
 // The leader-read grant, not the display switch, decides whether a claim write over a holder that
-// is not live reads its mark at the leader. Without the grant, the switch on answers 503, and the
-// switch off leaves claims as they were before marks.
+// is not live reads its mark at the leader, on a take and on a release alike. Without the grant,
+// the switch on answers 503, and the switch off leaves claims as they were before marks.
 func TestTheLeaderReadGrantGuardsClaimWritesWhateverTheDisplaySwitch(t *testing.T) {
 	t.Parallel()
 	unreadable := &bus.UnreadableSubjectError{Stream: "KV_envoy_session_marks", Subject: "$KV.envoy_session_marks.mark.session-one"}
@@ -509,7 +509,8 @@ func TestTheLeaderReadGrantGuardsClaimWritesWhateverTheDisplaySwitch(t *testing.
 		status    int
 		reads     int
 	}{
-		{"grant on, switch off: a replica behind the leader keeps the claim", true, false, true, nil, http.StatusConflict, 1},
+		{"grant on, switch off: a standing mark at the leader keeps the claim", true, false, true, nil, http.StatusConflict, 1},
+		{"grant on, switch on: a replica behind the leader keeps the claim", true, true, true, nil, http.StatusConflict, 1},
 		{"grant on, switch off: a listed mark the leader cannot read frees nothing", true, false, false, unreadable, http.StatusServiceUnavailable, 1},
 		{"grant on, switch off: no mark at the leader frees the claim", true, false, false, nil, http.StatusOK, 1},
 		{"grant off, switch off: claims behave as before marks", false, false, true, nil, http.StatusOK, 0},
@@ -517,42 +518,53 @@ func TestTheLeaderReadGrantGuardsClaimWritesWhateverTheDisplaySwitch(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/sessions" {
-					_, _ = w.Write([]byte(`[]`))
-					return
-				}
-				http.NotFound(w, r)
-			}))
-			testcleanup.Add(t, listener.Close)
-			marks := &testSessionMarks{}
-			marks.set(map[string]bool{}, map[string]bool{"session-one": row.atLeader}, row.leaderErr)
-			options := testServerOptions{envoyURL: listener.URL}
-			if row.grant {
-				options.leaderMarks = marks
-			}
-			if row.display {
-				options.sessionMarks = marks
-			}
-			handler, _, _, _ := newRegisteredTestServer(t, options)
-			key := claimIssueKey(t, handler, "todo")
-			if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-				"actor": claimActorBody("session-one", "Holder"),
-			}); response.Code != http.StatusOK {
-				t.Fatalf("the holder's claim: %d %s", response.Code, response.Body.String())
-			}
-			taken := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-				"actor": claimActorBody("session-two", "Contender"),
-			})
-			want := "session-one"
-			if row.status == http.StatusOK {
-				want = "session-two"
-			}
-			if taken.Code != row.status || currentHolder(t, handler, key) != want {
-				t.Fatalf("a take over a holder the listener does not list: %d %s; want %d and holder %s", taken.Code, taken.Body.String(), row.status, want)
-			}
-			if reads := marks.leaderReads(); len(reads) != row.reads {
-				t.Errorf("leader mark reads = %v, want %d", reads, row.reads)
+			for _, write := range []struct {
+				method string
+				freed  string
+			}{
+				{http.MethodPost, "session-two"},
+				{http.MethodDelete, ""},
+			} {
+				t.Run(write.method, func(t *testing.T) {
+					t.Parallel()
+					listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == "/v1/sessions" {
+							_, _ = w.Write([]byte(`[]`))
+							return
+						}
+						http.NotFound(w, r)
+					}))
+					testcleanup.Add(t, listener.Close)
+					marks := &testSessionMarks{}
+					marks.set(map[string]bool{}, map[string]bool{"session-one": row.atLeader}, row.leaderErr)
+					options := testServerOptions{envoyURL: listener.URL}
+					if row.grant {
+						options.leaderMarks = marks
+					}
+					if row.display {
+						options.sessionMarks = marks
+					}
+					handler, _, _, _ := newRegisteredTestServer(t, options)
+					key := claimIssueKey(t, handler, "todo")
+					if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+						"actor": claimActorBody("session-one", "Holder"),
+					}); response.Code != http.StatusOK {
+						t.Fatalf("the holder's claim: %d %s", response.Code, response.Body.String())
+					}
+					written := bearerRequest(t, handler, write.method, "/api/v1/issues/"+key+"/claim", map[string]any{
+						"actor": claimActorBody("session-two", "Contender"),
+					})
+					want := "session-one"
+					if row.status == http.StatusOK {
+						want = write.freed
+					}
+					if written.Code != row.status || currentHolder(t, handler, key) != want {
+						t.Fatalf("a %s over a holder the listener does not list: %d %s; want %d and holder %q", write.method, written.Code, written.Body.String(), row.status, want)
+					}
+					if reads := marks.leaderReads(); len(reads) != row.reads {
+						t.Errorf("leader mark reads = %v, want %d", reads, row.reads)
+					}
+				})
 			}
 		})
 	}
