@@ -294,9 +294,10 @@ Each reads only what the program and the binary built before them: every body's 
 Before they start, the binary reads each body the seed reaches once, in the seed, and records the locations and calls that read consulted.
 A test's own fixpoint adds values to locations and callees to calls over the seed's, so a test takes the seed's read of a body where its own fixpoint added none to what that read consulted, and reads the body itself otherwise; either way the read is the one the test's own state gives.
 
-A repository function that two or more of the binary's refined tests call in their own bodies, outside a nested function literal, gets a layer: a state on the seed in which that function is entered with its parameters empty and the flows are solved, with no round that empties a call or files a candidate.
+A refined test that calls, in its own body and outside a nested function literal, a repository function that another refined test of the binary calls too, takes the one of those functions whose closure in the binary's call graph, past the bodies the seed reaches, holds the most bodies, ties broken by its name.
+A function that two or more tests take gets a layer: a state on the seed in which that function is entered with its parameters empty and the flows are solved, with no round that empties a call or files a candidate.
 A test that calls it reaches it in its own fixpoint, which is flow-insensitive, and the flows are monotone, so the first solution of the test's own fixpoint holds every fact of the layer; the test's own state on the layer therefore settles to the fixpoint its own state on the seed settles to.
-A test that calls several such functions takes the layer that holds the most bodies, ties broken by the function's name, and a test that calls none starts on the seed.
+A test whose function got no layer, or that calls none, starts on the seed.
 Each layer reads its own bodies, and the seed's bodies whose seed read does not stand on it, the way the seed reads its bodies, and a test takes a layer's read, else the seed's, where no state above that read's own added to what it consulted.
 The binary's progress line names its layers, the bodies they hold, how many tests take one, and the live heap after and before them.
 The tables of locations and values they still fill are shared under locks, and the answers are taken in the tests' order, so a run gives the same bytes as one that takes the tests one at a time.
