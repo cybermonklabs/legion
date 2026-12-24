@@ -229,10 +229,14 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	pastGiveUp := func() bool {
+		deadline, bounded := ctx.Deadline()
+		return bounded && !time.Now().Before(deadline)
+	}
 	if time.Since(s.renewed) > relayLiveTokenLife/2 {
 		renewed, err := s.login.Refresh(t, s.key, s.machine)
 		if err != nil {
-			if ctx.Err() != nil {
+			if pastGiveUp() {
 				return tradeAnswer{}, err
 			}
 			t.Fatalf("renew %s's device login: %v", s.id, err)
@@ -255,7 +259,7 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 	asked := time.Now()
 	response, err := s.signer.Do(request)
 	if err != nil {
-		if ctx.Err() != nil {
+		if pastGiveUp() {
 			return tradeAnswer{}, err
 		}
 		t.Fatalf("trade %s's device login: %v", s.id, err)
@@ -267,7 +271,7 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 		Description string `json:"error_description"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		if ctx.Err() != nil {
+		if pastGiveUp() {
 			return tradeAnswer{}, err
 		}
 		t.Fatalf("decode the trade's answer (%d): %v", response.StatusCode, err)
@@ -633,8 +637,8 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 		rig.askPersonNow(t, relayLivePerson)
 	}
 	if reopened.status != http.StatusBadRequest || !strings.Contains(reopened.description, relayLiveProject) {
-		t.Fatalf("the reopen's trade for %s was answered %d %q with the broker's clock %s after the removal, want 400 naming %s once %s has passed",
-			relayLivePerson, reopened.status, reopened.description, answers.Now().Sub(removedAt), relayLiveProject, projectaccess.CacheTTL)
+		t.Fatalf("the reopen's trade for %s was answered %d %q with the broker's clock %s after the removal, want 400 naming %s",
+			relayLivePerson, reopened.status, reopened.description, projectaccess.CacheTTL, relayLiveProject)
 	}
 	rig.open(t, kept, rig.mustTrade(t, kept).token)
 	rig.requireNoViolation(t)
