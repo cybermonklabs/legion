@@ -714,8 +714,8 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	for index, statement := range statements {
 		t.Logf("statement %d: %s", index+1, statement.head())
 	}
-	if len(statements) < 2 || len(statements)-2 > fixture.namedKinds {
-		t.Errorf("Closure sent %d statements; want the out statement, the in statement and at most one statement for each of the %d kinds of node it names",
+	if len(statements) < 2 || len(statements)-3 > fixture.namedKinds {
+		t.Errorf("Closure sent %d statements; want the out statement, the in statement, at most one statement for each of the %d kinds of node it names and the names pass's one",
 			len(statements), fixture.namedKinds)
 	}
 	for index := range min(2, len(statements)) {

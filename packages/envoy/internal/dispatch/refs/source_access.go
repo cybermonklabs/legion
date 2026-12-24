@@ -35,13 +35,17 @@ func readerArgument(bind func(any) string, who model.Actor) (func() string, erro
 	if err != nil || argument == nil {
 		return nil, err
 	}
+	return boundOnce(bind, argument), nil
+}
+
+func boundOnce(bind func(any) string, argument []byte) func() string {
 	placeholder := ""
 	return func() string {
 		if placeholder == "" {
 			placeholder = bind(argument)
 		}
 		return placeholder
-	}, nil
+	}
 }
 
 func binder(args *[]any) func(any) string {

@@ -1142,13 +1142,15 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 // and every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
-	text         string
-	textSum      string
-	refKey       string
-	wholeText    bool
-	askPart      string
-	documentName string
-	status       string
+	text           string
+	textSum        string
+	refKey         string
+	wholeText      bool
+	askPart        string
+	documentName   string
+	status         string
+	fallbackParent *model.NodeParent
+	keyTies        []nodeName
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1177,9 +1179,21 @@ func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKe
 // as a build whose registry is registry would: a test reads an older build's answer through it
 // without writing the package's registry under every other test of the process.
 func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
-	if _, err := readerAccess(who); err != nil {
+	argument, err := readerAccess(who)
+	if err != nil {
 		return nil, err
 	}
+	nodes, err := loadNodes(ctx, q, who, byRefKey, rows, registry)
+	if err != nil {
+		return nil, err
+	}
+	if err := withholdNames(ctx, q, who, argument, nodes); err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+
+func loadNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
 	for _, row := range rows {
@@ -1684,11 +1698,12 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 			return err
 		}
 		setStored(&node, stored)
-		node.Parent = issueParent(issueKey)
+		fallback := issueParent(issueKey)
+		node.Parent = fallback
 		if parent := document.parent(); parent != nil {
 			node.Parent, node.ParentVersion = parent, version
 		}
-		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name)}
+		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name), fallbackParent: fallback}
 	}
 	return rows.Err()
 }
@@ -1754,6 +1769,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return fmt.Errorf("comment node %s: %w", id, err)
 		}
+		fallback := issueParent(issueKey)
 		switch parent := document.parent(); {
 		case replyBlock != nil:
 			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock)
@@ -1764,9 +1780,9 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		case parent != nil:
 			node.Parent, node.ParentVersion = parent, version
 		default:
-			node.Parent = issueParent(issueKey)
+			node.Parent = fallback
 		}
-		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
+		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name), fallbackParent: fallback}
 	}
 	return rows.Err()
 }

@@ -427,7 +427,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 			t.Errorf("the whole-chain read of %d lenses sent %d %s, want %d", len(chain), got, family.name, family.want)
 		}
 	}
-	if bound := 3 + 5*batches; len(spy.statements) > bound {
+	if bound := 4 + 6*batches; len(spy.statements) > bound {
 		t.Errorf("the whole-chain read of %d lenses sent %d statements, want at most %d:\n%s",
 			len(chain), len(spy.statements), bound, strings.Join(spy.statements, "\n----\n"))
 	}

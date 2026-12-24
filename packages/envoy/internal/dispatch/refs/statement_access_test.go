@@ -257,13 +257,9 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 			continue
 		}
 		read := fmt.Sprintf("%s as %s", node, node.Alias)
-		switch {
-		case node.Type != "Index Scan" && node.Type != "Index Only Scan":
-			faults = append(faults, read+": no probe of an index")
-		case node.IndexCond == "":
-			faults = append(faults, read+": under no index condition")
-		case !explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(tb, node.Index)):
-			faults = append(faults, read+" under `"+node.IndexCond+"`: names nothing of the index's first key column")
+		switch fault := unkeyedRead(tb, keys, node); {
+		case fault != "":
+			faults = append(faults, fault)
 		case node.Relation != "graph_nodes":
 		case alias == "hidden_node" && node.Index != "graph_nodes_hidden":
 			faults = append(faults, read+": the reserved-rows predicate reads other than graph_nodes_hidden")
@@ -278,11 +274,43 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 	}
 }
 
+func requireTupleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name string, plan json.RawMessage) {
+	tb.Helper()
+	var faults []string
+	for _, node := range explaintest.Nodes(tb, plan) {
+		if node.Relation != "graph_tuples" {
+			continue
+		}
+		if fault := unkeyedRead(tb, keys, node); fault != "" {
+			faults = append(faults, fault)
+		}
+	}
+	if len(faults) > 0 {
+		tb.Errorf("%s reads graph_tuples other than by an index's key: %s\n%s", name, strings.Join(faults, "; "), explaintest.Outline(tb, plan))
+	}
+}
+
+func unkeyedRead(tb testing.TB, keys *explaintest.IndexKeys, node explaintest.Node) string {
+	tb.Helper()
+	read := fmt.Sprintf("%s as %s", node, node.Alias)
+	switch {
+	case node.Type != "Index Scan" && node.Type != "Index Only Scan":
+		return read + ": no probe of an index"
+	case node.IndexCond == "":
+		return read + ": under no index condition"
+	case !explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(tb, node.Index)):
+		return read + " under `" + node.IndexCond + "`: names nothing of the index's first key column"
+	}
+	return ""
+}
+
 // TestTheHeldReferencesStatementsReadEachRuleByItsKey reads the plan of every statement a held
-// read sends - the edge statement of each arm, both closure statements and each loader's - and of
-// the edge and closure statements a read that is not held sends, which bind a document's author
-// reservation on every read, each under both plan cache modes, with sequential and bitmap scans
-// off, so a read no index can key shows as a sequential scan or an index scan under no condition.
+// read sends - the edge statement of each arm, both closure statements, each loader's and the names
+// pass's - and of each statement a read that is not held sends that binds an author reservation on
+// every read - the outbound edge statement, both closure statements, the reasoning loader's and the
+// names pass's - each under both plan cache modes, with sequential and bitmap scans off, so a read
+// no index can key shows as a sequential scan or an index scan under no condition. The reasoning
+// loader's part_of walks read graph_tuples by an index's key too.
 func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	t.Parallel()
 	ctx := WithResultNodes(context.Background())
@@ -332,6 +360,18 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	if _, _, err := RemovedItemBlockNode(ctx, recorder, accessOutsider, ItemComment, "comment/"+accessPrivateComment+"#b2", 2); err != nil {
 		t.Fatalf("read the removed block for bob: %v", err)
 	}
+	for _, kindCase := range nodeAccessCases() {
+		if !slices.Contains([]string{graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk}, kindCase.kind) {
+			continue
+		}
+		var rows []edgeRow
+		for _, id := range slices.Concat(kindCase.hidden, kindCase.readable) {
+			rows = append(rows, edgeRow{otherKind: kindCase.kind, otherID: id})
+		}
+		if _, err := resolveNodes(ctx, recorder, openOutsider, false, rows); err != nil {
+			t.Fatalf("resolve the %s nodes for bob, not held: %v", kindCase.kind, err)
+		}
+	}
 
 	var statements []explaintest.Statement
 	sent := map[string]bool{}
@@ -365,6 +405,24 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			t.Errorf("bob's held closure read sent %d statements holding %q that bind an access rule, want one", got, marker)
 		}
 	}
+	for _, read := range []struct{ name, marker string }{
+		{"the names pass", namesTag},
+		{"the reasoning loader", "standing_ties"},
+	} {
+		var bound, unbound int
+		for _, statement := range statements {
+			switch {
+			case !strings.Contains(statement.SQL, read.marker):
+			case strings.Contains(statement.SQL, access.Marker):
+				bound++
+			default:
+				unbound++
+			}
+		}
+		if bound == 0 || unbound == 0 {
+			t.Errorf("the reads sent %d statements of %s that bind an access rule and %d that bind none, want each of a held read and of one that is not", bound, read.name, unbound)
+		}
+	}
 
 	scansOff := []explaintest.Statement{{SQL: "set local enable_seqscan = off"}, {SQL: "set local enable_bitmapscan = off"}}
 	keys := explaintest.NewIndexKeys(pool)
@@ -377,6 +435,9 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 		for _, mode := range explaintest.PlanCacheModes {
 			planned := plan(statement, mode)
 			requireRuleReadsKeyed(t, keys, name+" under "+mode, planned)
+			if strings.Contains(statement.SQL, "standing_ties") {
+				requireTupleReadsKeyed(t, keys, name+" under "+mode, planned)
+			}
 			nodes := explaintest.Nodes(t, planned)
 			for _, node := range nodes {
 				readAs[planAlias(node)] = true
@@ -417,6 +478,22 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			explaintest.RequireControlFails(t, control.name+" under "+mode, "the control", control.cannotTell, planned,
 				func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, control.name+" under "+mode, planned) })
 		}
+	}
+
+	walks := held("standing_ties")
+	if len(walks) == 0 {
+		t.Fatalf("no held reasoning loader statement to splice the walk's control into")
+	}
+	const from, to = "t.from_kind = ", "t.from_kind || '' = "
+	if !strings.Contains(walks[0].SQL, from) {
+		t.Fatalf("the held reasoning loader statement holds no %q to splice the walk's control into", from)
+	}
+	spliced := explaintest.Statement{SQL: strings.ReplaceAll(walks[0].SQL, from, to), Args: walks[0].Args}
+	for _, mode := range explaintest.PlanCacheModes {
+		planned := plan(spliced, mode)
+		explaintest.RequireControlFails(t, "the part_of walk probed by an expression of its kind under "+mode, "the control",
+			"a probe of graph_tuples by its key from one by a later column", planned,
+			func(tb testing.TB) { requireTupleReadsKeyed(tb, keys, "the walk's control under "+mode, planned) })
 	}
 }
 

@@ -6,6 +6,17 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
 
+// IssueKeyHiddenClause is true of an issue key the viewer may not read: a key an issue holds, by
+// that issue's project (IssueProjectClause), and a key no issue holds, by the project its prefix
+// names, so that a key of a project the viewer may not read is hidden whether or not an issue
+// holds it and a reader cannot tell a hidden issue from a missing one.
+func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
+	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
+		then not `+IssueProjectClause(keyExpr, viewerParam)+`
+		else exists (select 1 from projects named
+			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+}
+
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
 	project := `coalesce(` + issueProjectSQL(issueExpr) + `,
 		(select item_document.project_key from artifacts item_document where item_document.id = ` + artifactExpr + `))`
