@@ -299,7 +299,7 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		if creatorLogin != nil && creatorID != nil {
 			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
 		}
-		if refuseSelfDependentIn(read) != nil {
+		if namesSelfDependent(read) {
 			continue
 		}
 		heads[repo] = read
@@ -325,23 +325,23 @@ func refuseSelfDependent(section, name string) error {
 	return nil
 }
 
-func refuseSelfDependentIn(m Map) error {
-	for _, name := range slices.Sorted(maps.Keys(m.Apps)) {
-		if err := refuseSelfDependent("apps", name); err != nil {
-			return err
+func namesSelfDependent(m Map) bool {
+	for name := range m.Apps {
+		if contracts.SelfDependentCheck(name) {
+			return true
 		}
 	}
-	for _, oldName := range slices.Sorted(maps.Keys(m.Checks)) {
-		if i := slices.IndexFunc(m.Checks[oldName], contracts.SelfDependentCheck); i >= 0 {
-			return refuseSelfDependent(fmt.Sprintf("checks[%q]", oldName), m.Checks[oldName][i])
+	for _, targets := range m.Checks {
+		if slices.ContainsFunc(targets, contracts.SelfDependentCheck) {
+			return true
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(m.Workflows)) {
-		if err := refuseSelfDependent("workflows", name); err != nil {
-			return err
+	for name := range m.Workflows {
+		if contracts.SelfDependentCheck(name) {
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 func checkName(section, name string) error {
