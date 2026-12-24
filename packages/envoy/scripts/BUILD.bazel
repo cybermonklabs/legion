@@ -139,6 +139,11 @@ exports_files(
     ],
 )
 
+exports_files(
+    ["fixtures/github/workflow-run-same-repo-pull-request.json"],
+    visibility = ["//packages/envoy/internal/dispatch/delivery:__pkg__"],
+)
+
 filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),

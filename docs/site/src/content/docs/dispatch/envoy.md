@@ -59,8 +59,8 @@ notifications.github.unknown.unknown.installation   installation deleted or susp
 notifications.github.unknown.unknown.installation_repositories  repositories removed
 notifications.github.unknown.unknown.github_app_authorization   authorization revoked
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
-notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
-notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
+notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run that names no pull request, a pull_request or pull_request_target run of the repository's own head, or a run of its default branch
+notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch and not for a pull request
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)

@@ -243,12 +243,27 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		}
 		return nil
 	case "workflow":
-		if !strings.EqualFold(payload["repo"], settings.DeployRepo) || !workflowPathIs(payload["path"], settings.DeployWorkflowPath) {
+		if err := readCIResultsRun(ctx, r.pool, r.ciResultsReader, r.logger, payload); err != nil {
+			r.logger().Warn("dispatch delivery: an owed envelope's CI-results read failed; the CI-results repair reads the run",
+				"run_id", payload["run_id"], "error", githubapp.ShownErr(err))
+		}
+		if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
 			return nil
 		}
-		_, err := storeDeployDelivery(ctx, r.clock, r.pool, r.github, *settings, payload)
+		kind, ok := workflowRunKind(*settings, payload["path"])
+		if !ok {
+			return nil
+		}
+		_, err := storeTimelineRun(ctx, r.clock, r.pool, r.github, *settings, kind, payload, relayedCompletions{log: r.logger(), counter: r.relayedCompletions})
 		return err
 	default:
 		return fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])
 	}
+}
+
+func (r *Reconcile) ciResultsReader() *CIResults {
+	if r.ciResults != nil && r.ciResults.CIResults != nil {
+		return r.ciResults.CIResults
+	}
+	return NewCIResults(r.pool, r.github)
 }

@@ -211,7 +211,7 @@ func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
-	if err := MarkRunJobsUnfetchable(ctx, pool, "acme/widgets", 805, "not found"); err != nil {
+	if err := MarkRunJobsUnfetchable(ctx, pool, "acme/widgets", 805, nil, "not found"); err != nil {
 		t.Fatalf("MarkRunJobsUnfetchable: %v", err)
 	}
 	runRow := func() (unfetchable bool, complete bool) {
@@ -237,7 +237,7 @@ func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("UpsertRun once ended: %v", err)
 	}
-	if err := MarkRunJobsUnfetchable(ctx, pool, "acme/widgets", 805, "not found"); err != nil {
+	if err := MarkRunJobsUnfetchable(ctx, pool, "acme/widgets", 805, nil, "not found"); err != nil {
 		t.Fatalf("MarkRunJobsUnfetchable once ended: %v", err)
 	}
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 805, nil, nil, ListedAfterEnd(nil)); err != nil {

@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
@@ -184,16 +185,38 @@ var errPushNotHandedOver = errors.New("the push of a branch was not handed to th
 // intakeHoldRenew that the durable still delivers to it, and stops delivering the moment its hold
 // is lost.
 //
-// The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) drops a
-// workflow_run envelope whose pull_requests array is non-empty, which GitHub populates for a
-// same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
-// runs never arrive here at all; the five-minute reconcile is the only path that ever records
-// them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it. The normalizer relays a run of either CI-results workflow
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
-// such run arrives here, and route hands a completed one to the reader of CI-results runs
-// (readCIResultsRun).
+// The PR-checks workflow's runs reach the intake from Envoy's webhook normalizer
+// (contracts.GithubEnvelopes): a pull_request or pull_request_target run of the repository's own
+// head, whatever pull requests GitHub names for it, a run of its own default branch for any other
+// event, and any run that names no pull request, a run of a fork's head among them. A push or other
+// run of a pull request's branch that names the pull request is not relayed: no reader of the
+// delivery timeline reads it (ReadCheckRows reads pull_request runs). The deploy workflow wins where
+// both settings name one workflow (workflowRunKind), so a run of it is stored as a deploy run on the
+// live intake and on the owed replay alike. A run is written only where Dispatch holds no later
+// attempt of it and no later completion of the same attempt (upsertRunNotOlder), so a late envelope
+// older than the stored row changes nothing. A PR-checks envelope of any action but `completed`
+// reads and writes nothing, so such a run shows as running only once the five-minute listing lists
+// it. A deploy-workflow envelope and a `completed` envelope cost one read of the run
+// (storeWorkflowDelivery), whose answer is what is stored. Once a PR-checks run completes, that
+// attempt's jobs are read from the attempt's numbered listing, which must hold each job GitHub
+// counts once, and are written, with the delivery's run_jobs receipt, only where they prove the
+// attempt (storeAttemptJobs). Where this handling's guarded run write stores the completion of the
+// attempt a `completed` PR-checks envelope names, the intake logs "dispatch delivery: relayed
+// PR-checks completion accepted" and counts it (relayedCompletions), before the jobs read and
+// whether or not it then succeeds. Nothing else logs: not a run write that upsertRunNotOlder
+// refused, whatever the row holds when it is read again, and not a later handling of a delivery
+// whose run write committed, which finds the delivery's run receipt and writes nothing. A completed
+// envelope of either workflow is stored only once GitHub's read of the run reports that attempt
+// completed; until then, after a jobs read or write that proves nothing, after a 404 on the
+// numbered jobs listing of a run GitHub's read found (errAttemptJobsNotFound), and after any other
+// failed read or write that a later try can mend (timelineRetry), the envelope is handed back and
+// then kept for the reconcile's replay (storeTimelineRun), as a deploy run's always was. Only a 404
+// on the read of the run itself (ErrRunNotFound) ends a PR-checks envelope. A deploy-workflow run
+// that GitHub started for a pull request (pull_request or pull_request_target) is no deploy and is
+// not stored. The normalizer relays a run of either CI-results workflow (contracts.CIResultsPath,
+// contracts.CIResultsPushPath) whatever pull requests it names, and route hands a completed one to
+// the reader of CI-results runs (readCIResultsRun) and also stores it as a run of the setting that
+// names its workflow; the owed replay runs both as well.
 //
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
 // take-over starts and which stops with the hold or with ctx; Run returns once that watch has
@@ -300,21 +323,43 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 }
 
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
-	if taken, err := in.readCIResultsRun(ctx, payload); taken {
-		return false, err
-	}
+	resultsErr := readCIResultsRun(ctx, in.pool, func() *CIResults { return in.ciResults }, func() *slog.Logger { return in.tuning.log }, payload)
 	if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
-		return false, nil
+		return false, resultsErr
 	}
-	switch path := payload["path"]; {
+	kind, ok := workflowRunKind(*settings, payload["path"])
+	if !ok {
+		return false, resultsErr
+	}
+	wrote, err := storeTimelineRun(ctx, in.clock, in.pool, in.github, *settings, kind, payload, in.relayedCompletions())
+	return wrote, errors.Join(resultsErr, err)
+}
+
+func (in *Intake) relayedCompletions() relayedCompletions {
+	return relayedCompletions{log: in.tuning.log, counter: in.tuning.relayedCompletions}
+}
+
+func storeTimelineRun(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string, relayed relayedCompletions) (bool, error) {
+	if kind == DeliveryRunKindDeploy {
+		return storeDeployDelivery(ctx, clock, pool, github, settings, payload)
+	}
+	_, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindPRChecks, payload, relayed)
+	return false, deployTimelineRetry(err, settings.DeployRepo, settings)
+}
+
+func workflowRunKind(settings DeliverySettings, path string) (DeliveryRunKind, bool) {
+	switch {
 	case workflowPathIs(path, settings.DeployWorkflowPath):
-		return storeDeployDelivery(ctx, in.clock, in.pool, in.github, *settings, payload)
+		return DeliveryRunKindDeploy, true
 	case workflowPathIs(path, settings.PRChecksWorkflowPath):
-		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, DeliveryRunKindPRChecks, payload)
-		return false, err
+		return DeliveryRunKindPRChecks, true
 	default:
-		return false, nil
+		return "", false
 	}
+}
+
+func pullRequestEvent(event string) bool {
+	return event == "pull_request" || event == "pull_request_target"
 }
 
 func workflowPathIs(path, setting string) bool {
@@ -344,7 +389,10 @@ func timelineRetry(err error) error {
 }
 
 func storeDeployDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string) (bool, error) {
-	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindDeploy, payload)
+	if pullRequestEvent(payload["event"]) {
+		return false, nil
+	}
+	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindDeploy, payload, relayedCompletions{})
 	return wrote, deployTimelineRetry(err, settings.DeployRepo, settings)
 }
 
@@ -355,37 +403,37 @@ func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) 
 	return timelineRetry(err)
 }
 
-func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
+func readCIResultsRun(ctx context.Context, pool *store.Pool, reader func() *CIResults, log func() *slog.Logger, payload map[string]string) error {
 	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
-		return false, nil
+		return nil
 	}
 	repository := payload["repo"]
-	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, repository)
+	projects, err := specresults.DefaultRepositoryProjects(ctx, pool, repository)
 	if err != nil {
-		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
+		return fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
 	}
 	if len(projects) == 0 {
-		return false, nil
+		return nil
 	}
 	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
 	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
+		return fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
 	}
 	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
 	if err != nil {
-		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
+		return fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
 	}
-	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
+	read, err := reader().Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
 	switch {
 	case err != nil:
-		return true, err
+		return err
 	case read.Outcome == CIRunPending:
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
+		return fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
 	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
-		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
+		log().Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
 			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
 	}
-	return true, nil
+	return nil
 }
 
 var errMalformedPayload = errors.New("malformed envelope payload")
@@ -754,8 +802,8 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 	}, mergeEventAt)
 }
 
-func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
-	if payload["kind"] != "workflow" {
+func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string, relayed relayedCompletions) (bool, error) {
+	if payload["kind"] != "workflow" || (kind == DeliveryRunKindPRChecks && payload["action"] != "completed") {
 		return false, nil
 	}
 	repoFull := settings.DeployRepo
@@ -772,24 +820,40 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
+	if kind == DeliveryRunKindDeploy && fetched.Event != nil && pullRequestEvent(*fetched.Event) {
+		return false, nil
+	}
 
-	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
-		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
+	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
+	if payload["action"] == "completed" {
 		readAttempt := 0
 		if fetched.RunAttempt != nil {
 			readAttempt = *fetched.RunAttempt
 		}
 		if readAttempt < eventAttempt || (fetched.CompletedAt == nil && (eventAttempt == 0 || readAttempt == eventAttempt)) {
-			return false, fmt.Errorf("deploy run %d attempt %d has not reported its completion", runID, eventAttempt)
+			return false, fmt.Errorf("%s run %d attempt %d has not reported its completion", kind, runID, eventAttempt)
 		}
 	}
 
-	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
-		return false, fmt.Errorf("upsert run %d: %w", runID, err)
+	stored, err := storeRunNotOlder(ctx, pool, StoredRun(repoFull, kind, fetched))
+	if err != nil {
+		return false, err
 	}
-
 	if fetched.CompletedAt == nil {
 		return true, nil
+	}
+	if !stored.jobsDue {
+		return false, nil
+	}
+	if kind == DeliveryRunKindPRChecks {
+		if stored.accepted && fetched.RunAttempt != nil && *fetched.RunAttempt == eventAttempt {
+			relayed.accepted(repoFull, fetched)
+		}
+		err = storeAttemptJobs(ctx, pageRetry(clock), pool, github, repoFull, settings.Production(), owner, repo, fetched)
+		if errors.Is(err, ErrRunNotFound) {
+			err = fmt.Errorf("%w: %v", errAttemptJobsNotFound, err)
+		}
+		return true, err
 	}
 	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {
@@ -797,6 +861,49 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
 	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
+}
+
+var errAttemptJobsNotFound = errors.New("GitHub read the run and answered its attempt's numbered jobs listing with 404")
+
+// NewRelayedCompletionsCounter registers on registry envoy_dispatch_delivery_relayed_completions_total,
+// with no label: the handlings of completed PR-checks envelopes, live or replayed from the owed
+// queue, whose guarded run write stored the attempt's completion, each logged as "dispatch delivery:
+// relayed PR-checks completion accepted". The process serves its registry to callers with no
+// Dispatch identity, so the repository stays in the log line and out of the series. It counts
+// stored completions, not runs: a later handling of the same delivery, handed back or replayed
+// after its run write committed, finds the delivery's run receipt, writes nothing and counts
+// nothing, and a run write the not-older guard refused counts nothing. A process creates it once
+// and gives it to StartIntakes (WithRelayedCompletions) and to its Reconcile
+// (Reconcile.WithRelayedCompletions).
+func NewRelayedCompletionsCounter(registry *metrics.Registry) *metrics.Counter {
+	return registry.NewCounter("envoy_dispatch_delivery_relayed_completions_total",
+		"Handlings of completed PR-checks workflow envelopes, live or replayed from the owed queue, whose guarded run write stored the attempt's completion; a later handling of the same delivery writes nothing and does not count again; each also logs \"dispatch delivery: relayed PR-checks completion accepted\" at INFO with repo, run_id, run_attempt and conclusion")
+}
+
+type relayedCompletions struct {
+	log     *slog.Logger
+	counter *metrics.Counter
+}
+
+func (relayed relayedCompletions) accepted(repo string, run FetchedRun) {
+	conclusion := ""
+	if run.Conclusion != nil {
+		conclusion = *run.Conclusion
+	}
+	relayed.log.Info("dispatch delivery: relayed PR-checks completion accepted",
+		"repo", repo, "run_id", run.RunID, "run_attempt", *run.RunAttempt, "conclusion", conclusion)
+	relayed.counter.Inc()
+}
+
+func storeAttemptJobs(ctx context.Context, retry githubapp.PageRetry, pool *store.Pool, github *githubapp.Client, repoFull string, production Production, owner, repo string, run FetchedRun) error {
+	if run.RunAttempt == nil {
+		return fmt.Errorf("run %d: GitHub names no attempt of it, so no numbered jobs listing can prove it", run.RunID)
+	}
+	jobs, err := readAttemptJobs(ctx, retry, github, owner, repo, run.RunID, *run.RunAttempt)
+	if err != nil || len(jobs) == 0 {
+		return err
+	}
+	return UpsertRunJobs(ctx, pool, repoFull, run.RunID, run.RunAttempt, RunJobs(repoFull, run.RunID, jobs, production), listedNumbered(*run.RunAttempt))
 }
 
 const maxCommitPages = 5

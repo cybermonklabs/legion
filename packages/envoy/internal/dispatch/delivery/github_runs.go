@@ -26,7 +26,9 @@ import (
 // longer reaches this token. A permanent condition, unlike every other failure of those reads (a
 // transient 5xx, a rate limit) -- reconcile.reconcileRun marks the run's jobs unfetchable rather
 // than retrying forever, the same treatment github_prs.go's ErrPullRequestNotFound gives a
-// permanently-gone pull request.
+// permanently-gone pull request. The intake ends a PR-checks envelope only for the 404 of the run's
+// own read: a 404 on the numbered jobs listing of a run that read found keeps the envelope owed
+// (errAttemptJobsNotFound).
 var ErrRunNotFound = errors.New("workflow run not found or gone")
 
 // ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
@@ -315,12 +317,15 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 
 // FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id} --
 // the same object shape as one element of ListWorkflowRuns' workflow_runs array, decoded with the
-// same workflowRunItem/fetchedRunFromItem. Used by intake.go to re-verify a live NATS
-// workflow-run envelope's run_id against GitHub's own answer before trusting anything about it:
-// an Envoy /v1 bearer can publish an arbitrary envelope naming any repo/run_id/conclusion, so the
-// envelope is only ever used to know which run to look up, never to supply the facts stored. A
-// 404 is ErrRunNotFound and a 403 that is no rate limit ErrRunRefused (checkActionsAnswer). The
-// read waits between its tries on waits.
+// same workflowRunItem/fetchedRunFromItem. Used by intake.go to re-verify a workflow-run envelope
+// against GitHub's own answer: only producers granted GitHub's lane can publish on the subjects the
+// delivery consumer reads (the Envoy /v1 publish API refuses the GitHub source and topics), and the
+// intake still checks their envelopes. The intake reads every deploy-workflow envelope's run and
+// every `completed` envelope's run: the stored run, its completion and its jobs come from GitHub's
+// answer, never from the envelope. A PR-checks envelope of any other action reads and writes
+// nothing, so every attempt the intake stores is one GitHub's answer named. A 404 is
+// ErrRunNotFound, the one answer that ends a PR-checks envelope, and a 403 that is no rate limit
+// ErrRunRefused (checkActionsAnswer). The read waits between its tries on waits.
 func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) (FetchedRun, error) {
 	return fetchRun(ctx, waits, client, owner, repo, fmt.Sprintf("run %d", runID),
 		fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), runID))
@@ -438,6 +443,40 @@ func ListWorkflowRunAttemptJobs(ctx context.Context, waits pageClock, client *gi
 	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunAttemptJobs(ctx, owner, repo, runID, attempt, runJobsPageSize, pageRetry(waits), decode)
 	})
+}
+
+var errAttemptJobsPartial = errors.New("the attempt's jobs listing does not hold each job GitHub counts exactly once")
+
+func readAttemptJobs(ctx context.Context, retry githubapp.PageRetry, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
+	counted := -1
+	decode := func(body []byte) ([]FetchedJob, int, error) {
+		page, total, err := DecodeJobsPage(body)
+		if err == nil && counted < 0 {
+			counted = total
+		}
+		return page, total, err
+	}
+	jobs, err := readActionsItems(decode, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunAttemptJobs(ctx, owner, repo, runID, attempt, runJobsPageSize, retry, decode)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the jobs of run %d attempt %d: %w", runID, attempt, err)
+	}
+	seen := make(map[string]bool, len(jobs))
+	for _, job := range jobs {
+		key := "name " + job.Name
+		if job.ID != 0 {
+			key = "id " + strconv.FormatInt(job.ID, 10)
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("the jobs of run %d attempt %d: job %s listed twice: %w", runID, attempt, key, errAttemptJobsPartial)
+		}
+		seen[key] = true
+	}
+	if len(jobs) != max(counted, 0) {
+		return nil, fmt.Errorf("the jobs of run %d attempt %d: %d listed of the %d GitHub counts: %w", runID, attempt, len(jobs), counted, errAttemptJobsPartial)
+	}
+	return jobs, nil
 }
 
 // ListWorkflowRunJobsOfEveryAttempt reads the whole jobs listing, including jobs from older attempts.
@@ -730,6 +769,7 @@ func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
 		HeadCommitAt: run.HeadCommitAt, StartedAt: run.StartedAt, CreatedAt: &createdAt, CompletedAt: run.CompletedAt,
 		Conclusion: mapRunConclusionPtr(run.Conclusion), URL: run.URL,
 		HeadBranch: run.HeadBranch, Event: run.Event, RunAttempt: run.RunAttempt, AttemptStartedAt: run.AttemptStartedAt,
+		WorkflowPath: nonEmpty(run.Path),
 	}
 }
 

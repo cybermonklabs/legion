@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type intakeTuning struct {
@@ -37,6 +38,7 @@ type intakeTuning struct {
 	settingsWaiting         atomic.Pointer[func(retrying bool)]
 	recordWatchAttached     atomic.Pointer[func()]
 	log                     *slog.Logger
+	relayedCompletions      *metrics.Counter
 }
 
 func newIntakeTuning() *intakeTuning {
@@ -88,6 +90,13 @@ func WithShortTestHolds(enabled bool) IntakeOption {
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
 func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
+}
+
+// WithRelayedCompletions gives the intake the process's counter of accepted relayed PR-checks
+// completions (NewRelayedCompletionsCounter). Without it the intake still logs each one and counts
+// none.
+func WithRelayedCompletions(counter *metrics.Counter) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.relayedCompletions = counter }
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

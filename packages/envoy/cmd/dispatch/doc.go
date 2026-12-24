@@ -314,6 +314,37 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// envoy_dispatch_delivery_relayed_completions_total counts the handlings of completed PR-checks
+// workflow envelopes, live or replayed from delivery_owed_envelopes, whose guarded run write stored
+// the attempt's completion (delivery.NewRelayedCompletionsCounter). It has no label: GET /metrics
+// needs no credential, so the repository is named only in the log line. Each count also logs
+// "dispatch delivery: relayed PR-checks completion accepted" at INFO with repo, run_id,
+// run_attempt and conclusion, before the attempt's jobs read and whether or not it then succeeds.
+// A requested or in_progress envelope, a completion the not-older guard refused (whatever the row
+// holds when Dispatch reads it again), an envelope whose attempt GitHub's read does not name, a
+// deploy-workflow envelope and the five-minute listing log and count nothing, and so does a later
+// handling of a delivery whose run write committed, handed back or replayed: it finds the
+// delivery's run receipt and writes nothing. events.ci_runs holds neither the head repository nor
+// the default branch, so the relay check joins each completed run attempt of events.ci_runs
+// (repository, run_id, run_attempt) of the deploy repository's PR-checks workflow path by its
+// delivery_id to the CI lane's own copy of that workflow_run delivery, GitHub's body whole, which
+// the listener publishes on the CI stream for every run apart from this relay (events.bus, stream
+// ENVOY_CI_EVENTS). It keeps each run the listener's own rule relays: every run that names no pull
+// request, and a run that names one only where it is a CI-results run, a pull_request or
+// pull_request_target run of the repository's own head, or a run of any other event of the
+// repository's own head on its default branch. The runnable check calls contracts.GithubEnvelopes
+// on each copy's body, so it cannot drift from the listener, with controls of a CI-results push
+// that names a pull request (kept) and an ordinary push of a pull request's branch that names it
+// (left out). It reports each kept (repository, run_id, run_attempt) key that no
+// accepted-completion line names; repeated lines of one attempt match it once. It is UNKNOWN,
+// never a pass, when it keeps no run, when the logs of every Dispatch process do not cover its
+// whole window, or when a run's raw copy is missing (events.ci_markers records a delivery too
+// large to store whole). It counts only after the staging negative control: one relayed run whose
+// line is suppressed shows as a miss. A crash between the run write's commit and the line leaves
+// no line, and no later handling of that delivery writes one, so the check shows a miss and holds
+// the change that deletes the listing. The runnable check lands with that change
+// (cybermonklabs/legion#13542).
+//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.

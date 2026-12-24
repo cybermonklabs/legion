@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The topic guide says `workflow.<file>.<action>` also carries a `pull_request` or
+  `pull_request_target` run of the repository's own head that names a pull request.
+time: 2026-12-24T22:48:53Z
+custom:
+    Issue: INFRA-3663

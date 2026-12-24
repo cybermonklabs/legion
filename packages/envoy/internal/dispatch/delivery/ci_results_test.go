@@ -270,11 +270,13 @@ func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
 		}
 		mustEncode(t, w, g.run)
 	})
-	fake.handle(repo+"/actions/runs/{run_id}/attempts/{attempt}/jobs", func(w http.ResponseWriter, r *http.Request) {
+	jobs := func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		mustEncode(t, w, map[string]any{"total_count": len(g.jobs), "jobs": g.jobs})
-	})
+	}
+	fake.handle(repo+"/actions/runs/{run_id}/attempts/{attempt}/jobs", jobs)
+	fake.handle(repo+"/actions/runs/{run_id}/jobs", jobs)
 	fake.handle(repo+"/actions/runs/{run_id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()

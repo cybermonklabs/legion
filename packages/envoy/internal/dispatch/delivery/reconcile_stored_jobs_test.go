@@ -62,7 +62,7 @@ func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 		}
 		mustEncode(t, w, map[string]any{"total_count": len(listed), "workflow_runs": listed})
 	})
-	g.fake.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+	jobs := func(w http.ResponseWriter, r *http.Request) {
 		run := r.PathValue("id")
 		g.mu.Lock()
 		g.asked[run]++
@@ -88,7 +88,9 @@ func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 			githubtest.LinkNextPage(w, r, page+1)
 		}
 		mustEncode(t, w, map[string]any{"total_count": len(jobs), "jobs": jobs[start:end]})
-	})
+	}
+	g.fake.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", jobs)
+	g.fake.handle("GET /repos/acme/widgets/actions/runs/{id}/attempts/{attempt}/jobs", jobs)
 	return g
 }
 
@@ -427,7 +429,7 @@ func TestAPassWhoseProductionSettingsWereReplacedRecordsNoDeploys(t *testing.T) 
 		t.Helper()
 		for _, id := range []string{"973", "974"} {
 			payload := map[string]string{"kind": "workflow", "action": "completed", "run_id": id}
-			if stored, err := storeWorkflowDelivery(ctx, fakeIntakeClock(), pool, client, settings, DeliveryRunKindDeploy, payload); err != nil || !stored {
+			if stored, err := storeDeployDelivery(ctx, fakeIntakeClock(), pool, client, settings, payload); err != nil || !stored {
 				t.Fatalf("store deploy run %s: stored=%t, %v", id, stored, err)
 			}
 		}

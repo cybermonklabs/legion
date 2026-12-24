@@ -68,18 +68,20 @@ func newAttemptGitHub(t *testing.T, attempt int, kind DeliveryRunKind) *attemptG
 			"pull_requests": []any{},
 		}
 	}
+	jobs := func(w http.ResponseWriter, _ *http.Request) {
+		fake.jobReads.Add(1)
+		listed := []map[string]any{}
+		for _, job := range attemptJobs(int(fake.attempt.Load())) {
+			listed = append(listed, map[string]any{
+				"name": job.Name, "run_attempt": *job.RunAttempt, "status": "completed", "conclusion": string(*job.Conclusion),
+				"started_at": job.StartedAt.Format(time.RFC3339), "completed_at": job.CompletedAt.Format(time.RFC3339),
+			})
+		}
+		mustEncode(t, w, map[string]any{"total_count": len(listed), "jobs": listed})
+	}
 	handlers := map[string]http.HandlerFunc{
-		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", attemptRunID): func(w http.ResponseWriter, _ *http.Request) {
-			fake.jobReads.Add(1)
-			listed := []map[string]any{}
-			for _, job := range attemptJobs(int(fake.attempt.Load())) {
-				listed = append(listed, map[string]any{
-					"name": job.Name, "run_attempt": *job.RunAttempt, "status": "completed", "conclusion": string(*job.Conclusion),
-					"started_at": job.StartedAt.Format(time.RFC3339), "completed_at": job.CompletedAt.Format(time.RFC3339),
-				})
-			}
-			mustEncode(t, w, map[string]any{"total_count": len(listed), "jobs": listed})
-		},
+		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", attemptRunID):                    jobs,
+		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/attempts/{attempt}/jobs", attemptRunID): jobs,
 	}
 	if kind == DeliveryRunKindDeploy {
 		handlers[fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", attemptRunID)] = func(w http.ResponseWriter, _ *http.Request) {

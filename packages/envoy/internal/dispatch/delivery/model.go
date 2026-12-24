@@ -165,6 +165,7 @@ type DeliveryRun struct {
 	HeadBranch       *string                `json:"head_branch"`
 	Event            *string                `json:"event"`
 	AttemptStartedAt *time.Time             `json:"-"`
+	WorkflowPath     *string                `json:"-"`
 }
 
 func (run DeliveryRun) Created() time.Time {
