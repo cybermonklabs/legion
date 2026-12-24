@@ -441,20 +441,22 @@ lastseqfault_tests(
             "leader-copy/before-reads/envoy",
             "leader-copy/before-reads/planted-success",
             "leader-copy/after-reads",
-            "every-copy/before-reads/envoy",
-            "every-copy/before-reads/planted-success",
             "every-copy/after-reads",
             "transient",
         ],
         "TestLastSeqFaultTheRoleClaimBeforeLanding": [
             "leader-copy/after-reads/envoy",
             "leader-copy/after-reads/planted-success",
-            "every-copy/after-reads/envoy",
-            "every-copy/after-reads/planted-success",
             "transient",
         ],
     },
     data = ["//packages/envoy/internal/lastseqfault:all_files"],
+    outside = [
+        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy",
+        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success",
+        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy",
+        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
+    ],
     package = "./internal/lastseqfault/",
 )
 
