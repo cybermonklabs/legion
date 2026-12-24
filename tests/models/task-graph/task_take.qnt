@@ -199,9 +199,11 @@ module task_take {
       st.up.get(d) and not(st.stopping.get(d)) and (not(st.launched.get(d)) or not(on("R-seen"))) and
       not(st.done) and
       (if (st.record.get(d) >= 0)
-         // R-exist: launch only if no agent of that attempt exists. The recorded attempt must still be
-         // X's attempt when Dispatch can be read.
-         (st.record.get(d) == st.attempt or not(st.dup)) and
+         // CONFIRM (brief rule 8): the daemon confirms in Dispatch that its team still has X under
+         // the recorded attempt, then launches. Without CONFIRM it launches on its record alone when
+         // Dispatch cannot be read. R-exist: launch only if no agent of that attempt exists.
+         (if (on("CONFIRM")) st.dup and st.holder == d and st.record.get(d) == st.attempt
+          else st.record.get(d) == st.attempt or not(st.dup)) and
          not(on("R-exist-check") and st.live.exists(x => x.a == st.record.get(d)))
        else
          // R-down removed: the daemon launches on its own reading that X is open.

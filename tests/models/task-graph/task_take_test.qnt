@@ -2,7 +2,7 @@
 /// Scripted runs of task_take: each rule's break with the rule left out, and the same runs with every rule.
 
 module task_take_test_no_take {
-  import task_take(RULES = Set("R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run secondTakeGrantedTest =
     M::init
@@ -29,15 +29,13 @@ module task_take_test_no_take {
     .then(M::takeBoth)
     .then(M::mv("receive", "D1"))
     .then(M::mv("receive", "D2"))
-    .then(M::mv("launch", "D1"))
     .then(M::mv("launch", "D2"))
-    .then(M::mv("start", "D1"))
     .then(M::mv("start", "D2"))
-    .expect(M::p1 and M::p1a and M::s.live.size() == 1)
+    .expect(M::p1 and M::p1a and not(M::canMove(M::s, { kind: "launch", d: "D1", k: "" })))
 }
 
 module task_take_test_no_attempt {
-  import task_take(RULES = Set("R-take", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run oldReportCountsTest =
     M::init
@@ -60,7 +58,7 @@ module task_take_test_no_attempt {
 }
 
 module task_take_test_no_old {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run oldReportAppliedTest =
     M::init
@@ -83,7 +81,7 @@ module task_take_test_no_old {
 }
 
 module task_take_test_no_idem {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run lostAnswerStrandsTest =
     M::init
@@ -95,7 +93,7 @@ module task_take_test_no_idem {
 }
 
 module task_take_test_no_record {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run launchBeforeRecordTest =
     M::init
@@ -114,7 +112,7 @@ module task_take_test_no_record {
 }
 
 module task_take_test_no_exist {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run relaunchAfterCrashTest =
     M::init
@@ -132,7 +130,7 @@ module task_take_test_no_exist {
 }
 
 module task_take_test_no_exist_key {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run inFlightRelaunchTest =
     M::init
@@ -150,7 +148,7 @@ module task_take_test_no_exist_key {
 }
 
 module task_take_test_no_exist_check {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run keyAloneHoldsTest =
     M::init
@@ -168,7 +166,7 @@ module task_take_test_no_exist_check {
 }
 
 module task_take_test_no_seen {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run relaunchUnseenKeyHoldsTest =
     M::init
@@ -184,7 +182,7 @@ module task_take_test_no_seen {
 }
 
 module task_take_test_no_seen_key {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run relaunchUnseenTest =
     M::init
@@ -200,7 +198,7 @@ module task_take_test_no_seen_key {
 }
 
 module task_take_test_no_stop {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run releaseWhileAgentRunsTest =
     M::init
@@ -224,7 +222,7 @@ module task_take_test_no_stop {
 }
 
 module task_take_test_no_down {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run launchWithoutYesTest =
     M::init
@@ -241,7 +239,7 @@ module task_take_test_no_down {
 }
 
 module task_take_test_no_plan {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM"), MAX_FAULTS = 3) as M from "./task_take"
 
   run takeOfRemovedTaskTest =
     M::init
@@ -253,7 +251,7 @@ module task_take_test_no_plan {
 }
 
 module task_take_test_page {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM"), MAX_FAULTS = 3) as M from "./task_take"
 
   run voidedInputPassesComparisonTest =
     M::init
@@ -281,7 +279,7 @@ module task_take_test_page {
 }
 
 module task_take_test_no_dset {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run newCheckWhileDaemonDownTest =
     M::init
@@ -301,7 +299,7 @@ module task_take_test_no_dset {
 }
 
 module task_take_test_no_rid {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "R-ready", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "CONFIRM", "R-ready", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run retakeBringsBackReleaseTest =
     M::init
@@ -327,8 +325,32 @@ module task_take_test_no_rid {
     .expect(not(M::p1))
 }
 
+module task_take_test_no_confirm {
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+
+  run staleAnswerLaunchedWhileDownTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("personRelease", "D1"))
+    .then(M::mv("read", "D2"))
+    .then(M::mv("take", "D2"))
+    .then(M::mv("deliverTake", "D2"))
+    .then(M::mv("receive", "D2"))
+    .then(M::mv("launch", "D2"))
+    .then(M::mv("start", "D2"))
+    .then(M::mv("restart", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::downAs)
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .expect(not(M::p1) and M::p1a)
+}
+
 module task_take_test_no_restart {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run deadDaemonStrandsTest =
     M::init
@@ -358,7 +380,7 @@ module task_take_test_no_restart {
 }
 
 module task_take_test_person {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "DSET", "RID", "R-ready", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "DSET", "RID", "CONFIRM", "R-ready", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run personReleasesDeadDaemonTest =
     M::init
@@ -419,7 +441,7 @@ module task_take_test_person {
 }
 
 module task_take_test_person_nocheck {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "DSET", "RID", "R-ready", "PERSON"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "DSET", "RID", "CONFIRM", "R-ready", "PERSON"), MAX_FAULTS = 3) as M from "./task_take"
 
   run personReleasesEarlyTest =
     M::init
@@ -459,7 +481,7 @@ module task_take_test_person_nocheck {
 }
 
 module task_take_test_all {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready"), MAX_FAULTS = 3) as M from "./task_take"
 
   run secondTakeRefusedTest =
     M::init
@@ -615,7 +637,7 @@ module task_take_test_all {
 }
 
 module task_take_test_person_restart {
-  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "R-ready", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-record", "R-exist-check", "R-exist-key", "R-seen", "R-stop", "R-plan", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "R-ready", "PERSON", "PERSON-check"), MAX_FAULTS = 3) as M from "./task_take"
 
   run retakeAfterReleaseRefusedTest =
     M::init
@@ -636,5 +658,23 @@ module task_take_test_person_restart {
     .then(M::mv("retake", "D1"))
     .then(M::mv("deliverTake", "D1"))
     .then(M::mv("receive", "D1"))
+    .expect(not(M::canMove(M::s, { kind: "launch", d: "D1", k: "" })) and M::p1)
+
+  run staleAnswerNotLaunchedTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("personRelease", "D1"))
+    .then(M::mv("read", "D2"))
+    .then(M::mv("take", "D2"))
+    .then(M::mv("deliverTake", "D2"))
+    .then(M::mv("receive", "D2"))
+    .then(M::mv("launch", "D2"))
+    .then(M::mv("start", "D2"))
+    .then(M::mv("restart", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::downAs)
     .expect(not(M::canMove(M::s, { kind: "launch", d: "D1", k: "" })) and M::p1)
 }
