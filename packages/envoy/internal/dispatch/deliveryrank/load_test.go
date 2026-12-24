@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -432,6 +433,9 @@ func TestLoadDependencyClosureBeyondLimit(t *testing.T) {
 		select 'CORE-' || n, 'blocked_by', 'CORE-' || (n / 2)
 		from generate_series(2, $1::int + 1) n
 	`, dependents)
+	if err := testdb.ExecSetupMaintenance(t.Context(), db.Pool, `analyze issues, issue_links`); err != nil {
+		t.Fatalf("analyze the dependency fixture: %v", err)
+	}
 
 	starting := []string{"CORE-1"}
 	loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil, Readable{projects: []string{"CORE"}})
@@ -470,7 +474,10 @@ func assertUnread(t *testing.T, answer Answer, code string) {
 
 func seed(t *testing.T, db *store.Store, statement string, args ...any) {
 	t.Helper()
-	if _, err := db.Pool.Exec(t.Context(), statement, args...); err != nil {
+	if err := storetest.WithoutStatementTimeout(t.Context(), db.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), statement, args...)
+		return err
+	}); err != nil {
 		t.Fatalf("seed rank fixture: %v", err)
 	}
 }
