@@ -16,6 +16,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHeapReleaseFollowsWorkThatNeverGoesQuiet",
     "TestReservedActorRefused",
     "TestRunEndsWhenItsDriverStops",
+    "TestTheBinaryCompactsWithOhMyPisDefaults",
 ]
 
 # keep
@@ -89,6 +90,7 @@ go_test(
     timeout = "short",
     srcs = [
         "harness_client_test.go",
+        "harness_compaction_test.go",
         "harness_config_test.go",
         "harness_dirs_test.go",
         "harness_interfaces_test.go",
