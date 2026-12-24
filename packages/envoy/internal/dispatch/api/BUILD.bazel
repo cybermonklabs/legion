@@ -181,6 +181,17 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+ISSUE_LIST_CORPORA = [
+    "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps",
+    "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk",
+    "TestEachV2IssueFilterReadsOnlyItsOwnRows",
+    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues",
+    "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
+    "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
+    "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
+    "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
+]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -191,7 +202,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ISSUE_LIST_CORPORA),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -569,6 +580,29 @@ go_test_part(
     shared = True,
     tags = [
         "resources:memory:5500",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_LIST_CORPORA),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    env = dict(
+        _API_ENV,
+        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
+    ),
+    services = ["postgres"],
+    shared = True,
+    tags = [
+        "resources:memory:9600",
     ],
 )
 

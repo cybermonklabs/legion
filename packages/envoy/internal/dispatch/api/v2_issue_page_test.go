@@ -2,12 +2,14 @@ package api
 
 import (
 	"cmp"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -314,27 +316,20 @@ var seededCorpora = struct {
 	byProfile map[issuelistseed.Profile]issuelistseed.Corpus
 }{byProfile: map[issuelistseed.Profile]issuelistseed.Corpus{}}
 
-func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
-	t.Helper()
-	database := storetest.OpenFrom(t, "issuelistseed."+profile.String(), func(databaseURL string) error {
-		ctx := t.Context()
-		template, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the template of %s: %w", profile, err)
-		}
-		defer template.Pool.Close()
-		if err := template.Migrate(ctx); err != nil {
-			return fmt.Errorf("migrate the template of %s: %w", profile, err)
-		}
-		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
+// issueListCorpus is profile's corpus template: a copy of Open's migrated template that
+// issuelistseed fills with its issues and the board's asks and read marks, then analyzes and
+// vacuums.
+func issueListCorpus(profile issuelistseed.Profile) storetest.Filled {
+	return storetest.Filled{Key: "issuelistseed." + profile.String(), Fill: func(ctx context.Context, database *store.Store) error {
+		corpus, err := issuelistseed.Seed(ctx, database.Pool, profile)
 		if err != nil {
 			return err
 		}
-		if corpus, err = issuelistseed.WriteBoard(ctx, template.Pool, corpus); err != nil {
+		if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
 			return err
 		}
 		for _, vacuum := range []string{`vacuum (analyze)`, `vacuum issues`} {
-			if _, err := template.Pool.Exec(ctx, vacuum); err != nil {
+			if _, err := database.Pool.Exec(ctx, vacuum); err != nil {
 				return fmt.Errorf("%s the template of %s: %w", vacuum, profile, err)
 			}
 		}
@@ -342,10 +337,25 @@ func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store
 		defer seededCorpora.Unlock()
 		seededCorpora.byProfile[profile] = corpus
 		return nil
-	})
+	}}
+}
+
+func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, issueListCorpus(profile))
 	seededCorpora.Lock()
 	defer seededCorpora.Unlock()
 	return database, seededCorpora.byProfile[profile]
+}
+
+// eagerIssueListCorpora is the corpus templates TestMain makes before the tests where
+// DISPATCH_API_ISSUE_LIST_CORPORA is set: api_issue_list_test, the part that runs the tests reading
+// them, sets it, and every other run leaves each template to the first test that asks.
+func eagerIssueListCorpora() []storetest.Filled {
+	if os.Getenv("DISPATCH_API_ISSUE_LIST_CORPORA") == "" {
+		return nil
+	}
+	return []storetest.Filled{issueListCorpus(issuelistseed.Production), issueListCorpus(issuelistseed.AccessTree)}
 }
 
 func recordV2ChainFills(t *testing.T, database *store.Store, done bool) {
