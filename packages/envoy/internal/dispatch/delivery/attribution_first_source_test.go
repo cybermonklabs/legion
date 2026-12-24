@@ -92,6 +92,9 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 		},
 		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": pull.baseRepository()}},
 	}
+	if len(pull.commits) > 0 {
+		answer["commits"] = len(pull.commits)
+	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
 	}
