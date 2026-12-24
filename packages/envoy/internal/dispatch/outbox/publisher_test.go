@@ -450,7 +450,6 @@ func TestEngineProjectionDoesNotCarryIssueEnvelopeReplyMetadata(t *testing.T) {
 	}
 }
 
-
 func TestEngineOnlyIssueFactNeverPublishesOnOrdinaryTopics(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

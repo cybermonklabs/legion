@@ -11,13 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) appendCancelDeliveryReceipt(ctx context.Context, tx pgx.Tx, delivery model.MessageDelivery) (model.Event, error) {
+const takeWorkCancelReceipt = `
+	taken as (
+		update work_cancel_messages c set taken = true
+		from settled d, work_session_requests r
+		where d.direct and d.state = 'sent' and c.request_id = d.message_id and c.session_id = d.session_id
+		  and not c.taken and r.request_id = c.request_id and r.state = 'cancelled'
+		returning r.issue_key, r.run_epoch, r.mode_epoch, c.mode, c.record_revision
+	)`
+
+func (s *server) takeRepliedCancelReceipt(ctx context.Context, tx pgx.Tx, delivery model.MessageDelivery) (model.Event, error) {
 	var issue engineIssue
-	var payload engineevent.EngineWorkCancelDeliveredPayload
-	payload.RequestID = delivery.MessageID
-	err := tx.QueryRow(ctx, `update work_cancel_messages c set taken=true from work_session_requests r
-		where c.request_id=$1 and c.session_id=$2 and not c.taken and r.request_id=c.request_id and r.state='cancelled'
-		returning r.issue_key,r.run_epoch,r.mode_epoch,c.mode,c.record_revision`,
+	payload := engineevent.EngineWorkCancelDeliveredPayload{RequestID: delivery.MessageID}
+	err := tx.QueryRow(ctx, `with settled as (
+		select $1::uuid as message_id, $2::text as session_id, 'sent'::text as state, true as direct
+	), `+takeWorkCancelReceipt+`
+	select issue_key, run_epoch, mode_epoch, mode, record_revision from taken`,
 		delivery.MessageID, delivery.SessionID).Scan(&issue.Key, &issue.RunEpoch, &issue.ModeEpoch, &issue.Mode, &payload.RecordRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Event{}, nil
@@ -25,6 +34,10 @@ func (s *server) appendCancelDeliveryReceipt(ctx context.Context, tx pgx.Tx, del
 	if err != nil {
 		return model.Event{}, err
 	}
+	return s.appendCancelDeliveryReceipt(ctx, tx, issue, payload)
+}
+
+func (s *server) appendCancelDeliveryReceipt(ctx context.Context, tx pgx.Tx, issue engineIssue, payload engineevent.EngineWorkCancelDeliveredPayload) (model.Event, error) {
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue.Key)); err != nil {
 		return model.Event{}, err
 	}

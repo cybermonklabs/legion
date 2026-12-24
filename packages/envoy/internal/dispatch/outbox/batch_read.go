@@ -56,7 +56,7 @@ type pendingEvent struct {
 	// event has no destinations: it is backed off, and holds back no other event.
 	failure    error
 	failureLog string
-	record *recordIssue
+	record     *recordIssue
 }
 
 // recordIssue is the issue a record row names in its payload (`issue`), as readBatchSQL joins it:
@@ -79,7 +79,6 @@ type routing struct {
 	claimant string
 }
 
-//
 // Of the rows read, the batch keeps every row before its batchSize-th due one in id order, and that
 // row: at most batchSize events are sent per batch, and each owner keeps a prefix of its events, the
 // owners' events interleaved as they were written, so a backlog over many owners makes short chains

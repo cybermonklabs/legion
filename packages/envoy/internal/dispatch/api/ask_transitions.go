@@ -41,11 +41,11 @@ type askTransition struct {
 	// Payload builds the event's payload from the one every transition carries (the ask after
 	// the transition, whose thread_logins the event's insert reads); nil appends that payload as
 	// it is.
-	Payload func(model.AskEventPayload) any
+	Payload     func(model.AskEventPayload) any
+	BeforeEvent func(context.Context, pgx.Tx, model.Ask) error
 	// After runs once the transition's own event is appended, still inside the
 	// transaction; the events it returns are published with it.
 	After func(context.Context, pgx.Tx, *docs.Ledger, model.Ask) ([]*model.Event, error)
-	BeforeEvent func(context.Context, pgx.Tx, model.Ask) error
 }
 
 // answerRevision is the question revision a human reviewed before choosing an answer.

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -833,13 +834,23 @@ func (s *server) completeMessageDelivery(
 			if err != nil {
 				return model.MessageDelivery{}, err
 			}
+			var issue engineIssue
+			var key *string
+			payload := engineevent.EngineWorkCancelDeliveredPayload{RequestID: message.ID}
 			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
-				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
-				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-				returning `+messageDeliveryColumns, message.ID, pending.attempt, pending.claimedAt, envelopeID,
-				written, writtenFailure, reported.Duplicate, reported.SessionID))
-			if err == nil && message.IssueKey == nil && settled.State == model.DeliveryStateSent {
-				cancelReceipt, err = s.appendCancelDeliveryReceipt(ctx, tx, settled)
+				with settled as (
+					update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
+					where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
+					returning *, $9::boolean as direct
+				), `+takeWorkCancelReceipt+`
+				select `+messageDeliveryColumns+`, taken.issue_key, coalesce(taken.run_epoch, 0),
+					coalesce(taken.mode_epoch, 0), coalesce(taken.mode, ''), coalesce(taken.record_revision, 0)
+				from settled left join taken on true`, message.ID, pending.attempt, pending.claimedAt, envelopeID,
+				written, writtenFailure, reported.Duplicate, reported.SessionID, message.IssueKey == nil),
+				&key, &issue.RunEpoch, &issue.ModeEpoch, &issue.Mode, &payload.RecordRevision)
+			if err == nil && key != nil {
+				issue.Key = *key
+				cancelReceipt, err = s.appendCancelDeliveryReceipt(ctx, tx, issue, payload)
 			}
 			return settled, err
 		},
@@ -1553,7 +1564,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if message.IssueKey == nil {
-			receipt, err := s.appendCancelDeliveryReceipt(r.Context(), tx, attempt)
+			receipt, err := s.takeRepliedCancelReceipt(r.Context(), tx, attempt)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
