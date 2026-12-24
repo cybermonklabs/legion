@@ -194,10 +194,21 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 						ModeEpoch: modeEpoch, ExpectedRevision: revision, AuthorityEpoch: json.RawMessage("null"),
 						SessionAttempt: attempt, RequestIDOfSession: &id, Role: "merger",
 						State: state, Cause: state, SessionID: &merger}
+					if state == "running" {
+						fact.AgentKey = new("fresh:" + attempt)
+					}
 					code, wire := dispatchAnswerWith(t, d.base, http.MethodPost, path+"/session-facts", fact, daemon)
 					var answer engineevent.EngineHTTPAnswer
 					if code != http.StatusOK || json.Unmarshal(wire, &answer) != nil || answer.Answer != "committed" {
 						t.Fatalf("record merger's %s fact: HTTP %d: %s", state, code, wire)
+					}
+					if state == "running" {
+						var bound bool
+						err := db.QueryRow(ctx, `select proves_running from issue_session_facts
+							where issue_key = $1 and fact_id = $2`, key, fact.RequestID).Scan(&bound)
+						if err != nil || !bound {
+							t.Fatalf("Dispatch did not bind the running receipt to the work request: %v, %v", bound, err)
+						}
 					}
 					revision = answer.CurrentRevision
 				}
