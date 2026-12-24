@@ -1502,10 +1502,17 @@ test("session pages order and continue by the same key, also when a claim starts
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   // Fifty sessions whose span and belonging start at t + 2 min, and one that belongs from its
-  // claim at t + 2.5 min but whose span starts at t. Sorted by belonging start, the claimed session
-  // comes last; sorted by span start, it comes first.
+  // first claim at t + 2.5 min but whose span starts at t. Sorted by belonging start, the claimed
+  // session comes last; sorted by span start, it comes first. Its root claim row has the store's
+  // shape (agent-infra#19395): the session's span in startedAt and endedAt, and two claims, so the
+  // session must still be one row.
   const titled = Array.from({ length: 50 }, (_, i) => `titled-${String(i).padStart(2, "0")}`);
-  const member = (sessionId: string, startedAt: number, evidence: Evidence[]) => ({
+  const member = (
+    sessionId: string,
+    startedAt: number,
+    evidence: Evidence[],
+    claimPeriods: { from: number; to: number | null }[] = []
+  ) => ({
     issueKey: "DEMO-100",
     host: "good",
     sessionId,
@@ -1514,12 +1521,21 @@ test("session pages order and continue by the same key, also when a claim starts
     startedAt,
     endedAt: null,
     evidence,
+    claimPeriods,
   });
   const memberships = sources.memberships;
   sources.memberships = async function* (cut, signal) {
     yield* memberships(cut, signal);
     for (const sessionId of titled) yield member(sessionId, t + 2 * minute, ["title"]);
-    yield member("claimed", t + 2.5 * minute, ["claim"]);
+    yield member(
+      "claimed",
+      t,
+      ["claim"],
+      [
+        { from: t + 2.5 * minute, to: t + 2.6 * minute },
+        { from: t + 2.8 * minute, to: null },
+      ]
+    );
   };
   const spans = sources.transcriptSpans;
   sources.transcriptSpans = async function* (cut, signal) {
