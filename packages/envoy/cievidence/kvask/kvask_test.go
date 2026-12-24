@@ -47,7 +47,7 @@ func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 		return request, entry.Revision()
 	}
 
-	if put, err := kvask.Ask(ctx, kv, first); err != nil || !put {
+	if put, err := kvask.Ask(ctx, conn, kv, first); err != nil || !put {
 		t.Fatalf("the first ask of %s put %t (%v), want a request put", head, put, err)
 	}
 	got, revision := stored(head)
@@ -57,7 +57,7 @@ func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 
 	second := first
 	second.Reason, second.AskedAt = "a held run", asked.Add(time.Minute)
-	if put, err := kvask.Ask(ctx, kv, second); err != nil || put {
+	if put, err := kvask.Ask(ctx, conn, kv, second); err != nil || put {
 		t.Fatalf("a second ask while the first waits put %t (%v), want none put", put, err)
 	}
 	if got, again := stored(head); got != first || again != revision {
@@ -67,22 +67,22 @@ func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 	if err := kv.Delete(ctx, cievidence.AskKey(head)); err != nil {
 		t.Fatal(err)
 	}
-	if put, err := kvask.Ask(ctx, kv, second); err != nil || !put {
+	if put, err := kvask.Ask(ctx, conn, kv, second); err != nil || !put {
 		t.Fatalf("an ask after the request was answered put %t (%v), want a request put", put, err)
 	}
-	if got, _ := stored(head); got != second {
-		t.Fatalf("the request asked again is %+v, want %+v", got, second)
+	if got, again := stored(head); got != second || again != revision+2 {
+		t.Fatalf("the request asked again is %+v at revision %d, want %+v at %d, over the delete marker at %d", got, again, second, revision+2, revision+1)
 	}
 
 	dotted := cievidence.ReadRequest{Head: cievidence.Head{Owner: "sjawhar", Repo: ".github..v2.", SHA: head.SHA}, Reason: "backfill", AskedAt: asked}
-	if put, err := kvask.Ask(ctx, kv, dotted); err != nil || !put {
+	if put, err := kvask.Ask(ctx, conn, kv, dotted); err != nil || !put {
 		t.Fatalf("the ask of %s put %t (%v), want a request put", dotted.Head, put, err)
 	}
 	if got, _ := stored(dotted.Head); got != dotted {
 		t.Fatalf("the request of %s is %+v, want %+v", dotted.Head, got, dotted)
 	}
 
-	if _, err := kvask.Ask(ctx, kv, cievidence.ReadRequest{Head: head, AskedAt: asked}); err == nil {
+	if _, err := kvask.Ask(ctx, conn, kv, cievidence.ReadRequest{Head: head, AskedAt: asked}); err == nil {
 		t.Error("an ask that names no reason is put")
 	}
 
@@ -90,7 +90,7 @@ func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := cievidence.ReadRequest{Head: cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "72bdb00e0000000000000000000000000000000a"}, Reason: "backfill", AskedAt: asked}
-	put, err := kvask.Ask(ctx, kv, gone)
+	put, err := kvask.Ask(ctx, conn, kv, gone)
 	if err == nil || put || errors.Is(err, jetstream.ErrKeyExists) {
 		t.Fatalf("an ask on a store that is gone answers %t, %v; want its failure", put, err)
 	}

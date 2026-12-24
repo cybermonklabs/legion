@@ -106,7 +106,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
 			if rev == 0 {
-				return kv.CreateWithin(ctx, key, buf)
+				return s.create(ctx, kv, key, buf, recordWriter)
 			}
 			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
@@ -119,12 +119,42 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return spent(attempt+1, err)
 		case kvErrorLasts(err):
 			return err
-		case bus.IsCASConflict(err):
+		case bus.IsCASConflict(err), errors.Is(err, bus.ErrSubjectExists):
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
 			retryErr = err
 		}
 	}
+}
+
+const (
+	ciStream          = "KV_" + bus.CIStateBucket
+	recordWriter      = "ci_record"
+	readRequestWriter = "ci_read_request"
+)
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+func (s *Store) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
+	if s.guardRequests != nil {
+		return bus.JetStreamAPI{Requests: s.guardRequests, Unreadable: s.unreadable}
+	}
+	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: kv.Conn()}, Unreadable: s.unreadable}
+}
+
+func (s *Store) registerSeries(writers ...string) {
+	api := bus.JetStreamAPI{Unreadable: s.unreadable}
+	for _, writer := range writers {
+		api.RegisterUnreadableSeries(ciStream, writer)
+	}
+}
+
+func (s *Store) create(ctx context.Context, kv bus.KeyValue, key string, value []byte, writer string) (uint64, error) {
+	return bus.CreateIfAbsent(ctx, s.subjectGuard(kv), ciStream, "$KV."+bus.CIStateBucket+"."+key, writer, func(ctx context.Context, expected uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, expected)
+	})
 }
 
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
@@ -344,5 +374,5 @@ var lastingKVErrors = []error{
 	nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrPermissionViolation,
 	nats.ErrBucketNotFound,
 	nats.ErrJetStreamNotEnabled, nats.ErrJetStreamNotEnabledForAccount,
-	nats.ErrMaxPayload, bus.ErrRefused,
+	nats.ErrMaxPayload, bus.ErrRefused, bus.ErrUnreadableSubject,
 }

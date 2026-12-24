@@ -54,7 +54,7 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 	stream := "KV_" + consumernames.SessionBucket
-	want := []string{"$JS.API.STREAM.MSG.GET." + stream, "$KV." + consumernames.SessionBucket + ".>"}
+	want := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.MSG.GET." + stream, "$KV." + consumernames.SessionBucket + ".>"}
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Listener":     natsgrant.Listener("example-host-a"),
 		"ListenerHost": natsgrant.ListenerHost("example-host-a"),

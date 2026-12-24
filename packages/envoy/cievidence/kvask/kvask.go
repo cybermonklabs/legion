@@ -5,30 +5,34 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
-func Ask(ctx context.Context, kv jetstream.KeyValue, request cievidence.ReadRequest) (bool, error) {
+const askWriter = "ci_read_request"
+
+// Ask puts request under its head's ask key in kv, through the guard of a write that expects its
+// key empty (the bus's CreateIfAbsent), whose reads of kv's stream it sends on conn: it answers
+// true where it wrote the ask, at expected 0 or over a delete or purge marker, and false where an
+// ask already waits. Every other answer of the guard, a key the stream's leader lists but cannot
+// read among them, is an error, and the ask is not written.
+func Ask(ctx context.Context, conn *nats.Conn, kv jetstream.KeyValue, request cievidence.ReadRequest) (bool, error) {
 	value, err := cievidence.EncodeReadRequest(request)
 	if err != nil {
 		return false, err
 	}
-	if _, err := kv.Create(ctx, cievidence.AskKey(request.Head), value); err != nil {
-		if wrongLastSequenceAtZero(err) {
-			return false, fmt.Errorf("kvask: ask a read of %s: the store could not read the ask's key, so whether an ask waits is unknown (the stream answered %q)", request.Head, err.Error())
-		}
-		if errors.Is(err, jetstream.ErrKeyExists) {
-			return false, nil
-		}
-		return false, fmt.Errorf("kvask: ask a read of %s: %w", request.Head, err)
+	key := cievidence.AskKey(request.Head)
+	stream, subject := "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key
+	_, err = bus.CreateIfAbsent(ctx, bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: conn}}, stream, subject, askWriter, func(ctx context.Context, expected uint64) (uint64, error) {
+		return kv.Update(ctx, key, value, expected)
+	})
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, bus.ErrSubjectExists):
+		return false, nil
 	}
-	return true, nil
-}
-
-const wrongLastSequenceZero = "wrong last sequence: 0"
-
-func wrongLastSequenceAtZero(err error) bool {
-	apiErr, ok := errors.AsType[*jetstream.APIError](err)
-	return ok && apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence && apiErr.Description == wrongLastSequenceZero
+	return false, fmt.Errorf("kvask: ask a read of %s: %w", request.Head, err)
 }

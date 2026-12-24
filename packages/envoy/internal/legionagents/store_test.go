@@ -786,13 +786,6 @@ type claimFirst struct {
 	once   sync.Once
 }
 
-func (c *claimFirst) Create(key string, value []byte) (uint64, error) {
-	if key == c.key {
-		c.once.Do(c.before)
-	}
-	return c.KeyValue.Create(key, value)
-}
-
 func (c *claimFirst) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return claimFirstJS{KeyValue: inner, claim: c}
 }
@@ -802,11 +795,11 @@ type claimFirstJS struct {
 	claim *claimFirst
 }
 
-func (c claimFirstJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	if key == c.claim.key {
+func (c claimFirstJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == c.claim.key && revision == 0 {
 		c.claim.once.Do(c.claim.before)
 	}
-	return c.KeyValue.Create(ctx, key, value, opts...)
+	return c.KeyValue.Update(ctx, key, value, revision)
 }
 
 func TestABatchLosingASessionMidWriteNamesWhatItWrote(t *testing.T) {

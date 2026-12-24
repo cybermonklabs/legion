@@ -344,9 +344,12 @@ come the session consumers' selection bucket's calls, `envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
 in the default fixed mode reads at its start and on every new connection, making no consumer call
-on that connection until the read says the cutover has not converted the bucket: the leader read
-of a key's last message, `$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`, and the writes to
-`$KV.envoy_session_consumers.>` (`natsgrant.KVRecordStore`), the two calls the selection store
+on that connection until the read says the cutover has not converted the bucket: the leader's
+filtered info of the stream, `$JS.API.STREAM.INFO.KV_envoy_session_consumers`, which the guard of
+a record's first write reads beside the key's last message, so no listener writes a record at
+revision 0 without the guard's read; the leader read of a key's last message,
+`$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`; and the writes to
+`$KV.envoy_session_consumers.>` (`natsgrant.KVRecordStore`), the three calls the selection store
 makes. They hold no create or update of the bucket's stream, so no listener makes the bucket, or
 makes it again empty after a loss: the operator's create-bucket does, and every session-consumer
 call of the fresh mode refuses until it has. `HostPermissions` holds
@@ -616,8 +619,9 @@ What the lists do not hold back:
   takeover subjects wherever a client subscribes them: the cycle refusal above holds only for the
   notification stream's own consumers. No row creates such a consumer: this one is read from the
   server's rule above.
-- Its selection bucket calls are `ListenerPermissions`' leader read
-  (`$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`) and, in place of its write of every key, the
+- Its selection bucket calls are `ListenerPermissions`' leader reads
+  (`$JS.API.STREAM.INFO.KV_envoy_session_consumers` and
+  `$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers`) and, in place of its write of every key, the
   writes of a session's record and of its own durable's: `$KV.envoy_session_consumers.*` (a session
   id is one token) and `$KV.envoy_session_consumers.durable.listener-<machine id>`. So it writes
   every session's selection record, which names the consumer a session's messages come from in the

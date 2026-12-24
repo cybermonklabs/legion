@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Bucket interface {
@@ -89,6 +90,9 @@ type KV struct {
 	KV  bus.KeyValue
 	JS  nats.JetStreamContext
 	Log *slog.Logger
+
+	unreadable    *metrics.Counter
+	guardRequests guardRequests
 }
 
 const scanIdle = 5 * time.Second
@@ -101,7 +105,35 @@ func (k KV) Get(key string) ([]byte, uint64, error) {
 	return entry.Value(), entry.Revision(), nil
 }
 
-func (k KV) Create(key string, value []byte) (uint64, error) { return k.KV.Create(key, value) }
+// Create writes a record's first value through the guard of a write that expects its key empty
+// (bus.CreateIfAbsent): a value the stream's leader holds answers an error matching
+// nats.ErrKeyExists, as a create over a live key does, and a key the leader lists but cannot read
+// answers bus.ErrUnreadableSubject and writes nothing.
+func (k KV) Create(key string, value []byte) (uint64, error) {
+	revision, err := bus.CreateIfAbsent(context.Background(), k.subjectGuard(), mergeStateStream, "$KV."+bus.MergeStateBucket+"."+key, mergeStateWriter, func(_ context.Context, expected uint64) (uint64, error) {
+		return k.KV.Update(key, value, expected)
+	})
+	if errors.Is(err, bus.ErrSubjectExists) {
+		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
+	}
+	return revision, err
+}
+
+const (
+	mergeStateStream = "KV_" + bus.MergeStateBucket
+	mergeStateWriter = "merge_state"
+)
+
+type guardRequests interface {
+	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
+}
+
+func (k KV) subjectGuard() bus.JetStreamAPI {
+	if k.guardRequests != nil {
+		return bus.JetStreamAPI{Requests: k.guardRequests, Unreadable: k.unreadable}
+	}
+	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: k.KV.Conn()}, Unreadable: k.unreadable}
+}
 
 func (k KV) Update(key string, value []byte, last uint64) (uint64, error) {
 	return k.KV.Update(key, value, last)
