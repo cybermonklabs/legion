@@ -1212,6 +1212,7 @@ go_test_part(
 go_test_part(
     name = "listener_dispatch_store_test",
     size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
@@ -1225,6 +1226,7 @@ go_test_part(
 go_test_part(
     name = "listener_dispatch_google_identity_test",
     size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
