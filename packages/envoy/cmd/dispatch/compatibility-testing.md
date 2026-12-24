@@ -6,7 +6,8 @@ From the repository root, run the comparison against the pinned previous release
 bazel test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 ```
 
-The release workflow sets `TWO_BUILDS_PREVIOUS` to compare against the full commit of the release it replaces. With that variable unset, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
+To compare against a different release, set `TWO_BUILDS_PREVIOUS` to its full commit ID.
+Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
