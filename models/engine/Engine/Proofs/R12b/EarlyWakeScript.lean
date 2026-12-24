@@ -100,6 +100,21 @@ private theorem tailTimed (faulty : Bool) (n : Nat) : timedEvent (wakeTailLabel 
   unfold wakeTailLabel
   split <;> rfl
 
+private theorem tailNoReady (faulty : Bool) (n id : Nat) :
+    wakeTailLabel faulty n ≠ .ingress (.ready id) := by
+  unfold wakeTailLabel
+  split <;> intro h <;> cases h
+
+private theorem tailNoStop (faulty : Bool) (n : Nat) (receipt : StopReceipt) :
+    wakeTailLabel faulty n ≠ .ingress (.stopFeed receipt) := by
+  unfold wakeTailLabel
+  split <;> intro h <;> cases h
+
+private theorem tailNotConnected (faulty : Bool) (n id : Nat) :
+    timedEvent (wakeTailLabel faulty n) ≠ some (.connected id) := by
+  rw [tailTimed]
+  split <;> intro h <;> cases h
+
 private theorem tailNoEnd (faulty : Bool) (n episode : Nat) :
     wakeTailLabel faulty n ≠ .releaseEndInput episode := by
   unfold wakeTailLabel
@@ -149,12 +164,12 @@ theorem wakeFitsInputs (merge : OpaqueMerge.State) (faulty : Bool) : CausalInput
       all_goals first | (cases arrives; rfl) | (cases arrives; cases intake)
   refine ⟨⟨native, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
-  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
-  · intro n stop; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
+  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [tailNoReady]
+  · intro n stop; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [tailNoStop]
   · intro n id seen
     simp only [Seen, atEvent] at seen
-    all_goals first | (subst id; exact ⟨6, by decide, rfl⟩) | (subst id; exact ⟨19, by decide, rfl⟩) |
-      (split at seen <;> cases seen) | cases seen
+    cases faulty <;> wake_cases n <;> simp [tailNotConnected] at seen
+    all_goals first | (subst id; exact ⟨6, by decide, rfl⟩) | (subst id; exact ⟨19, by decide, rfl⟩)
   · intro n ask seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> wake_cases n <;> simp only [labelsEvent, tailTimed] at seen <;> simp at seen
