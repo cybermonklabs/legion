@@ -332,7 +332,10 @@
           "nextWakeAt": "2126-10-06T08:40:12Z",
           "last": false
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-208": {
       "key": "LEGION-208",
@@ -687,7 +690,10 @@
             "pass": 3
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -729,7 +735,10 @@
           "drawnAt": "2126-09-21T18:42:11Z",
           "plan": "default"
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-210": {
       "key": "LEGION-210",
@@ -842,7 +851,10 @@
             "pass": 1
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-211": {
       "key": "LEGION-211",
@@ -945,7 +957,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-212": {
       "key": "LEGION-212",
@@ -1026,7 +1041,10 @@
         "answeredBy": "ask"
       },
       "treeMovedAt": "2126-09-22T09:12:00Z",
-      "quietHours": 0.10277777777777777
+      "quietHours": 0.10277777777777777,
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-214": {
       "key": "LEGION-214",
@@ -1064,7 +1082,10 @@
         "state": "unlisted",
         "reason": "It is the root of its own tree and its record says the legion label is off, so nothing hands it to the daemon."
       },
-      "phaseEntryRole": "architect"
+      "phaseEntryRole": "architect",
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-215": {
       "key": "LEGION-215",
@@ -1096,7 +1117,10 @@
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T07:45:00Z",
-      "quietHours": 1.5527777777777778
+      "quietHours": 1.5527777777777778,
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-216": {
       "key": "LEGION-216",
@@ -1137,7 +1161,10 @@
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T08:30:00Z",
-      "quietHours": 0.8027777777777778
+      "quietHours": 0.8027777777777778,
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-218": {
       "key": "LEGION-218",
@@ -1335,7 +1362,10 @@
             "pass": 1
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-219": {
       "key": "LEGION-219",
@@ -1553,7 +1583,10 @@
             "pass": 2
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-220": {
       "key": "LEGION-220",
@@ -1705,7 +1738,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-240": {
       "key": "LEGION-240",
@@ -1765,7 +1801,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-241": {
       "key": "LEGION-241",
@@ -1865,7 +1904,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     }
   },
   "pendingStatusWrites": [],

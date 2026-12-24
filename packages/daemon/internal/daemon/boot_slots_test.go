@@ -188,6 +188,10 @@ const flowRunsMigration = 20261223063823
 
 const bootFixtureLastMigration = 20261223125516
 
+const a2EngineStateMigration = 20261224083819
+
+const claimLaunchesMigration = 20261125171320
+
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -212,22 +216,38 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	if cut < 0 {
 		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
+	set := slices.DeleteFunc(slices.Clone(all[:cut+1]), func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			return true
 		default:
 			return slices.Contains(versions, migration.Version)
 		}
-	}))
+	})
+	applyMigrationsByHand(t, st, set)
 }
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {
 	t.Helper()
 	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	if engine := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == a2EngineStateMigration }); engine >= 0 &&
+		len(set) > 0 && set[len(set)-1].Version >= claimLaunchesMigration &&
+		!slices.ContainsFunc(set, func(m migrations.Migration) bool { return m.Version == a2EngineStateMigration }) {
+		set = append(slices.Clone(set), all[engine])
+	}
 	widened := false
 	for _, migration := range set {
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if migration.Version == a2EngineStateMigration {
+				var applied bool
+				if err := tx.QueryRow(ctx, "select exists(select 1 from schema_version where version = $1::bigint)", migration.Version).Scan(&applied); err != nil || applied {
+					return err
+				}
+			}
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 				return err
 			}

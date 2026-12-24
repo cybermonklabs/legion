@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -176,6 +177,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			Phase: phase.Step, Agent: "checker"}},
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
 			At: projectedAt.Add(-15 * time.Minute).In(time.FixedZone("UTC-5", -5*60*60))},
+		Engine: dispatch.EngineState{RunEpoch: 2, Mode: dispatch.ModeA2, ModeEpoch: 3},
 	}
 	tree := record.Issue{
 		Key: root, Tree: root, Project: "OTHER", Phase: phase.Implementing, Generation: 3,
@@ -238,6 +240,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
 		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
 		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3, LaunchProfile: "rebuilt",
+		Request:     supervise.SessionRequest{ID: "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e", RunEpoch: 2, ModeEpoch: 3},
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
 		UpdateRepository: ghrepo.MustParse("acme/widgets"),
 		UpdateOpenedAt:   &openedAt, UpdateTaskedAt: &openedAt, UpdateSignalledAt: &answeredAt,
@@ -362,6 +365,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"pendingCause":   current.PendingCause,
 			"leakCheckCause": current.LeakCheckCause,
 			"launchProfile":  current.LaunchProfile,
+			"requestId":      current.Request.ID,
+			"runEpoch":       current.Request.RunEpoch,
+			"modeEpoch":      current.Request.ModeEpoch,
+			"attempt":        current.Attempt(),
+			"attemptState":   supervise.AttemptState(current.State),
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the claim view is %s, want the record's own values, %s", got, wanted)
@@ -415,6 +423,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 				"experiment": planning.Experiment, "variant": planning.Variant,
 				"mode": planning.Mode, "drawnAt": planning.DrawnAt, "plan": planning.Plan, "ownerPlanSelected": true,
 			}},
+			"mode": issue.Engine.Mode, "runEpoch": issue.Engine.RunEpoch, "modeEpoch": issue.Engine.ModeEpoch,
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the issue view is %s, want the record's own values, %s", got, wanted)

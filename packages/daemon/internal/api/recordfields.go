@@ -195,6 +195,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "what the last let-go of this claim's process ended, which reaches the next process in that agent's own prompt and in an architect's catch-up, and no surface"},
 	{Field: "SessionLost", Column: ColumnWithheld,
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
+	{Field: "Request", Column: ColumnAgents, Keys: []string{"requestId", "runEpoch", "modeEpoch", "attempt", "attemptState"},
+		Reason: "the A2 session request the claim serves, with its run and mode epoch, and the attempt (claim token and launch generation) and its state, which the A2 architect and the rig read to tell which attempt of which request runs"},
 }
 
 var IssueRecordFields = []RecordFieldDecision{
@@ -299,6 +301,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "MergeReadWaits", Column: ColumnWithheld,
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
+	{Field: "Engine", Column: ColumnAgents, Keys: []string{"mode", "runEpoch", "modeEpoch"},
+		Reason: "the issue's mode and the run and mode epoch Dispatch named for it, which say whether the A1 workflow or the A2 work record drives the issue and which run a session request is of"},
 }
 
 var AssignmentRecordFields = []RecordFieldDecision{

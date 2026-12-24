@@ -132,7 +132,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.016667222222222222
+            "quietHours": 0.016667222222222222,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -152,7 +155,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -518,7 +524,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 5.555555555555555e-7
+            "quietHours": 5.555555555555555e-7,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -555,7 +564,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.03333388888888889
+            "quietHours": 0.03333388888888889,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -575,7 +587,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -958,7 +973,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.016667222222222222
+            "quietHours": 0.016667222222222222,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -995,7 +1013,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.050000555555555555
+            "quietHours": 0.050000555555555555,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -1015,7 +1036,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -1400,7 +1424,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.03333388888888889
+            "quietHours": 0.03333388888888889,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -1437,7 +1464,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.06666722222222222
+            "quietHours": 0.06666722222222222,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -1457,7 +1487,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -1844,7 +1877,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.050000555555555555
+            "quietHours": 0.050000555555555555,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -1881,7 +1917,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.08333388888888889
+            "quietHours": 0.08333388888888889,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -1901,7 +1940,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -2292,7 +2334,10 @@
               "since": "2026-11-18T16:05:00Z"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.06666722222222222
+            "quietHours": 0.06666722222222222,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -2329,7 +2374,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.10000055555555555
+            "quietHours": 0.10000055555555555,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -2349,7 +2397,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -2756,7 +2807,10 @@
               "answeredBy": "ask"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.08333388888888889
+            "quietHours": 0.08333388888888889,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -2793,7 +2847,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.11666722222222223
+            "quietHours": 0.11666722222222223,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -2813,7 +2870,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -3220,7 +3280,10 @@
               "answeredBy": "ask"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.10000055555555555
+            "quietHours": 0.10000055555555555,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -3257,7 +3320,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.1333338888888889
+            "quietHours": 0.1333338888888889,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -3277,7 +3343,10 @@
                 "approvedVersion": null,
                 "status": "unregistered"
               }
-            ]
+            ],
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -3684,7 +3753,10 @@
               "answeredBy": "ask"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.11666722222222223
+            "quietHours": 0.11666722222222223,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -3721,7 +3793,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.15000055555555555
+            "quietHours": 0.15000055555555555,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -3731,7 +3806,10 @@
             "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {}
+            "workers": {},
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           }
         },
         "pendingStatusWrites": [],
@@ -4138,7 +4216,10 @@
               "answeredBy": "ask"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.1333338888888889
+            "quietHours": 0.1333338888888889,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -4175,7 +4256,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.16666722222222222
+            "quietHours": 0.16666722222222222,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -4185,7 +4269,10 @@
             "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {}
+            "workers": {},
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-7": {
             "key": "LEGION-7",
@@ -4617,7 +4704,10 @@
               "answeredBy": "ask"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.15000055555555555
+            "quietHours": 0.15000055555555555,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -4654,7 +4744,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.18333388888888888
+            "quietHours": 0.18333388888888888,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -4664,7 +4757,10 @@
             "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {}
+            "workers": {},
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-7": {
             "key": "LEGION-7",
@@ -5103,7 +5199,10 @@
               "answeredBy": "ask"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.16666722222222222
+            "quietHours": 0.16666722222222222,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -5140,7 +5239,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.20000055555555554
+            "quietHours": 0.20000055555555554,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -5150,7 +5252,10 @@
             "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {}
+            "workers": {},
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-7": {
             "key": "LEGION-7",
@@ -5589,7 +5694,10 @@
               "answeredBy": "ask"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
-            "quietHours": 0.18333388888888888
+            "quietHours": 0.18333388888888888,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-2": {
             "key": "LEGION-2",
@@ -5626,7 +5734,10 @@
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
-            "quietHours": 0.21666722222222223
+            "quietHours": 0.21666722222222223,
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-3": {
             "key": "LEGION-3",
@@ -5636,7 +5747,10 @@
             "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {}
+            "workers": {},
+            "mode": "a1",
+            "runEpoch": 1,
+            "modeEpoch": 1
           },
           "LEGION-7": {
             "key": "LEGION-7",

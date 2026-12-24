@@ -122,7 +122,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -163,7 +166,10 @@
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T16:02:00Z",
-      "quietHours": 1.475
+      "quietHours": 1.475,
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     }
   },
   "pendingStatusWrites": [

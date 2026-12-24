@@ -80,7 +80,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	if _, err := New(stateDir); err != nil {
 		t.Fatalf("second New: %v", err)
 	}
-	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != string(forReview([]byte(rolePart(t, "merger.md")), ReviewApprove)) {
+	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != string(forMode(forReview([]byte(rolePart(t, "merger.md")), ReviewApprove), modeA1)) {
 		t.Errorf("merger.md after the second New = %q, %v; want the running daemon's part", got, err)
 	}
 	if info, err := os.Stat(snapshot("tester.md")); err != nil || !info.ModTime().Equal(written) {

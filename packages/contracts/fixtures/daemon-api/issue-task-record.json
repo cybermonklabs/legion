@@ -166,5 +166,8 @@
         "pass": 0
       }
     }
-  ]
+  ],
+  "mode": "a1",
+  "runEpoch": 1,
+  "modeEpoch": 1
 }

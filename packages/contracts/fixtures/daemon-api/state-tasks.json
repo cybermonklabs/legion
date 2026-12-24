@@ -248,7 +248,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -296,7 +299,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     }
   },
   "pendingStatusWrites": [],

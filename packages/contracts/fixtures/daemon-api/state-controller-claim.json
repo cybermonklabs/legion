@@ -226,7 +226,10 @@
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T18:03:01Z",
-      "quietHours": 0.002777777777777778
+      "quietHours": 0.002777777777777778,
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -244,7 +247,10 @@
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T18:03:01Z",
-      "quietHours": 0.002777777777777778
+      "quietHours": 0.002777777777777778,
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-210": {
       "key": "LEGION-210",
@@ -285,7 +291,10 @@
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T17:22:11Z",
-      "quietHours": 0.6833333333333333
+      "quietHours": 0.6833333333333333,
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     },
     "LEGION-211": {
       "key": "LEGION-211",
@@ -343,7 +352,10 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "mode": "a1",
+      "runEpoch": 1,
+      "modeEpoch": 1
     }
   },
   "pendingStatusWrites": [],
