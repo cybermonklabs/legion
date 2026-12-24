@@ -801,6 +801,10 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				key = "ur-approve-reader-" + route.label
 			}
 			answer := proof.writeKeyed(t, route, approveOnly, extra.approvals[at], "", key, route.bodyFor(t, approveOnly))
+			if answer.status != http.StatusOK {
+				t.Errorf("%s with %s: %s answered %d, want 200: %.512s",
+					route.name(), c.what, answer.request, answer.status, strings.TrimSpace(string(answer.body)))
+			}
 			lines.Write(unreadableLine(t, route.name()+" ("+c.what+")", route, approveOnly, answer, extra.approvals[at]))
 		}
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())

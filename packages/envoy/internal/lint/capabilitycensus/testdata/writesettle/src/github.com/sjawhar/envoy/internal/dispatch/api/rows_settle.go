@@ -16,7 +16,7 @@ func (s *server) resolveCaller(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := endSession(ctx, pool); err != nil {
 		return err
 	}
-	return firstError(endSignIn(ctx, pool), tieSession(ctx, pool), tieOtherSession(ctx, pool))
+	return firstError(endSignIn(ctx, pool), tieSession(ctx, pool), tieOtherSession(ctx, pool), s.resolveStores(ctx, pool))
 }
 
 // judgeSteps reaches from a judge what the resolution's list admits on the handler's walk alone,

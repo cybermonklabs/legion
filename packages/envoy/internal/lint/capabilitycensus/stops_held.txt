@@ -14,7 +14,6 @@ atcall api.delegatedReplierRefusal	api.delegatedReplierRefusal 403 DELEGATION_ON
 atcall api.findWrittenNode	api.blockIndexOwed 409 BLOCK_INDEX_OWED	1
 atcall api.findWrittenNode	api.findWrittenNode 409 NODE_GONE	1
 atcall api.heldProjectKeyRefusal	api.heldProjectKeyRefusal 409 PROJECT_EXISTS	2
-atcall api.indexedCheckBlock	api.indexedCheckBlock 400 UNKNOWN_CHECK	1
 atcall api.issuesOpenForResult	api.issuesOpenForResult 404 NOT_FOUND	2
 atcall api.lensKindNamed	api.lensKindNamed 400 INVALID_POINTER	1
 atcall api.nearCopyRefusal	api.nearCopyRefusal 409 POSSIBLE_DUPLICATE	1
@@ -30,11 +29,14 @@ atcall api.server.recordDeploy	api.deployRepository 400 DEPLOY_INPUT	1
 atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_COMMIT_UNKNOWN	1
 atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_INPUT	5
 atcall api.server.recordDeploy	api.server.recordDeploy 409 DEPLOY_NOT_NEWEST	1
-atcall api.server.recordResultUnderOwnerLocks	api.indexedCheckBlock 400 UNKNOWN_CHECK	1
 atcall api.server.recordResultUnderOwnerLocks	api.issuesOpenForResult 404 NOT_FOUND	2
 atcall api.server.recordResultUnderOwnerLocks	api.refuseCheckProvedByCI 409 CHECK_PROVED_BY_CI	1
+atcall api.server.recordResultUnderOwnerLocks	api.refuseHiddenResultCheck 400 UNKNOWN_CHECK	1
+atcall api.server.recordResultUnderOwnerLocks	api.refuseHiddenResultProject 400 UNKNOWN_CHECK	1
 atcall api.server.recordResultUnderOwnerLocks	api.refuseMissingNegativeControl 400 NEGATIVE_CONTROL_REQUIRED	1
-atcall api.server.recordResultUnderOwnerLocks	api.server.recordResultUnderOwnerLocks 409 ISSUE_CLOSED	1
+atcall api.server.recordResultUnderOwnerLocks	api.refuseResultOnClosedIssue 409 ISSUE_CLOSED	1
+atcall api.server.recordResultUnderOwnerLocks	api.seesAnswerProject 404 (access.CredentialCovers)	1
+atcall api.server.recordResultUnderOwnerLocks	api.server.recordResultUnderOwnerLocks 400 UNKNOWN_CHECK	1
 atcall api.server.recordResultUnderOwnerLocks	api.server.refuseResultScreenshots 400 RESULT_INPUT	2
 atcall api.server.refuseResultScreenshots	api.server.refuseResultScreenshots 400 RESULT_INPUT	2
 atcall api.server.refuseUnknownCommit	api.server.refuseUnknownCommit 400 RESULT_COMMIT_UNKNOWN	1
@@ -1871,6 +1873,7 @@ route DELETE /api/v2/comments/{id} graphstore.QueueCaused	graphstore.pointerEnds
 route DELETE /api/v2/comments/{id} graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route DELETE /api/v2/comments/{id} graphstore.QueueNodes	caller asks.Settled.Queue	1
 route DELETE /api/v2/comments/{id} graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
+route DELETE /api/v2/comments/{id} graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route DELETE /api/v2/comments/{id} graphstore.QueueNodes	caller the function literal #1 in api.server.deleteCommentAs	1
 route DELETE /api/v2/comments/{id} graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route DELETE /api/v2/comments/{id} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -1910,6 +1913,7 @@ route PATCH /api/v2/asks/{id} graphstore.QueueCaused	graphstore.pointerEnds.chec
 route PATCH /api/v2/asks/{id} graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	caller asks.Settled.Queue	1
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
+route PATCH /api/v2/asks/{id} graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	caller the function literal #2 in api.server.writeAskEdit	1
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -1942,6 +1946,7 @@ route PATCH /api/v2/comments/{id} graphstore.QueueCaused	graphstore.pointerEnds.
 route PATCH /api/v2/comments/{id} graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	caller asks.Settled.Queue	1
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
+route PATCH /api/v2/comments/{id} graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	caller the function literal #2 in api.server.editCommentAs	1
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2032,6 +2037,7 @@ route PATCH /api/v2/issues/{key} graphstore.QueueCaused	graphstore.pointerEnds.b
 route PATCH /api/v2/issues/{key} graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route PATCH /api/v2/issues/{key} graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route PATCH /api/v2/issues/{key} graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
+route PATCH /api/v2/issues/{key} graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route PATCH /api/v2/issues/{key} graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route PATCH /api/v2/issues/{key} graphstore.QueueNodes	caller the function literal #6 in api.server.writeIssueAttempt	1
 route PATCH /api/v2/issues/{key} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2191,7 +2197,7 @@ route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocume
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	caller api.specFormJudge.read	1
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
+route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	caller the function literal #3 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2204,7 +2210,7 @@ route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	the function lit
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller asks.Settled.Queue	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #1 in api.server.commitArtifactVersionEvent	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
-route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #3 in api.server.openAsk	2
+route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #4 in api.server.openAsk	2
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
@@ -2214,8 +2220,9 @@ route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.pointer
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
-route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #1 in api.server.openAsk	1
+route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
+route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -2245,6 +2252,7 @@ route POST /api/v2/artifacts/{id}/comments graphstore.QueueCaused	graphstore.poi
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
+route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller the function literal #1 in api.queueCommentRow	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2265,6 +2273,7 @@ route POST /api/v2/issues api.server.loadIssue	caller api.server.createIssueFrom
 route POST /api/v2/issues api.server.loadIssue	caller api.server.respondWithExistingExternalIssue	1
 route POST /api/v2/issues api.server.outageJoin	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 route POST /api/v2/issues api.server.outageJoin	api.allowedLogin 400 ASSIGNEE_NOT_ALLOWED	1
+route POST /api/v2/issues api.server.outageJoin	api.allowedProjectLogin 400 ASSIGNEE_NOT_ALLOWED	1
 route POST /api/v2/issues api.server.outageJoin	api.assertNoWaitPath 409 ISSUE_CYCLE	2
 route POST /api/v2/issues api.server.outageJoin	api.bindRequestKeyRecovery 409 KEY_IN_FLIGHT	1
 route POST /api/v2/issues api.server.outageJoin	api.boundedIssueKeys a code it cannot read	1
@@ -2510,7 +2519,7 @@ route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.poin
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
-route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
+route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	caller the function literal #3 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2523,7 +2532,7 @@ route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	the function liter
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller asks.Settled.Queue	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #1 in api.server.commitArtifactVersionEvent	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
-route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #3 in api.server.openAsk	2
+route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #4 in api.server.openAsk	2
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
@@ -2533,8 +2542,9 @@ route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.pointerEn
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
-route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #1 in api.server.openAsk	1
+route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
+route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -2565,6 +2575,7 @@ route POST /api/v2/issues/{key}/comments graphstore.QueueCaused	graphstore.point
 route POST /api/v2/issues/{key}/comments graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
+route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	caller the function literal #1 in api.queueCommentRow	1
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2616,7 +2627,10 @@ route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectu
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.project writes component_depends	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.project writes components	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.recordFailure writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.insertCIChecksMap writes ci_check_maps	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.lockCIChecksMapHead writes ci_check_map_heads	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.recordComponentFacts writes component_facts	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.writeCIChecksMap writes ci_check_map_heads	3
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	caller api.server.syncArchitectureV2	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	events.Broker.QueueAppendWithLogins writes unread	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	events.lockEventOwner writes unread	2
@@ -2637,7 +2651,10 @@ route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSou
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.project writes component_depends	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.project writes components	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.recordFailure writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.insertCIChecksMap writes ci_check_maps	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.lockCIChecksMapHead writes ci_check_map_heads	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.recordComponentFacts writes component_facts	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.writeCIChecksMap writes ci_check_map_heads	3
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	caller api.server.syncProjectSources	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	events.Broker.QueueAppendWithLogins writes unread	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	events.lockEventOwner writes unread	2
@@ -2790,6 +2807,7 @@ unread built net/url.Error	githubapp.shownErr built net/url.Error	1
 unread built time.ParseError	githubapp.shownErr built time.ParseError	1
 unread call context.Context.Err	api.server.anchorAsksV2 call context.Context.Err error	4
 unread call context.Context.Err	boardrank.WaitKey call context.Context.Err error	2
+unread call context.Context.Err	clock.realClock.Sleep call context.Context.Err error	2
 unread call context.Context.Err	docs.PgVersioned.appendUpdatesTx call context.Context.Err error	15
 unread call context.Context.Err	docs.PgVersioned.foldRead call context.Context.Err error	10
 unread call context.Context.Err	docs.PgVersioned.loadStored call context.Context.Err error	10
@@ -2915,7 +2933,7 @@ unread row the census cannot follow	the function literal #1 in boardrank.readRun
 unread row the census cannot follow	the function literal #1 in graphstore.nodesBeneath row the census cannot follow	1
 unread row the census cannot follow	the function literal #1 in refs.StaleLensesOn row the census cannot follow	1
 unread row the census cannot follow	versions.Form.Texts row the census cannot follow	15
-unread row the census cannot follow	versions.Text row the census cannot follow	16
+unread row the census cannot follow	versions.Text row the census cannot follow	18
 unread var context.Canceled	api.server.writeUnrecordedImport var context.Canceled	1
 unread var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	docs.Service.readFork var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	17
 unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.Service.applyLiveOperation var github.com/reearth/ygo/provider/websocket.ErrNoChanges	13
@@ -3019,7 +3037,6 @@ walk api.seenBy	caller api.previewReopenAbove	1
 walk api.seenBy	caller api.reopenedIssues.appendEntries	1
 walk api.seenBy	caller api.seenConflictIssues	1
 walk api.seenBy	caller api.seenForeignChildren	1
-walk api.seenBy	caller api.server.resolveCheckRows	1
 walk api.server.anchorBlock	caller api.server.anchorAsksV2	1
 walk api.server.anchorBlock	caller api.server.getAsk	1
 walk api.server.anchorBlock	caller api.server.shapeCommentThread	1
@@ -3071,7 +3088,7 @@ walk api.server.missingDocumentAnswer	caller the function literal #2 in api.serv
 walk api.server.optionalActor	access.TieSession 404 NOT_FOUND	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_KEY_MISMATCH	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_ACTIVE	1
-walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_A_SESSION	1
+walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_A_SESSION	2
 walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_PROOF_INVALID	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 UNAUTHORIZED	1
 walk api.server.optionalActor	api.server.brokerTokenActor 429 BROKER_TOKEN_RATE_LIMITED	1
@@ -3107,6 +3124,7 @@ walk api.server.optionalActor	caller api.server.createIssueHandoffV2	1
 walk api.server.optionalActor	caller api.server.createIssueMessageV2	1
 walk api.server.optionalActor	caller api.server.createMessage	1
 walk api.server.optionalActor	caller api.server.createMessageDeliveryV2	1
+walk api.server.optionalActor	caller api.server.createSessionMove	1
 walk api.server.optionalActor	caller api.server.deleteLegionSetting	1
 walk api.server.optionalActor	caller api.server.followerActor	1
 walk api.server.optionalActor	caller api.server.getBlockLinks	1
@@ -3159,9 +3177,11 @@ walk api.server.optionalActor	caller api.server.requireAuthenticated	1
 walk api.server.optionalActor	caller api.server.requireCallerReads	1
 walk api.server.optionalActor	caller api.server.requireCallerScope	1
 walk api.server.optionalActor	caller api.server.requireSeenIssue	1
+walk api.server.optionalActor	caller api.server.requireSessionMoveWatch	1
 walk api.server.optionalActor	caller api.server.resolveCaller	1
 walk api.server.optionalActor	caller api.server.serveLiveSocket	1
 walk api.server.optionalActor	caller api.server.streamAskRewrite	1
+walk api.server.optionalActor	caller api.server.streamDefinition	1
 walk api.server.optionalActor	caller api.server.streamGoingAnswer	1
 walk api.server.optionalActor	caller api.server.subscriptionRemover	1
 walk api.server.optionalActor	caller api.server.subscriptionRemoverV1	1
@@ -3341,6 +3361,7 @@ walk docs.Service.scheduleSettleAfterLocked	pmdoc.elementCount.tooMany 413 REQUE
 walk docs.Service.scheduleSettleAfterLocked	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk docs.Service.scheduleSettleAfterLocked	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 walk pmdoc.ReadBodyReferences	caller api.bodyPersonMentions	1
+walk pmdoc.ReadBodyReferences	caller api.server.judgeAskAnswer	1
 walk pmdoc.ReadBodyReferences	caller api.server.judgeComment	1
 walk pmdoc.ReadBodyReferences	caller api.server.recordAnswer	1
 walk pmdoc.ReadBodyReferences	caller api.server.writeComment	1

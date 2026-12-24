@@ -44,7 +44,7 @@ for file in "$root"/packages/envoy/cmd/dispatch/unreadable_rows_tester*_e2e_test
   if [ -f "$file" ]; then tester_files+=("${file#"$root"/}"); fi
 done
 [ "${#tester_files[@]}" -gt 0 ] || fail "found no unreadable_rows_tester*_e2e_test.go in $root/packages/envoy/cmd/dispatch"
-readers=(reader result-readers kept-readers approve-readers short-readers index)
+readers=(reader result-readers kept-readers short-readers index)
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do

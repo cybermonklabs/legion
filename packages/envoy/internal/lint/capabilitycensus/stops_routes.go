@@ -146,14 +146,15 @@ const architectureImportReason = "the import of the project's sources (architect
 	"and no error: a failure the import records on the source's row (last_error) the route answers 200 with the row; one it could not record is logged " +
 	"(logUnrecordedImport) and answered 500, a failed write and no refusal; and a source it found gone the handler refuses itself, through sourceHeldRefusal, " +
 	"which the judge reaches (namedArchitectureSources), or with syncProjectSources' own 404. Its writes are the source's rows, its snapshots, the " +
-	"components, their dependencies and facts, and the owner locks, events and display trees that record them, whose failure it records or logs as above"
+	"components, their dependencies and facts, the repository's CI checks map its .dispatch/ci-checks.yaml states (writeCIChecksMap: ci_check_maps " +
+	"and ci_check_map_heads), and the owner locks, events and display trees that record them, whose failure it records or logs as above"
 
 var architectureImportUnread = map[string]string{
-	"events.Broker.QueueAppendWithLogins":                           "ca8c1a5908990de8",
+	"events.Broker.QueueAppendWithLogins":                           "672cb24eaa3d6606",
 	"events.lockEventOwner":                                         "1ab14c505aee1f65",
 	"store.QueueLockOwner":                                          "053033f591d7c935",
-	"store.WriteBatch.Send":                                         "435b3668b44eb24f",
-	"store.argumentReleaser.TraceRelease":                           "06521e0a66d4ac5c",
+	"store.WriteBatch.Send":                                         "e1fbc8c3fdcdfc9a",
+	"store.argumentReleaser.TraceRelease":                           "39b0e692fcc02cde",
 	"the function literal #1 in store.ensureTextTreePartitionInTx":  "713b78e3604f9e7b",
 	"the function literal #1 in store.guardedDropTextTreePartition": "4e411d4f94744f66",
 	"the function literal #1 in store.withTextTreePartitionKey":     "63bdaf924fbb7bb1",
@@ -251,7 +252,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "889674f35af058f4",
+				"api.server.writeIssueAttempt":     "90f477bcd3839520",
 				"api.server.prepareRestoration":    "761b652900b187d0",
 				"api.server.planReopenAbove":       "8df44dd40d7e4c1d",
 				"api.lockPatchOwnersAndParent":     "bfdc2608e64f520e",
@@ -262,7 +263,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.server.openArtifactWrite":     "e4c6af8ffefa18b9",
 				"api.artifactRemovalClears":        "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":        "3003f11fa9f8d0c7",
-				"api.server.createIssueFrom":       "7199f275d7b780d8",
+				"api.server.createIssueFrom":       "b9278ff6e3ea82bb",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "2182f2c1c68f5ba5",
 			},
