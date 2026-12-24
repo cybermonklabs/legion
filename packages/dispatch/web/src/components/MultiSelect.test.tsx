@@ -153,9 +153,6 @@ test("clicking rows toggles a multi-selection, the trigger counts it and Clear e
   }
 });
 
-// The open list is the compact popover (the panels design, 4.4): a panel 294 px wide, its rows
-// on the field list's grid at the one control height (`field-list.tsx`), its search box at the
-// bar's, not a full-width drop-down.
 test("the open list is the compact popover, its rows on the field list's grid", async () => {
   const user = userEvent.setup();
   const view = render(<Host options={["api", "docs"]} />);
@@ -170,7 +167,6 @@ test("the open list is the compact popover, its rows on the field list's grid", 
     expect(row.className).toContain("grid-cols-[20px_minmax(0,1fr)_auto]");
     const search = screen.getByRole("combobox", { name: "Search labels" });
     expect(search.className).toContain("bar-control");
-    // The search line is the box's label, so a press anywhere on it lands in the box.
     expect(search.closest("label")?.classList.contains("field-search")).toBe(true);
   } finally {
     view.unmount();
@@ -185,12 +181,10 @@ test("a field row says Any, then the picked values, and its choices open in plac
     expect(row).toHaveAttribute("data-field-row", "");
     await user.click(row);
     const listbox = screen.getByRole("listbox", { name: "Labels options" });
-    // In place: the choices stand in the row's own flow, not in a panel portalled over the page.
     expect(row.parentElement?.contains(listbox)).toBe(true);
     expect(listbox).toHaveFocus();
     await user.keyboard(" ");
     expect(screen.getByTestId("selected").textContent).toBe("api");
-    // Escape closes the list alone, with the focus back on its row.
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Labels api" })).toHaveFocus();
@@ -216,7 +210,6 @@ test("Enter and Space on a focused inline option press that option rather than t
     await user.keyboard(" ");
     expect(screen.getByTestId("selected").textContent).toBe("");
     expect(frontend).toHaveFocus();
-    // Keys on the listbox itself still choose its active option.
     act(() => listbox.focus());
     await user.keyboard("{ArrowUp}{Enter}");
     expect(screen.getByTestId("selected").textContent).toBe("docs");
@@ -247,8 +240,6 @@ test("a refused read says why on the choices' grid and offers Retry", async () =
   }
 });
 
-/** A host whose read fails once and answers on Retry, so a press of Retry takes its own button
- *  off the page. */
 function RetryHost() {
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(true);
@@ -268,8 +259,6 @@ function RetryHost() {
   );
 }
 
-// A key's press of Retry that clears the refusal removes the focused button: the list hands the
-// focus to its search box at the press, so Escape still reaches the list.
 test("a key's press of Retry hands the focus to the search box before the button goes", async () => {
   const user = userEvent.setup();
   const view = render(<RetryHost />);

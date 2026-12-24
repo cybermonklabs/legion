@@ -1936,9 +1936,6 @@ interface PickList {
   readonly picked: RegExp;
   readonly focusAfterPick?: Locator | null;
   readonly focusAfterEscape?: Locator;
-  /** Undoes what `reach` did beside drawing the trigger, for a pass that picks nothing: the mark
-   *  it put on an Inbox row, whose selection bar would otherwise stand in the reading view's place
-   *  for the lists after it. */
   readonly leave?: () => Promise<void>;
 }
 
@@ -2510,13 +2507,6 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
       return undefined;
     };
 
-    // The 16 px floor under which iOS Safari zooms the page onto a focused box holds under a
-    // finger (`styles.css`): below 1280 px every input takes 1rem, and only a mouse gives a design
-    // control's, a field list's or the bar's search box back the 14 px of its own classes. The
-    // row's own context has a mouse, so each list's text box is read again at 390x664 in a context
-    // with a finger, which opens each list and shuts it again with nothing picked. It reads the
-    // lists the 390 px pass then picks from, so it runs before that pass, while each list still
-    // stands where its reach finds it (a row's Snooze takes the row away).
     const fingerPass = async (): Promise<void> => {
       const fingerContext = await asUser(browser, "alice", {
         hasTouch: true,

@@ -268,7 +268,6 @@ test("the Architecture page keeps its titles inside their links and its Unassign
     const search = page.getByRole("combobox", { name: "Search components" });
     await expect(page.getByRole("option", { name: "web · Web" })).toBeVisible();
     await expectTouchTarget(attach);
-    // A row of the compact popover is the one control height with a finger (`expectFieldRow`).
     await expectFieldRow(search);
     await screenshot(page, testInfo.project.name, "architecture-unassigned-picker");
   } finally {

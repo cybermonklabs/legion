@@ -140,24 +140,16 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
 
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;
 
-/** The three widths a surface of INFRA-6758's foundation (#10136) is shot at: the desktop's
- *  1440 px, a 1024 px window and a phone. An empty suffix is the desktop's own shot. */
 const FOUNDATION_WIDTHS = [{ suffix: "", viewport: "desktop" }, ...NARROWER] as const;
 
-/** The reference comment's words: three issues of the seed, each named by its reference. */
 const referenceComment = (seeded: DispatchWorkspace) =>
   `Waiting on dispatch://${seeded.issues.child}, dispatch://${seeded.issues.folds} and dispatch://${seeded.issues.rotate}.`;
 
-/** A comment on the workflow issue that names three issues by reference, so its conversation draws
- *  each reference's rings icon. Written once, before the first of the reference shots. */
 async function seedReferenceComment(seeded: DispatchWorkspace): Promise<void> {
   const { createComment } = await dispatchApi();
   await createComment(seeded.issues.workflow, { body: referenceComment(seeded) });
 }
 
-/** A Blocking question on the child issue, answered, so the child's conversation draws the
- *  answered record with its urgency notch, which only a High or Blocking record draws. Written
- *  once, before the first of the notch shots, on an issue no other shot reads. */
 async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
   const { answerAsk, createAsk } = await dispatchApi();
   const ask = await createAsk(seeded.issues.child, {
@@ -168,7 +160,6 @@ async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
 }
 
-/** The Issues list's Status column filter, which opens the compact popover. */
 function statusFilter(page: Page): Locator {
   return page.getByRole("button", { name: /^Filter Status(?:: \d+ picked)?$/ });
 }
@@ -177,11 +168,6 @@ async function issuesTableReady(page: Page): Promise<void> {
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
 }
 
-/** The foundation's surfaces at each of the three widths: the Issues list (its status pills,
- *  status bar and control bar), its Status filter open as the compact popover, today's issue page
- *  with Details open (the status pill and the priority "+"), a comment's references, and, in a
- *  1024 px window and on a phone, the Board's column headings and rails and the Inbox's rows
- *  (priority and urgency), which the set's own `board` and `inbox` shots read at 1440 px. */
 const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) => {
   const desktop = at.suffix === "";
   const where = desktop
@@ -236,7 +222,6 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
     },
     {
       alt: `An answered Blocking question ${where}: the record's urgency notch says "Blocking" in sentence case.`,
-      // The child issue has nothing to review, and its margin says so.
       allowEmpty: ["Margin review empty state"],
       id: id("urgency-notch"),
       ...(desktop ? { prepare: seedBlockingRecord } : {}),
@@ -255,8 +240,6 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       },
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
       steps: async (page, seeded) => {
-        // Imported late, as the set's other e2e modules are: `harness.ts` loads this file before
-        // the harness it starts has set what those modules read when first evaluated.
         const { withIssuePage } = await import("@legion/dispatch-e2e/issue-page-option");
         await withIssuePage(page.context(), "alice");
         await page.reload();

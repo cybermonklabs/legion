@@ -19,7 +19,6 @@ test("a field's value reads Any while nothing is picked, else the values whole",
   const picked = render(<FieldValue noun={["person", "people"]} values={["ana", "bo", "cy"]} />);
   try {
     expect(empty.container.textContent).toBe("Any");
-    // A box laid out nowhere (this DOM) keeps the whole list; the list is its tooltip either way.
     expect(picked.container.textContent).toBe("ana, bo, cy");
     expect(picked.container.firstElementChild).toHaveAttribute("title", "ana, bo, cy");
   } finally {
@@ -33,7 +32,6 @@ test("a field row stands on the label, value and mark tracks at the one control 
   expect(tokens(false)).toEqual(
     expect.arrayContaining(["grid-cols-[88px_140px_16px]", "field-control"])
   );
-  // Filled while its choices are open, as a hovered row is.
   expect(tokens(true)).toContain("bg-surface-muted");
   expect(tokens(false)).not.toContain("bg-surface-muted");
 });
@@ -84,8 +82,6 @@ test("a choice draws its mark, its words and its count", () => {
   }
 });
 
-// The choice the keys mark active is drawn apart from the one under the pointer: hover only fills
-// the row, so an active row carries a look no hovered row has.
 test("the keys' active choice looks unlike a hovered one, with tooltips and inside NoTooltips", () => {
   const pair = (
     <>

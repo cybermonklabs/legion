@@ -3,52 +3,23 @@ import type { ReactNode } from "react";
 import { dsGhostHoverOnHead, dsGhostRefused } from "../theme/classes";
 import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
 
-/** The design language's one control height, set by the pointer and not the window's width: 28 px
- *  with a mouse and 36 px with a finger, at every width. `dsMinHeight` is the same height as a
- *  floor, for a control whose words may wrap. */
 export const dsHeight = "h-7 pointer-coarse:h-9";
 export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
-/**
- * The design language's controls (the design's Part 3 and Part 5, rule 3): one height at every
- * width, set by the primary pointer, 28 px with a mouse and 36 px with a finger
- * (`pointer-coarse:`); the ghost look, words that fill with the hairline grey under the
- * pointer while the control can be pressed and take the disabled shade, with no fill, while it
- * cannot (`disabled` or `aria-disabled`, `refused:` in `styles.css`); and `ds-control`, which
- * keeps that height under the 44 px floor and gives a finger a 44 px press square that takes no
- * room in the layout (`styles.css`).
- */
 export const dsGhostControl = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
-/** A ghost control that starts a line: the same box, pulled left by its own 8 px of padding, so
- *  its words begin at the content edge with the words under them. A control after something
- *  else on its line keeps `dsGhostControl`. */
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
-/** The box of a filled or outlined send - Answer, Ask back, Approve, Reply - at the one height,
- *  with the room its words need around them. Each look adds its weight and its colours. */
 export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
 
-/** A text action: words in the link colour that do one thing, with no box around them, at the
- *  one height. */
 export const dsTextAction = `ds-control inline-flex ${dsHeight} items-center text-sm font-medium ${linkText} ${linkHoverText}`;
 
-/** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
- *  the same look as `dsGhostControl`, narrowing with the row it is in. */
 export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
 
-/** The box a `dsGhostTrigger` holds its own row of a mark and words in (`MultiSelect`'s
- *  `triggerTextClassName`): a flex box, so the row is centred in the 28 px control as the other
- *  boxes of its line are, rather than standing on a block's baseline. */
 export const dsGhostTriggerFace = "flex items-center";
 
-/** The same trigger for a value a reader wrote - the login a question is asked of - rather than
- *  the page's own words: it shrinks with its row and grows past one line where the value is
- *  longer than the room, so the value wraps inside its card rather than runs past it. */
 export const dsGhostTriggerValue = `ds-control inline-flex ${dsMinHeight} min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
-/** A 16 px stroke icon, the design language's one icon size, hidden from assistive technology:
- *  the control that holds it names it. */
 function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <svg
@@ -66,7 +37,6 @@ function StrokeIcon({ children, className }: { children: ReactNode; className?: 
   );
 }
 
-/** Snooze's clock; an open-ended snooze draws the clock with a pause in it. */
 export function ClockIcon({ className, paused = false }: { className?: string; paused?: boolean }) {
   return (
     <StrokeIcon className={className}>
@@ -76,7 +46,6 @@ export function ClockIcon({ className, paused = false }: { className?: string; p
   );
 }
 
-/** The mark that a control opens a menu. */
 export function ChevronDownIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
@@ -85,7 +54,6 @@ export function ChevronDownIcon({ className }: { className?: string }) {
   );
 }
 
-/** The "⋯" of a menu of further acts. */
 export function MoreIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
@@ -94,7 +62,6 @@ export function MoreIcon({ className }: { className?: string }) {
   );
 }
 
-/** The thread order's mark: an arrow up beside an arrow down. */
 export function OrderIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
@@ -103,7 +70,6 @@ export function OrderIcon({ className }: { className?: string }) {
   );
 }
 
-/** The assign mark: a person with a plus. */
 export function AssignIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
@@ -113,8 +79,6 @@ export function AssignIcon({ className }: { className?: string }) {
   );
 }
 
-/** Decline to answer's mark, which stands for its words where a line has no room for them: a
- *  ring with a stroke through it. */
 export function DeclineIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
@@ -124,8 +88,6 @@ export function DeclineIcon({ className }: { className?: string }) {
   );
 }
 
-/** Close issue's mark, which stands for its words below 768 px: a ring with a check in it, the
- *  mark an issue that is done carries. */
 export function CloseIssueIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>

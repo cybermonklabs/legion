@@ -700,7 +700,6 @@ test("a priority the reader stopped says Retry asks again under its key, not tha
   }
 });
 
-/** The design variant as a card's head draws it, for `priority`, with the head's options. */
 function renderDesign(
   priority: IssuePriority | null,
   options: { chevron?: boolean; compact?: boolean; urgentMark?: PriorityUrgentMark } = {}
@@ -708,7 +707,6 @@ function renderDesign(
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  // The issue's own priority alone, none inherited, so the control draws `priority` as it is.
   const seed = { ...details, priority, priority_from: null, resolved_priority: priority };
   queryClient.setQueryData(detailKey, seed);
   return render(
@@ -725,8 +723,6 @@ function renderDesign(
   );
 }
 
-// The design variant is a ghost control of the one control height: P1 to P3 as the bars, P0 as
-// the owning page's mark, then the level, and the chevron that says it opens a list.
 test("the design variant draws a ghost control: the bars and the level, or P0's square, and the chevron", () => {
   for (const [priority, mark] of [
     [1, "bars"],
@@ -754,7 +750,6 @@ test("P0 draws the bars where its page names them, and no chevron where the cont
   try {
     const control = trigger();
     expect(control.querySelectorAll("rect").length).toBe(3);
-    // The bars and nothing after the level.
     expect(control.querySelectorAll("svg").length).toBe(1);
   } finally {
     view.unmount();
@@ -776,9 +771,7 @@ test("no priority reads No priority in the muted grey, hidden with the chevron b
   }
 });
 
-// How urgent a priority is reads by its word, never by a colour: every level is grey.
 test("every priority level's tag and badge are drawn in the one grey", () => {
-  // The colour classes each kind draws, by kind, over the four levels: one set each.
   const drawn = { badge: new Set<string>(), tag: new Set<string>() };
   const colours = (element: Element | null) =>
     Array.from(element?.classList ?? [])
@@ -795,7 +788,6 @@ test("every priority level's tag and badge are drawn in the one grey", () => {
     const badge = render(<PriorityBadge priority={priority} />);
     try {
       drawn.tag.add(colours(tag.container.querySelector('[data-list-part="priority"]')));
-      // The badge draws its level in a chip inside its part's box.
       drawn.badge.add(colours(badge.container.querySelector('[data-list-part="priority"] > span')));
     } finally {
       tag.unmount();
@@ -821,9 +813,6 @@ test("the priority tag and reference badge use the same level-chip classes", () 
   }
 });
 
-// With every level grey, an unset priority drawn as a grey tag that says "Priority" read as a
-// value beside P1 (the fresh readings of #10136's shots). It says "No priority" in the muted
-// grey, on no fill, so only a level wears the tag.
 test("an unset priority's badge says No priority in the muted grey on no fill, unlike a level's tag", () => {
   const none = renderControl({ seed: { ...details, priority: null, resolved_priority: null } });
   try {

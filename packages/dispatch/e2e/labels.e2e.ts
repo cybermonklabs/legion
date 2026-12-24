@@ -279,7 +279,6 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
     await expect(labelSearch).toBeVisible();
     await expectTouchTarget(editLabels);
-    // A row of the compact popover is the one control height with a finger (`expectFieldRow`).
     await expectFieldRow(labelSearch);
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;
     if (shots !== undefined) {
@@ -294,7 +293,6 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await expect(page.getByText("Frontend documentation", { exact: true })).toBeVisible();
     await filterPicker(page, "Labels").click();
     await expectTouchTarget(filterPicker(page, "Labels"));
-    // Each row of the compact popover is the one control height with a finger.
     await expectFieldRow(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
     await expectFieldRow(page.getByRole("button", { name: "Clear labels" }));
     await expect(

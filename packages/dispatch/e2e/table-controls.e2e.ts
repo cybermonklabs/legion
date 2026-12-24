@@ -4151,9 +4151,6 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
       await page.keyboard.press("Enter");
       const listbox = page.getByRole("listbox", { name: list.listbox });
       await expect(listbox.getByRole("option")).toHaveCount(list.options);
-      // Each option is a row of the control height for the pointer (28 px with a mouse, 36 px with a
-      // finger: the panels design, 4.2, which INFRA-6758's foundation builds): a list of taller rows,
-      // as before it, fails here by its height.
       const rowHeight = await page.evaluate(
         ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
         CONTROL_HEIGHT
@@ -4166,9 +4163,6 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
           ]),
         `${where}: its options are not each one row of the control height`
       ).toEqual([rowHeight]);
-      // The arrows walk down until the option they mark active stands whole at the bottom of the
-      // box: as many presses as the box shows rows, with more below it, so the Enter below is
-      // pressed on an option at the bottom of the box.
       let presses = 0;
       const atTheBottom = () =>
         activeOptionSight().then(

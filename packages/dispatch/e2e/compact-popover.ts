@@ -1,11 +1,3 @@
-/** The compact popover every list built on `MultiSelect` opens (`components/field-list.tsx`):
- *  the Issues list's Status filter and the issue page's label picker pass the design audits
- *  (`e2e/design-audits.ts`) at 1440, 1024 and 390 px; a popover whose choices scroll draws no
- *  choice under its Clear row; with a finger a press on the choice above Clear is that choice's;
- *  and a choice whose words wrap grows to hold them. The Board draws no Status picker of its own:
- *  its cards stand in their status's column, and its narrowings are chips of its Filters panel.
- *  The rows in `status-marks.stub.e2e.ts` run these checks against their own recording.
- *  `seedCompactPopover` adds the popover's project to that recording's seed. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";
@@ -13,11 +5,8 @@ import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
 import { withIssuePage } from "./issue-page-option";
 
-/** A label of 40 characters, more than one line of the popover's words column holds. */
 const LONG_LABEL = "release-blocker-for-the-quarterly-review";
 
-/** One project of its own, POP, so that no other reading's project counts its issues: four issues
- *  in three statuses, three of them labelled, one with a long label. Runs inside a stubbed scene. */
 export async function seedCompactPopover(): Promise<PopoverScene> {
   await createProject({ key: "POP", name: "Popover" });
   const labelled = await createIssue({ project: "POP", title: "Labelled issue" });
@@ -31,8 +20,6 @@ export async function seedCompactPopover(): Promise<PopoverScene> {
   return { issue: labelled.key, long: long.key, project: "POP" };
 }
 
-/** The open list's own panel, the one its trigger names (`aria-controls`), as a selector the
- *  audits read. */
 async function panelOf(trigger: Locator): Promise<string> {
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
   const id = await trigger.getAttribute("aria-controls");
@@ -60,18 +47,12 @@ async function openLabelPicker(page: Page, issue: string): Promise<string> {
   return panelOf(trigger);
 }
 
-/** The popover's project, its labelled issue and its issue with the long label. */
 export type PopoverScene = {
   readonly issue: string;
   readonly long: string;
   readonly project: string;
 };
 
-// The bar's own recipe (`components/bar-look.tsx`, `SegmentedControl.tsx`, `SearchBox.tsx` and
-// the `bar-control` rules of `styles.css`) stands on the same scale the audits read: 8 px
-// between a glyph and its words, 4 px inside a count or a key's hint, 14 px type. With a mouse
-// the bar draws no icon, so the icons audit has nothing to read there. Each audit is a soft
-// assertion that names its surface and width, so a failure at one goes on to the rest.
 async function auditsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
@@ -90,10 +71,6 @@ async function auditsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   }
 }
 
-// With a finger every row of the popover is a control with its 44 px press square
-// (`field-control`, `styles.css`): its choices, its search box through the line that labels it,
-// and Clear. The bar's controls are the one control height for a finger, each taking its 44 px
-// press square (`bar-control`, `styles.css`); on a phone the bar draws its icons too.
 async function auditsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   const status = await openStatusFilter(page, scene.project);
   await expectDesignAudits(page, status, "the Issues list's Status filter");
@@ -104,9 +81,6 @@ async function auditsWithFinger(page: Page, scene: PopoverScene): Promise<void> 
   await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
 }
 
-/** What the open popover `panel` draws at its foot: whether its Clear row is drawn, whether its
- *  choices scroll, the choices whose boxes cross the band between the Clear row and the panel's
- *  inner foot, and the choice a press in that band's middle lands on. */
 async function footOf(page: Page, panel: string) {
   return page.locator(panel).evaluate((element) => {
     const inner =
@@ -135,24 +109,16 @@ async function footOf(page: Page, panel: string) {
   });
 }
 
-/** Opens the Issues list's `name` filter, picks its first choice where it holds none so that it
- *  draws its Clear row, and answers its panel. */
 async function openFilterWithClear(page: Page, name: "Labels" | "Status"): Promise<string> {
   const trigger = filterPicker(page, name);
   await trigger.click();
   const panel = await panelOf(trigger);
   const clear = page.locator(panel).getByRole("button", { name: /^Clear/ });
-  // The panel above is drawn, and the shared list draws its Clear row in the same render as its
-  // choices, so one read answers whether the filter holds a choice yet.
   if (!(await clear.isVisible())) await page.locator(panel).getByRole("option").first().click();
   await expect(clear).toBeVisible();
   return panel;
 }
 
-// The Clear row sticks to the foot of the popover's box (`FieldClear`), over the panel's 4 px
-// inset, which it takes as its own bottom padding, so a list that scrolls shows no sliver of a
-// choice under it, and a press there lands on no choice. The Status filter's nine statuses
-// scroll; the Labels filter's two labels, which scroll nothing, are the row's own control.
 async function expectFootClean(page: Page, project: string, where: string): Promise<void> {
   await page.goto(`/projects/${project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
@@ -184,15 +150,11 @@ async function footsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   }
 }
 
-/** Where one press lands, `up` px above the bottom edge of the last choice above Clear. */
 interface PressAboveClear {
   readonly lands: "Clear" | "the choice" | "the foot";
   readonly up: number;
 }
 
-/** Where a press lands on each of the last 4.5 px of the last choice drawn above the Clear row of
- *  the open popover `panel`, at the choice's centre, from 0.5 px above its bottom edge up: on the
- *  choice, on Clear, or on something else, such as the foot's own rule. */
 async function pressesAboveClear(page: Page, panel: string): Promise<PressAboveClear[] | null> {
   return page.locator(panel).evaluate((element): PressAboveClear[] | null => {
     const clear = [...element.querySelectorAll("button")].find((button) =>
@@ -221,12 +183,6 @@ async function pressesAboveClear(page: Page, panel: string): Promise<PressAboveC
   });
 }
 
-// The Clear row sticks to the popover's foot, a box that paints its rows in a stacking context of
-// its own, so Clear's 44 px press square with a finger is drawn over whatever the foot does not
-// hold in its own padding: the foot takes 4 px above its button, and a press on the last 4 px of
-// the choice above it is that choice's, never Clear's, which would empty the whole selection. Read
-// in the Labels filter, the Status filter scrolled to its end, and the issue page's label picker,
-// after the same filters' foot is read clean as at 1440 and 1024 px.
 async function footsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   await expectFootClean(page, scene.project, "390 px");
   await page.keyboard.press("Escape");
@@ -252,7 +208,6 @@ async function footsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   for (const [where, presses] of read) {
     expect(presses, `${where} draws a choice above its Clear row`).not.toBeNull();
     for (const { lands, up } of presses ?? []) {
-      // The foot's own 1 px rule may take the lowest row; Clear never does.
       expect
         .soft(lands, `${where}: a press ${up} px above the choice's foot`)
         .toBe(up === 0.5 && lands === "the foot" ? "the foot" : "the choice");
@@ -260,8 +215,6 @@ async function footsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   }
 }
 
-/** Opens the label picker in Details on the new issue page, inside `NoTooltips`, where a choice's
- *  words wrap rather than end in an ellipsis (`FieldChoice`). */
 async function openPageLabelPicker(page: Page, issue: string): Promise<string> {
   await withIssuePage(page.context(), "alice");
   await page.goto(`/issues/${issue}/conversation`);
@@ -276,9 +229,6 @@ async function openPageLabelPicker(page: Page, issue: string): Promise<string> {
   return panelOf(trigger);
 }
 
-/** Each choice of `panel`: its words, its box, the box its words' lines draw (a range over them,
- *  so a words cell the row stretches cannot stand in for lines that spill past it), and where
- *  its words start, from the choice's left edge. */
 async function choicesOf(page: Page, panel: string) {
   return page.locator(panel).evaluate((element) =>
     [...element.querySelectorAll('[role="option"]')].map((option) => {
@@ -301,19 +251,11 @@ async function choicesOf(page: Page, panel: string) {
   );
 }
 
-// A choice's row height is a floor (`field-control`, `styles.css`), so a choice whose words take
-// two lines grows to hold them: no choice's words draw past its own box, no choice runs over the
-// choice under it, and the words stand on the choices' words column, 28 px in from the 12 px
-// content edge, with a finger as with a mouse. The words' box is read against the row's, not the
-// row's scroll height, which a finger's press square (the row's `::after`, 4 px past a 36 px row)
-// adds to.
 export async function expectLongChoiceWraps(
   page: Page,
   issue: string,
   line: number
 ): Promise<void> {
-  // The picker lists the scene's recorded labels, which its panel draws whole in the render that
-  // opens it, so one read of the opened panel holds every choice.
   const choices = await choicesOf(page, await openPageLabelPicker(page, issue));
   const long = choices.find(({ words }) => words === LONG_LABEL);
   expect(long, "the picker draws the long label").toBeDefined();
@@ -341,17 +283,11 @@ export async function expectLongChoiceWraps(
   }
 }
 
-/** The popover with a mouse: the design audits of the Status filter, the label picker and the
- *  control bar, and the foot under Clear, at 1440 and 1024 px. A choice whose words wrap is read
- *  apart (`expectLongChoiceWraps`), last, since it switches the context to the new issue page. */
 export async function popoverWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   await auditsWithMouse(page, scene);
   await footsWithMouse(page, scene);
 }
 
-/** The popover with a finger at 390 px: the design audits, the foot under Clear, and a press on
- *  the foot of the choice above Clear, which is that choice's. A choice whose words wrap is read
- *  apart (`expectLongChoiceWraps`), last. */
 export async function popoverWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   await auditsWithFinger(page, scene);
   await footsWithFinger(page, scene);
