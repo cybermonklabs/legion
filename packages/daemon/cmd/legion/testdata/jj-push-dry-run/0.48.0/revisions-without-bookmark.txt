@@ -1,0 +1,3 @@
+jj git push --dry-run --ignore-working-copy --color=never -r b3a20d747fb91995118c0bc487d61ca13a564617
+Warning: No bookmarks/tags point to the specified revisions: b3a20d747fb91995118c0bc487d61ca13a564617
+Dry-run requested, not pushing.
