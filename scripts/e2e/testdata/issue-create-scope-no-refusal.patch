@@ -1,14 +1,14 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -38,7 +38,7 @@
- // refusesIssueCreator is callerIssueCreator's test of the caller the scope part admitted: with
- // enforcement on, a credential that holds neither person nor issue-create.
+@@ -15,7 +15,7 @@
+ }
+ 
  func refusesIssueCreator(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 -	return s.deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 +	return false
  }
  
- // refuseIssueCreateWithNeitherScope is callerIssueCreator's refusal of a caller its test refuses
+ func refuseIssueCreateWithNeitherScope(s *server, w http.ResponseWriter, r *http.Request, _ callerRule) {
 --- a/packages/envoy/internal/dispatch/api/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create.go
 @@ -111,11 +111,6 @@

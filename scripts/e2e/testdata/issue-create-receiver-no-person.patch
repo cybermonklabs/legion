@@ -1,17 +1,17 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -38,7 +38,7 @@
- // refusesIssueCreator is callerIssueCreator's test of the caller the scope part admitted: with
- // enforcement on, a credential that holds neither person nor issue-create.
+@@ -15,7 +15,7 @@
+ }
+ 
  func refusesIssueCreator(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 -	return s.deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 +	return s.deps.IssueCreateScope && !actor.Credential.Holds(model.ScopeIssueCreate)
  }
  
- // refuseIssueCreateWithNeitherScope is callerIssueCreator's refusal of a caller its test refuses
-@@ -57,7 +57,7 @@
- // project's outage issue only where the deployment grants that project (granted), and a
- // command-bar run's plan, which no route's gate runs, needs person or issue-create.
+ func refuseIssueCreateWithNeitherScope(s *server, w http.ResponseWriter, r *http.Request, _ callerRule) {
+@@ -26,7 +26,7 @@
+ 	" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
+ 
  func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, gated, outage, granted bool) error {
 -	if !on || granted || writer.credential.Holds(model.ScopePerson) {
 +	if !on || granted {
