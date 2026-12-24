@@ -710,6 +710,7 @@ filegroup(
 _REAL_BROWSER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
+    "e2e/migrate-database.sh",
     "e2e/run-server.sh",
     "//.github/scripts:dispatch-browser-wait-for-store.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
