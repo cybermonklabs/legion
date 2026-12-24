@@ -139,21 +139,43 @@ spans AS (
     ASOF LEFT JOIN kepts kp ON kp.session_id = d.session_id AND kp.ts > d.mark_ts
 ),
 
-candidate_minutes AS (
-    SELECT DISTINCT g.minute, s.session_id
-    FROM grid g
-    JOIN spans s ON s.mark_ts <= g.minute AND g.minute < s.until
-    LEFT JOIN bound b USING (minute)
-    WHERE s.kept OR s.mark_ts >= coalesce(b.since, TIMESTAMPTZ '-infinity')
+-- S over the grid as runs of consecutive minutes with one value, a minute with no S bounding
+-- nothing, so a span is held to S once a run and never joined to each minute it covers.
+s_runs AS (
+    SELECT since, min(minute) AS run_from, max(minute) AS run_to
+    FROM (
+        SELECT minute, since,
+            row_number() OVER (ORDER BY minute) - row_number() OVER (PARTITION BY since ORDER BY minute) AS run
+        FROM (
+            SELECT g.minute, coalesce(b.since, TIMESTAMPTZ '-infinity') AS since
+            FROM grid g
+            LEFT JOIN bound b USING (minute)
+        )
+    )
+    GROUP BY since, run
 ),
 
+-- The grid minutes at which a span makes its session a candidate, in each run of S: from the first
+-- minute at or after both its line and the run's start to the last before its end in the run.
 candidate_spans AS (
-    SELECT session_id, min(minute) AS since, max(minute) AS until
+    SELECT c.session_id, c.since, least(c.run_to, l.minute) AS until
     FROM (
-        SELECT *, minute - to_minutes(row_number() OVER (PARTITION BY session_id ORDER BY minute)) AS island
-        FROM candidate_minutes
-    )
-    GROUP BY session_id, island
+        SELECT x.session_id, x.until AS span_until, x.run_to, f.minute AS since
+        FROM (
+            SELECT s.session_id, s.until, r.run_to, greatest(s.mark_ts, r.run_from) AS start
+            FROM spans s
+            JOIN s_runs r ON r.run_to >= s.mark_ts AND r.run_from < s.until AND (s.kept OR s.mark_ts >= r.since)
+        ) x
+        ASOF JOIN grid f ON x.start <= f.minute
+    ) c
+    ASOF JOIN grid l ON c.span_until > l.minute
+    WHERE c.since <= least(c.run_to, l.minute)
+),
+
+candidate_minutes AS (
+    SELECT DISTINCT m.minute, c.session_id
+    FROM minutes m
+    JOIN candidate_spans c ON c.since <= m.minute AND c.until >= m.minute
 ),
 
 within_72 AS (
@@ -164,7 +186,8 @@ within_72 AS (
 
 recent AS (
     SELECT DISTINCT m.minute, k.session_id
-    FROM minutes m, window_bounds
+    FROM minutes m
+    CROSS JOIN window_bounds
     JOIN marks k ON k.ts > m.minute - proven AND k.ts <= m.minute
 ),
 
@@ -221,7 +244,8 @@ role_claims AS (
 
 claimed AS (
     SELECT DISTINCT m.minute, c.session_id
-    FROM minutes m, window_bounds
+    FROM minutes m
+    CROSS JOIN window_bounds
     JOIN role_claims c ON c.ts > m.minute - proven AND c.ts <= m.minute
     ANTI JOIN candidate_minutes cm ON cm.minute = m.minute AND cm.session_id = c.session_id
 ),
