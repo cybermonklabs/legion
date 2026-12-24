@@ -76,7 +76,7 @@ const cleanup = {
   },
 }
 
-function test(name: string, body: () => Promise<void>, timeout?: number): void {
+function test(name: string, body: () => Promise<void>, _timeout?: number): void {
   bunTest(
     name,
     () => {
