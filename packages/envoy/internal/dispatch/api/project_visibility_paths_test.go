@@ -174,16 +174,20 @@ func (f visibilityFieldsFixture) floorAboveTheClock(t *testing.T, served *server
 	return floor
 }
 
-func (f visibilityFieldsFixture) wantRefusedPastTheWait(t *testing.T, b http.Handler, request *http.Request, what, held, rows string) {
+func (f visibilityFieldsFixture) wantRefusedPastTheWait(t *testing.T, answered <-chan *httptest.ResponseRecorder, sent time.Time, what, held, rows string) {
 	t.Helper()
 	const margin = 5 * time.Second
-	sent := testwait.Now()
-	response, ok := testwait.Within(startResultRequest(b, request), startRaiseWait+margin)
+	response, ok := testwait.Within(answered, startRaiseWait+margin)
 	if !ok {
 		t.Fatalf("step 2: %s has not answered %s after it was sent, while %s; want 503 %s once a deployment's wait of %s passed",
 			what, startRaiseWait+margin, held, apicode.VisibilityNotReady.Name(), startRaiseWait)
 	}
-	wantAccess(t, "step 2: "+what+", after "+testwait.Now().Sub(sent).String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+	waited := testwait.Now().Sub(sent)
+	if waited < startRaiseWait {
+		t.Errorf("step 2: %s answered %d after %s, while %s; want no answer before a deployment's wait of %s passed",
+			what, response.Code, waited, held, startRaiseWait)
+	}
+	wantAccess(t, "step 2: "+what+", after "+waited.String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
 	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
 		t.Errorf("step 2: %s answered Retry-After %q, want %d", what, retry, startRaiseRetryAfter)
 	}
@@ -235,10 +239,12 @@ func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
 
 func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t, "AA")
-	b, release := f.heldServerB(t, "step 1", func(options *testServerOptions) { options.startRaiseWait = startRaiseWait })
+	b, release := f.heldServerB(t, "step 1", func(options *testServerOptions) { options.deploymentStartRaiseWait = true })
+	rows := f.accessRowsAndChanges(t, "PRIV")
 	request := path.request(t, f, "PRIV")
 	what := "B's " + request.Method + " " + request.URL.String() + ", alone"
-	f.wantRefusedPastTheWait(t, b, request, what, "B's start raise waits on AA's owner lock", f.accessRowsAndChanges(t, "PRIV"))
+	sent := testwait.Now()
+	f.wantRefusedPastTheWait(t, startResultRequest(b, request), sent, what, "B's start raise waits on AA's owner lock", rows)
 
 	release()
 	if answer, ok := f.answerSentAgain(t, b, path, what, "B's start raise could end"); ok {
@@ -248,14 +254,20 @@ func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 
 func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t)
-	b, served := f.startServerBWith(t, func(options *testServerOptions) { options.startRaiseWait = startRaiseWait })
+	b, served := f.startServerBWith(t, func(options *testServerOptions) { options.deploymentStartRaiseWait = true })
 	floor := f.floorAboveTheClock(t, served, "PRIV")
 	rows, state := f.accessRowsAndChanges(t, "PRIV"), storetest.VisibilityStateOf(t, f.database, "PRIV")
 	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
 
 	request := path.request(t, f, "PRIV")
 	what := "B's " + request.Method + " " + request.URL.String() + ", with B's floor for PRIV a minute past the database clock"
-	f.wantRefusedPastTheWait(t, b, request, what, "the test holds PRIV's owner lock", rows)
+	sent := testwait.Now()
+	answered := startResultRequest(b, request)
+	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 2: B's raise of PRIV's row", answered); ok {
+		t.Fatalf("step 2: %s answered %d (%.400s) before its raise waited on PRIV's owner lock, which the test holds",
+			what, early.Code, early.Body.String())
+	}
+	f.wantRefusedPastTheWait(t, answered, sent, what, "the test holds PRIV's owner lock", rows)
 	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
 		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused read raises nothing", after, what, state)
 	}
