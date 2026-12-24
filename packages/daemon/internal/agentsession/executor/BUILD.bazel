@@ -36,9 +36,12 @@ BURST_TEST = "TestA64MiBBurstReachesTheLogExactlyInBoundedMemory"
 RECOVERY_TESTS = [
     "TestACallWhoseResultIsInTheLogLeavesNoRecord",
     "TestADroppedStartingRecordDoesNotLoseTheExecutor",
+    "TestAFollowerReadsAgainARecordItCouldNotRead",
+    "TestARecordThatStaysUnreadableLosesTheExecutor",
     "TestAnExecutorRemovesOutputItHasNoRecordOf",
     "TestAnExecutorStopsWhenItsRecordDirIsLost",
     "TestNoStopAfterRecordLoss",
+    "TestOutputThatStaysUnreadableEndsTheCallSayingSo",
     "TestReconcileFromRecords",
     "TestRemoveRetiredWaitsForItsTools",
 ]
@@ -79,8 +82,10 @@ go_test(
     name = "executor_core_test",
     size = "small",
     srcs = [
+        "bounded_test.go",
         "directory_test.go",
         "executor_test.go",
+        "follow_test.go",
         "follower_stop_test.go",
         "identity_test.go",
         "main_test.go",

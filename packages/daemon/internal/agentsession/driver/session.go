@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,6 +77,11 @@ type session struct {
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
+	// scanned is the newest seq a catch-up read while a model call ran, which it fed nothing of:
+	// the next such read starts after it.
+	scanned int64
+	// wrote is set once this lease committed an event, which flushLive may owe the live sink.
+	wrote atomic.Bool
 }
 
 type snap struct {
@@ -91,6 +97,8 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 // releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
 // error the lease is kept until it runs out, so Wake's sweep yields the session again once it has.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
+	// The database runs the lease from when Acquire's statement ran, at or after this.
+	taken := d.cfg.Clock.Now()
 	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
 	switch {
 	case errors.Is(err, sessionlog.ErrHeld), errors.Is(err, sessionlog.ErrNoSession):
@@ -98,7 +106,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	case err != nil:
 		return fmt.Errorf("acquire: %w", err)
 	}
-	l := d.hold(ctx, sid, epoch)
+	l := d.hold(ctx, sid, epoch, taken)
 	defer l.end()
 	s := &session{
 		d: d, entry: e, id: sid, lease: l,
@@ -567,6 +575,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
 		s.rebase(cp.CoversTo)
+		s.forget(cp.CoversTo)
 	}
 	return nil
 }
@@ -592,6 +601,9 @@ func (s *session) liveOwn(ev event.Event) bool {
 // it; no later lease hands it over, since each hands over only its own. A read that fails here is
 // logged: the client then finds the event in the log when it reads the session again.
 func (s *session) flushLive(ctx context.Context) {
+	if !s.wrote.Load() {
+		return
+	}
 	evs, err := s.log().Range(ctx, s.id, s.fed+1, math.MaxInt64)
 	if err != nil {
 		s.d.cfg.Logger.Warn("driver: the live sink may lack events this lease wrote", "session", s.id, "after_seq", s.fed, "error", err)
@@ -646,15 +658,34 @@ func (s *session) rebase(coversTo int64) {
 	s.since = slices.Clone(s.since[i:])
 }
 
+// forget drops what the session keeps of each call the core let go at a checkpoint, which covered
+// its reply and its result, and of each failed reply the checkpoint covered: no later event names
+// them. So these maps hold the window's calls, not every call of a lease held for long.
+func (s *session) forget(coversTo int64) {
+	held := make(map[core.CallID]bool, len(s.state.Calls))
+	for _, c := range s.state.Calls {
+		held[c.ID] = true
+	}
+	maps.DeleteFunc(s.planned, func(id core.CallID, _ event.ToolPlanned) bool { return !held[id] })
+	maps.DeleteFunc(s.replyCalls, func(id core.CallID, _ event.Item) bool { return !held[id] })
+	maps.DeleteFunc(s.startedOn, func(id core.CallID, _ string) bool { return !held[id] })
+	maps.DeleteFunc(s.terminal, func(seq int64, _ core.Fault) bool { return seq <= coversTo })
+}
+
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
 // runs it feeds nothing, and a cancel or close request it reads cancels the call.
 func (s *session) catchUp() error {
-	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
+	from := s.fed
+	if s.model != nil {
+		from = max(from, s.scanned)
+	}
+	evs, err := s.log().Range(s.ctx(), s.id, from+1, math.MaxInt64)
 	if err != nil {
-		return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
+		return fmt.Errorf("read the log after seq %d: %w", from, err)
 	}
 	if s.model != nil {
 		for _, ev := range evs {
+			s.scanned = ev.Seq
 			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
 				s.model.stop()
 			}
@@ -682,10 +713,12 @@ func (s *session) drain() error {
 }
 
 // idle says whether the session has nothing to do until a new event: no turn, no call, no
-// compaction or end on its way, and no model call running.
+// compaction or end on its way, and no model call running. A waiting input is work only while the
+// session is open: a closing or ended session starts no turn, and the log keeps the input.
 func (s *session) idle() bool {
 	st := s.state
-	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || len(st.Waiting) > 0 || st.Compacting {
+	waits := st.Session == core.SessionOpen && len(st.Waiting) > 0
+	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || waits || st.Compacting {
 		return false
 	}
 	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing || st.Session == core.SessionClosing {

@@ -641,7 +641,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
 		t.Fatalf("write past expiry: %v, want ErrFenced", err)
 	}
-	if err := l.Renew(ctx, sid, first); !errors.Is(err, ErrFenced) {
+	if err := renewOne(ctx, l, sid, first); !errors.Is(err, ErrFenced) {
 		t.Fatalf("renew past expiry: %v, want ErrFenced", err)
 	}
 	if err := l.Release(ctx, sid, first); !errors.Is(err, ErrFenced) {
@@ -658,7 +658,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if err != nil || !slices.Equal(seqs, []int64{2}) {
 		t.Fatalf("write at the live epoch: %v, %v; want [2]", seqs, err)
 	}
-	if err := l.Renew(ctx, sid, second); err != nil {
+	if err := renewOne(ctx, l, sid, second); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.Release(ctx, sid, second); err != nil {
@@ -1249,11 +1249,11 @@ func TestWakeCarriesTheCommitsSeq(t *testing.T) {
 	seqs := mustWrite(t, l, s, epoch,
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "one"}),
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "two"}))
-	next(Notice{Session: s, Seq: seqs[1]})
+	next(Notice{Session: s, Seq: seqs[1], Owner: "driver"})
 
 	acquire(t, l, pending, "driver")
 	seq, _ = mustAppend(t, l, pending, input(t, "pending", true, "hi"), AppendOpts{})
-	next(Notice{Session: pending, Seq: seq})
+	next(Notice{Session: pending, Seq: seq, Owner: "driver"})
 	next(Notice{Session: pending})
 }
 

@@ -13,6 +13,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessToolUserRefusesRoot",
     "TestHarnessTreeGolden",
     "TestReservedActorRefused",
+    "TestRunEndsWhenItsDriverStops",
 ]
 
 # keep
@@ -88,6 +89,7 @@ go_test(
         "harness_config_test.go",
         "harness_dirs_test.go",
         "harness_interfaces_test.go",
+        "harness_run_test.go",
         "harness_test.go",
         "harness_tracing_test.go",
         "main_test.go",

@@ -182,8 +182,8 @@ func (db *database) lease(ctx context.Context, sid uuid.UUID) (epoch int64, live
 // Renew through the handle whose lease lasts a microsecond, then a wait until the database's clock
 // has passed it.
 func (db *database) expire(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	if err := db.short.Renew(ctx, sid, epoch); err != nil {
-		return fmt.Errorf("end the lease of epoch %d: %w", epoch, err)
+	if fenced, err := db.short.Renew(ctx, sessionlog.Held{Session: sid, Epoch: epoch}); err != nil || len(fenced) != 0 {
+		return fmt.Errorf("end the lease of epoch %d: %v, %v", epoch, fenced, err)
 	}
 	return within(ctx, fmt.Sprintf("the lease of epoch %d to run out by the database's clock", epoch), func() bool {
 		_, live, err := db.lease(ctx, sid)

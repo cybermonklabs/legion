@@ -101,6 +101,9 @@ type Config struct {
 	// procgroup.StopGrace. Poll is how often a running call's output file is read; 0 is 100 ms.
 	Grace time.Duration
 	Poll  time.Duration
+	// FollowGiveUp is how long a call's follower tries again a record or output it cannot read
+	// before it gives up (followCall); 0 is DefaultFollowGiveUp.
+	FollowGiveUp time.Duration
 	// Logf reports what the executor could not do in the background; nil is log.Printf.
 	Logf func(format string, args ...any)
 	// Activity receives balanced changes for local commands and call followers.
@@ -152,8 +155,9 @@ var (
 	ErrHasRecord = errors.New("executor: the call already has a record")
 	// ErrDirHeld means another executor holds the record or output directory.
 	ErrDirHeld = errors.New("executor: another executor holds the directory")
-	// ErrRecordDirLost means the records were removed or replaced; the executor must restart.
-	ErrRecordDirLost = errors.New("executor: the record directory was removed or replaced; restart the executor")
+	// ErrRecordDirLost means the records were removed, replaced or could not be read; the executor
+	// must restart.
+	ErrRecordDirLost = errors.New("executor: the record directory was removed, replaced or damaged; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
 )
@@ -162,6 +166,10 @@ const (
 	defaultPoll = 100 * time.Millisecond
 	// readyBound is how long toolwrap has to hold its tool at the gate and answer.
 	readyBound = 30 * time.Second
+	// DefaultFollowGiveUp outlasts a passing failure to read a file, such as a process out of
+	// file descriptors or a disk being cleared, and ends a broken one well before a tool's
+	// default deadline of 300 s would have.
+	DefaultFollowGiveUp = 2 * time.Minute
 )
 
 // ToolwrapName is the supervisor binary's name, cmd/legion-toolwrap: a program of its own rather
@@ -192,8 +200,16 @@ type callKey struct {
 	call    string
 }
 
+// session is what the executor keeps of a session while a command or a follower uses it: the
+// lock that runs one command at a time, and the newest epoch read from the session's epoch file.
+// users counts the uses sessionEntry began and release has not ended, under Executor.mu; the
+// last release forgets the entry, so the executor's memory follows the sessions in use, not every
+// session it ever served.
 type session struct {
 	mu     sync.Mutex
+	e      *Executor
+	sid    uuid.UUID
+	users  int
 	loaded bool
 	newest int64
 }
@@ -225,6 +241,9 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	}
 	if cfg.Poll == 0 {
 		cfg.Poll = defaultPoll
+	}
+	if cfg.FollowGiveUp == 0 {
+		cfg.FollowGiveUp = DefaultFollowGiveUp
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
@@ -381,22 +400,40 @@ func (e *Executor) resume() error {
 	return nil
 }
 
-// session locks and answers the session's state; the caller unlocks it.
+// session locks and answers the session's state; the caller ends its use with unlock.
 func (e *Executor) session(sid uuid.UUID) *session {
 	s := e.sessionEntry(sid)
 	s.mu.Lock()
 	return s
 }
 
+// sessionEntry answers the session's state and begins a use of it, which release ends.
 func (e *Executor) sessionEntry(sid uuid.UUID) *session {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	s := e.sessions[sid]
 	if s == nil {
-		s = &session{}
+		s = &session{e: e, sid: sid}
 		e.sessions[sid] = s
 	}
-	e.mu.Unlock()
+	s.users++
 	return s
+}
+
+// unlock unlocks a session locked through session or lockFollowerSession and ends that use.
+func (s *session) unlock() {
+	s.mu.Unlock()
+	s.release()
+}
+
+// release ends a use sessionEntry began; the last one forgets the session, whose newest epoch
+// the next use reads again from its epoch file.
+func (s *session) release() {
+	s.e.mu.Lock()
+	defer s.e.mu.Unlock()
+	if s.users--; s.users == 0 && s.e.sessions[s.sid] == s {
+		delete(s.e.sessions, s.sid)
+	}
 }
 
 // observe refuses epoch when the session has seen a newer one, and otherwise keeps it as the
@@ -452,7 +489,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		defer e.cfg.Activity(-1)
 	}
 	s := e.session(r.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
@@ -706,7 +743,7 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 		defer e.cfg.Activity(-1)
 	}
 	s := e.session(k.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return err
 	}
@@ -822,7 +859,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	}
 	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
-	defer s.mu.Unlock()
+	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
 		return out, err
 	}

@@ -1,14 +1,14 @@
 --- a/packages/daemon/internal/agentsession/driver/driver.go
 +++ b/packages/daemon/internal/agentsession/driver/driver.go
-@@ -190,6 +190,7 @@
+@@ -186,6 +186,7 @@
  
  	mu       sync.Mutex
  	sessions map[uuid.UUID]*entry
 +	seen     map[uuid.UUID]struct{}
- 	wg       sync.WaitGroup
- }
- 
-@@ -295,6 +296,10 @@
+ 	// left is each session this driver let go before the notices of all the commits its loop fed
+ 	// came, with the seq it fed. Postgres sends each commit's notice once, in commit order, so a
+ 	// notice at or below that seq names nothing new; the first at or past it, after which no
+@@ -303,6 +304,10 @@
  	}
  	d.mu.Lock()
  	defer d.mu.Unlock()
@@ -17,8 +17,8 @@
 +	}
 +	d.seen[n.Session] = struct{}{}
  	if e := d.sessions[n.Session]; e != nil {
+ 		e.heard = max(e.heard, n.Seq)
  		if e.leaving {
- 			if n.Seq == 0 || n.Seq > e.leftAt {
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
 @@ -20,6 +20,7 @@

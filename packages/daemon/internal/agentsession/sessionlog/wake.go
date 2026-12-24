@@ -28,6 +28,8 @@ const (
 	sweepFloor = 10 * time.Millisecond
 	// noSweep is Follow's wait between sweeps: it sweeps nothing.
 	noSweep = time.Duration(1<<63 - 1)
+	// sweepPage is how many session ids one read of a sweep takes.
+	sweepPage = 512
 )
 
 // Wake dials a connection of its own that LISTENs on Channel, and returns once it listens, so no
@@ -145,10 +147,16 @@ func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, 
 	}
 }
 
-// sweeper is Wake's sweep: it yields every session with unfinished work and no live lease, and
-// answers how long until the next live lease of a session with unfinished work runs out, by the
+// sweeper is Wake's sweep: it yields every session with unfinished work and no live lease, a page
+// of sweepPage ids at a time, so the sweep holds one page however many sessions wait, and answers
+// how long until the next live lease of a session with unfinished work runs out, by the
 // database's clock, within [sweepFloor, lease].
 func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Duration, error) {
+	page := l.sweepPage
+	if page <= 0 {
+		page = sweepPage
+	}
+	ids := make([]uuid.UUID, 0, page)
 	return func() (time.Duration, error) {
 		expire, cancel := context.WithTimeout(ctx, time.Second)
 		reapErr := l.reapExecutors(expire)
@@ -156,38 +164,45 @@ func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Durati
 		if reapErr != nil && ctx.Err() == nil {
 			l.pool.Logger().Warn("sessionlog: could not remove expired executor registrations", "error", reapErr)
 		}
-		var (
-			ids  []uuid.UUID
-			next *float64
-		)
-		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-			ids = ids[:0]
-			rows, err := tx.Query(ctx, pg.Read(`select id from sessions
-				where unfinished and (lease_expires_at is null or lease_expires_at <= clock_timestamp())`))
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var id uuid.UUID
-				if err := rows.Scan(&id); err != nil {
+		for after := uuid.Nil; ; {
+			err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+				ids = ids[:0]
+				rows, err := tx.Query(ctx, pg.Read(`select id from sessions
+					where unfinished and (lease_expires_at is null or lease_expires_at <= clock_timestamp()) and id > $1
+					order by id limit $2`, after, page))
+				if err != nil {
 					return err
 				}
-				ids = append(ids, id)
+				defer rows.Close()
+				for rows.Next() {
+					var id uuid.UUID
+					if err := rows.Scan(&id); err != nil {
+						return err
+					}
+					ids = append(ids, id)
+				}
+				return rows.Err()
+			})
+			if err != nil {
+				return 0, err
 			}
-			if err := rows.Err(); err != nil {
-				return err
+			for _, id := range ids {
+				if !send(ctx, out, Notice{Session: id}) {
+					return 0, ctx.Err()
+				}
 			}
+			if len(ids) < page {
+				break
+			}
+			after = ids[len(ids)-1]
+		}
+		var next *float64
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 			return tx.QueryRow(ctx, pg.Read(`select extract(epoch from min(lease_expires_at) - clock_timestamp())::float8
 				from sessions where unfinished and lease_expires_at > clock_timestamp()`)).Scan(&next)
 		})
 		if err != nil {
 			return 0, err
-		}
-		for _, id := range ids {
-			if !send(ctx, out, Notice{Session: id}) {
-				return 0, ctx.Err()
-			}
 		}
 		wait := l.lease
 		if next != nil {

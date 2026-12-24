@@ -146,11 +146,14 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
+	// A Final schema and a tool change edit the body outside the prompt array, after the prefix
+	// is put back (modelTransport.RoundTrip); a tool change's system message is never in the
+	// prefix (independentItems), so the SDK sets the betas it needs.
 	prefix := req.Prefix
 	var field string
-	// A forced choice can add a withdrawal even without explicit ToolChanges.
-	if prefix != nil && req.Final == nil && len(req.ToolChanges) == 0 && len(plan.systems) == 0 && plan.openAI == nil {
-		field = prefixField(req.Model.Endpoint.Kind)
+	var shape promptShape
+	if prefix != nil {
+		field, shape = promptFormat(req.Model.Endpoint.Kind)
 	}
 	if field == "" {
 		prefix = nil
@@ -182,7 +185,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		return CallResult{}, err
 	}
 	if prefix != nil {
-		if prompt, skip := prefix.prepare(field, c.messages); prompt != nil {
+		if prompt, skip := prefix.prepare(field, shape, c.messages); prompt != nil {
 			c.model = &prefixModel{LanguageModel: c.model, prompt: prompt, transport: c.transport, skip: skip}
 		}
 	}

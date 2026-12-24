@@ -75,18 +75,7 @@ func (l *PG) AgentDefinition(ctx context.Context, digest string) (string, []byte
 }
 
 func (l *PG) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error {
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		tag, err := tx.Exec(ctx, pg.Write(`update sessions set definition_origin = $3, definition_digest = $4
-			where id = $1 and `+fence("$2", "clock_timestamp()"), sid, epoch, origin, digest))
-		if err == nil && tag.RowsAffected() == 0 {
-			return missingOr(ctx, tx, sid, ErrFenced)
-		}
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("sessionlog: record agent definition for %s at epoch %d: %w", sid, epoch, err)
-	}
-	return nil
+	return l.fencedUpdate(ctx, "record agent definition for", sid, epoch, `definition_origin = $3, definition_digest = $4`, origin, digest)
 }
 
 // ExecutorLease is measured by Postgres. A process renews it several times within this window.

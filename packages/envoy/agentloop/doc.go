@@ -103,6 +103,14 @@
 // bytes per token after acceptance or after a request was written with no HTTP status.
 // The transport also reads the start of a failed response to report a content filter's verdict.
 //
+// A caller with read-only message blocks can keep a RequestPrefix for sequential calls in one
+// context window. On anthropic-messages, azure-anthropic, openai-responses and openai-chat the
+// request reuses complete, unchanged encoded groups of messages, structured replies and tool
+// changes included. Cache marks are still placed on the full conversation, and the provider
+// receives the full request. The reuse stops at the first message that can change the request
+// outside itself, which the SDK then encodes with the rest: a tool change's system message, a
+// file that is no inline image, and a provider-run tool.
+//
 // # Cache marks
 //
 // The package places them by default, where the provider wants them: anthropic-messages takes

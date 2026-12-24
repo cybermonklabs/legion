@@ -417,11 +417,11 @@ func (l *driverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs .
 	return seqs, nil
 }
 
-func (l *driverLog) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
+func (l *driverLog) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
 	if err := l.s.enter(); err != nil {
-		return err
+		return nil, err
 	}
-	return l.Log.Renew(ctx, sid, epoch)
+	return l.Log.Renew(ctx, held...)
 }
 
 func (l *driverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
