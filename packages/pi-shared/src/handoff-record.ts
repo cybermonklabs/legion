@@ -247,6 +247,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
+  if (of === "step" && input.step?.phase === "step" && report !== undefined) {
+    const head = reportHead(report);
+    if (head === undefined) {
+      throw new Error("Set report.head to the commit you checked.");
+    }
+    return { commit: head };
+  }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
   }

@@ -100,7 +100,7 @@ func (f *branchFixture) start() (StartedAt, error) {
 
 func (f *branchFixture) startAt(bookmark string) (StartedAt, error) {
 	f.t.Helper()
-	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main", f.mergedHead)
+	return startAtBranch(f.runner(), f.jj, f.ws, bookmark, "main", f.mergedHead, "", nil)
 }
 
 func (f *branchFixture) runner() func(args ...string) (string, error) {
@@ -186,13 +186,14 @@ func TestAStartAtBranchTakesASHA256MergedHead(t *testing.T) {
 		ran = true
 		return real(args...)
 	}
-	if started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", short); err == nil {
-		t.Fatalf("StartAtBranch with the 63-digit merged head %s = %+v, want a refusal", short, started)
+	start := WorkingCopyStart{Branch: nextBranch, Base: "main", MergedHead: short}
+	if started, err := start.Prepare(run, nil, "git", f.jj, f.ws); err == nil {
+		t.Fatalf("Prepare with the 63-digit merged head %s = %+v, want a refusal", short, started)
 	} else if !strings.Contains(err.Error(), "not a commit id") {
 		t.Errorf("the refusal %q does not say the merged head is not a commit id", err)
 	}
 	if ran {
-		t.Fatal("StartAtBranch ran a command for a 63-digit merged head, want a refusal before any")
+		t.Fatal("Prepare ran a command for a 63-digit merged head, want a refusal before any")
 	}
 
 	started, err := f.start()
@@ -327,7 +328,7 @@ func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
 		}
 		return inner(args...)
 	}
-	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	started, err := startAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead, "", nil)
 	if !wrote {
 		t.Fatal("the start ran no fetch to write the edit during")
 	}
@@ -523,7 +524,7 @@ func (f *branchFixture) snapshotsOfStart(first int) (StartedAt, int, error) {
 		return run(args...)
 	}
 	before := f.snapshots()
-	started, err := StartAtBranch(edited, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	started, err := startAtBranch(edited, f.jj, f.ws, nextBranch, "main", f.mergedHead, "", nil)
 	return started, f.snapshots() - before, err
 }
 
@@ -590,7 +591,7 @@ func TestStartAtBranchRefusesAConflictedOriginRow(t *testing.T) {
 	merged := f.squashMerge()
 
 	run := conflictedOriginRun(f.runner(), merged, pushed)
-	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	started, err := startAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead, "", nil)
 	if err == nil {
 		t.Fatalf("StartAtBranch = %+v, want a refusal: origin's row is conflicted, so origin's branch may not hold %s", started, merged)
 	}
@@ -628,7 +629,7 @@ func TestStartAtBranchRefusesTheOriginRowFirstWhenBothConflict(t *testing.T) {
 	merged := f.squashMerge()
 
 	run := conflictedBothRun(f.runner(), merged, pushed)
-	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	started, err := startAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead, "", nil)
 	if err == nil {
 		t.Fatalf("StartAtBranch = %+v, want the origin refusal: both rows are conflicted", started)
 	}
@@ -750,7 +751,7 @@ func (f *branchFixture) recreateBranch() string {
 	return recreated
 }
 
-func TestStartAtBranchRefusesWithoutAMergedHead(t *testing.T) {
+func TestPrepareRefusesWithoutAMergedHead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
 	f.squashMerge()
@@ -758,9 +759,10 @@ func TestStartAtBranchRefusesWithoutAMergedHead(t *testing.T) {
 	heads := f.read("visible_heads()")
 	branchAt := f.read(nextBranch)
 
-	started, err := StartAtBranch(f.runner(), f.jj, f.ws, nextBranch, "main", "")
-	if err == nil {
-		t.Fatalf("StartAtBranch with no merged head = %+v, want a refusal", started)
+	start := WorkingCopyStart{Branch: nextBranch, Base: "main"}
+	started, err := start.Prepare(f.runner(), nil, "git", f.jj, f.ws)
+	if err == nil || !strings.Contains(err.Error(), "was given no merged head") {
+		t.Fatalf("Prepare with no merged head = %+v, %v; want a refusal naming the missing head", started, err)
 	}
 	if got := f.workingCopy(); got != before {
 		t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
@@ -783,7 +785,7 @@ func TestStartAtBranchMovesWhenTheCloneLacksTheMergedHead(t *testing.T) {
 		t.Fatalf("the repository holds %s, want a commit it does not hold", absent)
 	}
 
-	started, err := StartAtBranch(f.runner(), f.jj, f.ws, nextBranch, "main", absent)
+	started, err := startAtBranch(f.runner(), f.jj, f.ws, nextBranch, "main", absent, "", nil)
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
@@ -811,7 +813,7 @@ func TestStartAtBranchDoesNotTrackAConflictedOriginRow(t *testing.T) {
 		}
 		return "origin|1|1|0|" + merged + "|" + pushed, nil
 	}
-	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	started, err := startAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead, "", nil)
 	if err == nil {
 		t.Fatalf("StartAtBranch = %+v, want a refusal: origin's row is conflicted", started)
 	}

@@ -147,7 +147,7 @@ func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
 			return run.HeadSHA, err
 		}, head},
 		{"SquashMergePullRequest", func() (string, error) {
-			return client.SquashMergePullRequest(ctx, "ghs_installation", "legion", "arch", 9, head)
+			return client.SquashMergePullRequest(ctx, "ghs_installation", "legion", "arch", 9, head, "")
 		}, parent},
 	} {
 		if got, err := read.read(); err != nil || got != read.want {
