@@ -242,10 +242,10 @@ func TestTheRecordIsWrittenWhenItsHeldStateChangesOrFiveMinutesPass(t *testing.T
 	if changed <= first {
 		t.Fatalf("the pass after a copy kept on another lane left the record at %d, want a new write past %d", changed, first)
 	}
-	at = at.Add(keptSweepRecordRefresh)
+	at = at.Add(5 * time.Minute)
 	sweepAgain(t, cfg, sweep)
 	if again := recorded(); again <= changed {
-		t.Errorf("a pass %v after the last write, whose held state did not change, left the record at %d, want a new write past %d", keptSweepRecordRefresh, again, changed)
+		t.Errorf("a pass five minutes after the last write, whose held state did not change, left the record at %d, want a new write past %d", again, changed)
 	}
 }
 
