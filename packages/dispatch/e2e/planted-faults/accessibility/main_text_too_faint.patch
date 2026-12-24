@@ -8,8 +8,12 @@ palette).
 
 --- a/packages/dispatch/web/src/styles.css
 +++ b/packages/dispatch/web/src/styles.css
-@@ -1962,0 +1963,4 @@
+@@ -1416,4 +1416,8 @@
+   pre {
+   background-color: var(--tw-prose-pre-bg);
 +/* Planted fault (INFRA-8839 B5): every page's main text is too faint to read in light. */
 +main, main * {
 +  color: #e5e5e5 !important;
 +}
+   border-radius: 0.25rem;
+   color: var(--tw-prose-pre-code);
