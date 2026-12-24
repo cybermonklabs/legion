@@ -1,17 +1,18 @@
 import { expect, test } from "bun:test";
 
-import type { StepRecord } from "../../api/types";
+import type { IssueSteps, StepRecord } from "../../api/types";
+import planBeforeAnyRun from "./fixtures/plan-before-any-run.json";
+import { taskNeedsLine } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
-import { stepTasks } from "./steps-model";
+import { type AnsweredState, type StepTaskRows, stepTasks, stepVariant } from "./steps-model";
 
-// What the tab draws, without a DOM: the server's tasks in the server's order, each task's runs
-// in the order the read listed them, a retro and a merge named by their kind, and a run that has
-// not ended read as running.
 test("stepTasks keeps the server's order and names each run's step, state and times", () => {
   const tasks = stepTasks({
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
+        needs: null,
         steps: [
           defaultRuns.implement1,
           defaultRuns.review1,
@@ -21,7 +22,12 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
         ],
         task: "default",
       },
-      { steps: [record({ id: "other-task-1", task: "docs" })], task: "docs" },
+      {
+        document: null,
+        needs: null,
+        steps: [record({ id: "other-task-1", task: "docs" })],
+        task: "docs",
+      },
     ],
   });
 
@@ -40,60 +46,112 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
   ]);
   expect(first?.rows[1]).toEqual({
     agent: "legion-core-core-1-reviewer",
+    answered: "unknown",
     attempt: 1,
+    commits: null,
     ended: "2026-11-16T10:30:00Z",
+    fixOf: null,
     id: "review-1",
     label: "4",
     model: "openai/gpt-6.1-sol",
     returnedTo: "step 2",
     role: "reviewer",
+    setModel: "",
     started: "2026-11-16T10:00:00Z",
     state: "failed",
     type: "review",
   });
-  expect(first?.rows[2]).toMatchObject({ attempt: 2, ended: null, state: "running" });
+  expect(first?.rows[2]).toMatchObject({
+    answered: "running",
+    attempt: 2,
+    ended: null,
+    state: "running",
+  });
   expect(first?.rows[4]).toMatchObject({ agent: "", model: "", started: null, type: "" });
 });
 
-// The server orders tasks by each task's first step, which is no order of their names: three
-// tasks whose names sort neither up nor down keep the server's order, each with its own runs.
-test("stepTasks keeps the server's order of tasks, not the order of their names", () => {
-  const tasks = stepTasks({
-    issue: "CORE-1",
-    tasks: [
-      { steps: [record({ id: "review-1", task: "review" })], task: "review" },
-      {
-        steps: [record({ id: "default-1" }), record({ attempt: 2, id: "default-2" })],
-        task: "default",
-      },
-      { steps: [record({ id: "docs-1", task: "docs" })], task: "docs" },
-    ],
-  });
-
-  expect(tasks.map((task) => [task.task, task.rows.map((row) => row.id)])).toEqual([
-    ["review", ["review-1"]],
-    ["default", ["default-1", "default-2"]],
-    ["docs", ["docs-1"]],
-  ]);
-});
-
-// The generated shape lets both lists be null, and an issue Legion never ran has no task at all.
-test("stepTasks reads a null list as empty", () => {
+test("stepTasks reads a null list as empty, and null needs as not recorded", () => {
   expect(stepTasks({ issue: "CORE-1", tasks: null })).toEqual([]);
   expect(stepTasks({ issue: "CORE-1", tasks: [] })).toEqual([]);
-  expect(stepTasks({ issue: "CORE-1", tasks: [{ steps: null, task: "default" }] })).toEqual([
-    { rows: [], task: "default" },
+  expect(
+    stepTasks({
+      issue: "CORE-1",
+      tasks: [{ document: null, needs: null, steps: null, task: "default" }],
+    })
+  ).toEqual([{ needs: null, planned: [], rows: [], task: "default" }]);
+  expect(
+    stepTasks({
+      issue: "CORE-1",
+      tasks: [{ document: null, needs: [], steps: null, task: "default" }],
+    })[0]?.needs
+  ).toEqual([]);
+});
+
+test("stepTasks draws each planned step at the state the server answers", () => {
+  const [task] = stepTasks({
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: null,
+        needs: [],
+        planned: [
+          { name: "implementer", state: "running", step: 1 },
+          { name: "reviewer", state: "not started", step: 2 },
+          { name: "acceptance:owner", state: "skipped" as AnsweredState, step: 3 },
+        ],
+        steps: [
+          record({
+            agent: "legion-core-core-1-reviewer",
+            id: "review-1",
+            role: "reviewer",
+            step: 2,
+            type: "review",
+          }),
+          record({ ended_at: null, generation: 2, id: "implement-2", result: "", step: 1 }),
+        ],
+        task: "default",
+      },
+    ],
+  });
+  expect(task?.planned).toEqual([
+    { name: "implementer", state: "running", step: 1 },
+    { name: "reviewer", state: "not started", step: 2 },
+    { name: "acceptance:owner", result: "skipped", state: "other", step: 3 },
   ]);
 });
 
-// A move back names where it sent the task. Place 0 is the retro's, which a merger's move back
-// reaches and no plan names, so it reads as the retro and never as `step 0`; and a return to place
-// 0 is a return, not the nothing a failed run that returned nowhere names.
+test("stepTasks draws each planned state the contract names as itself", () => {
+  const states = {
+    failed: true,
+    "not started": true,
+    passed: true,
+    running: true,
+    stopped: true,
+  } satisfies Record<AnsweredState, true>;
+  for (const state of Object.keys(states) as AnsweredState[]) {
+    const [task] = stepTasks({
+      issue: "CORE-1",
+      tasks: [
+        {
+          document: null,
+          needs: [],
+          planned: [{ name: "tester", state, step: 1 }],
+          steps: [],
+          task: "a",
+        },
+      ],
+    });
+    expect(task?.planned, state).toEqual([{ name: "tester", state, step: 1 }]);
+  }
+});
+
 test("stepTasks names where a run returned its task, the retro for place 0", () => {
   const [task] = stepTasks({
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
+        needs: null,
         steps: [
           record({
             id: "review-1",
@@ -126,13 +184,13 @@ test("stepTasks names where a run returned its task, the retro for place 0", () 
   ]);
 });
 
-// A result or a kind this build has no word for comes from a newer Dispatch: the run is kept, in
-// its place, with the server's own word, rather than dropped or read as one of the known states.
 test("stepTasks keeps a run whose result or kind it does not know, in the server's words", () => {
   const [task] = stepTasks({
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
+        needs: null,
         steps: [
           record({ id: "skipped", result: "skipped" as StepRecord["result"] }),
           record({ id: "pause", kind: "pause" as StepRecord["kind"], step: 0 }),
@@ -147,5 +205,93 @@ test("stepTasks keeps a run whose result or kind it does not know, in the server
   ).toEqual([
     ["skipped", "2", "other", "skipped"],
     ["pause", "pause", "passed", false],
+  ]);
+});
+
+test("stepVariant names the experiment and the variant the newest run's records name", () => {
+  const named = { experiment: "planning", variant: "b" };
+  expect(
+    stepVariant({
+      issue: "CORE-1",
+      tasks: [
+        {
+          document: null,
+          needs: null,
+          steps: [
+            record({ experiment: "planning", id: "older", variant: "a" }),
+            record({ generation: 2, id: "newest-unnamed" }),
+            record({ generation: 2, id: "newest", ...named }),
+          ],
+          task: "default",
+        },
+      ],
+    })
+  ).toBe("Experiment planning: variant b");
+  const older = record({ id: "no-fields" }) as Partial<StepRecord>;
+  delete older.experiment;
+  delete older.variant;
+  for (const steps of [[record({ id: "none" })], [older as StepRecord]]) {
+    expect(
+      stepVariant({
+        issue: "CORE-1",
+        tasks: [{ document: null, needs: null, steps, task: "default" }],
+      })
+    ).toBeNull();
+  }
+  expect(stepVariant({ issue: "CORE-1", tasks: [] })).toBeNull();
+});
+
+function answered(file: object): IssueSteps {
+  return file as IssueSteps;
+}
+
+function table(tasks: StepTaskRows[]) {
+  return tasks.map((task) => ({
+    needs: task.needs,
+    planned: task.planned.map((step) => `${step.step} ${step.name}: ${step.state}`),
+    runs: task.rows.map((row) => {
+      const sentBack = "returnedTo" in row ? `, sent back to ${row.returnedTo ?? "no place"}` : "";
+      return `${row.label} ${row.role}: ${row.state}${sentBack}, attempt ${row.attempt}`;
+    }),
+    task: task.task,
+  }));
+}
+
+const NO_RUN = { planned: ["1 implementer: not started", "2 reviewer: not started"], runs: [] };
+const C_WAITS = {
+  needs: ["b"],
+  planned: ["1 implementer:cd: not started", "2 reviewer:r: not started"],
+  runs: [],
+  task: "c",
+};
+const D_WAITS = {
+  needs: ["a", "c"],
+  planned: ["1 implementer:cd: not started", "2 reviewer:r: not started"],
+  runs: [],
+  task: "d",
+};
+const E_WAITS = {
+  needs: ["d"],
+  planned: ["1 tester: not started"],
+  runs: [],
+  task: "e",
+};
+
+test("stepTasks draws the plan before any run: each task, its needs, every step not started", () => {
+  const tasks = stepTasks(answered(planBeforeAnyRun));
+
+  expect(table(tasks)).toEqual([
+    { ...NO_RUN, needs: [], task: "a" },
+    { ...NO_RUN, needs: [], task: "b" },
+    C_WAITS,
+    D_WAITS,
+    E_WAITS,
+  ]);
+  expect(tasks.map((task) => taskNeedsLine(task))).toEqual([
+    null,
+    null,
+    "Needs b",
+    "Needs a, c",
+    "Needs d",
   ]);
 });

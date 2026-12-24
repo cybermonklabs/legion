@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 
 import { keyMintedAt, newSendKey } from "./send-key";
 
-// A browser exposes `crypto.randomUUID` only in a secure context, so on a plain-HTTP origin reached
-// by a non-loopback name it is undefined, and a key built from it would throw on the first send
-// (the Agents page builds its broadcast's key on its first render).
+afterEach(() => {
+  setSystemTime();
+});
+
 test("a send key is a fresh v7 UUID even where crypto.randomUUID is missing", () => {
   const own = Object.getOwnPropertyDescriptor(crypto, "randomUUID");
   Object.defineProperty(crypto, "randomUUID", {
@@ -25,14 +26,15 @@ test("a send key is a fresh v7 UUID even where crypto.randomUUID is missing", ()
 });
 
 test("a send key carries the millisecond it was minted", () => {
-  const before = Date.now();
-  const minted = keyMintedAt(newSendKey());
-  expect(minted).toBeGreaterThanOrEqual(before);
-  expect(minted).toBeLessThanOrEqual(Date.now());
+  const minted = Date.UTC(2026, 10, 14, 15, 30, 12, 345);
+  setSystemTime(minted);
+  try {
+    expect(keyMintedAt(newSendKey())).toBe(minted);
+  } finally {
+    setSystemTime();
+  }
 });
 
-// Every key the shipping release minted is a v4, and a page reloaded after this release still
-// carries those: they hold no mint time to read.
 test("a v4 key carries no mint time", () => {
   expect(keyMintedAt("3f2a8b1c-5d4e-4a7b-9c2d-0e1f2a3b4c5d")).toBeUndefined();
 });

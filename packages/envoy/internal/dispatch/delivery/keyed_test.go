@@ -6,17 +6,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedItem is one item a keyedRunner test hands its runner: the key and a number naming it.
 type keyedItem struct {
 	key string
 	n   int
 }
 
-// keyedRecorder is a keyedRunner handler that records when each item starts and ends, and holds
-// any item whose number has a gate until the gate is closed.
 type keyedRecorder struct {
 	mu     sync.Mutex
 	events []string
@@ -39,7 +38,6 @@ func (r *keyedRecorder) record(what string, item keyedItem) {
 	r.events = append(r.events, fmt.Sprintf("%s %s%d", what, item.key, item.n))
 }
 
-// recorded is the events of items whose key is key, in the order they happened.
 func (r *keyedRecorder) recorded(key string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -52,74 +50,134 @@ func (r *keyedRecorder) recorded(key string) []string {
 	return events
 }
 
-func awaitStart(t *testing.T, starts <-chan keyedItem) keyedItem {
+func awaitStart(t testing.TB, starts <-chan keyedItem) keyedItem {
 	t.Helper()
+	synctest.Wait()
 	select {
 	case item := <-starts:
 		return item
-	case <-time.After(5 * time.Second):
-		t.Fatal("no item started within 5s")
+	default:
+		t.Fatal("no item started")
 		return keyedItem{}
 	}
 }
 
-// Items of one key run in the order they were given, each once the one before it has ended, while
-// an item of another key runs as soon as it is given; once every key's queue is empty no goroutine
-// is left behind.
-func TestAKeyedRunnerRunsOneKeyInOrderAndKeysAtOnce(t *testing.T) {
-	recorder := &keyedRecorder{gates: map[int]chan struct{}{1: make(chan struct{})}, start: make(chan keyedItem, 8)}
-	runner := newKeyedRunner(recorder.handle)
-
-	runner.run("a", keyedItem{"a", 1})
-	if item := awaitStart(t, recorder.start); item.n != 1 {
-		t.Fatalf("first start = %+v, want a1", item)
-	}
-	runner.run("a", keyedItem{"a", 2})
-	runner.run("b", keyedItem{"b", 3})
-	if item := awaitStart(t, recorder.start); item.n != 3 {
-		t.Fatalf("start while a1 is held = %+v, want b3 (a2 waits behind a1)", item)
-	}
-	select {
-	case item := <-recorder.start:
-		t.Fatalf("%+v started while a1 was still in its handler", item)
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	close(recorder.gates[1])
-	if item := awaitStart(t, recorder.start); item.n != 2 {
-		t.Fatalf("start after a1 ended = %+v, want a2", item)
-	}
-	runner.wait()
-	if events, want := recorder.recorded("a"), []string{"start a1", "end a1", "start a2", "end a2"}; !slices.Equal(events, want) {
-		t.Fatalf("key a's events = %q, want %q", events, want)
-	}
-	runner.mu.Lock()
-	defer runner.mu.Unlock()
-	if len(runner.queued) != 0 {
-		t.Fatalf("keys still active after every item ended: %v", runner.queued)
-	}
+func releaseOnEnd(r *keyedRecorder, n int) func() {
+	return sync.OnceFunc(func() { close(r.gates[n]) })
 }
 
-// stop hands back every item still waiting behind its key, in each key's order, and refuses every
-// later item; the item in its handler runs on, and wait returns once it has ended.
-func TestAStoppedKeyedRunnerHandsBackWhatWaits(t *testing.T) {
-	recorder := &keyedRecorder{gates: map[int]chan struct{}{1: make(chan struct{})}, start: make(chan keyedItem, 8)}
-	runner := newKeyedRunner(recorder.handle)
-	runner.run("a", keyedItem{"a", 1})
-	awaitStart(t, recorder.start)
-	runner.run("a", keyedItem{"a", 2})
-	runner.run("a", keyedItem{"a", 3})
+func TestAKeyedRunnerRunsOneKeyInOrderAndKeysAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &keyedRecorder{gates: map[int]chan struct{}{1: make(chan struct{})}, start: make(chan keyedItem, 8)}
+		release := releaseOnEnd(recorder, 1)
+		defer release()
+		runner := newKeyedRunner(recorder.handle)
 
-	waiting := runner.stop()
-	if want := []keyedItem{{"a", 2}, {"a", 3}}; !slices.Equal(waiting, want) {
-		t.Fatalf("stop handed back %+v, want %+v", waiting, want)
-	}
-	if runner.run("b", keyedItem{"b", 4}) {
-		t.Fatal("a stopped runner took an item")
-	}
-	close(recorder.gates[1])
-	runner.wait()
-	if events, want := recorder.recorded("a"), []string{"start a1", "end a1"}; !slices.Equal(events, want) {
-		t.Fatalf("events = %q, want %q: only the item in its handler runs after stop", events, want)
-	}
+		runner.run("a", keyedItem{"a", 1})
+		if item := awaitStart(t, recorder.start); item.n != 1 {
+			t.Fatalf("first start = %+v, want a1", item)
+		}
+		runner.run("a", keyedItem{"a", 2})
+		runner.run("b", keyedItem{"b", 3})
+		if item := awaitStart(t, recorder.start); item.n != 3 {
+			t.Fatalf("start while a1 is held = %+v, want b3 (a2 waits behind a1)", item)
+		}
+		testwait.Idle(t, intakeMessageTimeout, "keyedRunner arms no timer, and an intake's handler, which it runs, is "+
+			"bounded by the intake's message timeout, intakeMessageTimeout unless a test sets another: a runner that "+
+			"started a key's next item at a bound of its own shorter than that would run it beside a handler still inside "+
+			"its bound")
+		select {
+		case item := <-recorder.start:
+			t.Fatalf("%+v started while a1 was still in its handler", item)
+		default:
+		}
+
+		release()
+		if item := awaitStart(t, recorder.start); item.n != 2 {
+			t.Fatalf("start after a1 ended = %+v, want a2", item)
+		}
+		runner.wait()
+		if events, want := recorder.recorded("a"), []string{"start a1", "end a1", "start a2", "end a2"}; !slices.Equal(events, want) {
+			t.Fatalf("key a's events = %q, want %q", events, want)
+		}
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		if len(runner.queued) != 0 {
+			t.Fatalf("keys still active after every item ended: %v", runner.queued)
+		}
+	})
+}
+
+func TestAStoppedKeyedRunnerHandsBackWhatWaits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &keyedRecorder{gates: map[int]chan struct{}{1: make(chan struct{})}, start: make(chan keyedItem, 8)}
+		release := releaseOnEnd(recorder, 1)
+		defer release()
+		runner := newKeyedRunner(recorder.handle)
+		runner.run("a", keyedItem{"a", 1})
+		awaitStart(t, recorder.start)
+		runner.run("a", keyedItem{"a", 2})
+		runner.run("a", keyedItem{"a", 3})
+
+		waiting := runner.stop()
+		if want := []keyedItem{{"a", 2}, {"a", 3}}; !slices.Equal(waiting, want) {
+			t.Fatalf("stop handed back %+v, want %+v", waiting, want)
+		}
+		if runner.run("b", keyedItem{"b", 4}) {
+			t.Fatal("a stopped runner took an item")
+		}
+		release()
+		runner.wait()
+		if events, want := recorder.recorded("a"), []string{"start a1", "end a1"}; !slices.Equal(events, want) {
+			t.Fatalf("events = %q, want %q: only the item in its handler runs after stop", events, want)
+		}
+	})
+}
+
+func TestAKeyedRunnersWaitHoldsForTheItemRunningAtItsStop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		recorder := &keyedRecorder{gates: map[int]chan struct{}{1: gate}, start: make(chan keyedItem, 8)}
+		runner := newKeyedRunner(recorder.handle)
+		if !runner.run("a", keyedItem{"a", 1}) {
+			t.Fatal("a runner not stopped refused a1")
+		}
+		synctest.Wait()
+		if waiting := runner.stop(); len(waiting) != 0 {
+			t.Fatalf("stop handed back %+v, want nothing: a1 is in its handler and nothing waits behind it", waiting)
+		}
+		if runner.run("a", keyedItem{"a", 2}) {
+			t.Fatal("a stopped runner queued a2 behind a1, which still runs")
+		}
+		if runner.run("b", keyedItem{"b", 3}) {
+			t.Fatal("a stopped runner started a drain for b3")
+		}
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			runner.wait()
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("wait returned while a1 was still in its handler")
+		default:
+		}
+		close(gate)
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("wait had not returned once a1 ended")
+		}
+		if events, want := recorder.recorded("a"), []string{"start a1", "end a1"}; !slices.Equal(events, want) {
+			t.Fatalf("key a's events = %q, want %q: only the item in its handler at the stop runs", events, want)
+		}
+		if events := recorder.recorded("b"); len(events) != 0 {
+			t.Fatalf("key b's events = %q, want none: b3 came after the stop", events)
+		}
+	})
 }

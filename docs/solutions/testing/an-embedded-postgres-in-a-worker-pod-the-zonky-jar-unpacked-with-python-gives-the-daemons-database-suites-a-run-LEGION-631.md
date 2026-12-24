@@ -8,7 +8,7 @@ tags:
   - gvisor
   - go-test
 date: 2026-10-10
-status: superseded in part by INFRA-257 — cgo is no longer among what a pod lacks, since the image carries gcc and libc6-dev with cgo off by default, so the supervise table tests run; the rest stands
+status: superseded in part — the image carries gcc and libc6-dev for the supervise table tests and PostgreSQL 18 (legion-testpg) for the daemon tests; the rest stands
 module: packages/daemon
 related_issues:
   - "LEGION-631"
@@ -16,6 +16,12 @@ related_issues:
 ---
 # An embedded Postgres in a worker pod: the zonky jar unpacked with Python gives the daemon's database suites a run
 
+- A pod whose image carries `legion-testpg` has its own PostgreSQL 18 with pgvector, which
+  `LEGION_TEST_PG_DSN` names or `legion-testpg ensure` starts (`skill://legion-worker/references/tools.md`,
+  "The database your tests use"): use it, and start a zonky server only on an image without it.
+  The zonky jar below is PostgreSQL 16, on which `internal/record`'s
+  `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` fails (`docs/testing.md`, "The
+  server `LEGION_TEST_PG_DSN` names").
 - The worker image carries no Postgres, `unzip` or `xz`, and a pod has no Docker, so the daemon's
   database-backed suites (`internal/admit`, `internal/store`, the outbox and sandbox tests of
   `internal/daemon`) `t.Fatal` on `LEGION_TEST_PG_DSN is required` or skip. A static Postgres is

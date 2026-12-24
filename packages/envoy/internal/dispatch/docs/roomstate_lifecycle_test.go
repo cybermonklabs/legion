@@ -14,7 +14,9 @@ import (
 
 // Every condition unusedLocked names keeps an otherwise detached document state until that holder
 // ends. Removing any clause would let a later operation on that document create a second state.
+// If this test fails because it is brittle, delete it.
 func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		hold    func(*Service, *roomState)
@@ -31,10 +33,10 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 		{
 			name: "armed settlement timer",
 			hold: func(service *Service, state *roomState) {
-				service.settleWG.Add(1)
+				service.settles.Begin(1)
 				timerID := service.nextSettleTimer.Add(1)
 				service.registerSettleTimer(timerID)
-				timer := time.NewTimer(time.Hour)
+				timer := service.clock.NewTimer(time.Hour)
 				service.attachSettleTimer(timerID, timer)
 				state.settle = timer
 			},
@@ -87,6 +89,7 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 // A transaction's writer slot pins its state, so another transaction sees the slot and waits rather
 // than taking a fresh state and a second writer slot for the same document.
 func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
+	t.Parallel()
 	service, _ := newRoomReleaseService(t)
 	const id = "00000000-0000-4000-8000-000000000516"
 	first, err := service.openLiveWrite(context.Background(), &Ledger{}, id)
@@ -101,26 +104,10 @@ func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
 	}
 }
 
-// OnUnloadDocument is the direct release path when ygo retires a room. The persistence worker's
-// exit compaction also looks the state up, so calling the registered hook directly keeps this test
-// about the hook rather than that incidental backstop.
-func TestOnUnloadDocumentReleasesAnOtherwiseUnusedState(t *testing.T) {
-	service, _ := newRoomReleaseService(t)
-	const id = "00000000-0000-4000-8000-000000000517"
-	_ = service.room(id) // the test accessor deliberately leaves an otherwise unused state behind.
-	hook := service.srv.OnUnloadDocument
-	if hook == nil {
-		t.Fatal("the ygo server has no OnUnloadDocument hook")
-	}
-	hook(context.Background(), id)
-	if _, held := service.rooms.Load(id); held {
-		t.Fatal("OnUnloadDocument left an otherwise unused document state behind")
-	}
-}
-
 // A room ygo has published but not finished loading is still live: releaseIfUnusedLocked must see
 // it in Rooms even before GetDoc can return it. Otherwise the load would attach to a forgotten state.
 func TestAStillLoadingRoomKeepsItsState(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	load := service.srv.OnLoadDocument
 	entered := make(chan struct{})

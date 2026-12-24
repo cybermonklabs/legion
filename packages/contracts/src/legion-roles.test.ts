@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import projectTokens from "../fixtures/project-tokens.json";
 import {
   controllerToken,
+  isStepRole,
   LEGION_ROLES,
   legionProjectToken,
   parseRoleToken,
   roleToken,
   roleTopic,
   sanitizeToken,
+  tokenAgent,
 } from "./legion-roles";
 
 const ENVOY_ROLE_TOKEN = /^[a-z0-9][a-z0-9_-]*$/;
@@ -31,17 +33,6 @@ describe("role token grammar", () => {
     });
   });
 
-  test("encodes and round-trips a Dispatch issue key", () => {
-    const token = roleToken("legion", "LEGION-7", "architect");
-
-    expect(token).toBe("legion-legion-legion-7-architect");
-    expect(parseRoleToken("legion", token)).toEqual({
-      project: "legion",
-      issue: "LEGION-7",
-      role: "architect",
-    });
-  });
-
   test("rejects an invalid Dispatch issue key", () => {
     expect(() => roleToken("omp", "sjawhar/legion#42", "implementer")).toThrow(
       "Invalid IssueKey: sjawhar/legion#42"
@@ -61,14 +52,42 @@ describe("role token grammar", () => {
     );
   });
 
-  test("rejects a token for another project or an unknown role", () => {
+  test("rejects a token for another project, the controller as an issue's role, or a role outside the grammar", () => {
     expect(parseRoleToken("other", controllerToken("omp"))).toBeUndefined();
-    expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toBeUndefined();
+    expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toEqual({
+      project: "omp",
+      issue: "LEGION-42",
+      role: "operator",
+    });
+    expect(parseRoleToken("omp", "legion-omp-legion-42-controller")).toBeUndefined();
+    expect(parseRoleToken("omp", `legion-omp-legion-42-${"a".repeat(33)}`)).toBeUndefined();
+    expect(parseRoleToken("omp", "legion-omp-legion-42-")).toBeUndefined();
+  });
+
+  test("a role token of a role of the issue's plan parses by its fields", () => {
+    expect(parseRoleToken("acme", "legion-acme-acme-1-code-checker")).toEqual({
+      project: "acme",
+      issue: "ACME-1",
+      role: "code-checker",
+    });
+    expect(roleToken("acme", "ACME-1", "checker")).toBe("legion-acme-acme-1-checker");
+    expect(() => roleToken("acme", "ACME-1", "controller")).toThrow(
+      "Invalid Legion role: controller"
+    );
   });
 });
 
-// The Go daemon's claim.ProjectToken reads the same fixture: a project an operator writes names one
-// controller role under either daemon and in the plugin that compares them.
+describe("isStepRole", () => {
+  test("isStepRole is each role of the step grammar but the controller", () => {
+    for (const role of ["implementer", "merger", "checker", "code-checker"]) {
+      expect(isStepRole(role), role).toBeTrue();
+    }
+    for (const role of ["controller", "launcher", "Checker", "", "a".repeat(33)]) {
+      expect(isStepRole(role), role).toBeFalse();
+    }
+  });
+});
+
 describe("legionProjectToken", () => {
   test("spells every project as fixtures/project-tokens.json does", () => {
     for (const [project, token] of Object.entries(projectTokens.tokens)) {
@@ -123,6 +142,30 @@ describe("sanitizeToken", () => {
 
       expect(sanitizeToken(randomTokenPart())).toMatch(ENVOY_ROLE_TOKEN);
       expect(token).toMatch(ENVOY_ROLE_TOKEN);
+    }
+  });
+});
+
+describe("tokenAgent", () => {
+  test("reads the agent of a claim token as the Go daemon's claim.Token.Cut does, needing no project", () => {
+    for (const [token, agent] of [
+      ["legion-omp-legion-42-implementer", "implementer"],
+      ["legion-omp-legion-801-implementer-2", "implementer-2"],
+      ["legion-acme-acme-1-code-checker", "code-checker"],
+      ["legion-other-legion-42-tester", "tester"],
+      ["legion-omp-legion-42-controller", undefined],
+      ["legion-omp-controller", undefined],
+      ["legion-omp-legion-42-sub-owner", undefined],
+      ["legion-omp-legion-42-launcher", undefined],
+      ["legion-omp-legion-42-", undefined],
+      ["legion-omp-legion-42", undefined],
+      ["legion-omp-42-implementer", undefined],
+      ["legion-omp-1legion-42-implementer", undefined],
+      [`legion-omp-legion-42-${"a".repeat(33)}`, undefined],
+      ["not-a-token", undefined],
+      ["", undefined],
+    ] as const) {
+      expect(tokenAgent(token)).toBe(agent);
     }
   });
 });

@@ -21,8 +21,8 @@ related_issues:
 
 ## Two decisions that shaped the whole issue
 
-Sami's order of attempts for putting an agent's session in Postgres was: the Legion extension
-first (swap the storage from inside OMP), a setting in the Oh My Pi fork only if no hook exists.
+The order of attempts for putting an agent's session in Postgres was: the Legion extension first
+(swap the storage from inside OMP), a setting in the Oh My Pi fork only if no hook exists.
 Two things decided early saved every later phase from re-litigating them.
 
 ### 1. "Is there a hook?" is answered by code citation at the pinned tag, not by trying
@@ -43,10 +43,10 @@ belong in the plan too, with the line that breaks them.
 
 ### 2. A fork change bound for upstream carries no Legion names
 
-The spec first named the pane variable `LEGION_SESSION_DSN_FILE`. Sami's knives registry for the
+The spec first named the pane variable `LEGION_SESSION_DSN_FILE`. The knives registry for the
 fork lists `legion`, `envoy`, `secretsd`, `dispatch://`, and `knives` as **forbidden** in an
-upstream-bound diff ("internal names an upstream-bound diff must not add"), and his own answer
-named an upstream pull request as the destination. So the fork setting became generic —
+upstream-bound diff ("internal names an upstream-bound diff must not add"), and the change was
+destined for an upstream pull request. So the fork setting became generic —
 `session.storage` (`file` | `sql`) and `session.sql.dsnFile`, with `OMP_SESSION_STORAGE` and
 `OMP_SESSION_SQL_DSN_FILE` overriding them, following the fork's existing `auth.broker.*`
 pattern — and `LEGION_SESSION_DSN_FILE` was not delivered anywhere: a second name for one file

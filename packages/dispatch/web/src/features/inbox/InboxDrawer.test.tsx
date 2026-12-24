@@ -1,20 +1,26 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { pickIn } from "../../__tests__/issue-picks";
+import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 installInboxApiMocks();
 
-/** A harness matching how `app.tsx` mounts the drawer: a trigger the reader's focus starts on,
- *  the drawer itself as a sibling, state living above both. */
 function Harness() {
   const [open, setOpen] = useState(false);
   return (
@@ -27,7 +33,6 @@ function Harness() {
   );
 }
 
-/** What the drawer must never write to: the address of the page it is a peek over. */
 function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
@@ -97,12 +102,12 @@ test("picking an assignee inside the drawer lists that person there, writes noth
     await within(dialog).findByText("Which approach?");
     expect(within(dialog).queryByText("Bob's question?")).not.toBeInTheDocument();
 
-    // The five fields sit behind the bar's one **Filter** button.
     await user.click(within(dialog).getByRole("button", { name: "Filter" }));
-    await user.click(within(dialog).getByRole("button", { name: "Filter by assignee" }));
-    // The popover is portalled onto the body, so it is reached from the screen, not the drawer,
-    // and from its own listbox: every open ask's card carries a people picker of its own (the
-    // hand-on control), whose options name the same people.
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Filter by assignee",
+      })
+    );
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(await within(listbox).findByRole("option", { name: /bob/ }));
 
@@ -117,11 +122,11 @@ test("picking an assignee inside the drawer lists that person there, writes noth
   }
 });
 
-test("Snooze inside the drawer folds the row into Later, same as the Inbox page", async () => {
+test("Snooze inside the drawer folds the row into Snoozed, same as the Inbox page", async () => {
   const user = userEvent.setup();
   let served: InboxRow[] = [issueAsk()];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
-  const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(async (id, until) => {
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
     return { snoozed_until: until };
   });
@@ -134,9 +139,10 @@ test("Snooze inside the drawer folds the row into Later, same as the Inbox page"
 
     const row = within(dialog).getByTestId("ask-ask-a").closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-a row missing");
-    await user.selectOptions(
-      within(row).getByLabelText("Snooze CORE-1: Which approach?"),
-      "tomorrow"
+    await pickIn(
+      user,
+      () => within(row).getByLabelText("Snooze CORE-1: Which approach?"),
+      "Tomorrow"
     );
 
     await waitFor(() =>
@@ -157,7 +163,7 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   let served = [withOptions];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([withOptions]);
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = [];
     return {
       ...withOptions,
@@ -170,7 +176,6 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
     const card = await within(dialog).findByTestId("ask-ask-a");
-    // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
 
@@ -191,7 +196,6 @@ test("Escape with a row focused backs out of the row first; only a second Escape
   const view = renderDrawer();
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
-    // The drawer is drawn at once, over the inbox's loading skeleton, so the row is waited for.
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
     const row = (await within(dialog).findByTestId("ask-ask-a")).closest<HTMLElement>(
       "[data-inbox-row]"
@@ -204,7 +208,6 @@ test("Escape with a row focused backs out of the row first; only a second Escape
     expect(screen.queryByRole("dialog", { name: "Inbox" })).not.toBeNull();
     expect(document.activeElement).not.toBe(row);
 
-    // Nothing is focused now, so the press reaches the keymap's window listener through the body.
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Inbox" })).not.toBeInTheDocument()
@@ -218,8 +221,6 @@ test("Escape with a row focused backs out of the row first; only a second Escape
 
 test("at 1440 px the drawer is still today's Inbox: the card in the row, no reading pane", async () => {
   const user = userEvent.setup();
-  // A peek is a strip over the page it covers, so `Inbox pane={false}` holds at every width;
-  // happy-dom answers `matchMedia` from the window, which is how a width is set here.
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
     innerWidth: number;
@@ -237,8 +238,156 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
     expect(card.closest("[data-inbox-row]")?.getAttribute("data-inbox-row")).toBe("ask-a");
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(document.querySelector("[data-inbox-selected]")).toBeNull();
-    // The address under the drawer is still the page's own.
     expect(screen.getByTestId("location").textContent).toBe("");
+  } finally {
+    view.unmount();
+    window_.happyDOM.setViewport({ width: was });
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+function bindingApplies(scope: string, id: string): boolean {
+  return appKeymap
+    .describe()
+    .some((entry) => entry.scope === scope && entry.id === id && entry.enabled);
+}
+
+test("on a phone, the drawer holds no two bindings of a key that act at once, and Escape goes back to the row", async () => {
+  const user = userEvent.setup();
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width: 390 });
+  const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    const row = card.closest<HTMLElement>("[data-inbox-row]");
+    if (row === null) throw new Error("the card is drawn in no row");
+    const ship = await within(card).findByRole("radio", { name: "Ship" });
+
+    act(() => row.focus());
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(true);
+
+    act(() => ship.focus());
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(true);
+    expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
+
+    expect(within(card).getByRole("button", { name: "Ask back" })).toBeTruthy();
+    await user.click(ship);
+    expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
+
+    act(() => ship.focus());
+    await user.keyboard("b");
+    expect(within(card).getByText("Write something first.")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
+
+    await user.keyboard("{Escape}");
+    expect(row).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);
+  } finally {
+    view.unmount();
+    window_.happyDOM.setViewport({ width: was });
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("in the drawer, a card's Decline dialog takes Escape before the list's way back to the row", async () => {
+  const user = userEvent.setup();
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width: 390 });
+  const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(drawer).findByTestId("ask-ask-a");
+    const ship = await within(card).findByRole("radio", { name: "Ship" });
+
+    act(() => ship.focus());
+    await user.keyboard("n");
+    const decline = await screen.findByRole("dialog", { name: "Decline to answer" });
+    const note = within(decline).getByLabelText("Note (optional)");
+    await waitFor(() => expect(note).toHaveFocus());
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(false);
+    expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(false);
+
+    act(() => within(decline).getByRole("button", { name: "Cancel" }).focus());
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "next")).toBe(false);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Decline to answer" })).not.toBeInTheDocument()
+    );
+    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(drawer);
+    expect(within(drawer).getByTestId("ask-ask-a")).toBeTruthy();
+  } finally {
+    view.unmount();
+    window_.happyDOM.setViewport({ width: was });
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("in the drawer, n declines the question in hand, and with none in hand writes a new message", async () => {
+  const user = userEvent.setup();
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width: 390 });
+  const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  let view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(drawer).findByTestId("ask-ask-a");
+    const row = card.closest<HTMLElement>("[data-inbox-row]");
+    if (row === null) throw new Error("the card is drawn in no row");
+
+    act(() => row.focus());
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "decline")).toBe(true);
+    expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(false);
+    await user.keyboard("n");
+    expect(await screen.findByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+    expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument();
+    view.unmount();
+
+    getInbox.mockResolvedValue([]);
+    view = renderDrawer();
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    await screen.findByRole("dialog", { name: "Inbox" });
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("ask-ask-a")).not.toBeInTheDocument();
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true);
+    await user.keyboard("n");
+    expect(await screen.findByTestId("compose-dialog")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Decline to answer" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     window_.happyDOM.setViewport({ width: was });

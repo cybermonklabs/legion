@@ -1,0 +1,132 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "cipher-helper_lib",
+    srcs = [
+        "install.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/cipher-helper",
+    visibility = ["//visibility:private"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/cipheraddr",
+            "//packages/envoy/internal/buildversion",
+            "//packages/envoy/internal/cipher/helper",
+            "//packages/envoy/internal/cipher/leasetime",
+            "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/redact",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/cipheraddr",
+            "//packages/envoy/internal/buildversion",
+            "//packages/envoy/internal/cipher/helper",
+            "//packages/envoy/internal/cipher/leasetime",
+            "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/redact",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_binary(
+    name = "cipher-helper",
+    embed = [":cipher-helper_lib"],
+    visibility = ["//visibility:public"],
+)
+
+_TAG = "github.com/sjawhar/envoy/internal/buildversion.tag"
+
+_STAMPED = {
+    "cipher-helper_test_release": "legion-envoy-v9.9.9",
+    "cipher-helper_test_tag": "legion-envoy-v0.0.0-test",
+}
+
+# keep
+go_binary(
+    name = "cipher-helper_test_release",
+    embed = [":cipher-helper_lib"],
+    x_defs = {_TAG: _STAMPED["cipher-helper_test_release"]},
+)
+
+# keep
+go_binary(
+    name = "cipher-helper_test_tag",
+    embed = [":cipher-helper_lib"],
+    x_defs = {_TAG: _STAMPED["cipher-helper_test_tag"]},
+)
+
+go_test(
+    name = "cipher-helper_test",
+    size = "small",
+    srcs = [
+        "brokerurl_test.go",
+        "helperversion_test.go",
+        "install_child_test.go",
+        "install_test.go",
+        "main_test.go",
+        "marked_log_helpers_test.go",
+        "secretfile_test.go",
+        "testmain_other_test.go",
+        "version_test.go",
+    ],
+    data = [
+        ":cipher-helper",  # keep
+        ":cipher-helper_test_release",  # keep
+        ":cipher-helper_test_tag",  # keep
+    ],
+    embed = [":cipher-helper_lib"],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "agent-secrets-helper",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :cipher-helper)",
+            }],
+        },
+        {
+            "command": "stamped",
+            "binaries": [
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X %s=%s" % (_TAG, tag),
+                    ],
+                    "path": "$(rlocationpath :%s)" % name,
+                }
+                for name, tag in _STAMPED.items()
+            ],
+        },
+    ])},  # keep
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/cipheraddr",
+            "//packages/envoy/internal/cipher/helper",
+            "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/logtest",
+            "//packages/envoy/internal/redact",
+            "//packages/envoy/internal/shellword",
+            "//packages/envoy/internal/testtmp",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/cipheraddr",
+            "//packages/envoy/internal/cipher/helper",
+            "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/logtest",
+            "//packages/envoy/internal/redact",
+            "//packages/envoy/internal/shellword",
+            "//packages/envoy/internal/testtmp",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/testexec",
+        ],
+        "//conditions:default": [],
+    }),
+)

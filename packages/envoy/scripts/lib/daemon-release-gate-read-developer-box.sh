@@ -1,15 +1,6 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-read-developer-box.sh
-#
-# The --clients reader of the developer box and of its versions, which daemon-release-gate.sh
-# sources; it is not run on its own. It reads the gate's dotfiles (--dotfiles, default ~/.dotfiles),
-# work, unknown, printable, first_line and last_line, and its compare_revision. Text it reads from
-# the dotfiles, a marketplace or npm is printed through printable.
 # shellcheck disable=SC2154 # dotfiles and work are the gate's
 
-# release_commit <package> <version>: sets $tag to <package>-v<version>, the release tag of that
-# version, and $tag_commit to the commit it names in cybermonklabs/legion; GitHub's error into
-# $work/err.
 release_commit() {
   tag="$1-v$2"
   mkdir -p "$work/tags"
@@ -25,13 +16,8 @@ release_commit() {
   printf '%s' "$tag_commit" >"$work/tags/$tag"
 }
 
-# A release version, as Semantic Versioning writes one with no build metadata: no leading zero in a
-# number, no empty identifier in a pre-release. It is the one grammar of a version here.
 readonly release_version='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
 
-# The node program that prints npm-package-arg's type of the spec GATE_SPEC names (range, version,
-# tag, directory, file, git, remote or alias), with the npm-package-arg npm ships, which resolves
-# from npm's own npm-cli.js (npm_execpath); a spec it refuses prints its message and exits 1.
 # shellcheck disable=SC2016 # JavaScript, kept as text
 readonly spec_type_js='
 const path = require("path");
@@ -43,10 +29,6 @@ try {
   process.exit(1);
 }'
 
-# judge_release <label> <package> <version> [<note>]: compares the commit <package>'s release
-# <version> was tagged at, and prints <label>'s line. A version that is not one exact release
-# version (a pre-release one counts; a range or a build suffix does not), or one no release tag
-# names, is UNKNOWN.
 judge_release() {
   local label=$1 package=$2 version=$3 note=${4:-}
   if ! [[ $version =~ $release_version ]]; then
@@ -62,15 +44,8 @@ judge_release() {
   compare_revision "$label" "$package $version from $tag at $tag_commit" "$tag_commit" "$note"
 }
 
-# installed_claude_envoy <installed_plugins.json> [<configuration>]: one `<plugin>\t<version>` line
-# per install of a claude-envoy@<marketplace> the Claude Code plugin record holds, in either of its
-# two shapes (a plugin's value an install, or a list of them). Given the Claude Code configuration
-# the record is its own, each install's installPath must be a directory inside it holding the
-# @sjawhar/claude-envoy manifest, and the version printed is that manifest's, the copy a session
-# loads, not the record's word for it; the record's follows when the two differ. A record or an
-# install that cannot be read as one fails, naming why.
 installed_claude_envoy() {
-  python3 - "$@" <<'PY'
+  gate_python "$1" "${@:2}" <<'PY'
 import json
 import os
 import re
@@ -118,87 +93,81 @@ for name, installs in record["plugins"].items():
 PY
 }
 
-# entry_state <path>: prints present when something is at <path>, a link whose target is gone
-# included; absent when nothing is and the directory that would hold it was searched; and unknown
-# and why otherwise, as for an ancestor the gate may not search or a link along the way whose target
-# is gone, so a surface the gate cannot see is never read as one that is not there.
 entry_state() {
-  python3 - "$1" <<'PY'
-import os
-import stat
-import sys
-
-path = sys.argv[1]
-try:
-    os.lstat(path)
-    print("present")
-    sys.exit(0)
-except FileNotFoundError:
-    pass
-except OSError as error:
-    print(f"unknown {path}: {error.strerror}")
-    sys.exit(0)
-# Nothing is at path, and the deepest ancestor that is decides why: a link there whose target is
-# gone hides what would be beneath it.
-parent = path
-while True:
-    parent = os.path.dirname(parent) or "."
-    try:
-        mode = os.lstat(parent).st_mode
-    except FileNotFoundError:
-        continue
-    except OSError as error:
-        print(f"unknown {parent}: {error.strerror}")
-        sys.exit(0)
-    break
-if stat.S_ISLNK(mode) and not os.path.exists(parent):
-    print(f"unknown {parent} is a link to {os.readlink(parent)}, which does not exist")
-else:
-    print("absent")
-PY
+  if ! gate_reader_call state "$1" || [ "${reader_answer[0]-}" != ok ]; then
+    printf 'unknown %s: the gate'"'"'s path reader did not answer\n' "$1"
+    return 0
+  fi
+  printf '%s\n' "${reader_answer[1]}"
 }
 
-# plugin_trees <out>: the Oh My Pi plugin trees of this box, ~/.omp/plugins and each profile's, one
-# per NUL-terminated entry, into <out>; a profiles directory it cannot list fails, naming why.
+utf8() {
+  gate_reader_call utf8 "$1" && [ "${reader_answer[0]-}" = yes ]
+}
+
+unresolved() {
+  why=
+  gate_reader_call unresolved "$1" || return 1
+  case ${reader_answer[0]-} in
+    no) ;;
+    yes) why=${reader_answer[1]} ;;
+    *) return 1 ;;
+  esac
+}
+
 plugin_trees() {
-  python3 - "$HOME" >"$1" <<'PY'
-import os
-import sys
-
-omp = os.path.join(sys.argv[1], ".omp")
-profiles = os.path.join(omp, "profiles")
-print(os.path.join(omp, "plugins"), end="\0")
-try:
-    entries = sorted(os.listdir(profiles))
-except FileNotFoundError:
-    entries = []
-except OSError as error:
-    sys.exit(f"{profiles} cannot be listed: {error.strerror}")
-for entry in entries:
-    print(os.path.join(profiles, entry, "plugins"), end="\0")
-PY
+  local tree failed=0 trees=()
+  : >"$1"
+  if ! gate_reader_call trees "$HOME"; then
+    echo "the gate's path reader did not answer" >&2
+    return 1
+  fi
+  if [ "${reader_answer[0]}" = ok ]; then
+    trees=("${reader_answer[@]:1}")
+  else
+    failed=1
+    trees=("${reader_answer[@]:2}")
+  fi
+  for tree in "${trees[@]}"; do
+    printf '%s\0' "$tree" >>"$1"
+  done
+  [ "$failed" = 1 ] || return 0
+  printf '%s\n' "${reader_answer[1]}" >&2
+  return 1
 }
 
-# dotfiles_clients: the pi-envoy and claude-envoy of this developer box's dotfiles: the pins, and
-# the copies installed from them. Every plugin tree it must hold to the dotfiles is under HOME, so a
-# run with no HOME reads none of it.
 dotfiles_clients() {
   if [ -z "${HOME:-}" ]; then
     echo "UNKNOWN: dotfiles: HOME is not set, so this box's plugin trees (~/.omp, ~/.claude) cannot be found"
     unknown=$((unknown + 1))
     return
   fi
-  local root=$dotfiles tree state own home outside="" unread="" pin installed label problem
+  local root=$dotfiles tree state own home outside="" unread="" pin installed label problem name path why
+  for name in HOME "the dotfiles directory" CLAUDE_CONFIG_DIR; do
+    case "$name" in
+      HOME) path=$HOME ;;
+      CLAUDE_CONFIG_DIR) path=${CLAUDE_CONFIG_DIR:-} ;;
+      *) path=$root ;;
+    esac
+    if [ -n "$path" ] && ! utf8 "$path"; then
+      if [ "${reader_answer[0]-}" = no ]; then
+        printf 'UNKNOWN: dotfiles: %s is no UTF-8, so a python3 or jq that reads its arguments as text may read another path: %s\n' "$name" "$(printable "$path")"
+      else
+        printf 'UNKNOWN: dotfiles: the gate'"'"'s path reader did not answer whether %s is UTF-8: %s\n' "$name" "$(printable "$path")"
+      fi
+      unknown=$((unknown + 1))
+      return
+    fi
+  done
   local package="$root/omp/plugins/node_modules/@sjawhar/pi-envoy"
   label="dotfiles omp/plugins/package.json"
-  # Each copy an Oh My Pi plugin tree holds must be the dotfiles' own, a directory inside the
-  # dotfiles once every link is resolved: `omp plugin link` puts a link to a checkout at that path,
-  # and a tree linked to the dotfiles would carry it inside them.
   home=$(readlink -f "$root" || true)
   own=$(readlink -f "$package" || true)
   state=$(entry_state "$package")
-  if [ "$state" = present ] && [ ! -e "$package" ]; then
-    outside="$root/omp/plugins, a link to $(readlink "$package"), which does not exist"
+  if [ "$state" = present ] && ! unresolved "$package"; then
+    unread="$package: the gate's path reader did not answer"
+  elif [ "$state" = present ] && [ -n "$why" ]; then
+    outside="$root/omp/plugins, a link to $(readlink "$package"), which $why"
   elif [ "$state" = present ] && [[ $own != "$home"/* ]]; then
     outside="$root/omp/plugins, a link to ${own:-a path that does not resolve}"
   elif [ "$state" != present ] && [ "$state" != absent ]; then
@@ -232,8 +201,6 @@ dotfiles_clients() {
     unknown=$((unknown + 1))
   else
     judge_release "$label" pi-envoy "$pin"
-    # The copy installed from the pin is what a new session loads; one left behind the pin by an
-    # install that did not finish is read on its own.
     if [ -e "$package" ]; then
       label="dotfiles omp/plugins installed @sjawhar/pi-envoy"
       if ! installed=$(jq -er 'select(.name == "@sjawhar/pi-envoy") | .version | strings' "$package/package.json" 2>/dev/null); then
@@ -247,13 +214,10 @@ dotfiles_clients() {
   dotfiles_claude_envoy "$root"
 }
 
-# dotfiles_claude_envoy <dotfiles>: the claude-envoy the dotfiles' Claude Code settings enable: each
-# copy installed in the dotfiles' Claude Code configuration, and the version the marketplace
-# legion-plugins serves to a new install. A copy recorded in any other Claude Code configuration,
-# ~/.claude or the CLAUDE_CONFIG_DIR this run is given, is UNKNOWN.
 dotfiles_claude_envoy() {
   local root=$1 label="dotfiles .claude/settings.json" record state own_record=absent name version enabled others marketplace repo ref query plugin range packed served
-  local extra file shown_file shown_range shown_plugin registry kind
+  local extra blank_key unread_value file shown_file shown_range shown_plugin registry kind
+  local marketplace_source marketplace_types path_ok path_json plugin_source plugin_package registry_type
   local -a registry_args=()
   for record in "$HOME/.claude/plugins/installed_plugins.json" ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"} "$root/.claude/plugins/installed_plugins.json"; do
     state=$(entry_state "$record")
@@ -268,8 +232,10 @@ dotfiles_claude_envoy() {
       own_record=present
       continue
     fi
-    [ "$(readlink -f "$record")" != "$(readlink -f "$root/.claude/plugins/installed_plugins.json" || true)" ] || continue
-    if ! installed_claude_envoy "$record" >"$work/claude.outside" 2>"$work/err"; then
+    if [ -e "$record" ] && [ "$(readlink -f "$record")" = "$(readlink -f "$root/.claude/plugins/installed_plugins.json" || true)" ]; then
+      continue
+    fi
+    if ! installed_claude_envoy "$work/claude.outside" "$record"; then
       printf 'UNKNOWN: %s: %s\n' "$label" "$(last_line "$work/err")"
       unknown=$((unknown + 1))
       return
@@ -292,7 +258,7 @@ dotfiles_claude_envoy() {
     return
   fi
   if [ "$own_record" = present ]; then
-    if ! installed_claude_envoy "$root/.claude/plugins/installed_plugins.json" "$root/.claude" >"$work/claude.installed" 2>"$work/err"; then
+    if ! installed_claude_envoy "$work/claude.installed" "$root/.claude/plugins/installed_plugins.json" "$root/.claude"; then
       printf 'UNKNOWN: %s: %s\n' "$label" "$(last_line "$work/err")"
       unknown=$((unknown + 1))
       return
@@ -310,41 +276,82 @@ dotfiles_claude_envoy() {
     printf 'SKIPPED: %s enables no claude-envoy@legion-plugins\n' "$label"
     return
   fi
-  # Claude Code reads a github marketplace's repo, ref and path (the marketplace file's path in the
-  # repository, .claude-plugin/marketplace.json when none is set), and an npm plugin's package,
-  # version and registry (https://code.claude.com/docs/en/plugins/marketplace-reference). The gate
-  # reads each as Claude Code does, and a key it does not read is UNKNOWN, since it may move what is
-  # installed.
   if ! marketplace=$(jq -c '.extraKnownMarketplaces["legion-plugins"].source // {}' "$root/.claude/settings.json" 2>"$work/err"); then
     printf 'UNKNOWN: %s: cannot read the marketplace legion-plugins it names: %s\n' "$label" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
-  if [ "$(jq -r '.source // ""' <<<"$marketplace")" != github ] || ! repo=$(jq -er '.repo | strings' <<<"$marketplace") ||
+  local jq_fields='
+    # Start only at the first newline of a run to avoid rescanning it.
+    def shell_value: if type == "string" then split("\u0000") | join("") | sub("(?<!\n)\n+\\z"; "") else . end;
+    def field: shell_value, "\u0000";
+    def changed_by_shell: . != shell_value;
+    def unread_value($keys):
+      first($keys[] as $key | .[$key] | strings | select(changed_by_shell) | "\($key) \(tojson)") // "";
+    def extra_key($known):
+      (keys_unsorted - $known | first) |
+      if . == null or shell_value == "" then "" else . end;
+    def blank_key($known):
+      (keys_unsorted - $known | first) |
+      if . != null and shell_value == "" then tojson else "" end;
+  '
+  if ! {
+    IFS= read -r -d '' marketplace_source &&
+      IFS= read -r -d '' repo &&
+      IFS= read -r -d '' marketplace_types &&
+      IFS= read -r -d '' unread_value &&
+      IFS= read -r -d '' extra &&
+      IFS= read -r -d '' blank_key &&
+      IFS= read -r -d '' path_ok &&
+      IFS= read -r -d '' path_json &&
+      IFS= read -r -d '' ref &&
+      IFS= read -r -d '' file
+  } < <(jq -j "$jq_fields"'
+    (.source // "" | field),
+    (if type == "object" then
+      ["source", "repo", "ref", "path"] as $known |
+      (.ref // "") as $ref | (.path // ".claude-plugin/marketplace.json") as $path |
+      (.repo | strings // "" | field),
+      ($ref | type == "string" and ($path | type == "string") | field),
+      (unread_value(["source", "repo", "ref"]) | field),
+      (extra_key($known) | field),
+      (blank_key($known) | field),
+      ($path | if type == "string" then
+        (changed_by_shell | not) and length > 0 and (split("/") | all(. != "" and . != "." and . != ".."))
+      else false end | field),
+      (.path | tojson | field),
+      ($ref | field),
+      ($path | field)
+    else empty end)
+  ' <<<"$marketplace") ||
+    [ "$marketplace_source" != github ] ||
     ! [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
-    ! jq -e '(.ref // "" | type == "string") and (.path // "" | type == "string")' <<<"$marketplace" >/dev/null; then
+    [ "$marketplace_types" != true ]; then
     printf 'UNKNOWN: %s: the marketplace legion-plugins it names is %s, which is no GitHub repository this gate reads\n' "$label" "$(printable "$marketplace")"
     unknown=$((unknown + 1))
     return
   fi
-  extra=$(jq -r 'keys_unsorted - ["source", "repo", "ref", "path"] | first // ""' <<<"$marketplace")
   if [ -n "$extra" ]; then
     printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which this gate does not read\n' "$label" "$(printable "$extra")"
     unknown=$((unknown + 1))
     return
   fi
-  # A `..` or `.` segment, or an empty one, would let GitHub's API (or the URL it is sent as) read a
-  # file the path does not name in the repository Claude Code clones.
-  if ! jq -e '.path // ".claude-plugin/marketplace.json" | split("/") | all(. != "" and . != "." and . != "..")' <<<"$marketplace" >/dev/null; then
-    printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets path %s, which is no plain path inside its repository\n' "$label" "$(printable "$(jq -c '.path' <<<"$marketplace")")"
+  if [ "$path_ok" != true ]; then
+    printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets path %s, which is no plain path inside its repository\n' "$label" "$(printable "$path_json")"
     unknown=$((unknown + 1))
     return
   fi
-  ref=$(jq -r '.ref // ""' <<<"$marketplace")
-  file=$(jq -r '.path // ".claude-plugin/marketplace.json"' <<<"$marketplace")
+  if [ -n "$unread_value" ]; then
+    printf "UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which ends in a newline or holds a NUL that this gate's read would drop\n" "$label" "$(printable "$unread_value")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ -n "$blank_key" ]; then
+    printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which this gate does not read\n' "$label" "$(printable "$blank_key")"
+    unknown=$((unknown + 1))
+    return
+  fi
   shown_file=$(printable "$file")
-  # The ref is one query value and each segment of the path one path segment, so every character a
-  # URL reserves in them is percent-encoded.
   query=""
   [ -z "$ref" ] || query="?ref=$(jq -rn --arg ref "$ref" '$ref | @uri')"
   if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$repo/contents/$(jq -rn --arg file "$file" '$file | split("/") | map(@uri) | join("/")')${query}" >"$work/marketplace.json" 2>"$work/err"; then
@@ -353,40 +360,48 @@ dotfiles_claude_envoy() {
     return
   fi
   if ! plugin=$(jq -ec '[.plugins[] | select(.name == "claude-envoy")] | if length == 1 then .[0].source else error("\(length) entries name claude-envoy") end' "$work/marketplace.json" 2>"$work/err") ||
-    [ "$(jq -r '.source? // ""' <<<"$plugin")" != npm ] ||
-    [ "$(jq -r '.package? // ""' <<<"$plugin")" != "@sjawhar/claude-envoy" ] ||
-    ! jq -e '.registry // "" | type == "string"' <<<"$plugin" >/dev/null; then
+    ! {
+      IFS= read -r -d '' plugin_source &&
+        IFS= read -r -d '' plugin_package &&
+        IFS= read -r -d '' registry_type &&
+        IFS= read -r -d '' unread_value &&
+        IFS= read -r -d '' extra &&
+        IFS= read -r -d '' blank_key &&
+        IFS= read -r -d '' range &&
+        IFS= read -r -d '' registry
+    } < <(jq -j "$jq_fields"'
+      objects |
+      ["source", "package", "version", "registry"] as $known |
+      (.source // "" | field),
+      (.package // "" | field),
+      (.registry // "" | type == "string" | field),
+      (unread_value($known) | field),
+      (extra_key($known) | field),
+      (blank_key($known) | field),
+      (.version // "latest" | field),
+      (.registry // "" | field)
+    ' <<<"$plugin") ||
+    [ "$plugin_source" != npm ] ||
+    [ "$plugin_package" != "@sjawhar/claude-envoy" ] ||
+    [ "$registry_type" != true ]; then
     if [ -n "$plugin" ]; then shown_plugin=$(printable "$plugin"); else shown_plugin=$(first_line "$work/err"); fi
     printf 'UNKNOWN: %s: %s %s serves claude-envoy as %s, not as one entry of the npm package @sjawhar/claude-envoy\n' "$label" "$repo" "$shown_file" "$shown_plugin"
     unknown=$((unknown + 1))
     return
   fi
-  extra=$(jq -r 'keys_unsorted - ["source", "package", "version", "registry"] | first // ""' <<<"$plugin")
   if [ -n "$extra" ]; then
     printf 'UNKNOWN: %s: %s %s serves claude-envoy with %s, which this gate does not read\n' "$label" "$repo" "$shown_file" "$(printable "$extra")"
     unknown=$((unknown + 1))
     return
   fi
-  range=$(jq -r '.version // "latest"' <<<"$plugin")
   shown_range=$(printable "$range")
-  registry=$(jq -r '.registry // ""' <<<"$plugin")
   registry_args=()
-  # Claude Code takes a registry other than the box's default only over https, and npm answers from
-  # its default registry, with a warning on stderr, for a value it cannot read as a URL.
   if [ -n "$registry" ] && ! [[ $registry =~ ^https://[^[:space:]]+$ ]]; then
     printf 'UNKNOWN: %s: %s %s serves claude-envoy from registry %s, which is no https URL\n' "$label" "$repo" "$shown_file" "$(printable "$registry")"
     unknown=$((unknown + 1))
     return
   fi
   [ -z "$registry" ] || registry_args=("--registry=$registry")
-  # The marketplace's version is the spec npm installs from, and only a registry spec (a range, an
-  # exact version or a dist-tag) names a release. npm builds any other spec (a directory, a git
-  # repository, a tarball URL, an alias) from its source, running its `prepare` script even under
-  # --ignore-scripts (pacote 19.0.2, lib/dir.js:30-45, in npm 10.9.7), and its version comes from
-  # that source, not from a release; so such a spec is UNKNOWN before npm fetches it. npm's own
-  # parser classifies it: the npm-package-arg npm ships, found beside npm's npm-cli.js, which npm
-  # exec gives a command as npm_execpath, run by the node npm runs on, npm_node_execpath
-  # (@npmcli/config lib/set-envs.js:104-105).
   # shellcheck disable=SC2016 # npm exec's shell expands them, with the values npm gives it
   if ! kind=$(cd "$work" && env GATE_SPEC="@sjawhar/claude-envoy@$range" GATE_SPEC_TYPE="$spec_type_js" \
     npm exec --offline --yes=false -c '"$npm_node_execpath" -e "$GATE_SPEC_TYPE"' 2>"$work/err"); then
@@ -403,20 +418,21 @@ dotfiles_claude_envoy() {
       return
       ;;
   esac
-  # npm picks the version, as an install on this box does: `npm pack <spec> --dry-run --json` runs
-  # npm's own pick (npm-pick-manifest) under this box's npm configuration — the dist-tag its `tag`
-  # setting names, `before` (and on npm 11 `min-release-age`), deprecation, and the engines of the
-  # node and npm it runs on — and answers the one version an install takes, so the gate keeps no
-  # pick of its own to fall behind npm's rules. It runs in $work, a directory with no package.json
-  # or .npmrc, so no project's npm configuration applies: a plugin is installed outside any
-  # project. The dry run fetches the tarball into npm's cache and writes nothing else, and
-  # --ignore-scripts keeps npm from running any script of the package.
+  if [ -n "$unread_value" ]; then
+    printf "UNKNOWN: %s: %s %s serves claude-envoy with %s, which ends in a newline or holds a NUL that this gate's read would drop\n" "$label" "$repo" "$shown_file" "$(printable "$unread_value")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ -n "$blank_key" ]; then
+    printf 'UNKNOWN: %s: %s %s serves claude-envoy with %s, which this gate does not read\n' "$label" "$repo" "$shown_file" "$(printable "$blank_key")"
+    unknown=$((unknown + 1))
+    return
+  fi
   if ! packed=$(cd "$work" && npm pack "@sjawhar/claude-envoy@$range" --dry-run --ignore-scripts --json "${registry_args[@]}" 2>"$work/err"); then
     printf 'UNKNOWN: %s: npm cannot resolve @sjawhar/claude-envoy@%s: %s\n' "$label" "$shown_range" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
-  # npm answers a list of the one package it packed, holding its name and version.
   if ! served=$(jq -er 'if type == "array" and length == 1 and (.[0] | type == "object")
       and .[0].name == "@sjawhar/claude-envoy" then .[0].version | strings else empty end' <<<"$packed" 2>/dev/null); then
     printf 'UNKNOWN: %s: npm answers no version of @sjawhar/claude-envoy for %s\n' "$label" "$shown_range"

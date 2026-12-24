@@ -1,31 +1,24 @@
+/** @stack real the reading pane draws the document under review from its live room */
 import {
   answerAsk,
+  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
   editArtifact,
   getArtifact,
+  getAsk,
   requestApproval,
   withOpenedAsk,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { inboxPane, paneScroller, selectedRow } from "./inbox-pane";
-import { expect, test } from "./test";
+import { nextFrames } from "./frames";
+import { drawer, peekTrigger } from "./inbox-drawer";
+import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { READING_PANE_WIDTH } from "./reading-pane";
+import { navigateInApp } from "./sends";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
-
-/**
- * The question an approval request asks, in the Inbox's reading column (INFRA-963): the
- * requester's own words, rendered as markdown above the document inside the column's one
- * scroller, and drawn by the question's own card instead wherever the column cannot open that
- * document - so the question is on screen once either way.
- *
- * Every document here is made up: this repository is public, so nothing names a real person, host
- * or project. The seed is built from `e2e/api.ts`, `e2e/seed.ts` and `e2e/users.ts` alone, so this
- * file runs against the commit before the block and fails there.
- *
- * No row is tagged `@phone`: the column is drawn from `READING_PANE_WIDTH`, which the `chromium`
- * project's own 1280 px meets and the `iphone` project's 390 px never does.
- */
 
 const session = {
   actor: { id: "e2e-approval-message", kind: "session" as const },
@@ -34,23 +27,15 @@ const session = {
 
 const PROJECT = "MSG";
 
-/** The list every row reads: the cleared assignee filter, so a question nobody holds is listed. */
 const INBOX = "/?assignee=everyone";
 
-/** The address the Inbox writes for a selected row (`buildInboxPath`: the item, then the filter). */
 function inboxAt(askId: string): string {
   return `/?item=${askId}&assignee=everyone`;
 }
 
-/** The column's own read of the document, which is the read every row here holds or refuses: the
- *  document's metadata, not its text, and no other route under that id. */
 function documentRead(artifactId: string): RegExp {
   return new RegExp(`/api/v1/artifacts/${artifactId}$`, "u");
 }
-
-// ---------------------------------------------------------------------------
-// The document every row approves, and the three questions asked about it.
-// ---------------------------------------------------------------------------
 
 const WORDS_BEFORE = "The retry budget is three attempts per lease.";
 const WORDS_AFTER = "The retry budget is seven attempts per lease.";
@@ -65,8 +50,6 @@ const SPEC = [
   "",
 ].join("\n");
 
-/** A question of two paragraphs, with a list and a link in it: what a plain-text block would
- *  show as its own markup, and a rendered one shows as list items and an anchor. */
 const RICH_OPENING = "The ledger moves onto the mirror clock this week, in two steps:";
 const RICH_STEPS = [
   "the ledger stops writing its own clock;",
@@ -83,17 +66,17 @@ const RICH_SUMMARY = [
   `The window and the rollback are written down in [${RICH_LINK_TEXT}](${RICH_LINK_HREF}).`,
 ].join("\n");
 
-/** The question the held row asks: one line, since that row is about when the block is drawn. */
 const HELD_SUMMARY = "The mirror takes the clock on Thursday.";
 
-/** The question the refused row asks. Its mark sits in the second paragraph on purpose: a short
- *  row shows the question's first line alone (`features/inbox/question-line.ts`), so a count of
- *  the mark over the whole page counts the drawn question body and nothing else. */
 const FALLBACK_MARK = "The fallback note names the window and who signs it off.";
 const FALLBACK_SUMMARY = `The export window moves to Sunday.\n\n${FALLBACK_MARK}`;
 
-/** The question the two-document row asks. */
 const TWO_DOCUMENT_SUMMARY = "The live sync replaces the nightly export.";
+
+const REPLIED_SUMMARY = "The ledger hands its clock to the mirror at the next lease.";
+const PERSON_REPLY = "Does the mirror keep the clock if the lease moves mid-replay?";
+const AGENT_REPLY = "It does: the lease carries the clock's last reading to whoever holds it next.";
+const READER_REPLY = "Then name that reading in the rollout note before I approve.";
 
 const VERIFICATION = [
   "# Verification",
@@ -105,12 +88,11 @@ const VERIFICATION = [
 interface Seed {
   artifactId: string;
   askId: string;
-  /** The question the server wrote: its own `Approve …?` prefix, then the summary. */
+  issueKey: string;
   question: string;
   specName: string;
 }
 
-/** One issue, one spec at version 1, and one open request to approve it with `summary`. */
 async function seedApproval(summary: string): Promise<Seed> {
   await createProject({ key: PROJECT, name: "Mirror rollout" });
   const issue = await createIssue({ project: PROJECT, spec: SPEC, title: "Mirror rollout" });
@@ -122,23 +104,17 @@ async function seedApproval(summary: string): Promise<Seed> {
   return {
     artifactId,
     askId: opened.ask.id,
+    issueKey: issue.key,
     question: opened.ask.question,
     specName: spec.name,
   };
 }
 
-/**
- * The same issue with a Verification document beside its spec, the spec approved at version 1 and
- * edited since, and one request - opened with `include_verification` - to approve version 2 of the
- * spec and version 1 of the Verification document together.
- */
 async function seedTwoDocuments(): Promise<Seed> {
   await createProject({ key: PROJECT, name: "Mirror rollout" });
   const issue = await createIssue({ project: PROJECT, spec: SPEC, title: "Mirror rollout" });
   const artifactId = issue.primary_artifact_id;
 
-  // An approval of version 1 is what the request below is marked against, so the document the
-  // column draws beside the question carries the marks of what changed since.
   const first = withOpenedAsk(
     await requestApproval(artifactId, { summary: "The first draft." }, session)
   );
@@ -169,7 +145,6 @@ async function seedTwoDocuments(): Promise<Seed> {
   );
   expect(opened.version).toBe(2);
   const spec = await getArtifact(artifactId);
-  // `docs.ApprovalQuestion` writes every document the request names, each with its own version.
   expect(opened.ask.question).toBe(
     `Approve ${spec.name} (version 2) and ${verification.artifact.name} (version 1)? ` +
       TWO_DOCUMENT_SUMMARY
@@ -177,13 +152,13 @@ async function seedTwoDocuments(): Promise<Seed> {
   return {
     artifactId,
     askId: opened.ask.id,
+    issueKey: issue.key,
     question: opened.ask.question,
     specName: spec.name,
   };
 }
 
-// @pr: An approval: the reading pane has to draw the request's whole question above the document it asks about.
-test("the reading pane draws the request's whole question as markdown above the document @pr", async ({
+test("the reading pane draws the request's whole question as markdown above the document", async ({
   browser,
 }) => {
   const seed = await seedApproval(RICH_SUMMARY);
@@ -192,13 +167,9 @@ test("the reading pane draws the request's whole question as markdown above the 
     const page = await alice.newPage();
     const pane = inboxPane(page);
 
-    // Nothing is clicked: the Inbox selects the first row when it opens, and this list holds one.
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
 
-    // The whole question, not the one line a short row shows: the server's own prefix with the
-    // summary's first paragraph, and then the parts that only a renderer draws - the list as list
-    // items, and the link as an anchor to where it points.
     const question = pane.getByTestId("pane-approval-question");
     await expect(question).toContainText(`Approve ${seed.specName} (version 1)? ${RICH_OPENING}`);
     await expect(question.getByRole("listitem")).toHaveText(RICH_STEPS);
@@ -208,8 +179,6 @@ test("the reading pane draws the request's whole question as markdown above the 
     );
     await expect(question).toContainText(RICH_CLOSING);
 
-    // In the column's one scroller, above the document: a reader who scrolls past the question
-    // has the whole column for the document under it.
     await expect(paneScroller(page).getByTestId("pane-approval-question")).toHaveCount(1);
     const drawn = pane.getByRole("region", { name: "Document version 1" });
     await expect(drawn).toBeVisible();
@@ -233,8 +202,6 @@ test("the approval question stands while the document's skeleton does", async ({
     const page = await alice.newPage();
     const pane = inboxPane(page);
 
-    // Installed before the navigation, so the column's read of the document is held from the
-    // first attempt it makes and the document's place holds the skeleton.
     const read = await holdFirstRequest(page, documentRead(seed.artifactId));
     await page.goto(inboxAt(seed.askId));
 
@@ -243,12 +210,9 @@ test("the approval question stands while the document's skeleton does", async ({
     const question = pane.getByTestId("pane-approval-question");
     await expect(question).toHaveText(seed.question);
     await expect(paneScroller(page).getByTestId("pane-approval-question")).toHaveCount(1);
-    // Both at once: the question is the pane's own and waits on none of the document's reads.
     await expect(opening).toBeVisible();
     await expect(pane.getByRole("region", { name: /^Document version/u })).toHaveCount(0);
 
-    // The held read is let through at the end of the row, so no request is left hanging, and the
-    // document takes the skeleton's place under the question that stood all along.
     await (await read.held).continue();
     await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
     await expect(question).toHaveText(seed.question);
@@ -266,8 +230,6 @@ test("an approval whose document cannot be read falls back to the card, which dr
     const page = await alice.newPage();
     const pane = inboxPane(page);
 
-    // Every attempt is refused, not the first alone: the shared client retries a 5xx twice, so a
-    // route that lets the later attempts through never reaches the fallback at all.
     let refused = 0;
     await page.route(`**/api/v1/artifacts/${seed.artifactId}`, async (route) => {
       refused += 1;
@@ -283,13 +245,12 @@ test("an approval whose document cannot be read falls back to the card, which dr
     await page.goto(inboxAt(seed.askId));
     await expect.poll(() => refused).toBeGreaterThanOrEqual(3);
 
-    // The card takes the document's place, and the block above it is not drawn: the card asks
-    // the whole question itself, so the question is on screen once.
     const card = pane.getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
     await expect(pane.getByTestId("pane-approval-question")).toHaveCount(0);
     await expect(card.getByText(FALLBACK_MARK)).toHaveCount(1);
-    await expect(page.getByText(FALLBACK_MARK)).toHaveCount(1);
+    await expect(pane.getByText(FALLBACK_MARK)).toHaveCount(1);
+    await expect(page.getByText(FALLBACK_MARK)).toHaveCount(2);
   } finally {
     await alice.close();
   }
@@ -306,18 +267,130 @@ test("a request naming the spec and the Verification document names both above t
     await page.goto(inboxAt(seed.askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
 
-    // One question naming both documents, each at the version this request names.
     const question = pane.getByTestId("pane-approval-question");
     await expect(question).toHaveText(seed.question);
     await expect(question).toContainText("verification.md (version 1)");
 
-    // The question displaced nothing: the document below it is the version Approve approves, and
-    // it carries the marks of every word changed since the approved version 1.
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     const changed = pane.locator(".dispatch-change-block");
     await expect(changed).toHaveCount(1);
     await expect(changed.locator(".dispatch-change-added")).toHaveText([ADDED_WORD]);
     await expect(changed.locator(".dispatch-change-removed-words")).toHaveText([REMOVED_WORD]);
+  } finally {
+    await alice.close();
+  }
+});
+
+function drawnInOrder(page: Page, selectors: readonly string[]): Promise<boolean> {
+  return inboxPane(page).evaluate((column, wanted) => {
+    let above: Element | null = null;
+    for (const selector of wanted) {
+      const node = column.querySelector(selector);
+      if (node === null) {
+        return false;
+      }
+      if (
+        above !== null &&
+        (above.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) === 0
+      ) {
+        return false;
+      }
+      above = node;
+    }
+    return true;
+  }, selectors);
+}
+
+test("the reading-pane row for an approval request with replies on its ask: each reply under the question, and a reply box that adds one", async ({
+  browser,
+}) => {
+  const seed = await seedApproval(REPLIED_SUMMARY);
+  await createComment(seed.issueKey, { ask_id: seed.askId, body: PERSON_REPLY }, { login: "bob" });
+  await createComment(seed.issueKey, { ask_id: seed.askId, body: AGENT_REPLY }, session);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const pane = inboxPane(page);
+    await page.goto(inboxAt(seed.askId));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
+
+    const question = pane.getByTestId("pane-approval-question");
+    await expect(question).toHaveText(seed.question);
+
+    const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
+    await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
+    await expect(thread.getByText(AGENT_REPLY, { exact: true })).toBeVisible();
+
+    const drawn = pane.getByRole("region", { name: "Document version 1" });
+    await expect(drawn).toBeVisible();
+    expect(
+      await drawnInOrder(page, [
+        '[data-testid="pane-approval-question"]',
+        `[data-testid="thread-${seed.askId}"]`,
+        '[aria-label="Document version 1"]',
+      ])
+    ).toBe(true);
+
+    const box = thread.getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
+    await box.fill(READER_REPLY);
+    await thread.getByRole("button", { exact: true, name: "Reply" }).click();
+    await expect(thread.getByText(READER_REPLY, { exact: true })).toBeVisible();
+    await expect(box).toHaveValue("");
+    await expect
+      .poll(async () => ((await getAsk(seed.askId)).replies ?? []).map((reply) => reply.body))
+      .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
+
+    await expect(
+      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
+    ).toBeVisible();
+    await expect(drawn).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a reply typed in the approval pane and not sent is not read as a reply to a question that opened again", async ({
+  browser,
+}) => {
+  const seed = await seedApproval(REPLIED_SUMMARY);
+  await createComment(seed.issueKey, { ask_id: seed.askId, body: PERSON_REPLY }, { login: "bob" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.goto(inboxAt(seed.askId));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
+    const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
+    await expect(thread.getByText(PERSON_REPLY, { exact: true })).toBeVisible();
+    const draft = "A reply I have not sent yet.";
+    const box = thread.getByRole("textbox", { name: "Reply" });
+    await box.fill(draft);
+    await expect(box).toHaveValue(draft);
+    const unsent = async () => {
+      await nextFrames(page);
+      await expect(page.getByTestId("ask-unsent-reply")).toHaveCount(0);
+      await expect(page.getByText(/opened again before you sent your reply/)).toHaveCount(0);
+    };
+
+    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+    await selectRow(page, seed.askId);
+    await expect(box, "the reading view's reply box holds the draft").toHaveValue(draft);
+    await unsent();
+
+    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await navigateInApp(page, `/issues/${seed.issueKey}`);
+    await peekTrigger(page).click();
+    const card = drawer(page).getByTestId(`ask-${seed.askId}`);
+    await expect(card).toBeVisible();
+    await expect(card.getByRole("radio", { name: /^Approve/ })).toBeVisible();
+    await unsent();
+    await page.keyboard.press("Escape");
+    await expect(drawer(page)).toHaveCount(0);
+
+    await navigateInApp(page, inboxAt(seed.askId));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
+    await expect(box, "the pane's reply box keeps the draft").toHaveValue(draft);
   } finally {
     await alice.close();
   }

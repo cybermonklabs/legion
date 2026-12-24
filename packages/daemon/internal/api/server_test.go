@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,15 +16,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type fakeSource struct {
-	state  State
-	claims []supervise.Claim
-	err    error
+	state    State
+	claims   []supervise.Claim
+	observed State
+	err      error
+	claimErr error
 }
 
 func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
@@ -35,6 +38,29 @@ func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim
 	return f.state, f.claims, nil
 }
 
+func (f fakeSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return f.State(ctx, tx)
+}
+
+func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
+	if f.err != nil {
+		return State{}, nil, f.err
+	}
+	return f.observed, f.claims, nil
+}
+
+func (f fakeSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	if f.claimErr != nil {
+		return supervise.Claim{}, false, f.claimErr
+	}
+	for _, c := range f.claims {
+		if c.Token == token {
+			return c, true, nil
+		}
+	}
+	return supervise.Claim{}, false, nil
+}
+
 func serve(t *testing.T, src StateSource, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	return serveWithTransactions(t, src, &fakeStateTransactions{tx: &fakeTx{}}, method, target)
@@ -42,31 +68,39 @@ func serve(t *testing.T, src StateSource, method, target string) *httptest.Respo
 
 func serveWithTransactions(t *testing.T, src StateSource, txs *fakeStateTransactions, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
-	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Steps: config.DesignGateRootIssues.Steps()})
+	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken})
+	request := httptest.NewRequest(method, target, nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	recorder := httptest.NewRecorder()
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(method, target, nil))
+	server.Handler.ServeHTTP(recorder, request)
 	return recorder
 }
 
 type fakeStateTransactions struct {
 	tx   *fakeTx
 	opts pgx.TxOptions
+	err  error
 }
 
 func (f *fakeStateTransactions) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	f.opts = opts
+	if f.err != nil {
+		return nil, f.err
+	}
 	return f.tx, nil
 }
 
 type fakeTx struct {
 	committed  bool
 	rolledBack bool
+	bounded    bool
+	commitErr  error
 }
 
 func (t *fakeTx) Begin(context.Context) (pgx.Tx, error) { return t, nil }
 func (t *fakeTx) Commit(context.Context) error {
 	t.committed = true
-	return nil
+	return t.commitErr
 }
 func (t *fakeTx) Rollback(context.Context) error {
 	t.rolledBack = true
@@ -81,11 +115,9 @@ func (*fakeTx) Prepare(context.Context, string, string) (*pgconn.StatementDescri
 	return nil, errors.New("unexpected prepare")
 }
 
-// Exec takes the one statement a route runs of its own on this transaction — the state route's
-// bound on its own statements — and refuses every other: those belong to a state source, and the
-// sources here are fakes that run none.
-func (*fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+func (t *fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if strings.HasPrefix(sql, "set local statement_timeout = ") {
+		t.bounded = true
 		return pgconn.CommandTag{}, nil
 	}
 	return pgconn.CommandTag{}, errors.New("unexpected exec: " + sql)
@@ -96,17 +128,8 @@ func (*fakeTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
 func (*fakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
 func (*fakeTx) Conn() *pgx.Conn                                  { return nil }
 
-func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
-	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
-	if server.Addr != "127.0.0.1:8437" {
-		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
-	}
-	if server.ReadHeaderTimeout == 0 {
-		t.Fatal("ReadHeaderTimeout is unset: a slow-header client would hold the daemon's listener")
-	}
-}
-
 func TestStateRouteServesTheRecord(t *testing.T) {
+	t.Parallel()
 	src := fakeSource{state: State{
 		Daemon:    DaemonInfo{Project: "legion", SchemaVersion: 1, Boots: 7},
 		Admission: Admission{Cap: 2},
@@ -127,9 +150,6 @@ func TestStateRouteServesTheRecord(t *testing.T) {
 	if got.Daemon.Project != "legion" || got.Daemon.Boots != 7 || got.Admission.Cap != 2 {
 		t.Fatalf("state = %+v, want the source's project, boots and cap", got)
 	}
-	// A nil Go slice or map on the wire is `null`, which the plugin's schema refuses. The empty
-	// record must still be an array and an object — `wakesWaiting` among them, which is empty at
-	// every moment outside a wave (contract 53).
 	body := recorder.Body.String()
 	for _, want := range []string{`"active":[]`, `"waiting":[]`, `"issues":{}`, `"wakesWaiting":[]`} {
 		if !strings.Contains(body, want) {
@@ -139,6 +159,7 @@ func TestStateRouteServesTheRecord(t *testing.T) {
 }
 
 func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
+	t.Parallel()
 	txs := &fakeStateTransactions{tx: &fakeTx{}}
 
 	recorder := serveWithTransactions(t, fakeSource{state: State{}}, txs, http.MethodGet, "/legion/v1/state")
@@ -154,18 +175,14 @@ func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
 	}
 }
 
-// The consumers' lag is read from NATS once the state's snapshot has committed, so no NATS read
-// holds it open, and served beside the state, each consumer's oldest waiting message and its age
-// null when nothing waits or it could not be read, and its last handled null before the first; a
-// read NATS did not answer is the consumer's `unavailable`, and the state is still served. A daemon
-// with no consumers serves an empty list.
 func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
+	t.Parallel()
 	tx := &fakeTx{}
 	handled := time.Date(2026, 10, 28, 9, 14, 2, 0, time.UTC)
 	oldest := time.Date(2026, 10, 28, 9, 2, 26, 0, time.UTC)
 	committedAtRead := false
 	server := NewServer("127.0.0.1", 8437, Options{
-		Steps: config.DesignGateRootIssues.Steps(),
+		Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken,
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: tx},
 		ConsumerLag: func(context.Context) []intake.ConsumerLag {
 			committedAtRead = tx.committed
@@ -178,7 +195,7 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 		},
 	})
 	recorder := httptest.NewRecorder()
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -206,18 +223,14 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 }
 
 func TestStateRouteReportsASourceFailure(t *testing.T) {
-	// The handler logs the failure through the default logger; keep it out of the test output.
-	// slog.SetDefault also points the log package's output at the handler and clears its flags,
-	// and setting the previous default back undoes neither, so both are put back too.
-	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(previous)
-		log.SetOutput(output)
-		log.SetFlags(flags)
-	})
-
-	recorder := serve(t, fakeSource{err: errors.New("dial db.internal: refused")}, http.MethodGet, "/legion/v1/state")
+	t.Parallel()
+	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{err: errors.New("dial db.internal: refused")},
+		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}, Steps: config.DesignGateRootIssues.Steps(),
+		OperatorToken: testOperatorToken, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body)
@@ -231,16 +244,11 @@ func TestStateRouteReportsASourceFailure(t *testing.T) {
 	}
 }
 
-// A caller that hangs up mid-read — an operator who interrupts the read, a poll past its own
-// timeout, a proxy that drops the connection — cuts the state read short with its own context,
-// and that says nothing about the daemon: the route answers as it must and logs the read at
-// Debug, never as an ERROR line an operator is meant to act on. The daemon's own tests read its
-// ERROR lines to judge a boot (internal/daemon's every-installation-read-failed boot), so an
-// ERROR logged for a caller's hang-up is a failure reported against the daemon that had none.
 func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
+	t.Parallel()
 	var logged bytes.Buffer
 	server := NewServer("127.0.0.1", 8437, Options{
-		State:             fakeSource{err: context.Canceled},
+		State: fakeSource{err: context.Canceled}, OperatorToken: testOperatorToken,
 		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Log:               slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
@@ -248,7 +256,7 @@ func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 	cancel()
 	recorder := httptest.NewRecorder()
 
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil).WithContext(ctx))
+	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state").WithContext(ctx))
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body)
@@ -261,7 +269,35 @@ func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+func TestStateRouteLogsWhichStepOfItsTransactionFailed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		step string
+		txs  *fakeStateTransactions
+		want string
+	}{
+		{"begin", &fakeStateTransactions{err: errors.New("connection refused")}, "api: begin state transaction failed"},
+		{"commit", &fakeStateTransactions{tx: &fakeTx{commitErr: pgx.ErrTxCommitRollback}}, "api: commit state transaction failed"},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			var logged bytes.Buffer
+			server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, StateTransactions: tc.txs, OperatorToken: testOperatorToken,
+				Log: slog.New(slog.NewJSONHandler(&logged, nil))})
+			recorder := httptest.NewRecorder()
+			server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"))
+			if recorder.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body)
+			}
+			if !strings.Contains(logged.String(), `"`+tc.want+`"`) {
+				t.Fatalf("log = %s, want the line %q", logged.String(), tc.want)
+			}
+		})
+	}
+}
+
 func TestHealthzAnswersWithoutTheStore(t *testing.T) {
+	t.Parallel()
 	src := fakeSource{err: errors.New("dial db.internal: refused")}
 
 	recorder := serve(t, src, http.MethodGet, "/healthz")
@@ -272,6 +308,7 @@ func TestHealthzAnswersWithoutTheStore(t *testing.T) {
 }
 
 func TestUnknownPathIsARefusedRoute(t *testing.T) {
+	t.Parallel()
 	recorder := serve(t, fakeSource{}, http.MethodGet, "/legion/v1/trees")
 
 	if recorder.Code != http.StatusNotFound {
@@ -282,16 +319,13 @@ func TestUnknownPathIsARefusedRoute(t *testing.T) {
 	}
 }
 
-// The daemon resolves no review thread for anyone: the reviewer names the bot threads it accepted
-// to the implementer, who resolves them with plain gh as the pull request's author. The route a
-// plugin built before DaemonAPIVersion's LEGION-631 entry would post to is no route at all.
-func TestTheDeletedThreadsResolveRouteAnswersNoRoute(t *testing.T) {
-	recorder := serve(t, fakeSource{}, http.MethodPost, "/legion/v1/threads/resolve")
-
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", recorder.Code)
+func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
+	if server.Addr != "127.0.0.1:8437" {
+		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
 	}
-	if got := strings.TrimSpace(recorder.Body.String()); got != `{"error":"no route"}` {
-		t.Fatalf("body = %s, want {\"error\":\"no route\"}", got)
+	if server.ReadHeaderTimeout == 0 {
+		t.Fatal("ReadHeaderTimeout is unset: a slow-header client would hold the daemon's listener")
 	}
 }

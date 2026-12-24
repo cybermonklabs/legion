@@ -1,20 +1,87 @@
-import { mkdirSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-
-import { AGENT_STREAM_SUBJECT_PREFIX } from "../src/agent-stream";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
+  AGENT_STREAM_HISTORY_PROBE,
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_SUBJECT_PREFIX,
+} from "../src/agent-stream";
+import {
+  ASSIGNEE_ACCEPTANCE_GENERATION,
+  ASSIGNEE_ACCEPTANCE_KIND,
+  ASSIGNEE_ACCEPTANCE_PLACE,
+  ASSIGNEE_ACCEPTANCE_ROLE,
+  ASSIGNEE_ACCEPTANCE_TASK,
+} from "../src/assignee-acceptance";
+import {
+  BROKER_REQUEST_REASON_MAX,
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
+  CHECK_STATES_UNSETTLED,
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
+  DEFAULT_THREAD_PAGE_LIMIT,
+  DELETED_POST_DELIVERY_ERROR,
   DELIVERY_DUPLICATE_WINDOW_MS,
+  DISPATCH_APPROVE_ONLY_TOKEN,
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  DISPATCH_AS_OF_NOT_SERVED,
+  DISPATCH_AS_OF_SEARCH_NOT_FILLED,
+  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
+  DISPATCH_ASKS_HEADER,
+  DISPATCH_DELEGATION_ONLY_TOKEN,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
+  DISPATCH_EVENT_TYPES,
+  DISPATCH_EXPLICIT_ONLY_SCOPES,
+  DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_SIGN_IN_REQUIRED,
+  DISPATCH_SIGN_IN_SCOPES,
+  DISPATCH_WEB_BUILD_HEADER,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON,
+  DOCUMENT_BUSY_CLOSE_CODE,
+  DOCUMENT_BUSY_CLOSE_REASON,
+  DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
+  DOCUMENT_CLIENT_ID_PARAMETER,
+  DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
+  DOCUMENT_DELETED_CLOSE_CODE,
+  DOCUMENT_DELETED_CLOSE_REASON,
+  DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
+  DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
   DOCUMENT_SCHEMA_CLOSE_REASON,
+  DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_TOO_LARGE_CLOSE_REASON,
+  DOCUMENT_TOO_TANGLED_CLOSE_REASON,
+  DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+  GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
+  GITHUB_SNIPPET_VALIDITY_MS_HEADER,
+  HANDOFF_BODIES_MAX_BYTES,
+  HANDOFF_BODIES_MAX_IDS,
+  HISTORICAL_TREE_BOUNDARIES,
+  HISTORICAL_TREE_CONTENTS,
+  HISTORICAL_TREE_MEMBER_CLASSES,
+  HISTORICAL_TREE_MEMBERSHIPS,
+  HISTORICAL_TREE_PARTS,
+  HISTORICAL_TREE_REASONS,
+  HISTORICAL_TREE_SHAPES,
+  HISTORY_BLOCK_ID_PREFIX,
+  HISTORY_IDENTITY_RULE,
+  HISTORY_PROJECTION_ID_PATTERN,
+  type HistoricalTreeShapeRule,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -27,49 +94,99 @@ import {
   IDEMPOTENCY_KEY_TTL_MS,
   IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
+  IDEMPOTENCY_RUN_LIMIT_MS,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+  ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
+  JSON_REQUEST_MAX_BYTES,
+  KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  KNOWN_SESSIONS_MAX,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
   LIVE_SOCKET_MAX_SUBSCRIPTIONS,
   LIVE_SOCKET_MIN_AGE_MS,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
+  MARKDOWN_DOCUMENT_MAX_BYTES,
+  MARKDOWN_DOCUMENT_TOO_LARGE,
   MAX_BROADCAST_RECIPIENTS,
   MAX_ISSUE_ADVANCES,
   MAX_ISSUE_BLOCKERS,
+  MAX_ISSUE_COMPONENTS,
+  MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
+  MAX_THREAD_PAGE_LIMIT,
+  NO_LIVE_SESSION,
+  NO_ROUTE_RETRY_DELAYS_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  POST_HISTORY_PAGE_LIMIT,
+  PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
+  SESSION_WRITES_SINCE_HUMAN_MAX,
+  SPEC_CHECK_OBSERVED_CUT_NOTE,
+  SPEC_CHECK_OBSERVED_END,
+  SPEC_CHECK_OBSERVED_MAX,
+  SPEC_CHECK_OBSERVED_START,
+  SPEC_CHECK_RESULT_BOUND_MS,
   STORE_UNCONFIRMED_CAUSE,
+  TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
 import {
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+  DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+  DISPATCH_MESSAGE_SOURCE_HEADER,
+  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_HEADER,
+  DISPATCH_TIMING_ID_HEADER,
+  DISPATCH_TIMING_POST_ROUTES,
+  DISPATCH_UPLOAD_SOURCE_FIELD,
+  MINUTES_ATTRIBUTE_MAX,
+} from "../src/dispatch-api-limits";
+import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
   DISPATCH_ITEM_BLOCKS,
   HANDOFF_PHASE_PATTERN,
   HANDOFF_PHASE_RULE_WORDS,
+  MAX_COMMENT_MENTIONS,
   PLAN_INPUT_CODE,
   PLAN_OTHER_ISSUE_CODE,
+  PLANNED_STEP_STATES,
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
   SEARCH_KIND_DEPTH,
+  SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
+  SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_HINT,
   SEARCH_QUERY_MAX,
+  SEARCH_TOTAL_CAP,
   STEP_AGENT_TEXT_PATTERN,
   STEP_AGENT_TEXT_RULE_WORDS,
+  STEP_ANSWERS_MAX,
   STEP_INPUT_CODE,
   STEP_KINDS,
   STEP_OTHER_ISSUE_CODE,
   STEP_RESULTS,
+  STEP_TASK_MAX,
+  STEP_TASK_PATTERN,
+  STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
-import { MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
+import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
 import {
+  BUS_UNANSWERED_PREFIX,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
@@ -81,23 +198,28 @@ import {
   GOING_ANSWER_WORD_MAX,
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
+  GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SERVER_BUSY,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
   GOING_EVENT_NONE,
+  GOING_EVENT_REPLACE,
   GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
   GOING_HIT_RUNE_MAX,
   GOING_MODEL_CALL_MAX,
   GOING_REQUEST_RUNE_MAX,
   GOING_REQUEST_TTL_MS,
+  GOING_RUN_HEADER,
   GOING_RUN_MS,
   GOING_SEARCH_MAX,
-  GOING_SEARCH_TOOL,
   GOING_WORDS_MAX,
 } from "../src/going";
+import { WORKER_TEXT_SHA256_PATTERN } from "../src/legion-api";
 import {
   controllerToken,
   LEGION_PLAN_RATING_LEAST,
@@ -108,28 +230,48 @@ import {
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchIssueSubject,
+  dispatchRecordSubject,
+  LEGION_STATE_SUFFIX,
+  LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
+  legionStateSubject,
   legionWakeSubject,
+  legionWorkerSubject,
+  MESSAGE_NOT_SENT_PREFIX,
+  mergeBotRunSubject,
   NO_PROJECT,
   roleSubject,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
-  uncapturedTopicRefusal,
+  uncapturedTopicWarning,
 } from "../src/subject";
+import {
+  renderEnvelopeDecoderGo,
+  renderEnvelopeTypescript,
+  renderStatedEnvelopeGo,
+} from "./gen-envelope";
+import {
+  renderDispatchFrameSchema,
+  renderDispatchFrameSchemaGo,
+  renderDispatchFrameVerdicts,
+} from "./gen-go-dispatch-frame";
+import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
+import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
+import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
-// The slice of JSON Schema that schemas/envelope.schema.json uses. A property with no `type` is
-// one whose values are not of a single JSON type, such as a mixed literal set; it names the Go
-// type holding it through `x-go-type`, which is hand-written beside the generated file and
-// validates itself.
 type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
   minLength?: number;
+  minimum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
@@ -146,6 +288,7 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
+const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
 
 const map = {
   string: "string",
@@ -153,42 +296,6 @@ const map = {
   boolean: "bool",
 } satisfies Record<ScalarKind, string>;
 
-// splitAtSentinels is the text a builder puts around the values it interpolates: what comes
-// before the first value, between each pair of them, and after the last, read by building it with
-// one sentinel per value. A builder that stopped interpolating one of them, interpolated one
-// twice, or interpolated them in another order throws here rather than generating Go that reads
-// nothing like it.
-function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
-  const parts: string[] = [];
-  let rest = built;
-  for (const sentinel of sentinels) {
-    const at = rest.indexOf(sentinel);
-    if (built.split(sentinel).length !== 2 || at < 0) {
-      throw new Error(`cannot split ${JSON.stringify(built)} at the sentinel ${sentinel}`);
-    }
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at + sentinel.length);
-  }
-  parts.push(rest);
-  return parts;
-}
-
-// goConcat is the Go expression a builder's text becomes: its literal parts, read by
-// splitAtSentinels, with each Go value between them. A part the builder left empty is left out
-// rather than written as "".
-function goConcat(parts: string[], values: string[]): string {
-  const terms = parts.flatMap((part, index) => {
-    const value = values[index];
-    return [
-      ...(part === "" ? [] : [JSON.stringify(part)]),
-      ...(value === undefined ? [] : [value]),
-    ];
-  });
-  return terms.join(" + ");
-}
-
-// A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
-// this sentinel is, so both builders below accept it.
 const projectSentinel = "zzprojectzz";
 const [legionNoticeTopicPrefix, controllerNoticeSuffix] = splitAtSentinels(
   legionControllerNoticeSubject(projectSentinel),
@@ -198,28 +305,32 @@ const controllerRoleToken = goConcat(
   splitAtSentinels(controllerToken(projectSentinel), projectSentinel),
   ["project"]
 );
-// The refusal interpolates a topic and a session id, reading neither, so any text that appears
-// nowhere else in the sentence stands in for them.
 const topicSentinel = "zztopiczz";
 const sessionSentinel = "zzsessionzz";
-const uncapturedTopicRefusalText = goConcat(
+const uncapturedTopicWarningText = goConcat(
   splitAtSentinels(
-    uncapturedTopicRefusal(topicSentinel, sessionSentinel),
+    uncapturedTopicWarning(topicSentinel, sessionSentinel),
     topicSentinel,
     sessionSentinel
   ),
   ["topic", "sessionID"]
 );
 
-// Each builder of a project's message names is read at sentinels for its values, so the Go twin
-// writes the very text the builder writes: a project token, an issue key and a type, a session
-// and a role each stand in for one value. Any text that appears nowhere else in the name will do.
 const issueSentinel = "zzissuezz";
 const typeSentinel = "zztypezz";
 const roleSentinel = "zzrolezz";
 const dispatchIssueSubjectText = goConcat(
   splitAtSentinels(
     dispatchIssueSubject(projectSentinel, issueSentinel, typeSentinel),
+    projectSentinel,
+    issueSentinel,
+    typeSentinel
+  ),
+  ["project", "issueKey", "typ"]
+);
+const dispatchRecordSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchRecordSubject(projectSentinel, issueSentinel, typeSentinel),
     projectSentinel,
     issueSentinel,
     typeSentinel
@@ -254,6 +365,29 @@ const legionWakeSubjectText = goConcat(
   splitAtSentinels(legionWakeSubject(projectSentinel), projectSentinel),
   ["token"]
 );
+const legionStateSubjectText = goConcat(
+  splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
+  ["token"]
+);
+const legionWorkerSubjectText = goConcat(
+  splitAtSentinels(legionWorkerSubject(projectSentinel), projectSentinel),
+  ["token"]
+);
+const mergeBotRunSubjectText = goConcat(
+  splitAtSentinels(
+    mergeBotRunSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
+  ["token", "event"]
+);
+
+const checkCICaseJobRecorded = CHECK_CI_CASES_ENDED.find((ciCase) => ciCase === "job_recorded");
+if (checkCICaseJobRecorded === undefined) {
+  throw new Error(
+    "CHECK_CI_CASES_ENDED holds no job_recorded: the generator writes it into Go as CheckCICaseJobRecorded"
+  );
+}
 
 const keep = `func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
@@ -321,16 +455,14 @@ func ControllerRoleToken(project string) string {
 	return ${controllerRoleToken}
 }
 
-// UncapturedTopicRefusal is what a caller that named topic, a notification topic no stream
-// subject captures and no role lane (bus.ReachesNoSession), is told: nothing would ever be
-// delivered to sessionID on it. POST /v1/interests/subscribe leaves such a topic out of the
-// registration and names it in this warning (splitUncapturedTopics in cmd/listener), and either
-// plugin's explicit subscribe refuses such a topic in the same words. Generated from
-// uncapturedTopicRefusal in packages/contracts, which both plugins build their refusal from, so
-// the listener and the hosts cannot word it apart.
-func UncapturedTopicRefusal(topic, sessionID string) string {
-	return ${uncapturedTopicRefusalText}
-}
+// MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
+// /v1/messages/publish answer for a message the bus refused before it sent anything, because the
+// deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
+// was stored, and the same message may be sent again once the stream captures the topic. Generated
+// from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which envoy-client's transport reads to tell
+// this answer from a 5xx after which the message may have been stored, so the listener and the
+// client cannot word it apart.
+const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
 // notification stream and by every host that reads it. Generated from
@@ -352,10 +484,24 @@ const IssueClaimUnresponsiveGrace = ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS} * time.
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = ${JSON.stringify(MINTED_DEDUPE_KEY_PATTERN)}
 
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = ${JSON.stringify(GITHUB_PUSH_FORCED_FIELD)}
+
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
 // and the string the dashboard keys its retry wording on cannot drift apart.
 const ReceiptTimeoutCause = ${JSON.stringify(RECEIPT_TIMEOUT_CAUSE)}
+
+// NoLiveSession opens the listener's refusal of a session it will not answer for ("no live
+// session <id>", noLiveSession in cmd/listener) and is the failure Dispatch records for such a
+// session itself. Generated from NO_LIVE_SESSION in packages/contracts so the listener, Dispatch
+// and every reader that keys on the words spell them once.
+const NoLiveSession = ${JSON.stringify(NO_LIVE_SESSION)}
+
+// DeletedPostDeliveryError is what a delete settles each send of its post still pending with.
+// Generated from DELETED_POST_DELIVERY_ERROR in packages/contracts so the string Dispatch writes
+// and the string the dashboard reads a delete's receipts and attempts by cannot drift apart.
+const DeletedPostDeliveryError = ${JSON.stringify(DELETED_POST_DELIVERY_ERROR)}
 
 // StoreUnconfirmedCause is what a delivery attempt records when the listener answered its send
 // 503 with the code that says the message may be stored (listenerwire.CodeMaybeStored). Generated
@@ -363,15 +509,48 @@ const ReceiptTimeoutCause = ${JSON.stringify(RECEIPT_TIMEOUT_CAUSE)}
 // the dashboard keys its retry wording on cannot drift apart.
 const StoreUnconfirmedCause = ${JSON.stringify(STORE_UNCONFIRMED_CAUSE)}
 
+// KeptForwardUnconfirmedCause is what a delivery attempt of a post to a role records when the copy
+// the listener kept for the role ended after a forward of it to the role's holder began and was
+// never confirmed (bus.KeptCopyExpiry.ForwardUnconfirmed). Generated from
+// KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const KeptForwardUnconfirmedCause = ${JSON.stringify(KEPT_FORWARD_UNCONFIRMED_CAUSE)}
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
 const MaxBroadcastRecipients = ${MAX_BROADCAST_RECIPIENTS}
 
+// MaxCommentMentions is the most delivery targets one comment may mention. Generated from
+// MAX_COMMENT_MENTIONS in packages/contracts so the server, comment tool and Inbox agree.
+const MaxCommentMentions = ${MAX_COMMENT_MENTIONS}
+
+// KnownSessionsMax is the most session ids one GET /api/v1/agents/known names. Generated from
+// KNOWN_SESSIONS_MAX in packages/contracts so the server's refusal and the dashboard's batches
+// cannot drift apart.
+const KnownSessionsMax = ${KNOWN_SESSIONS_MAX}
+
 // ReferenceTargetsMax is the most references one GET /api/v1/reference-targets may name. Generated
 // from REFERENCE_TARGETS_MAX in packages/contracts so the server's refusal and the dashboard's
 // batches are one number.
 const ReferenceTargetsMax = ${REFERENCE_TARGETS_MAX}
+
+// HandoffBodiesMaxIDs is the most handoff ids one GET /api/v1/issues/{key}/handoffs/bodies names.
+// Generated from HANDOFF_BODIES_MAX_IDS in packages/contracts so the server's refusal and the
+// page's batches are one number.
+const HandoffBodiesMaxIDs = ${HANDOFF_BODIES_MAX_IDS}
+
+// HandoffBodiesMaxBytes is the most bytes the entries of one GET
+// /api/v1/issues/{key}/handoffs/bodies answer come to, each entry's body as a JSON string as the
+// encoder sends it and its field trees where it carries them; the first id asked is answered
+// whatever its size. Generated from HANDOFF_BODIES_MAX_BYTES in packages/contracts so the route
+// and the page's loader read one number.
+const HandoffBodiesMaxBytes = ${HANDOFF_BODIES_MAX_BYTES}
+
+// MinutesAttributeMax is the most minutes a write may set a typed block's minutes attribute to, a
+// plan task's size among them, and a write sets at least one. Generated from MINUTES_ATTRIBUTE_MAX
+// in packages/contracts so the server's refusal and the document editor's are one number.
+const MinutesAttributeMax = ${MINUTES_ATTRIBUTE_MAX}
 
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the \`dispatch search\`
@@ -398,11 +577,47 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // \`dispatch search\` command's account of it cannot drift apart.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
+// SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
+// the items that match the query under every narrowing of the search and the reader's visibility,
+// those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
+// no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
+// total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
+// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// and the \`dispatch search\` command's account of it cannot drift apart.
+const SearchTotalCap = ${SEARCH_TOTAL_CAP}
+
+// SearchOwnWindowDocumentWindows is the document window budget of a meaning search of the
+// present: the most document vectors one search reads to rank its keyword-matched documents with
+// the meaning of their own windows. To decide which documents fit, the search counts at most one
+// window more than this of the windows the reader may see; a window the reader may not see is
+// inspected and not counted. Generated from SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS in
+// packages/contracts so the server's budget and the tools' account of it cannot drift apart.
+const SearchOwnWindowDocumentWindows = ${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS}
+
+// SearchOwnWindowCommentWindows is the comment window budget of a meaning search of the present,
+// apart from the document one. Generated from SEARCH_OWN_WINDOW_COMMENT_WINDOWS in
+// packages/contracts.
+const SearchOwnWindowCommentWindows = ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS}
+
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
-// meaning search could not run for this request and search fell back to keyword-only ranking.
+// the meaning half did not run for this request, because no query embedding came back or because
+// every meaning-search slot stayed held through the search's short wait for one, and search fell
+// back to keyword-only ranking. A busy search shares it because every released client reads it as
+// keyword-only (packages/envoy-client's search-answer.test.ts holds that); its search record tells
+// the two apart by its shape (the api package's searchShapeKeywordDegraded and
+// searchShapeKeywordBusy).
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE)}
+
+// SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
+const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
+
+// SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
+// search index it reads was missing or still being built: it answered from the indexes that were
+// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
+// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
@@ -418,37 +633,43 @@ const (
 // The names of the frames one answer's stream carries: text as the answer arrives, item for each
 // thing the answer cites, cut when the answer reached its word cap, changed when the server did
 // not pass the answer on as the model wrote it, none when the model produced no answer text at
-// all, and end and error, the two that end a stream. A text frame carries plain text, every
-// ASCII punctuation byte of it backslash-escaped, which closes markdown's own constructs, so a
-// renderer makes no link, image, tag or code span of any of it; an escape closes none of GFM's
-// literal autolinks, so a word a renderer would link on its own is dropped from the answer
-// rather than sent; and an item frame is where the links of an answer live, each carrying a
-// cited item's own href.
+// all, replace when the server's check refused an answer that had begun to stream or the model
+// began its answer again, which voids every text, item, cut, changed and none frame before it,
+// wait while a model call of the run waits out a 429 the model service answered, with the moment
+// the wait ends, and with none once it ended, and end and error, the two that end a stream. A text
+// frame carries plain text, every ASCII punctuation byte of it backslash-escaped, which closes
+// markdown's own constructs, so a renderer makes no link, image, tag or code span of any of it; an
+// escape closes none of GFM's literal autolinks, so a word a renderer would link on its own is
+// dropped from the answer rather than sent; and an item frame is where the links of an answer
+// live, each carrying a cited item's own href.
 // Generated from GOING_EVENT_TEXT, GOING_EVENT_ITEM, GOING_EVENT_CUT,
-// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_END and GOING_EVENT_ERROR in
-// packages/contracts so the frames the server writes and the frames the page reads cannot drift
-// apart.
+// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_REPLACE, GOING_EVENT_WAIT, GOING_EVENT_END
+// and GOING_EVENT_ERROR in packages/contracts so the frames the server writes and the frames the
+// page reads cannot drift apart.
 const GoingEventText = ${JSON.stringify(GOING_EVENT_TEXT)}
 const GoingEventItem = ${JSON.stringify(GOING_EVENT_ITEM)}
 const GoingEventCut = ${JSON.stringify(GOING_EVENT_CUT)}
 const GoingEventChanged = ${JSON.stringify(GOING_EVENT_CHANGED)}
 const GoingEventNone = ${JSON.stringify(GOING_EVENT_NONE)}
+const GoingEventReplace = ${JSON.stringify(GOING_EVENT_REPLACE)}
+const GoingEventWait = ${JSON.stringify(GOING_EVENT_WAIT)}
 const GoingEventEnd = ${JSON.stringify(GOING_EVENT_END)}
 const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 
-// The codes an error frame carries: the run reached its window without an answer, the deployment
-// has no text model configured, and the model service refused or failed. Generated from
-// GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED and
-// GOING_ERROR_ANSWER_FAILED in packages/contracts so the code the server writes and the wording
-// the page keys on it cannot drift apart.
+// The codes an error frame carries: the run's window ended while a model call waited on its reply,
+// the deployment has no text model configured, the model service refused or failed, a post the
+// run was given was deleted after it, and the run ended with no model call waiting on its reply,
+// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
+// model service answered that agentloop did not or could not wait out, left the call no time.
+// Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
+// packages/contracts so the code the server writes and the wording the page keys on it cannot
+// drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
-
-// GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
-// Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
-// name the page explains cannot drift apart.
-const GoingSearchTool = ${JSON.stringify(GOING_SEARCH_TOOL)}
+const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
+const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
@@ -476,12 +697,27 @@ const GoingModelCallMax = ${GOING_MODEL_CALL_MAX}
 // apart.
 const GoingWordsMax = ${GOING_WORDS_MAX}
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it, and
-// GoingRequestTTL how long a run's rows are kept, so a reader that reconnects still finds its
-// answer. Generated from GOING_RUN_MS and GOING_REQUEST_TTL_MS in packages/contracts so the
-// server's windows and the page's account of them cannot drift apart.
+// GoingRunWindow is how long one run may take, measured from the POST that started it: its end
+// ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
+// none does: the run waits on the pacer, a read runs out of time, or the window is spent before
+// the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
+// and the page's account of it cannot drift apart.
 const GoingRunWindow = ${GOING_RUN_MS} * time.Millisecond
+
+// GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
+// created_at: then the sweep states the run's node gone and removes its rows, and the node, its
+// words and its frames stay in the store. Generated from GOING_REQUEST_TTL_MS in packages/contracts.
 const GoingRequestTTL = ${GOING_REQUEST_TTL_MS} * time.Millisecond
+
+// GoingRunHeader is the request header a write made for a run names the run in: its uuid. The
+// server holds the run to the caller's whole credential and to its window before the write runs,
+// and the nodes a write it accepts creates or changes each carry a changed_by_run tuple to the
+// run's interaction. A write sent again under the Idempotency-Key of a write already committed is
+// answered that committed answer, even after the run has ended, and nothing runs again. The key's
+// comparison of the two requests includes this header, so the key reused with another run, or
+// with none, is 422 KEY_REUSED. Generated from GOING_RUN_HEADER in packages/contracts so the
+// server's check and every caller that sends the header name it once.
+const GoingRunHeader = ${JSON.stringify(GOING_RUN_HEADER)}
 
 // MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
 // MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
@@ -493,6 +729,18 @@ const MaxIssueBlockers = ${MAX_ISSUE_BLOCKERS}
 // one number.
 const MaxIssueAdvances = ${MAX_ISSUE_ADVANCES}
 
+// MaxIssueLabels is the most labels one issue holds, and the most one labels or labels_add input
+// names before deduplication, and IssueLabelMax the longest label, in UTF-16 units. Generated from
+// MAX_ISSUE_LABELS and ISSUE_LABEL_MAX in packages/contracts so the server's refusals and the
+// issue tools' bounds are one number each.
+const MaxIssueLabels = ${MAX_ISSUE_LABELS}
+const IssueLabelMax = ${ISSUE_LABEL_MAX}
+
+// MaxIssueComponents bounds the ids of a components input of mode explicit before deduplication.
+// Generated from MAX_ISSUE_COMPONENTS in packages/contracts so the server's refusal and the issue
+// tools' bound are one number.
+const MaxIssueComponents = ${MAX_ISSUE_COMPONENTS}
+
 // MaxIssuePageLimit is the most issues one page of GET /api/v1/issues holds, and
 // DefaultIssuePageLimit the page size when a caller pages with offset alone. Generated from
 // MAX_ISSUE_PAGE_LIMIT and DEFAULT_ISSUE_PAGE_LIMIT in packages/contracts so the server's bounds
@@ -500,10 +748,56 @@ const MaxIssueAdvances = ${MAX_ISSUE_ADVANCES}
 const MaxIssuePageLimit = ${MAX_ISSUE_PAGE_LIMIT}
 const DefaultIssuePageLimit = ${DEFAULT_ISSUE_PAGE_LIMIT}
 
+// SpecCheckObservedMax is the most runes of what a CI job observed that a result of a spec check
+// keeps. A longer text is kept as its first SpecCheckObservedStart runes, then
+// SpecCheckObservedCutNote, which says that the middle was cut, then its last
+// SpecCheckObservedEnd runes, SpecCheckObservedMax runes in all. Generated from
+// SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_OBSERVED_START, SPEC_CHECK_OBSERVED_CUT_NOTE and
+// SPEC_CHECK_OBSERVED_END in packages/contracts, so the text Dispatch keeps and the text
+// \`dispatch result --project\` sends are cut by one rule.
+const SpecCheckObservedMax = ${SPEC_CHECK_OBSERVED_MAX}
+const SpecCheckObservedStart = ${SPEC_CHECK_OBSERVED_START}
+const SpecCheckObservedCutNote = ${JSON.stringify(SPEC_CHECK_OBSERVED_CUT_NOTE)}
+const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
+
+// SpecCheckResultBound is the one bound of a CI job's \`dispatch result --project\`: the command
+// ends every call it makes within it, answered or not. Generated from SPEC_CHECK_RESULT_BOUND_MS in
+// packages/contracts, so a Go program that runs the command reads the command's own bound from the
+// one source, whatever that bound becomes.
+const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
+
+// SessionWritesSinceHumanMax is the most writes a write's advice counts in
+// session_writes_since_human: the read stops at it and answers it for any count at or above it,
+// so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
+// packages/contracts, so Dispatch's read and the \`dispatch\` command's "or more" stop at one
+// number.
+const SessionWritesSinceHumanMax = ${SESSION_WRITES_SINCE_HUMAN_MAX}
+
+// MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
+// DefaultThreadPageLimit the page size when a caller names no limit: GET
+// /api/v1/issues/{key}/comments, GET /api/v1/issues/{key}/messages and GET
+// /api/v1/issues/{key}/asks under order=activity. Generated from MAX_THREAD_PAGE_LIMIT and
+// DEFAULT_THREAD_PAGE_LIMIT in packages/contracts so the server's bounds and every client's cannot
+// drift apart.
+const MaxThreadPageLimit = ${MAX_THREAD_PAGE_LIMIT}
+const DefaultThreadPageLimit = ${DEFAULT_THREAD_PAGE_LIMIT}
+
+// PostHistoryPageLimit is the most rows one answer of GET /api/v1/comments/{id}/history or
+// GET /api/v1/messages/{id}/history holds, newest first. Generated from POST_HISTORY_PAGE_LIMIT
+// in packages/contracts so the page the server reads and the full page on which the
+// \`dispatch read --history\` command names the read of older rows cannot drift apart.
+const PostHistoryPageLimit = ${POST_HISTORY_PAGE_LIMIT}
+
 // IssueTitleMax is the longest issue title, in UTF-16 units, that POST /api/v1/issues and
 // PATCH /api/v1/issues/{key} accept. Generated from ISSUE_TITLE_MAX in packages/contracts so the
 // server's refusal and the dashboard's title fields cannot drift apart.
 const IssueTitleMax = ${ISSUE_TITLE_MAX}
+
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// the bound of an id the caller names and the length the id it derives from a title is cut to.
+// Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
+// cut cannot drift apart.
+const PriorityIDMax = ${PRIORITY_ID_MAX}
 
 // DispatchBlockUnits is the longest one block of a comment, comment edit, message, broadcast or
 // ask part may be, in UTF-16 units. Generated from DISPATCH_BLOCK_UNITS in packages/contracts;
@@ -521,11 +815,79 @@ const DispatchItemBlocks = ${DISPATCH_ITEM_BLOCKS}
 // GET /api/v1/limits.
 const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 
+// DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
+// DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
+// TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
+// fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
+var DispatchEventTypes = []string{
+${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
+}
+
+// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
+// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
+// the one such case where the job ended at the head: a run beside which the job recorded a result
+// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
+// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
+// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
+// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
+// a case is of.
+const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
+
+var CheckCICasesNotEnded = []string{
+${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
+
+// DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
+// order a page lists them. Generated from DISPATCH_SIGN_IN_SCOPES in packages/contracts, so the
+// broker that takes a sign-in's scopes, the verifier that reads its tokens and the clients and
+// page that ask for them hold one list.
+var DispatchSignInScopes = []string{
+${DISPATCH_SIGN_IN_SCOPES.map((scope) => `\t${JSON.stringify(scope)},`).join("\n")}
+}
+
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+${DISPATCH_EXPLICIT_ONLY_SCOPES.map((scope) => `\t${JSON.stringify(scope)},`).join("\n")}
+}
+
+// BrokerRequestReasonMax is the most characters, counted as Unicode code points, the reason of a
+// request to the secrets broker may carry. Generated from BROKER_REQUEST_REASON_MAX in
+// packages/contracts, so the broker's refusal (record.MaxReasonRunes) and each client's check
+// before it asks hold one bound.
+const BrokerRequestReasonMax = ${BROKER_REQUEST_REASON_MAX}
+
 // DispatchHandoffBodyMax is the longest phase handoff body, in UTF-8 bytes, that
 // POST /api/v1/issues/{key}/handoffs/{phase} accepts. Generated from DISPATCH_HANDOFF_BODY_MAX in
 // packages/contracts so the server's 413 and the \`dispatch handoff-write\` command's pre-send
 // refusal cannot drift apart.
 const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
+
+// JSONRequestMaxBytes is the most bytes of a request's JSON body Dispatch reads on every route
+// whose body has no limit of its own; a body past it is 413 REQUEST_TOO_LARGE. Generated from
+// JSON_REQUEST_MAX_BYTES in packages/contracts so the server's refusal and the dashboard's bound
+// on a write of a priority's text cannot drift apart.
+const JSONRequestMaxBytes = ${JSON_REQUEST_MAX_BYTES}
+
+// MarkdownDocumentMaxBytes is the most bytes of markdown one document may hold, and
+// MarkdownDocumentTooLarge what the 413 CAP_EXCEEDED of an upload past it says. Generated from
+// MARKDOWN_DOCUMENT_MAX_BYTES and MARKDOWN_DOCUMENT_TOO_LARGE in packages/contracts so the
+// server's refusal and the one \`dispatch artifact\` makes before it sends cannot drift apart.
+const MarkdownDocumentMaxBytes = ${MARKDOWN_DOCUMENT_MAX_BYTES}
+const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
+
+// TextRefusalHeader is the response header the markdown round trips put on their refusal of a
+// text for the text alone, whatever the refusal's status: a mark, with one value, that says the
+// answer is the refusal of the text (writeTextRefusal), so a client reads only that it is there.
+// Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and \`dispatch artifact\`,
+// which reads an answer carrying it as the call's own refusal, name it once.
+const TextRefusalHeader = ${JSON.stringify(TEXT_REFUSAL_HEADER)}
+
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = ${JSON.stringify(GITHUB_SNIPPET_REPOSITORY_ID_HEADER)}
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = ${JSON.stringify(GITHUB_SNIPPET_VALIDITY_MS_HEADER)}
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,
@@ -566,6 +928,22 @@ const (
 	StepOtherIssueCode = ${JSON.stringify(STEP_OTHER_ISSUE_CODE)}
 )
 
+const (
+	AssigneeAcceptanceTask       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_TASK)}
+	AssigneeAcceptancePlace      = ${ASSIGNEE_ACCEPTANCE_PLACE}
+	AssigneeAcceptanceKind       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_KIND)}
+	AssigneeAcceptanceRole       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_ROLE)}
+	AssigneeAcceptanceGeneration = ${ASSIGNEE_ACCEPTANCE_GENERATION}
+)
+
+// The states of a step of an issue's plan in the steps read beside the results of a run that
+// ended: not started before any run of it, and running while its newest run has no end.
+// Generated from PLANNED_STEP_STATES in packages/contracts: Dispatch's steps read writes them.
+const (
+	PlannedStepNotStarted = ${JSON.stringify(PLANNED_STEP_STATES[0])}
+	PlannedStepRunning    = ${JSON.stringify(PLANNED_STEP_STATES[1])}
+)
+
 // The codes of the plan write's refusals that no retry changes: a value outside its form, and an id
 // whose plan is the plan of another issue (a writer that is not the daemon's session is refused
 // StepWriterCode). Generated from PLAN_INPUT_CODE and PLAN_OTHER_ISSUE_CODE in packages/contracts:
@@ -586,17 +964,97 @@ const StepAgentTextPattern = ${JSON.stringify(STEP_AGENT_TEXT_PATTERN.source)}
 // Generated from STEP_AGENT_TEXT_RULE_WORDS in packages/contracts.
 const StepAgentTextRule = ${JSON.stringify(STEP_AGENT_TEXT_RULE_WORDS)}
 
+// StepAnswersMax is the most models a step record's answers names, each with its count of calls.
+// Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
+// Legion daemon, through github.com/sjawhar/envoy/steprecord, writes no more.
+const StepAnswersMax = ${STEP_ANSWERS_MAX}
+
+// StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
+// plan_task block of an owner's plan: lowercase letters, digits and hyphens, the first a letter or
+// a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either
+// side gives. Generated from STEP_TASK_PATTERN, STEP_TASK_MAX and STEP_TASK_RULE_WORDS in
+// packages/contracts: Dispatch's step write and plan write refuse a task outside it, and the
+// Legion daemon, through github.com/sjawhar/envoy/steprecord, refuses a plan whose task block has
+// such an id, whose steps Dispatch could record none of.
+const StepTaskPattern = ${JSON.stringify(STEP_TASK_PATTERN.source)}
+const StepTaskMax = ${STEP_TASK_MAX}
+const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
+
+// CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
+// hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
+// SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
+// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+const CommitIDPattern = ${JSON.stringify(COMMIT_ID_PATTERN.source)}
+const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
+
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
 // Settings name field and the dispatch command cannot drift apart.
 const ProjectNameMax = ${PROJECT_NAME_MAX}
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
-// outside the Proof schema, before any sync. Generated from DOCUMENT_SCHEMA_CLOSE_CODE and
-// DOCUMENT_SCHEMA_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
-// reading of it cannot drift apart.
+// outside the Proof schema, before any sync. The code also closes a browser that hands back the
+// history a rebuild of its document replaced, with DocumentRebuiltCloseReason. Generated from
+// DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON and DOCUMENT_REBUILT_CLOSE_REASON in
+// packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
+const DocumentRebuiltCloseReason = ${JSON.stringify(DOCUMENT_REBUILT_CLOSE_REASON)}
+
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
+// of the document its page read: the page carries a lower count of deletes than the document's
+// own, so it read the document before a delete that has committed since, or the room it joined is
+// stale, loaded before such a delete or holding an update the gate refused. The server sends them
+// in place of any sync when the socket's admission finds the count lower, and on a socket that
+// has joined a room when its token arrives. The page stops the provider, drops its copy of the
+// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
+// reading of it cannot drift apart.
+const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
+const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASON)}
+
+// DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
+// reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
+// close a browser whose update the document refuses. The server sends only the update-refused
+// reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
+// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
+// It does not send that refusal for a deletion, a child count or order rule, an update that only
+// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
+// part closes no page. No server sends the other reasons yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
+// Dispatch cannot serve for now. No server sends that code yet.
+// Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
+// DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
+// DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+// DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON, DOCUMENT_BUSY_CLOSE_CODE and
+// DOCUMENT_BUSY_CLOSE_REASON in packages/contracts so the server's closes and the dashboard's
+// reading of them cannot drift apart.
+const DocumentTooLargeCloseCode = ${DOCUMENT_TOO_LARGE_CLOSE_CODE}
+const DocumentTooLargeCloseReason = ${JSON.stringify(DOCUMENT_TOO_LARGE_CLOSE_REASON)}
+const DocumentTooTangledCloseReason = ${JSON.stringify(DOCUMENT_TOO_TANGLED_CLOSE_REASON)}
+const DocumentNeedsRebuildCloseReason = ${JSON.stringify(DOCUMENT_NEEDS_REBUILD_CLOSE_REASON)}
+const DocumentUpdateRefusedCloseReason = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_CLOSE_REASON)}
+const DocumentClientIdRefusedCloseReason = ${JSON.stringify(DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON)}
+const DocumentBusyCloseCode = ${DOCUMENT_BUSY_CLOSE_CODE}
+const DocumentBusyCloseReason = ${JSON.stringify(DOCUMENT_BUSY_CLOSE_REASON)}
+
+// DocumentClientIdParameter is the query parameter a document websocket's page is to present the
+// Yjs client id it holds for that document under, and DocumentClientIdMessagePrefix starts the
+// stateless message that socket is to be sent first, naming the client id Dispatch gives the page.
+// No server reads the parameter or sends the message yet.
+// Generated from DOCUMENT_CLIENT_ID_PARAMETER and DOCUMENT_CLIENT_ID_MESSAGE_PREFIX in
+// packages/contracts so the server's admission and the dashboard's reading of it cannot drift
+// apart.
+const DocumentClientIdParameter = ${JSON.stringify(DOCUMENT_CLIENT_ID_PARAMETER)}
+const DocumentClientIdMessagePrefix = ${JSON.stringify(DOCUMENT_CLIENT_ID_MESSAGE_PREFIX)}
+
+// DocumentUpdateRefusedMessagePrefix starts the Hocuspocus stateless message the server sends
+// after earlier answers and before SyncStatus(0) and the update-refused close. Its payload is a
+// JSON array of numeric [client, clock] pairs, each Yjs client with a refused item once at its
+// smallest refused clock. Older pages ignore it. Generated from
+// DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
+const DocumentUpdateRefusedMessagePrefix = ${JSON.stringify(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
@@ -627,6 +1085,54 @@ const LiveSocketMinAge = ${LIVE_SOCKET_MIN_AGE_MS} * time.Millisecond
 const LiveSocketMaxAge = ${LIVE_SOCKET_MAX_AGE_MS} * time.Millisecond
 const LiveSocketMaxSubscriptions = ${LIVE_SOCKET_MAX_SUBSCRIPTIONS}
 
+// LiveSocketBuildRetiredClose is the close code Dispatch ends a live socket with at once when its
+// page is of a retired build, which the page answers with Reload rather than a reconnect.
+// DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
+// build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
+// dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
+// parameter its live socket names it in, since a browser sets no header on a websocket; the
+// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+// DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in
+// packages/contracts so the server and the dashboard name them once.
+const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
+const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
+const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
+const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
+// returns the fresh ID the request's access-log line names as request_id.
+const DispatchTimingHeader = ${JSON.stringify(DISPATCH_TIMING_HEADER)}
+const DispatchTimingIDHeader = ${JSON.stringify(DISPATCH_TIMING_ID_HEADER)}
+
+// AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID.
+func AllowsDispatchTiming(method, route string) bool {
+	switch method {
+	case "GET":
+		switch route {
+		case ${Object.values(DISPATCH_TIMING_GET_ROUTES)
+      .map((route) => JSON.stringify(route))
+      .join(", ")}:
+			return true
+		}
+	case "POST":
+		switch route {
+		case ${Object.values(DISPATCH_TIMING_POST_ROUTES)
+      .map((route) => JSON.stringify(route))
+      .join(", ")}:
+			return true
+		}
+	}
+	return false
+}
+
+// The direct session message header and the v1 session upload field are optional source
+// markers. These are generated from packages/contracts so the dashboard and server use
+// the same field names and values in requests and the server's access log.
+const DispatchMessageSourceHeader = ${JSON.stringify(DISPATCH_MESSAGE_SOURCE_HEADER)}
+const DispatchLiveViewMessageSource = ${JSON.stringify(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)}
+const DispatchUploadSourceField = ${JSON.stringify(DISPATCH_UPLOAD_SOURCE_FIELD)}
+const DispatchFilePickerUploadSource = ${JSON.stringify(DISPATCH_FILE_PICKER_UPLOAD_SOURCE)}
+
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
 // replayed from the first request under the key rather than run again. Generated from
@@ -643,8 +1149,8 @@ const IdempotencyKeyPattern = ${JSON.stringify(IDEMPOTENCY_KEY_PATTERN.source)}
 
 // The codes of a keyed write's refusals and of a replay whose first answer was not kept: a key
 // used for another request (422), a key whose first request still runs (409), a key whose write
-// landed and whose answer was lost (409), a header that is not a key (400), and a first answer too
-// large to keep. Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT,
+// landed and whose answer was lost (409), a header that is not a key (400), and a first answer
+// Dispatch gives no copy of (IDEMPOTENCY_ANSWER_NOT_KEPT names when). Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT,
 // IDEMPOTENCY_KEY_COMMITTED, IDEMPOTENCY_KEY_INVALID and IDEMPOTENCY_ANSWER_NOT_KEPT in
 // packages/contracts so the server's codes and the clients' reading of them cannot drift apart.
 const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
@@ -653,12 +1159,104 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 const IdempotencyKeyInvalid = ${JSON.stringify(IDEMPOTENCY_KEY_INVALID)}
 const IdempotencyAnswerNotKept = ${JSON.stringify(IDEMPOTENCY_ANSWER_NOT_KEPT)}
 
+// NoRouteRetryDelaysMS are the waits, in milliseconds, before each new attempt of a request a
+// Dispatch process answered with no route, and NoRouteRollingReleaseMessage what a client says
+// once every attempt met such an answer. Generated from NO_ROUTE_RETRY_DELAYS_MS and
+// NO_ROUTE_ROLLING_RELEASE_MESSAGE in packages/contracts so the GitHub link's relay page retries
+// as the page and the dispatch command do.
+var NoRouteRetryDelaysMS = []int{${NO_ROUTE_RETRY_DELAYS_MS.join(", ")}}
+
+const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_MESSAGE)}
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
+// handoff waits for its issue's check states, when the check states its issue's results changed
+// are not all published within its wait: nothing is recorded. The keyed layer stores it under the
+// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
+// handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
+// server's code and the clients' reading of it cannot drift apart.
+const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
+
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
 // IDEMPOTENCY_KEY_TTL_MS and IDEMPOTENCY_LEASE_MS in packages/contracts so the server's windows and
 // the clients' account of them cannot drift apart.
 const IdempotencyKeyTTL = ${IDEMPOTENCY_KEY_TTL_MS} * time.Millisecond
 const IdempotencyLease = ${IDEMPOTENCY_LEASE_MS} * time.Millisecond
+
+// IdempotencyRunLimit bounds a keyed handler after its client's cancellation is taken off.
+// Generated from IDEMPOTENCY_RUN_LIMIT_MS in packages/contracts so clients wait for the same run
+// limit the server enforces, plus IdempotencyLease for the last renewal to lapse.
+const IdempotencyRunLimit = ${IDEMPOTENCY_RUN_LIMIT_MS} * time.Millisecond
+
+// DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
+// that holds no history answers only the present, and it refuses every as_of with this code. A
+// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
+// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
+// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+const DispatchAsOfNotServed = ${JSON.stringify(DISPATCH_AS_OF_NOT_SERVED)}
+
+// DispatchInvalidAsOf is the code of the 400 for an as_of that Dispatch cannot read: a value that
+// is not an RFC 3339 time, a time later than the server's present time, or an as_of that the
+// request sends more than once. Generated from DISPATCH_INVALID_AS_OF in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
+const DispatchInvalidAsOf = ${JSON.stringify(DISPATCH_INVALID_AS_OF)}
+
+// DispatchAsOfSearchNotFilled is the code of the 409 for a search at a past time that the fill of
+// the keyword table has not reached. Where the fill has reached a time, the message and
+// DispatchAsOfFilledThroughHeader name that time; where it has reached no time yet, the message
+// says so and the answer has no such header. Generated from DISPATCH_AS_OF_SEARCH_NOT_FILLED in
+// packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
+const DispatchAsOfSearchNotFilled = ${JSON.stringify(DISPATCH_AS_OF_SEARCH_NOT_FILLED)}
+
+// DispatchAsOfHeader is the response header on every answer that Dispatch gives as of a past time
+// (the cut), for an as_of in the request or for a token that carries a cut. The value is the cut
+// in RFC 3339, with six fractional digits, in UTC. Generated from DISPATCH_AS_OF_HEADER in
+// packages/contracts so the server and every client name the header once.
+const DispatchAsOfHeader = ${JSON.stringify(DISPATCH_AS_OF_HEADER)}
+
+// DispatchAsOfAbsentHeader is the response header that names each member that a past-time answer
+// omits because the records at the cut cannot give it. The value is a comma-separated list of
+// RFC 6901 JSON Pointers, in which a segment * stands for every member of an array, such as
+// /open_asks/*/referenced_by_count. Generated from DISPATCH_AS_OF_ABSENT_HEADER in
+// packages/contracts so the server and every client name the header once.
+const DispatchAsOfAbsentHeader = ${JSON.stringify(DISPATCH_AS_OF_ABSENT_HEADER)}
+
+// DispatchAsOfFilledThroughHeader is the response header on a 409 DispatchAsOfSearchNotFilled when
+// the fill of the keyword table has reached a time. The value is that time, in RFC 3339; a refusal
+// whose fill has reached no time yet has no such header. Generated from
+// DISPATCH_AS_OF_FILLED_THROUGH_HEADER in packages/contracts so the server and every client name
+// the header once.
+const DispatchAsOfFilledThroughHeader = ${JSON.stringify(DISPATCH_AS_OF_FILLED_THROUGH_HEADER)}
+
+// HistoryIdentityRule is the rule every projection-only identity of a stored version's block
+// follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
+// for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
+// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
+// first two, and no store address of a block matches the third. Generated from
+// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
+// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
+// identities the server builds and the ones a client reads are spelled once.
+const HistoryIdentityRule = ${JSON.stringify(HISTORY_IDENTITY_RULE)}
+const HistoryBlockIDPrefix = ${JSON.stringify(HISTORY_BLOCK_ID_PREFIX)}
+const HistoryProjectionIDPattern = ${JSON.stringify(HISTORY_PROJECTION_ID_PATTERN.source)}
+
+// The closed values of the history member of the issue tree answered at a stored version: what
+// the version row records (HistoricalTreeContent*), what bounds the version
+// (HistoricalTreeBoundary*), whether its membership is complete (HistoricalTreeMembership*), and
+// each part that is not (HistoricalTreePart*) with why (HistoricalTreeReason*); and the classes of
+// the answer's members (HistoricalTreeMember*), which the api package's inventory of them names.
+// Generated from HISTORICAL_TREE_CONTENTS, HISTORICAL_TREE_BOUNDARIES, HISTORICAL_TREE_MEMBERSHIPS,
+// HISTORICAL_TREE_PARTS, HISTORICAL_TREE_REASONS and HISTORICAL_TREE_MEMBER_CLASSES in
+// packages/contracts, so the answer the server writes and the schema a client reads it with
+// spell each value once.
+const (
+${goNamedValues("HistoricalTreeContent", HISTORICAL_TREE_CONTENTS)}
+${goNamedValues("HistoricalTreeBoundary", HISTORICAL_TREE_BOUNDARIES)}
+${goNamedValues("HistoricalTreeMembership", HISTORICAL_TREE_MEMBERSHIPS)}
+${goNamedValues("HistoricalTreePart", HISTORICAL_TREE_PARTS)}
+${goNamedValues("HistoricalTreeReason", HISTORICAL_TREE_REASONS)}
+${goNamedValues("HistoricalTreeMember", HISTORICAL_TREE_MEMBER_CLASSES)}
+)
 
 // SessionHeartbeat is how often a pane's pi-envoy plugin refreshes its listener registration, and
 // SessionLiveWindow how long a session's last registration keeps it live to the listener. Three
@@ -669,21 +1267,28 @@ const IdempotencyLease = ${IDEMPOTENCY_LEASE_MS} * time.Millisecond
 const SessionHeartbeat = ${SESSION_HEARTBEAT_MS} * time.Millisecond
 const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
 
-// SessionClaimStale is how long a session's role claim may go unrefreshed before a reader treats
-// the process that wrote it as gone, which allows three missed heartbeats at SessionHeartbeat.
-// Generated from SESSION_CLAIM_STALE_MS in packages/contracts so session.ClaimStaleAfter and the
-// Legion daemon's copy of it, which times its last re-hold of a notice, are one number.
+// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
+// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
+// freshness uses the session registry's live/gone windows instead. Generated from
+// SESSION_CLAIM_STALE_MS in packages/contracts.
 const SessionClaimStale = ${SESSION_CLAIM_STALE_MS} * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
-// ListenerCallRetryDelay the pause before the next attempt, and ListenerCallAttempts how many
-// attempts one call makes. Together they are a whole call's budget, which the heartbeat interval
+// ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
+// uniformly from half of it to all of it, and ListenerCallAttempts how many attempts one call
+// makes. Together they give the most a whole call takes, its budget, which the heartbeat interval
 // is set to leave room for. Generated from LISTENER_CALL_TIMEOUT_MS, LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's cost and every check of that
+// and LISTENER_CALL_ATTEMPTS in packages/contracts so the client's timing and every check of that
 // budget are computed from one set of numbers.
 const ListenerCallTimeout = ${LISTENER_CALL_TIMEOUT_MS} * time.Millisecond
 const ListenerCallRetryDelay = ${LISTENER_CALL_RETRY_DELAY_MS} * time.Millisecond
 const ListenerCallAttempts = ${LISTENER_CALL_ATTEMPTS}
+
+// BusUnansweredPrefix opens the error of every 503 the listener answers when its message bus did
+// not answer a request. Generated from BUS_UNANSWERED_PREFIX in packages/contracts, which
+// envoy-client's isBusUnanswered reads, so the words the listener writes and the words a client
+// tells that answer by cannot drift apart.
+const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login
 // of the person who pressed it, and DispatchLoginChanged the code of the 409 for one whose caller
@@ -691,6 +1296,23 @@ const ListenerCallAttempts = ${LISTENER_CALL_ATTEMPTS}
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
 const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+
+// DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+// with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+// be served markdown with none of an ask block's eight server-owned attributes. Generated from
+// DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
+const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
+
+// DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
+// record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug
+// forms), and DispatchDocumentRetiredValue its value, a structured-field true. A retired document
+// is in no list of its owner's documents and takes no new text, and each version it saved stays
+// readable. The fact rides in a header, never in the strict JSON body a client of an earlier
+// release reads, and a refusal carries none. Generated from DISPATCH_DOCUMENT_RETIRED_HEADER and
+// DISPATCH_DOCUMENT_RETIRED_VALUE in packages/contracts so the server and every client name it
+// once.
+const DispatchDocumentRetiredHeader = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_HEADER)}
+const DispatchDocumentRetiredValue = ${JSON.stringify(DISPATCH_DOCUMENT_RETIRED_VALUE)}
 
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
@@ -700,17 +1322,42 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 const IDAmbiguous = ${JSON.stringify(ID_AMBIGUOUS)}
 
 // DispatchSignInRequired is the code of the 403 for a write by a broker-issued access token that
-// names a session and a service but no person: the machine holding it has signed nobody in.
+// names a session and a service but no person under the project scope person: the machine
+// holding it has signed nobody in. A job's token, under named or public, and an exchange account
+// entry's token naming no person, under named, write as their service.
 // Generated from DISPATCH_SIGN_IN_REQUIRED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchSignInRequired = ${JSON.stringify(DISPATCH_SIGN_IN_REQUIRED)}
 
-// DispatchReadOnlyToken is the code of the 403 for a request by a broker-issued access token
-// that holds only the scope read, to a route the read list does not name: the route ran nothing,
-// and the request wrote only the row of its spent DPoP proof. Generated from
-// DISPATCH_READ_ONLY_TOKEN in packages/contracts so the server's refusal and every client's
-// reading of it cannot drift apart.
+// DispatchReadOnlyToken is the code of the 403 for a request by a read-only token (any token that
+// holds read, a broker's or a personal one) to a route outside the read class and the
+// caller-introspection routes: the route ran nothing, and the request wrote only the record of
+// the token's use. Generated from DISPATCH_READ_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchReadOnlyToken = ${JSON.stringify(DISPATCH_READ_ONLY_TOKEN)}
+
+// DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
+// token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
+// to a route outside the approve list and the caller-introspection routes, or for its answer
+// of an ask that is not an approval request: nothing ran, and the request wrote only the record
+// of the token's use. Generated from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
+const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
+
+// DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
+// operation, body or project outside its delegation policy. Generated from
+// DISPATCH_DELEGATION_ONLY_TOKEN so the server and its clients share the refusal code.
+const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)}
+
+// DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
+// Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
+// every client's reading of it cannot drift apart.
+const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
 
 func NowMillis() int64 {
 	return time.Now().UnixMilli()
@@ -740,12 +1387,53 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return ${legacyDispatchIssueSubjectText}
 }
 
+// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// under the issue's project and then its key
+// (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// envelope (internal/dispatch/outbox) refuses a record row of a type outside
+// model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
+// languages write one name.
+func DispatchRecordSubject(project, issueKey, typ string) string {
+	return ${dispatchRecordSubjectText}
+}
+
 func RoleSubject(project, role string) string {
 	return ${roleSubjectText}
 }
 
 func LegionWakeSubject(token string) string {
 	return ${legionWakeSubjectText}
+}
+
+// LegionStateSuffix ends the state lane of every Legion deployment, so that a reader of every
+// deployment's state lane names them all with one pattern, LegionNoticeTopicPrefix + "*" +
+// LegionStateSuffix, as Dispatch's durable does. LegionStateSubject is the state lane of the
+// Legion deployment whose project token is token: the daemon publishes its state events there,
+// one message per committed transaction. Generated from LEGION_STATE_SUFFIX and
+// legionStateSubject in packages/contracts, so the daemon's publish and Dispatch's filter name
+// one lane.
+const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
+
+func LegionStateSubject(token string) string {
+	return ${legionStateSubjectText}
+}
+
+const LegionWorkerSuffix = ${JSON.stringify(LEGION_WORKER_SUFFIX)}
+
+func LegionWorkerSubject(token string) string {
+	return ${legionWorkerSubjectText}
+}
+
+// MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
+// project token is token: started, finished or unavailable, as
+// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
+// the merge bot reads it on its durable of the notification stream; "*" in both places names the
+// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
+// the runner's publish and the bot's filter name one family.
+func MergeBotRunSubject(token, event string) string {
+	return ${mergeBotRunSubjectText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
@@ -810,6 +1498,14 @@ func GithubWorkflowSubject(owner, repo, workflowFilename, action string) string 
 	return GithubRepositoryPrefix(owner, repo) + ".workflow." + SanitizeSubjectSegment(workflowFilename) + "." + action
 }
 
+// GithubDefaultBranchWorkflowSubject is the second subject of a run of a workflow on its
+// repository's default branch, of the repository's own head: its workflow file, its action and its
+// trigger event, each one segment, sanitized. Mirrored on the TS side as
+// \`githubDefaultBranchWorkflowSubject\`.
+func GithubDefaultBranchWorkflowSubject(owner, repo, workflowFilename, action, event string) string {
+	return GithubRepositoryPrefix(owner, repo) + ".default_branch.workflow." + SanitizeSubjectSegment(workflowFilename) + "." + SanitizeSubjectSegment(action) + "." + SanitizeSubjectSegment(event)
+}
+
 // GithubJobSubject names a finished GitHub Actions job on the default branch, of a run with no pull
 // request, by its run. Mirrored on the TS side as \`githubJobSubject\`.
 func GithubJobSubject(owner, repo, runID, action string) string {
@@ -833,6 +1529,33 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = ${JSON.stringify(AGENT_STREAM_SUBJECT_PREFIX)}
 
+const (
+	AgentStreamProtocol = ${AGENT_STREAM_PROTOCOL}
+	AgentStreamHistoryCursorBytes = ${AGENT_STREAM_HISTORY_CURSOR_BYTES}
+	AgentStreamHistoryMessages = ${AGENT_STREAM_LIMITS.historyMessages}
+	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
+)
+
+// AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
+// at all, without reading turns.
+const AgentStreamHistoryProbe = ${JSON.stringify(AGENT_STREAM_HISTORY_PROBE)}
+
+// DispatchAgentHistoryProbeHeader is the request header a history probe sends as "true" to be
+// answered 200 with supported:false, rather than 409 AGENT_HISTORY_NO_ANSWER, when the session's
+// reply is missing, timed out or invalid. Generated from DISPATCH_AGENT_HISTORY_PROBE_HEADER in
+// packages/contracts so the server and the dashboard name it once.
+const DispatchAgentHistoryProbeHeader = ${JSON.stringify(DISPATCH_AGENT_HISTORY_PROBE_HEADER)}
+
+// The live stream's stop timeout and limits, shared with the session and the viewer.
+// Turn IDs and reasons are counted as Unicode code points.
+const (
+	AgentStreamInterruptAnswerMS = ${AGENT_STREAM_INTERRUPT_ANSWER_MS}
+	AgentStreamInterruptLateAnswerMS = ${AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS}
+	AgentStreamTurnIDChars = ${AGENT_STREAM_LIMITS.turnIdChars}
+	AgentStreamStopReasonChars = ${AGENT_STREAM_LIMITS.stopReasonChars}
+	AgentStreamWithdrawnMessages = ${AGENT_STREAM_LIMITS.withdrawnMessages}
+)
+
 func AgentStreamFramesSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".frames"
 }
@@ -854,18 +1577,12 @@ function name(key: string) {
   return key.split("_").map(title).join("");
 }
 
-// mapValues is the value shape of a map property - an object whose keys are the data, declared
-// with `additionalProperties` and no properties of its own - and undefined for every other
-// property, an object with named properties among them, which is rendered as a struct of its own
-// (renderEnvelopeObject).
 function mapValues(prop: Prop): Prop | undefined {
   if (prop.type !== "object" || prop.properties) return undefined;
   return prop.additionalProperties === false ? undefined : prop.additionalProperties;
 }
 
 function envelopeKind(prop: Prop, req: Set<string>, key: string) {
-  // A property whose Go type is hand-written beside the generated file holds it whole: the type
-  // decides what the field reads off the wire and writes back, and validates itself.
   const goType = prop["x-go-type"];
   if (goType) return goType;
   if (prop.type === "object") {
@@ -907,8 +1624,6 @@ function check(access: string, path: string, prop: Prop, depth = 1) {
   throw new Error(`unsupported required envelope type for ${path}`);
 }
 
-// What Validate() says about one property's value: the type's own Validate() when the property
-// names a hand-written Go type, else a switch over the words its enum holds.
 function valueChecks(key: string, prop: Prop, optional: boolean) {
   if (prop["x-go-type"]) {
     return `\tif err := e.${name(key)}.Validate(); err != nil {\n\t\treturn err\n\t}`;
@@ -916,9 +1631,6 @@ function valueChecks(key: string, prop: Prop, optional: boolean) {
   if (!prop.enum?.length) return "";
   const n = name(key);
   const indent = optional ? "\t\t" : "\t";
-  // The switch below reads a Go string, and the optional case leans on `""` being its zero
-  // value, so a set holding anything else needs a Go type of its own to read and validate it
-  // (`x-go-type`, answered above). Refuse such a set rather than emit Go that does not compile.
   const list = prop.enum
     .map((item) => {
       if (typeof item !== "string") {
@@ -980,7 +1692,12 @@ function renderEnvelope(schema: Schema) {
     ...keys.map((key) => envelopeKind(schema.properties[key], req, key).length)
   );
   const body = keys
-    .map((key) => envelopeField(key, schema.properties[key], req, wide, types))
+    .flatMap((key) => [
+      ...(key === "format"
+        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+        : []),
+      envelopeField(key, schema.properties[key], req, wide, types),
+    ])
     .join("\n");
   const checks = (schema.required ?? [])
     .map((key) => {
@@ -1025,35 +1742,121 @@ ${validate}
 }`;
 }
 
-// The envelope's object properties that are structs of their own (renderEnvelopeObject). A map
-// property is the Go map envelopeKind names it, so it has neither a struct of its own nor
-// required keys to check.
 function envelopeObjects(schema: Schema) {
   return Object.keys(schema.properties).filter(
     (key) => schema.properties[key].type === "object" && !mapValues(schema.properties[key])
   );
 }
 
-// The envelope's Go mirror is the Envoy listener's wire package's, packages/envoy/listenerwire,
-// which the listener and its clients import and which imports the standard library alone.
+function renderDaemonKeyed() {
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
+
+package dispatch
+
+// IdempotencyKeyHeader is the request header a write names its intent with, the same on every
+// retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
+// Dispatch replayed from the first request under the key rather than ran again. Generated from
+// IDEMPOTENCY_KEY_HEADER and IDEMPOTENCY_REPLAYED_HEADER in packages/contracts.
+const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
+const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
+
+// IdempotencyKeyMax is the longest key Dispatch takes. Generated from IDEMPOTENCY_KEY_MAX.
+const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
+
+// The codes of the keyed layer's own answers: a key used for another request (422), a key whose
+// first request still runs (409), and a key whose request committed and whose answer was lost
+// (409). Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT and
+// IDEMPOTENCY_KEY_COMMITTED in packages/contracts.
+const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
+const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
+const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a Dispatch release whose
+// test handoff waits for its issue's check states, when the check states its issue's results
+// changed are not all published within its wait: nothing is recorded. The keyed layer stores it
+// under the request's key, so it is Dispatch's verdict on the request and no answer to retry
+// under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
+const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
+// DispatchHandoffBodyMax is the longest handoff body, in UTF-8 bytes, that Dispatch takes: the
+// most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
+// packages/contracts.
+const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
+`;
+}
+
+function renderHistoricalTreeShapes() {
+  const shapes: Readonly<Record<string, HistoricalTreeShapeRule>> = HISTORICAL_TREE_SHAPES;
+  const rows = Object.entries(shapes).map(([shape, rule]) => {
+    if ("arms" in rule) {
+      return `\t${JSON.stringify(shape)}: {arms: []string{${rule.arms.map((arm) => JSON.stringify(arm)).join(", ")}}},`;
+    }
+    const members = Object.entries(rule.members).map(([key, held]) => {
+      const fields = [
+        `class: contracts.HistoricalTreeMember${name(held.class)}`,
+        ...(held.shape === undefined ? [] : [`shape: ${JSON.stringify(held.shape)}`]),
+        ...(held.list === true ? ["list: true"] : []),
+        ...(held.reason === undefined ? [] : [`reason: ${JSON.stringify(held.reason)}`]),
+      ];
+      return `\t\t${JSON.stringify(key)}: {${fields.join(", ")}},`;
+    });
+    return `\t${JSON.stringify(shape)}: {members: map[string]historicalTreeMember{\n${members.join("\n")}\n\t}},`;
+  });
+  return `// Code generated by scripts/gen-go.ts from src/dispatch-api-history-absent.ts. DO NOT EDIT.
+
+package api
+
+import "github.com/sjawhar/envoy/internal/contracts"
+
+// historicalTreeShapes is every object of the issue tree answered at a stored version
+// (displaymodel.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
+// object it holds and, for a member that may be unknown or is excluded, why. Generated from
+// HISTORICAL_TREE_SHAPES in packages/contracts, the one inventory of the answer's members.
+var historicalTreeShapes = map[string]historicalTreeShape{
+${rows.join("\n")}
+}
+`;
+}
+
 function renderListenerwireEnvelope(envelope: Schema) {
-  return `// Code generated by scripts/gen-go.ts from schemas/envelope.schema.json. DO NOT EDIT.
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
 
 package listenerwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
 ${renderEnvelope(envelope)}
+
+const WorkerTextSHA256Pattern = ${JSON.stringify(WORKER_TEXT_SHA256_PATTERN.source)}
+${renderEnvelopeDecoderGo(envelope)}
+
+// UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
+// notification topic that no stream subject captures yet, that is no role lane and that reaches
+// no private stream subject: the registration keeps it for sessionID in the row, and nothing is
+// delivered on it until a stream subject captures it (uncapturedTopics in cmd/listener). Generated
+// from uncapturedTopicWarning in packages/contracts, so the listener and the plugins read one
+// sentence. A plugin hides the warning of a topic its caller did not name only when the warning is
+// this exact text for that topic and the answer's session_id (warningsForNamedTopics in
+// @legion/envoy-client). A plugin built on other words shows every such warning.
+func UncapturedTopicWarning(topic, sessionID string) string {
+	return ${uncapturedTopicWarningText}
+}
 `;
 }
 
-// internal/contracts names each envelope type listenerwire declares, so the code of the envoy
-// module reads the one type as contracts.Envelope.
 function renderContracts(envelope: Schema) {
-  const aliases = ["Envelope", ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`)]
+  const aliases = [
+    "Envelope",
+    "EnvelopeFormat",
+    "UnsupportedEnvelopeFormatError",
+    ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`),
+  ]
     .map((type) => `type ${type} = listenerwire.${type}`)
     .join("\n");
   return `// Code generated by packages/contracts/scripts/gen-go.ts from
@@ -1081,16 +1884,12 @@ ${keep}
 `;
 }
 
-// The slice of JSON Schema that schemas/block-schema.schema.json uses, which the block schema
-// renderers below read. `x-ordered` marks an object whose keys carry their declaration order and
-// `x-go-type` names the Go type holding such an object; an object without `x-ordered` is a plain
-// map, keyed by its property names. `x-go-constants` names the Go constant of each value of a
-// string enum.
 type BlockProp = {
   description?: string;
   type?: "object" | "array" | "string" | "integer" | "boolean";
   $ref?: string;
   const?: string;
+  default?: unknown;
   enum?: string[];
   items?: BlockProp;
   anyOf?: BlockProp[];
@@ -1115,7 +1914,6 @@ function blockDescription(prop: BlockProp, what: string) {
   return prop.description;
 }
 
-// A description as comment lines of at most 100 columns, each behind prefix.
 function blockComment(text: string, prefix: string) {
   const lines: string[] = [];
   let line = "";
@@ -1138,7 +1936,6 @@ function blockDoc(text: string) {
 
 function blockGoType(prop: BlockProp): string {
   if (prop.$ref) return blockRefName(prop.$ref);
-  // A value of several scalar shapes (an attribute's default) is held as it comes off the wire.
   if (prop.anyOf) return "any";
   switch (prop.type) {
     case "string":
@@ -1146,7 +1943,7 @@ function blockGoType(prop: BlockProp): string {
     case "integer":
       return "int";
     case "boolean":
-      return "bool";
+      return prop.default === true ? "*bool" : "bool";
     case "array":
       if (!prop.items) throw new Error("a block schema array has no items");
       return `[]${blockGoType(prop.items)}`;
@@ -1179,8 +1976,6 @@ function blockTypeScriptType(prop: BlockProp): string {
     case "object": {
       const values = prop.additionalProperties;
       if (!values) throw new Error("a block schema object property needs additionalProperties");
-      // A JavaScript object keeps the insertion order of its string keys, so an ordered object
-      // the server sends carries the declaration order the Go decoder keeps.
       return `Readonly<Record<string, ${blockTypeScriptType(values)}>>`;
     }
     default:
@@ -1201,7 +1996,6 @@ function blockFields(typeName: string, prop: BlockProp) {
 function renderBlockGoStruct(typeName: string, prop: BlockProp) {
   const fields = blockFields(typeName, prop).map(({ key, field, required }) => {
     const tag = required ? key : `${key},omitempty`;
-    // A $ref carries its description on the definition it names, which is rendered there.
     const doc = field.$ref
       ? []
       : blockComment(blockDescription(field, `${typeName}.${key}`), "\t// ");
@@ -1262,10 +2056,6 @@ function renderBlockUnion(typeName: string, prop: BlockProp) {
   return [...blockDoc(blockDescription(prop, typeName)), body].join("\n");
 }
 
-// The Go the server reads its own block schema with: the types blocks.json is decoded into, and
-// the attribute order every renderer of a typed block follows. The BlockAttributes type that
-// `x-go-type` names is hand-written beside the generated file, in pmdoc/block_attributes.go: the
-// schema shapes the field, not the ordered decoding behind it.
 function renderBlockSchemaGo(document: BlockSchemaDocument) {
   const definitions = Object.entries(document.$defs).map(([typeName, definition]) =>
     definition.enum
@@ -1283,7 +2073,6 @@ ${definitions.join("\n\n")}
 `;
 }
 
-// The same shape for every TypeScript client: the browser editor, the SPA and the tools.
 function renderBlockSchemaTypes(document: BlockSchemaDocument) {
   const definitions = Object.entries(document.$defs).map(([typeName, definition]) =>
     definition.enum
@@ -1301,8 +2090,9 @@ ${definitions.join("\n\n")}
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
-// Every generated file this script owns, each marked with the language it is written in: a Go
-// file is gofmt-formatted before it is written and before it is compared.
+const dispatchFrameSchema = renderDispatchFrameSchema();
+const renderedTools = renderDispatchTools();
+
 const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
@@ -1315,50 +2105,136 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
+    rendered: renderStatedEnvelopeGo(envelope),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/envelope.generated.ts"),
+    rendered: renderEnvelopeTypescript(envelope),
+    language: "ts",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/schema_generated.go"),
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
   },
-  {
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_tools_generated.go"),
-    rendered: renderDispatchTools(),
-    language: "go",
-  },
+  ...Object.entries(renderedTools).map(([name, rendered]) => ({
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
+    rendered,
+    language: "go" as const,
+  })),
   {
     path: resolve(import.meta.dir, "../src/block-schema.generated.ts"),
     rendered: renderBlockSchemaTypes(blockSchema),
     language: "ts",
   },
-] satisfies { path: string; rendered: string; language: "go" | "ts" }[];
+  {
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/text/dashboard-pages.json"),
+    rendered: await Bun.file(dashboardPagesFile).text(),
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
+    rendered: dispatchFrameSchema,
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
+    rendered: renderDispatchFrameVerdicts(),
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_frame_generated.go"),
+    rendered: renderDispatchFrameSchemaGo(dispatchFrameSchema),
+    language: "go",
+  },
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
+    ),
+    rendered: renderHistoricalTreeShapes(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
+    rendered: renderDaemonKeyed(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
+    rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+    rendered: renderEnvoyNativeSubjectsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
+    rendered: renderEnvoyNativeRecordsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
+    rendered: renderEnvoyNativeFramesGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
+    rendered: renderEnvoyNativeRoleChainGo(),
+    language: "go",
+  },
+] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
+
+function formatGo(gofmt: string, files: readonly string[]): void {
+  const formatted = Bun.spawnSync({
+    cmd: [gofmt, "-w", ...files],
+    stderr: "inherit",
+    stdout: "inherit",
+  });
+  if (formatted.exitCode !== 0) throw new Error("gofmt failed");
+}
+
+const checkOnly = process.argv.includes("--check");
+
+const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
+if (!checkOnly) {
+  mkdirSync(toolDirectory, { recursive: true });
+}
+const expectedTools = new Set(
+  Object.keys(renderedTools).map((name) => resolve(toolDirectory, name))
+);
+for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolDirectory)) {
+  const path = resolve(toolDirectory, name);
+  if (expectedTools.has(path)) continue;
+  if (checkOnly) {
+    throw new Error(`${path} is stale: remove it with bun run gen:go`);
+  }
+  rmSync(path);
+}
 const fmt = Bun.which("gofmt");
 
-// `--check` pipes each Go render through gofmt and compares every render with the committed
-// file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
-if (process.argv.includes("--check")) {
+if (checkOnly) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
   }
-  // GEN_GO_CHECK_ROOT points the comparison at copies of the outputs under another root, laid out
-  // by their repository-relative paths, so a test can check a copy instead of a tracked file.
-  // Unset, `--check` compares the committed files.
-  const checkRoot = process.env.GEN_GO_CHECK_ROOT;
-  const repoRoot = resolve(import.meta.dir, "../../..");
-  for (const { path: output, rendered, language } of outputs) {
-    const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
-    let expected = rendered;
-    if (language === "go") {
-      const gofmt = Bun.spawnSync({
-        cmd: [fmt],
-        stdin: new TextEncoder().encode(rendered),
-        stderr: "inherit",
-      });
-      if (gofmt.exitCode !== 0) {
-        throw new Error("gofmt failed");
-      }
-      expected = gofmt.stdout.toString();
+  const scratch = mkdtempSync(resolve(tmpdir(), "contracts-gofmt-"));
+  try {
+    const goFiles = new Map<string, string>();
+    for (const [index, { path, rendered, language }] of outputs.entries()) {
+      if (language !== "go") continue;
+      const file = resolve(scratch, `${index}-${basename(path)}`);
+      await Bun.write(file, rendered);
+      goFiles.set(path, file);
     }
-    if (expected !== (await Bun.file(path).text())) {
+    formatGo(fmt, [...goFiles.values()]);
+    for (const { path, rendered } of outputs) {
+      const file = goFiles.get(path);
+      const expected = file === undefined ? rendered : await Bun.file(file).text();
+      if (expected === (await Bun.file(path).text())) continue;
       Bun.spawnSync({
         cmd: ["diff", "-u", path, "-"],
         stdin: new TextEncoder().encode(expected),
@@ -1368,30 +2244,22 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      process.exitCode = 1;
+      break;
     }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  process.exit(0);
-}
+} else {
+  for (const { path, rendered } of outputs) {
+    mkdirSync(dirname(path), { recursive: true });
+    await Bun.write(path, rendered);
+  }
 
-for (const { path, rendered } of outputs) {
-  mkdirSync(dirname(path), { recursive: true });
-  await Bun.write(path, rendered);
-}
-
-// One gofmt for every Go file written, rather than one spawn per output.
-if (fmt) {
-  const gofmt = Bun.spawnSync({
-    cmd: [
+  if (fmt) {
+    formatGo(
       fmt,
-      "-w",
-      ...outputs.filter(({ language }) => language === "go").map(({ path }) => path),
-    ],
-    stderr: "inherit",
-    stdout: "inherit",
-  });
-
-  if (gofmt.exitCode !== 0) {
-    throw new Error("gofmt failed");
+      outputs.filter(({ language }) => language === "go").map(({ path }) => path)
+    );
   }
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,12 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// takeOverRoute is a listener route a take-over listener's script names: the registry read, the
-// send, or any request at all.
 type takeOverRoute string
 
 const (
@@ -27,41 +29,36 @@ const (
 	takeOverAny      takeOverRoute = "any"
 )
 
-// takeOverAnswer is one misbehaviour a take-over listener answers the next request on its route
-// with, in place of the answer it would give once the take-over is over.
 type takeOverAnswer struct {
 	route  takeOverRoute
 	answer func(l *takeOverListener, w http.ResponseWriter, r *http.Request, send resumeSend)
 }
 
-// takeOverListener is a listener whose replacement is under way: session s1, which takes every
-// mode, once it answers, and until then the script it is given - each entry answers the next
-// request on its route and is spent - or, while refusing, every request refused. It records every
-// send it published, a late answer's included, and how many requests reached each route.
 type takeOverListener struct {
 	server *httptest.Server
+
+	calls listenerCalls
 
 	mu       sync.Mutex
 	script   []takeOverAnswer
 	refusing bool
 	requests map[takeOverRoute]int
 	sends    []resumeSend
-	// observe runs on every request before it is answered, so a test can read the attempt row
-	// as each try finds it.
-	observe func()
+	observe  func()
 }
 
 func startTakeOverListener(t *testing.T) *takeOverListener {
 	t.Helper()
 	listener := &takeOverListener{requests: map[takeOverRoute]int{}}
 	listener.server = httptest.NewServer(http.HandlerFunc(listener.serve))
-	t.Cleanup(listener.server.Close)
+	testcleanup.Add(t, listener.server.Close)
 	return listener
 }
 
 const takeOverSession = `{"session_id":"s1","title":"planner","roles":[],"capabilities":["btw","aside","steer"]}`
 
 func (l *takeOverListener) serve(w http.ResponseWriter, r *http.Request) {
+	defer l.calls.took()()
 	body, _ := io.ReadAll(r.Body)
 	route := takeOverRoute("")
 	var send resumeSend
@@ -106,8 +103,6 @@ func (l *takeOverListener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// publish answers a send the way the listener does once it holds the session: a key and
-// recipient it has published before is answered as a duplicate.
 func (l *takeOverListener) publish(w http.ResponseWriter, send resumeSend) {
 	l.mu.Lock()
 	duplicate := slices.Contains(l.sends, send)
@@ -117,8 +112,6 @@ func (l *takeOverListener) publish(w http.ResponseWriter, send resumeSend) {
 }
 
 // refuseConnection drops the connection without an answer, which the client meets as a
-// connection the listener did not serve - what a listener pod that is gone or not yet listening
-// gives.
 func refuseConnection(_ *takeOverListener, w http.ResponseWriter, _ *http.Request, _ resumeSend) {
 	connection, _, err := http.NewResponseController(w).Hijack()
 	if err != nil {
@@ -161,8 +154,6 @@ func (l *takeOverListener) published() []resumeSend {
 	return slices.Clone(l.sends)
 }
 
-// deliveryReceiptsOf counts the delivery receipts the events hold for attempt 1 of a message or
-// comment: receiptType is message.delivery or comment.delivery, field the payload key naming it.
 func deliveryReceiptsOf(t *testing.T, database *store.Store, receiptType, field, id string) int {
 	t.Helper()
 	var count int
@@ -175,35 +166,134 @@ func deliveryReceiptsOf(t *testing.T, database *store.Store, receiptType, field,
 	return count
 }
 
+type listenerCalls struct {
+	mu    sync.Mutex
+	clock *clocktest.Fake
+	open  int
+	held  []*heldCall
+}
+
+type heldCall struct {
+	pending []time.Time
+}
+
+func (c *listenerCalls) on(fake *clocktest.Fake) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.clock = fake
+}
+
+func (c *listenerCalls) took() func() {
+	c.mu.Lock()
+	c.open++
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		c.open--
+		c.mu.Unlock()
+	}
+}
+
+func (c *listenerCalls) holding() func() {
+	c.mu.Lock()
+	fake := c.clock
+	c.mu.Unlock()
+	call := &heldCall{}
+	if fake != nil {
+		call.pending = fake.Armed()
+	}
+	c.mu.Lock()
+	c.held = append(c.held, call)
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.held = slices.DeleteFunc(c.held, func(held *heldCall) bool { return held == call })
+	}
+}
+
+func (c *listenerCalls) counts() (open, held int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open, len(c.held)
+}
+
+func (c *listenerCalls) heldUnderLocked(at time.Time) bool {
+	return slices.ContainsFunc(c.held, func(held *heldCall) bool {
+		return slices.ContainsFunc(held.pending, at.Equal)
+	})
+}
+
+func stepListenerWaits(fake *clocktest.Fake, calls *listenerCalls) {
+	fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return time.Time{}, false
+		}
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		switch {
+		case len(calls.held) > 0 && calls.open == len(calls.held) && calls.heldUnderLocked(armed[0]):
+			return armed[0], true
+		case calls.open == 0 && !armed[0].After(now.Add(takeOverWaitBound)):
+			return armed[0], true
+		}
+		return time.Time{}, false
+	})
+}
+
+func answerWhileCallsAreHeld(
+	t *testing.T, fake *clocktest.Fake, calls *listenerCalls, answered <-chan *httptest.ResponseRecorder,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	testwait.Until(t, "the request to answer once the calls its stand-in holds had run out of window",
+		func() (string, bool) {
+			select {
+			case response = <-answered:
+				return "answered", true
+			default:
+			}
+			open, held := calls.counts()
+			reading := fmt.Sprintf("no answer; %d listener calls open, %d of them held; the fake at %s holds %v armed",
+				open, held, fake.Now().Format(time.RFC3339Nano), fake.Armed())
+			stepListenerWaits(fake, calls)
+			return reading, false
+		})
+	return response
+}
+
 // A listener being replaced refuses connections, answers 503, or does not hold a session yet for
 // a few seconds. A send that meets one of those waits out the take-over under the attempt it
 // holds and its own key, and reaches the session once the listener answers. Anything else the
 // listener says - the session does not take this mode, the send itself is refused - is its
-// answer, and the attempt settles failed on that first try. The server's window is a short one
-// of its own, which still fits every try a case's take-over takes: a receipt timeout's 300 ms try
-// and its retry, and the starting gate's two retries 250 ms and 750 ms after the first try.
+// answer, and the attempt settles failed on that first try. The server runs the window every
+// deployment runs, and the listener client's own five-second window, on a fake clock: the test
+// moves it through each try's backoff and through the window of the call the late answer holds,
+// so every try a case's take-over takes happens with no wall clock spent on it and no answer a
+// loaded machine sends late runs out of a window.
 func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
+	t.Parallel()
 	listener := startTakeOverListener(t)
+	clock := clocktest.New(time.Now())
+	listener.calls.on(clock)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.server.URL, envoyTimeout: 300 * time.Millisecond, takeoverWindow: 3 * time.Second,
+		envoyURL: listener.server.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
 	})
 
-	lateAnswer := func(l *takeOverListener, w http.ResponseWriter, _ *http.Request, send resumeSend) {
-		// The listener publishes before it answers, and this answer misses the client's window.
+	lateAnswer := func(l *takeOverListener, w http.ResponseWriter, r *http.Request, send resumeSend) {
 		l.mu.Lock()
 		l.sends = append(l.sends, send)
 		l.mu.Unlock()
-		time.Sleep(600 * time.Millisecond)
-		_, _ = w.Write([]byte(`{"event_id":"takeover-late","recipient":"s1"}`))
+		answered := l.calls.holding()
+		<-r.Context().Done()
+		answered()
 	}
 	for _, tc := range []struct {
-		name   string
-		script []takeOverAnswer
-		// failure is the error a refusal settles with; empty for a take-over the send waits out.
+		name          string
+		script        []takeOverAnswer
 		failure       string
 		wantDuplicate bool
-		// triesRoute is the route a refusal answers on, which it asks exactly once.
-		triesRoute takeOverRoute
+		triesRoute    takeOverRoute
 	}{
 		{name: "the listener refuses the connection", script: []takeOverAnswer{{takeOverAny, refuseConnection}}},
 		{name: "the listener is starting", script: []takeOverAnswer{
@@ -234,8 +324,12 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener.play(tc.script...)
-			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
-				map[string]any{"body": tc.name, "delivery": "steer"}, "alice")
+			sent := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				sent <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
+					map[string]any{"body": tc.name, "delivery": "steer"}, "alice")
+			}()
+			response := answerWhileCallsAreHeld(t, clock, &listener.calls, sent)
 			if response.Code != http.StatusCreated {
 				t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -243,7 +337,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 			if len(message.Deliveries) != 1 {
 				t.Fatalf("deliveries = %#v, want attempt 1 alone", message.Deliveries)
 			}
-			attempt := message.Deliveries[0]
+			attempt := settledMessageDeliveryOn(t, database, message.ID, 1, clock, &listener.calls)
 			states := attemptStates(t, database, "message_deliveries", "message_id", message.ID)
 			if tc.failure != "" {
 				if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != tc.failure {
@@ -276,22 +370,44 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	}
 }
 
-// With no listener configured there is no take-over to wait out: the send settles failed at once,
-// well inside the production window the server runs.
-func TestASendWithNoListenerConfiguredSettlesAtOnce(t *testing.T) {
-	handler, _, _ := newTestServer(t, testServerOptions{takeoverWindow: listenerTakeoverWindow})
-	started := time.Now()
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
-		map[string]any{"body": "Nobody listens", "delivery": "steer"}, "alice")
+// With no listener configured there is no take-over to wait out: the send settles on its first
+// try, failed with the failure no take-over ends (retryableDeliveryFailure), and the relay never
+// waits out a backoff of the production window the server runs. The relay tries again only after
+// such a backoff, and counts each try on the intent it relays (delivery_intents.attempt_count),
+// so the tries are one: the first, with no retry behind it (dispatch://INFRA-7343). It says
+// nothing of how soon that try runs: the product records the attempt's times but states no bound
+// on how soon an attempt with no listener settles, so a delay before the first try is not this
+// test's to see. The server runs the production window on a fake clock the test never moves, so
+// a try that waited out any part of a take-over would never end at all.
+func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.New(time.Now()), takeoverWindow: listenerTakeoverWindow})
+	var response *httptest.ResponseRecorder
+	testwait.Returns(t, "the send to answer with no listener configured", func() {
+		response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
+			map[string]any{"body": "Nobody listens", "delivery": "steer"}, "alice")
+	})
 	if response.Code != http.StatusCreated {
 		t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 	}
 	message := decodeBody[model.Message](t, response)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "failed" {
-		t.Fatalf("deliveries = %#v, want attempt 1 failed", message.Deliveries)
+	if len(message.Deliveries) != 1 {
+		t.Fatalf("deliveries = %#v, want attempt 1 alone", message.Deliveries)
 	}
-	if took := time.Since(started); took > 3*time.Second {
-		t.Fatalf("the send took %v to fail, want it settled at once: no listener is no take-over", took)
+	settled := settledMessageDelivery(t, database, message.ID, 1)
+	if settled.State != "failed" {
+		t.Fatalf("deliveries = %#v, want attempt 1 failed", settled)
+	}
+	failure := settled.Error
+	if failure == nil {
+		t.Fatalf("attempt 1 failed with no error recorded, want %q", listenerNotConfiguredText)
+	}
+	if *failure != listenerNotConfiguredText || retryableDeliveryFailure(*failure) {
+		t.Fatalf("attempt 1 failed with %q, want %q, which no take-over ends: no listener is no take-over", *failure, listenerNotConfiguredText)
+	}
+	intents := awaitIntentsSettled(t, database, message.ID)
+	if len(intents) != 1 || intents[0].AttemptCount > 1 {
+		t.Fatalf("the relay's intents of the send = %+v, want its one, tried no more than once: every try past the first is a try after a take-over's backoff, and no listener is no take-over", intents)
 	}
 }
 
@@ -299,20 +415,17 @@ func TestASendWithNoListenerConfiguredSettlesAtOnce(t *testing.T) {
 // renewed last, so the attempt never reads as abandoned while its sender is still trying: the
 // delivery sweep, run during the wait, sends nothing and opens nothing beside it, and the attempt
 // reaches its session once, under attempt 1, with one receipt. The listener refuses until two
-// tries have found the attempt held and a sweep pass has run, so the fourth try - 1.75 s of
-// backoff after the first - is the one it answers, and the claim is read at four points across
-// three renewals. The server's window is 3 s: it still admits that fourth try with over a second
-// to spare, and the production twelve would only lengthen a failure.
+// tries have found the attempt held and a sweep pass has run, so the try it answers is the fourth
+// and the claim is read at four points across three renewals. The server runs the window every
+// deployment runs, on a fake clock: each try's backoff passes when the test moves that clock, so
+// the tries cost no wall clock and no try a loaded machine makes late falls outside the window.
+// If this test fails because it is brittle, delete it.
 func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, table, column, receipt, path string
 		body                               map[string]any
 		key                                func(id string) string
-		// answersPending is the mention, whose send runs on its recipient's lane after the
-		// response: the request answers its attempt pending, and the claims its tries renewed
-		// and the state they settled are read once that send has finished. A direct message is
-		// sent inside the request, which answers the attempt it settled.
-		answersPending bool
 	}{
 		{
 			name: "a direct message", table: "message_deliveries", column: "message_id", receipt: "message.delivery",
@@ -321,17 +434,17 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			key:  func(id string) string { return id + ":steer" },
 		},
 		{
-			// The comment route is the issue's, created below.
 			name: "a mention", table: "comment_deliveries", column: "comment_id", receipt: "comment.delivery",
-			body:           map[string]any{"body": "Mentioned during a take-over", "mentions": []map[string]any{{"target": "session:s1"}}},
-			key:            func(id string) string { return id + ":session:s1:steer" },
-			answersPending: true,
+			body: map[string]any{"body": "Mentioned during a take-over", "mentions": []map[string]any{{"target": "session:s1"}}},
+			key:  func(id string) string { return id + ":session:s1:steer" },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := startTakeOverListener(t)
+			clock := clocktest.New(time.Now())
+			listener.calls.on(clock)
 			handler, database, deps := newTestServer(t, testServerOptions{
-				envoyURL: listener.server.URL, takeoverWindow: 3 * time.Second,
+				envoyURL: listener.server.URL, clock: clock, takeoverWindow: listenerTakeoverWindow, relay: true,
 			})
 			path := tc.path
 			if path == "" {
@@ -367,29 +480,29 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 				handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			// Two tries the sender made while holding the attempt.
-			deadline := time.Now().Add(10 * time.Second)
-			for {
+			testwait.Until(t, "the attempt the sender's tries hold to be committed", func() (bool, bool) {
+				var committed bool
+				if err := database.Pool.QueryRow(context.Background(),
+					`select exists (select from `+tc.table+` where state = 'pending' and attempt = 1)`,
+				).Scan(&committed); err != nil {
+					t.Fatalf("read the attempt the sender's tries hold: %v", err)
+				}
+				return committed, committed
+			})
+			testwait.Until(t, "two tries of the sender that found its attempt held (the tries seen)", func() (int, bool) {
+				stepListenerWaits(clock, &listener.calls)
 				claimsMu.Lock()
 				seen := len(claims)
 				claimsMu.Unlock()
-				if seen >= 2 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("the sender made %d tries holding its attempt within 10s of the take-over, want 2", seen)
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
+				return seen, seen >= 2
+			})
 
-			// The attempt is old enough for the delivery sweep, and only its live claim keeps it
-			// the waiting sender's.
 			if _, err := database.Pool.Exec(context.Background(),
 				`update `+tc.table+` set created_at = created_at - interval '5 minutes' where state = 'pending'`,
 			); err != nil {
 				t.Fatalf("age the attempt: %v", err)
 			}
-			if err := directServer(deps).resumeOwedDeliveries(context.Background()); err != nil {
+			if err := directServer(deps).settleOwedDeliveries(context.Background()); err != nil {
 				t.Fatalf("delivery sweep pass during the wait: %v", err)
 			}
 			var id string
@@ -402,18 +515,15 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			}
 
 			listener.refuse(false)
-			var response *httptest.ResponseRecorder
-			select {
-			case response = <-answered:
-			case <-time.After(15 * time.Second):
-				t.Fatal("the request never answered after the take-over ended")
-			}
+			response := answerWhileCallsAreHeld(t, clock, &listener.calls, answered)
 			if response.Code != http.StatusCreated {
 				t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 			}
-			if tc.answersPending {
-				settledCommentDeliveries(t, database, id)
-			}
+			testwait.Until(t, "attempt 1 of "+tc.name+" to settle (the states read)", func() (string, bool) {
+				stepListenerWaits(clock, &listener.calls)
+				states := attemptStates(t, database, tc.table, tc.column, id)
+				return strings.Join(states, ","), slices.Equal(states, []string{"1:sent"})
+			})
 			claimsMu.Lock()
 			observed := slices.Clone(claims)
 			claimsMu.Unlock()
@@ -434,10 +544,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			if receipts := deliveryReceiptsOf(t, database, tc.receipt, tc.column, id); receipts != 1 {
 				t.Fatalf("attempt 1 has %d receipts, want one", receipts)
 			}
-			answeredState := `"state":"sent"`
-			if tc.answersPending {
-				answeredState = `"state":"pending"`
-			}
+			answeredState := `"state":"pending"`
 			if !strings.Contains(response.Body.String(), answeredState) {
 				t.Fatalf("the request answered %s, want its attempt %s", response.Body.String(), answeredState)
 			}

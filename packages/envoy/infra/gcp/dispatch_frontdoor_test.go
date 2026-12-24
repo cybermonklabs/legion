@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28,21 +27,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/stretchr/testify/require"
-)
 
-// The front door's certificate scripts (dispatch_frontdoor.go), run rather than read: each test
-// renders a script as the Deployment does, for paths rooted in the test's own directories, and runs
-// it on the shell tailnetTestShell names, against real certificates on disk and a stand-in API
-// server holding Secret <hostname>-tailnet-tls. A missing tool fails the test rather than skipping
-// it: without it nothing here judges the scripts.
+	"github.com/sjawhar/envoy/internal/testwait"
+)
 
 const (
 	frontDoorTestFQDN = "example-dispatch.example-tailnet.ts.net"
 	frontDoorTestPod  = "example-dispatch-tailnet-"
 )
 
-// requireFrontDoorTools fails the test unless every tool the certificate scripts call is on PATH.
 func requireFrontDoorTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"sh", "curl", "openssl", "base64", "date", "sed", "tr", "grep"} {
@@ -52,25 +47,19 @@ func requireFrontDoorTools(t *testing.T) {
 	}
 }
 
-// runFrontDoorScript runs script with env added, and returns what it wrote to stdout and stderr
-// and how it exited.
 func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 	var out, errOut strings.Builder
-	cmd := tailnetTestShell(ctx, "-c", script)
+	cmd := shellCommand(t, "-c", script)
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
-	if ctx.Err() != nil {
+	if killedBySignal(cmd) {
 		t.Fatalf("the script did not finish:\n%s\n%s", out.String(), errOut.String())
 	}
 	return out.String(), errOut.String(), err
 }
 
-// writeFrontDoorCert writes a self-signed certificate for name, expiring at notAfter, as
-// <dir>/<base>.crt and <base>.key, and returns its PEM.
 func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -92,12 +81,8 @@ func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time
 	return certPEM
 }
 
-// frontDoorTestToken is the ServiceAccount token newFrontDoorCertPaths mounts, the one bearer the
-// test API servers admit, so a request that carried none, or another, is refused.
 const frontDoorTestToken = "not-a-real-token"
 
-// newFrontDoorCertPaths roots a dispatchCertPaths in the test's own directories, with tailscaled's
-// certificate cache created as tailscaled creates it, and a token for the scripts to present.
 func newFrontDoorCertPaths(t *testing.T, secretURL string) dispatchCertPaths {
 	t.Helper()
 	p := dispatchCertPaths{service: tailnetServicePaths{mount: t.TempDir()}, secret: t.TempDir(), tokens: t.TempDir(), secretURL: secretURL}
@@ -106,17 +91,14 @@ func newFrontDoorCertPaths(t *testing.T, secretURL string) dispatchCertPaths {
 	return p
 }
 
-// The pod's grace period holds the tailscale container's preStop hook and then containerboot's own
-// shutdown, so a replaced pod's node drains and logs out before the kubelet kills it.
+// If this test fails because it is brittle, delete it.
 func TestDispatchFrontDoorGraceCoversTheShutdown(t *testing.T) {
+	t.Parallel()
 	require.GreaterOrEqual(t, dispatchFrontDoorGraceSeconds, tailnetShutdownSeconds)
 }
 
-// cert-seed copies a published certificate, its key and the ACME account key into tailscaled's
-// cache, owner-only, before tailscaled starts, and creates the state directory as the pod's uid.
-// The negative controls: a Secret with any of the three keys missing or empty seeds nothing, and
-// the pod starts with an empty cache and no error.
 func TestDispatchCertSeedSeedsTheCacheFromThePublishedSecret(t *testing.T) {
+	t.Parallel()
 	requireFrontDoorTools(t)
 	p := dispatchCertPaths{service: tailnetServicePaths{mount: t.TempDir()}, secret: t.TempDir()}
 	published := writeFrontDoorCert(t, p.secret, "tls", frontDoorTestFQDN, time.Now().Add(60*24*time.Hour))
@@ -156,9 +138,6 @@ func TestDispatchCertSeedSeedsTheCacheFromThePublishedSecret(t *testing.T) {
 	}
 }
 
-// frontDoorSecretStore is the one Kubernetes Secret every front-door pod's publisher patches,
-// behind a server that applies each merge patch to it, writes it where the kubelet's mount shows
-// it, and records what was written.
 type frontDoorSecretStore struct {
 	dir    string
 	url    string
@@ -215,13 +194,11 @@ func (s *frontDoorSecretStore) count() int {
 	return len(s.writes)
 }
 
-// hold puts a certificate in the Secret, as the kubelet's mount shows it.
 func (s *frontDoorSecretStore) hold(t *testing.T, certPEM string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "tls.crt"), []byte(certPEM), 0o600))
 }
 
-// published is the certificate in the Secret now, or "" when it holds none.
 func (s *frontDoorSecretStore) published(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(s.dir, "tls.crt"))
@@ -232,15 +209,11 @@ func (s *frontDoorSecretStore) published(t *testing.T) string {
 	return string(b)
 }
 
-// publishPod is one front-door pod's publisher: its own tailscaled cache and one pass of the loop.
 type publishPod struct {
 	paths  dispatchCertPaths
 	script string
 }
 
-// newPublishPod renders dispatchCertPublishScript for a pod writing into store, with the claim gate
-// and the endless loop (dispatchCertPublishLoop) replaced by one publish so a test drives one pass.
-// The substitution must bite, or the test would hang on the loop, so the tail is asserted first.
 func newPublishPod(t *testing.T, store *frontDoorSecretStore) *publishPod {
 	t.Helper()
 	requireFrontDoorTools(t)
@@ -251,32 +224,25 @@ func newPublishPod(t *testing.T, store *frontDoorSecretStore) *publishPod {
 	return &publishPod{paths: paths, script: strings.TrimSuffix(script, dispatchCertPublishLoop) + "publish\n"}
 }
 
-// holds puts a certificate for name, expiring at notAfter, in this pod's cache under the Service
-// name's file, with the ACME account key beside it.
 func (p *publishPod) holds(t *testing.T, name string, notAfter time.Time) {
 	t.Helper()
 	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, name, notAfter)
 	require.NoError(t, os.WriteFile(filepath.Join(p.paths.cache(), "acme-account.key.pem"), []byte("account key"), 0o600))
 }
 
-// publish runs one pass with env added. The loop keeps going past a failure by design, so a
-// non-zero exit is the test's problem and not the behaviour under test.
 func (p *publishPod) publish(t *testing.T, env ...string) {
 	t.Helper()
 	stdout, stderr, err := runFrontDoorScript(t, p.script, env...)
 	require.NoError(t, err, "one pass of the publisher: %s %s", stdout, stderr)
 }
 
-// run runs passes passes in one shell, as the container does.
 func (p *publishPod) run(t *testing.T, passes int) (stdout, stderr string, err error) {
 	t.Helper()
 	return runFrontDoorScript(t, p.script+strings.Repeat("publish\n", passes-1))
 }
 
-// A pod publishes its certificate only when it is later than the published one: a later one
-// replaces the Secret's, an earlier one leaves it. An order, not a difference, so pods holding
-// different certificates do not overwrite each other for ever.
 func TestDispatchCertPublishWritesOnlyALaterCertificate(t *testing.T) {
+	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	later := writeFrontDoorCert(t, t.TempDir(), "later", frontDoorTestFQDN, time.Now().Add(80*24*time.Hour))
 	store.hold(t, later)
@@ -296,12 +262,8 @@ func TestDispatchCertPublishWritesOnlyALaterCertificate(t *testing.T) {
 	require.Equal(t, 1, store.count(), "and then goes quiet: the published certificate is its own")
 }
 
-// The ServiceAccount's token and the certificate's private keys reach the API server, and no
-// command's arguments, which every process of the pod can read. The publisher runs under a curl
-// that writes down every argument it is handed and then runs the real one. The server admits only
-// the mounted token, so the write proves the bearer arrived; the record must hold the Secret's
-// URL, so it is the publish call's own, and none of the three.
 func TestDispatchCertPublishPutsNoCredentialInACommandLine(t *testing.T) {
+	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	p := newPublishPod(t, store)
 	p.holds(t, frontDoorTestFQDN, time.Now().Add(60*24*time.Hour))
@@ -309,7 +271,7 @@ func TestDispatchCertPublishPutsNoCredentialInACommandLine(t *testing.T) {
 	require.NoError(t, err)
 	shim := t.TempDir()
 	record := filepath.Join(shim, "arguments")
-	require.NoError(t, os.WriteFile(filepath.Join(shim, "curl"),
+	require.NoError(t, testexec.WriteFile(filepath.Join(shim, "curl"),
 		[]byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >>%q\nexec %q \"$@\"\n", record, realCurl)), 0o755))
 
 	p.publish(t, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -328,10 +290,8 @@ func TestDispatchCertPublishPutsNoCredentialInACommandLine(t *testing.T) {
 	}
 }
 
-// Two pods whose certificates expire at the same instant converge. The comparison is -le for
-// exactly this case: with -lt neither pod would see the other's as later or equal, and both would
-// write every pass for ever.
 func TestDispatchCertPublishConvergesOnAnEqualExpiry(t *testing.T) {
+	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	expiry := time.Now().Add(60 * 24 * time.Hour).Truncate(time.Second)
 	a, b := newPublishPod(t, store), newPublishPod(t, store)
@@ -347,9 +307,8 @@ func TestDispatchCertPublishConvergesOnAnEqualExpiry(t *testing.T) {
 	}
 }
 
-// A certificate in the Secret for another name is replaced, however long it has left: the order
-// the loop decides by holds only between certificates for one name.
 func TestDispatchCertPublishReplacesACertificateForAnotherName(t *testing.T) {
+	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	stale := writeFrontDoorCert(t, t.TempDir(), "stale", "old-name.example-tailnet.ts.net", time.Now().Add(300*24*time.Hour))
 	store.hold(t, stale)
@@ -363,9 +322,8 @@ func TestDispatchCertPublishReplacesACertificateForAnotherName(t *testing.T) {
 	require.Equal(t, 1, store.count(), "the pod does not rewrite its own certificate")
 }
 
-// The name match reads the subjectAltName and matches it whole: a name that only begins with the
-// Service's, or a wildcard over it, is no match, so the published certificate is replaced.
 func TestDispatchCertPublishMatchesTheNameExactly(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{frontDoorTestFQDN + ".other.example", "*.example-tailnet.ts.net", "x" + frontDoorTestFQDN} {
 		t.Run(name, func(t *testing.T) {
 			store := newFrontDoorSecretStore(t)
@@ -378,17 +336,15 @@ func TestDispatchCertPublishMatchesTheNameExactly(t *testing.T) {
 	}
 }
 
-// The name check must not rest on openssl's exit status: on the OpenSSL 3.0 releases images carry,
-// `openssl x509 -checkhost` over a certificate for another name prints its verdict and exits 0.
-// This drives the publisher with an openssl that answers -checkhost that way.
 func TestDispatchCertPublishReplacesACertificateForAnotherNameWhenCheckhostExitsZero(t *testing.T) {
+	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	stale := writeFrontDoorCert(t, t.TempDir(), "stale", "old-name.example-tailnet.ts.net", time.Now().Add(300*24*time.Hour))
 	store.hold(t, stale)
 	real, err := exec.LookPath("openssl")
 	require.NoError(t, err)
 	shim := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(shim, "openssl"), []byte(fmt.Sprintf(`#!/bin/sh
+	require.NoError(t, testexec.WriteFile(filepath.Join(shim, "openssl"), []byte(fmt.Sprintf(`#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = "-checkhost" ]; then
     %[1]q "$@"
@@ -405,10 +361,8 @@ exec %[1]q "$@"
 	require.NotEqual(t, stale, store.published(t))
 }
 
-// A cache this container's identity cannot read ends the container, naming the path and its uid:
-// skipping the pass instead would leave the Secret empty with nothing saying why, and an identity
-// that cannot read the cache now never will.
 func TestDispatchCertPublishExitsWhenItCannotReadTheCache(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("running as euid 0, which permission bits do not restrict, so no path in the cache can be made unreadable")
 	}
@@ -439,9 +393,8 @@ func TestDispatchCertPublishExitsWhenItCannotReadTheCache(t *testing.T) {
 	}
 }
 
-// Until tailscaled's first order the cache is empty, which is normal: the pass writes nothing,
-// exits 0, and says once, not every 60 s, what it waits for.
 func TestDispatchCertPublishSaysOnceThatItIsWaitingForACertificate(t *testing.T) {
+	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	p := newPublishPod(t, store)
 	stdout, stderr, err := p.run(t, 2)
@@ -450,16 +403,14 @@ func TestDispatchCertPublishSaysOnceThatItIsWaitingForACertificate(t *testing.T)
 	require.Zero(t, store.count())
 }
 
-// certPublishRun is cert-publish's whole program running in the background: its exit, once
-// exited is closed, and the files its output goes to.
 type certPublishRun struct {
-	cmd            *exec.Cmd
-	exited         chan struct{}
-	err            error
-	stdout, stderr string
+	cmd                    *exec.Cmd
+	exited                 chan struct{}
+	err                    error
+	stdout, stderr         string
+	loopPaused, gatePaused string
 }
 
-// output is what the program has written so far.
 func (r *certPublishRun) output(t *testing.T) (stdout, stderr string) {
 	t.Helper()
 	out, err := os.ReadFile(r.stdout)
@@ -469,12 +420,33 @@ func (r *certPublishRun) output(t *testing.T) (stdout, stderr string) {
 	return string(out), string(errOut)
 }
 
-// startCertPublish starts cert-publish's whole program for paths, the claim gate and the
-// publishing loop as the container runs them, with a sleep first on PATH that cuts the loop's 60 s
-// pause to a fifth of a second and, when killGate is set, kills the gate at its 30 s pause, as an
-// out-of-memory kill would end it. The output goes to files, so the test reads it while the
-// program runs, and the shell leads a process group of its own, which the test's cleanup kills
-// with every process the program started.
+func (r *certPublishRun) pauses(t *testing.T) []int {
+	t.Helper()
+	return recordedPIDs(t, r.loopPaused)
+}
+
+func (r *certPublishRun) gatePauses(t *testing.T) []int {
+	t.Helper()
+	return recordedPIDs(t, r.gatePaused)
+}
+
+func recordedPIDs(t *testing.T, path string) []int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	lines := strings.Split(string(b), "\n")
+	pids := make([]int, 0, len(lines)-1)
+	for _, line := range lines[:len(lines)-1] {
+		pid, err := strconv.Atoi(line)
+		require.NoError(t, err, "a pause recorded no pid:\n%s", b)
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
 func startCertPublish(t *testing.T, paths dispatchCertPaths, killGate, realPublishPause bool) *certPublishRun {
 	t.Helper()
 	requireFrontDoorTools(t)
@@ -486,26 +458,41 @@ func startCertPublish(t *testing.T, paths dispatchCertPaths, killGate, realPubli
 	}
 	publishPause := fmt.Sprintf("exec %q 0.2", realSleep)
 	if realPublishPause {
-		publishPause = fmt.Sprintf("exec %q 60", realSleep)
+		publishPause = fmt.Sprintf("exec %q 86400", realSleep)
 	}
 	shim := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(shim, "sleep"), []byte(fmt.Sprintf(`#!/bin/sh
+	loopPaused, gatePaused := filepath.Join(shim, "loop-pauses"), filepath.Join(shim, "gate-pauses")
+	require.NoError(t, testexec.WriteFile(filepath.Join(shim, "sleep"), []byte(fmt.Sprintf(`#!/bin/sh
 case "$1" in
-60) %[3]s ;;
-30) %[2]s ;;
+60) echo $$ >>%[4]q; %[3]s ;;
+30) echo $$ >>%[5]q; %[2]s ;;
 *) exec %[1]q "$@" ;;
 esac
-`, realSleep, gatePause, publishPause)), 0o755))
+`, realSleep, gatePause, publishPause, loopPaused, gatePaused)), 0o755))
 
 	dir := t.TempDir()
-	run := &certPublishRun{exited: make(chan struct{}), stdout: filepath.Join(dir, "stdout"), stderr: filepath.Join(dir, "stderr")}
+	run := &certPublishRun{
+		exited:     make(chan struct{}),
+		stdout:     filepath.Join(dir, "stdout"),
+		stderr:     filepath.Join(dir, "stderr"),
+		loopPaused: loopPaused,
+		gatePaused: gatePaused,
+	}
 	stdout, err := os.Create(run.stdout)
 	require.NoError(t, err)
-	defer stdout.Close()
+	defer func() {
+		if err := stdout.Close(); err != nil {
+			t.Errorf("close cert-publish stdout: %v", err)
+		}
+	}()
 	stderr, err := os.Create(run.stderr)
 	require.NoError(t, err)
-	defer stderr.Close()
-	cmd := tailnetTestShell(context.Background(), "-c", dispatchCertPublishScript(paths, frontDoorTestFQDN))
+	defer func() {
+		if err := stderr.Close(); err != nil {
+			t.Errorf("close cert-publish stderr: %v", err)
+		}
+	}()
+	cmd := shellCommandUntilTheTestDeadline(t, "-c", dispatchCertPublishScript(paths, frontDoorTestFQDN))
 	cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "HOSTNAME="+frontDoorTestPod+"a")
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -518,26 +505,22 @@ esac
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-run.exited
+		if t.Failed() {
+			stdout, stderr := run.output(t)
+			t.Logf("cert-publish wrote:\n%s%s", stdout, stderr)
+		}
 	})
 	return run
 }
 
-// Only the claim gate lets the pod advertise, and nothing in the container restarts it by itself:
-// when it dies, the publishing loop's next pass says so in one line naming it and exits 1, so the
-// container restarts and the pod's restart count shows it. The negative control: with the gate
-// alive, the loop keeps running and says nothing of it.
 func TestDispatchCertPublishExitsWhenTheClaimGateDies(t *testing.T) {
+	t.Parallel()
 	const gateLine = "the claim gate (pid "
 	store := newFrontDoorSecretStore(t)
 
 	t.Run("the gate dies", func(t *testing.T) {
 		run := startCertPublish(t, newFrontDoorCertPaths(t, store.url), true, false)
-		select {
-		case <-run.exited:
-		case <-time.After(30 * time.Second):
-			stdout, stderr := run.output(t)
-			t.Fatalf("cert-publish still runs 30s after its gate was killed:\n%s%s", stdout, stderr)
-		}
+		testwait.Receive(t, "cert-publish to exit once the claim gate it needs was killed", run.exited)
 		stdout, stderr := run.output(t)
 		var exit *exec.ExitError
 		require.ErrorAs(t, run.err, &exit, "cert-publish exits non-zero once its gate is gone (stderr: %q)", stderr)
@@ -548,71 +531,66 @@ func TestDispatchCertPublishExitsWhenTheClaimGateDies(t *testing.T) {
 
 	t.Run("the gate lives", func(t *testing.T) {
 		run := startCertPublish(t, newFrontDoorCertPaths(t, store.url), false, false)
-		select {
-		case <-run.exited:
-			stdout, stderr := run.output(t)
-			t.Fatalf("cert-publish exited (%v) with its gate alive:\n%s%s", run.err, stdout, stderr)
-		case <-time.After(3 * time.Second):
+		running := func() {
+			select {
+			case <-run.exited:
+				stdout, stderr := run.output(t)
+				t.Fatalf("cert-publish exited (%v) with its gate alive:\n%s%s", run.err, stdout, stderr)
+			default:
+			}
 		}
+		begun := testwait.Until(t, "the publishing loop's first pass, which follows its first reading of the gate, and the gate's own first pass and the pause after it", func() (int, bool) {
+			running()
+			stdout, _ := run.output(t)
+			ready := len(run.gatePauses(t)) > 0 &&
+				strings.Contains(stdout, "waiting for tailscaled to cache a certificate") &&
+				strings.Contains(stdout, "node id is not read yet")
+			return len(run.pauses(t)), ready
+		})
+		testwait.Until(t, "two more pauses of the publishing loop, the second after a check of the gate made once the gate was in its pause", func() (int, bool) {
+			running()
+			n := len(run.pauses(t))
+			return n, n >= begun+2
+		})
+		running()
 		stdout, stderr := run.output(t)
 		require.NotContains(t, stderr, gateLine)
 		require.Contains(t, stdout, "node id is not read yet", "the gate runs")
-		require.Contains(t, stdout, "waiting for tailscaled to cache a certificate", "the publishing loop runs")
 	})
 }
 
-// cert-publish is its container's PID 1, which Linux sends no signal it has no handler for, so
-// it exits 0 on SIGTERM, and at once while its publishing loop sleeps its 60 seconds: the sleep
-// runs under wait, which a trapped signal ends. Without the trap the test's shell dies of the
-// signal ("signal: terminated"); with a foreground sleep it exits only when the sleep returns.
 func TestDispatchCertPublishExitsOnSIGTERM(t *testing.T) {
+	t.Parallel()
 	store := newFrontDoorSecretStore(t)
 	run := startCertPublish(t, newFrontDoorCertPaths(t, store.url), false, true)
-	require.Eventually(t, func() bool {
+	testwait.Until(t, "the publishing loop's first pass, and the 60 s pause after it", func() ([]int, bool) {
 		stdout, _ := run.output(t)
-		return strings.Contains(stdout, "waiting for tailscaled to cache a certificate")
-	}, 10*time.Second, 50*time.Millisecond, "the publishing loop never ran its first pass")
-	sent := time.Now()
+		pauses := run.pauses(t)
+		return pauses, len(pauses) > 0 && strings.Contains(stdout, "waiting for tailscaled to cache a certificate")
+	})
 	require.NoError(t, run.cmd.Process.Signal(syscall.SIGTERM))
-	select {
-	case <-run.exited:
-	case <-time.After(5 * time.Second):
-		stdout, stderr := run.output(t)
-		t.Fatalf("cert-publish still runs 5s after SIGTERM, held by its sleep:\n%s%s", stdout, stderr)
-	}
+	testwait.Receive(t, "cert-publish to exit on the SIGTERM sent while its publishing loop slept", run.exited)
 	_, stderr := run.output(t)
-	require.NoError(t, run.err, "cert-publish was killed by SIGTERM rather than exiting on it (after %s):\n%s", time.Since(sent), stderr)
+	require.NoError(t, run.err, "cert-publish was killed by SIGTERM rather than exiting on it:\n%s", stderr)
 }
 
-// frontDoorLedger is Secret <hostname>-tailnet-tls's claim annotation, its node registry and its
-// resourceVersion, behind a server that applies a merge patch only when its resourceVersion is the
-// current one, as the API server does, and changes only the annotations the patch names. It
-// answers a GET only as the metadata-only PartialObjectMetadata the gate asks for
-// (partialMetadataAccept), and fails the test on a GET that does not ask for it, which would read
-// the Secret's private key.
-//
-// The server's handler and the test both read and change what it holds, and only under mu: the
-// test through state and change. The gate reaches the handler from a child process, so nothing
-// else orders the handler's goroutine before or after the test's own reads and writes.
 type frontDoorLedger struct {
 	url string
 	mu  sync.Mutex
 	s   ledgerState
 }
 
-// ledgerState is what a frontDoorLedger holds and counts.
 type ledgerState struct {
 	rv                  int
 	claims, nodes       string
 	requests, writes    int
 	claimWrites         int
 	conflicts           int
-	conflictOnce        bool // moves the resourceVersion between the next read and its write
+	conflictOnce        bool
 	annotationsReceived []map[string]string
-	extra               map[string]string // further annotations the GET answers, never written
+	extra               map[string]string
 }
 
-// state is what the ledger holds, read under its lock: a copy, which no later request changes.
 func (l *frontDoorLedger) state() ledgerState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -622,7 +600,6 @@ func (l *frontDoorLedger) state() ledgerState {
 	return s
 }
 
-// change has edit change what the ledger holds, under its lock.
 func (l *frontDoorLedger) change(edit func(s *ledgerState)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -659,9 +636,6 @@ func newFrontDoorLedger(t *testing.T, claims string) *frontDoorLedger {
 					annotations[key] = *field
 				}
 			}
-			// A PartialObjectMetadata, its fields in the API server's order, indented as it
-			// answers curl, with no data and with the managed fields naming the annotation keys,
-			// which the gate must not take for the annotations themselves.
 			body, _ := json.MarshalIndent(struct {
 				Kind       string `json:"kind"`
 				APIVersion string `json:"apiVersion"`
@@ -729,12 +703,8 @@ func newFrontDoorLedger(t *testing.T, claims string) *frontDoorLedger {
 	return l
 }
 
-// partialMetadataAccept is the Accept header that has the API server answer a GET with the
-// object's PartialObjectMetadata, its metadata alone.
 const partialMetadataAccept = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"
 
-// gatePod is one front-door pod's view for the claim gate: its paths, rooted in the test's own
-// directories, and the files the tests read and write, taken from them.
 type gatePod struct {
 	name, flag, nodeIDFile string
 	paths                  dispatchCertPaths
@@ -749,13 +719,8 @@ func newGatePod(t *testing.T, name string) *gatePod {
 	return p
 }
 
-// gateNodeID is the node id a test pod's own tailscaled reports.
 func gateNodeID(pod string) string { return "n" + strings.TrimPrefix(pod, frontDoorTestPod) + "CNTRL" }
 
-// gate renders dispatchCertPublishScript for p against l with the claim gate's loop and the
-// publishing loop (dispatchCertPublishLoop) replaced by one pass of the gate, runs it, and returns
-// whether the pass let the pod advertise, and what it printed. The substitution must bite, or the
-// test would hang on the loop, so the tail is asserted first.
 func (p *gatePod) gate(t *testing.T, l *frontDoorLedger) (bool, string) {
 	t.Helper()
 	paths := p.paths
@@ -768,8 +733,6 @@ func (p *gatePod) gate(t *testing.T, l *frontDoorLedger) (bool, string) {
 	return err == nil, stdout + stderr
 }
 
-// registeredIn reports whether nodes, a ledger's registry, names p's own current node, and only
-// once.
 func registeredIn(nodes string, p *gatePod) bool {
 	n := 0
 	for _, e := range strings.Fields(nodes) {
@@ -789,11 +752,8 @@ func gateClaimsAt(ages ...time.Duration) string {
 	return strings.Join(out, " ")
 }
 
-// With nothing cached or published, a pod advertises only by taking a claim, and takes it in the
-// same write that records its node; with every claim of the week taken it does not advertise and
-// writes nothing (the negative control). A restarted container of the pod holding a claim
-// advertises again without another.
 func TestDispatchCertificateBudgetClaims(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	ok, out := p.gate(t, l)
@@ -822,9 +782,8 @@ func TestDispatchCertificateBudgetClaims(t *testing.T) {
 	require.True(t, registeredIn(s.nodes, p))
 }
 
-// A claim older than the claim window no longer counts, and is dropped when the ledger is next
-// written. The negative control is TestDispatchCertificateBudgetClaims's full week.
 func TestDispatchCertificateBudgetForgetsOldClaims(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 8*24*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	ok, out := p.gate(t, l)
@@ -834,10 +793,8 @@ func TestDispatchCertificateBudgetForgetsOldClaims(t *testing.T) {
 	require.NotContains(t, s.claims, "other2")
 }
 
-// The registry is not the claims: another pod's write keeps every entry younger than the keep
-// window, so a pod gated before its claim lapsed stays named, and the writer's own entry for an
-// older node id stays too. The negative control: an entry older than the keep window is dropped.
 func TestDispatchCertificateBudgetRegistryOutlivesTheClaims(t *testing.T) {
+	t.Parallel()
 	old := time.Now().Add(-8 * 24 * time.Hour).Unix()
 	ancient := time.Now().Add(-31 * 24 * time.Hour).Unix()
 	l := newFrontDoorLedger(t, fmt.Sprintf("%d/%sb", old, frontDoorTestPod))
@@ -854,9 +811,8 @@ func TestDispatchCertificateBudgetRegistryOutlivesTheClaims(t *testing.T) {
 	require.True(t, registeredIn(s.nodes, p), s.nodes)
 }
 
-// Two pods cannot take one claim: a write against a resourceVersion another write has moved is
-// refused, the pod does not advertise, and its next pass reads the ledger again.
 func TestDispatchCertificateBudgetClaimNeedsTheCurrentLedger(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour))
 	l.change(func(s *ledgerState) { s.conflictOnce = true })
 	p := newGatePod(t, frontDoorTestPod+"a")
@@ -871,10 +827,8 @@ func TestDispatchCertificateBudgetClaimNeedsTheCurrentLedger(t *testing.T) {
 	require.Equal(t, 1, l.state().writes)
 }
 
-// A pod whose cache holds the certificate with more than 31 days left advertises with no claim: it
-// records its node and orders nothing until the certificate falls due. One with less left must
-// claim, which, with every claim taken, it cannot: the negative control.
 func TestDispatchCertificateBudgetCachedCertificateSpendsNothing(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 3*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, frontDoorTestFQDN, time.Now().Add(60*24*time.Hour))
@@ -892,11 +846,8 @@ func TestDispatchCertificateBudgetCachedCertificateSpendsNothing(t *testing.T) {
 	require.False(t, registeredIn(l.state().nodes, q))
 }
 
-// A pod whose cache is empty but whose mounted Secret holds the certificate (a pod started before
-// a publisher wrote it) copies it into the cache, owner-only for the key, and advertises with no
-// claim. The negative controls: a published certificate for another name, and one for this name
-// with 31 days or less left, are not copied and buy nothing, with every claim taken.
 func TestDispatchCertificateBudgetCopiesThePublishedCertificate(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 3*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	writeFrontDoorCert(t, p.paths.secret, "tls", frontDoorTestFQDN, time.Now().Add(60*24*time.Hour))
@@ -931,9 +882,8 @@ func TestDispatchCertificateBudgetCopiesThePublishedCertificate(t *testing.T) {
 	}
 }
 
-// The gate asks nothing and sets no flag before the advertiser has read this pod's own node id: a
-// pod the registry cannot name never advertises. The negative control: with the id, it does.
 func TestDispatchCertificateBudgetNeedsThePodsOwnNodeID(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	require.NoError(t, os.Remove(p.nodeIDFile))
@@ -948,11 +898,8 @@ func TestDispatchCertificateBudgetNeedsThePodsOwnNodeID(t *testing.T) {
 	require.True(t, registeredIn(s.nodes, p), s.nodes)
 }
 
-// The gate keeps the registry naming this pod's current node: a pass with the flag set and its
-// entry in place writes nothing (the negative control), one whose entry is gone writes it again,
-// and one whose node id file names a new node records the new id and puts it first in the flag,
-// all without a claim, keeping the pod's entry for its old node id.
 func TestDispatchCertificateBudgetReRegisters(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	ok, out := p.gate(t, l)
@@ -985,10 +932,8 @@ func TestDispatchCertificateBudgetReRegisters(t *testing.T) {
 	require.Equal(t, claims, s.claimWrites)
 }
 
-// A node id that is not alphanumeric, as no StableNodeID is, is never written into the gate's
-// merge patch: the pass asks nothing, writes nothing and sets no flag. The negative control is
-// every other gate test, whose ids are alphanumeric.
 func TestDispatchCertificateBudgetRefusesAnInjectedNodeID(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	injected := `x","x":"y"}},"data":{"tls.key":"QUFBQQ=="},"z":{"a":{"b":"`
@@ -1001,8 +946,8 @@ func TestDispatchCertificateBudgetRefusesAnInjectedNodeID(t *testing.T) {
 	require.Contains(t, out, "not alphanumeric")
 }
 
-// The gate writes the two annotations it keeps and no other, under Dispatch's own keys.
 func TestDispatchCertificateBudgetWritesOnlyItsTwoAnnotations(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, "")
 	p := newGatePod(t, frontDoorTestPod+"a")
 	ok, out := p.gate(t, l)
@@ -1016,14 +961,8 @@ func TestDispatchCertificateBudgetWritesOnlyItsTwoAnnotations(t *testing.T) {
 	require.ElementsMatch(t, []string{"legion.dev/certificate-claims", "legion.dev/front-door-nodes"}, keys)
 }
 
-// An epoch the gate did not write itself, with a leading zero or more digits than the shell's
-// integers hold, is skipped as malformed, like a non-numeric one, in both annotations: the pass
-// still decides, here taking the third claim beside the two live ones. Shell arithmetic reads a
-// leading zero as octal and fails on 8 or 9, and dash fails on an overflow; either error ends the
-// gate's background subshell, and with it the container, whose every restart would read the same
-// ledger and end again, so no pod reading that ledger would ever advertise again. The negative
-// control is TestDispatchCertificateBudgetClaims, whose epochs are well formed.
 func TestDispatchCertificateBudgetSkipsAMalformedEpoch(t *testing.T) {
+	t.Parallel()
 	malformed := fmt.Sprintf("08/%sother8 0177/%sother9 99999999999999999999999/%sother10", frontDoorTestPod, frontDoorTestPod, frontDoorTestPod)
 	l := newFrontDoorLedger(t, malformed+" "+gateClaimsAt(time.Hour, 2*time.Hour))
 	l.change(func(s *ledgerState) { s.nodes = fmt.Sprintf("09/%sgone/ngoneCNTRL", frontDoorTestPod) })
@@ -1038,11 +977,8 @@ func TestDispatchCertificateBudgetSkipsAMalformedEpoch(t *testing.T) {
 	require.True(t, registeredIn(s.nodes, p), s.nodes)
 }
 
-// The gate reads its ledger by the annotation's exact key: a key that differs only where the
-// real key has a dot (here sorting after it, where a regex dot would take it in its place) is
-// not the ledger, so a week whose three claims are taken stays taken. The negative control is
-// TestDispatchCertificateBudgetClaims's open week.
 func TestDispatchCertificateBudgetReadsOnlyItsOwnAnnotation(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 3*time.Hour))
 	l.change(func(s *ledgerState) {
 		s.extra = map[string]string{strings.Replace(dispatchCertificateClaimsAnnotation, ".", "x", 1): gateClaimsAt(100 * 24 * time.Hour)}
@@ -1054,11 +990,8 @@ func TestDispatchCertificateBudgetReadsOnlyItsOwnAnnotation(t *testing.T) {
 	require.Zero(t, l.state().claimWrites, out)
 }
 
-// A ledger value a hand edit left holding a quote, which the gate's read cuts short at the
-// escaping backslash, costs only that entry: the gate still decides, and its write is valid JSON
-// the API server takes, rather than a 400 on every pass. The negative control is
-// TestDispatchCertificateBudgetClaims, whose entries are all well formed.
 func TestDispatchCertificateBudgetDropsAnEntryItCannotWrite(t *testing.T) {
+	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour)+` `+fmt.Sprintf(`%d/%s"quoted`, time.Now().Unix(), frontDoorTestPod))
 	p := newGatePod(t, frontDoorTestPod+"a")
 	ok, out := p.gate(t, l)

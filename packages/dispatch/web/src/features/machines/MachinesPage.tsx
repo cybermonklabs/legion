@@ -3,33 +3,25 @@ import { Link } from "react-router-dom";
 
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
-import { useAgents } from "../conversation/useAgents";
-import { buildMachinePath } from "../refs/routes";
+} from "../../theme/shell-classes";
+import { useAgentRows } from "../refs/agent-registry";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { machineList, sessionCountSentence } from "./machine-model";
+import { machineList } from "./machine-model";
+import { MachineList } from "./ui/MachineList";
 
-/**
- * Every machine a live session names, with how many sessions are on it and how many of those are
- * in a tmux pane: the second count says which machines have a layout to draw. The list is the
- * agent registry grouped by `host` and nothing else, so it adds no read to the page's one shared
- * poll.
- */
 export function MachinesPage(): ReactNode {
   useDocumentTitle("Machines · Dispatch");
-  const { agents, current, error, isError, isPending } = useAgents(true, true);
+  const { agents, current, error, isError, isPending } = useAgentRows();
   const machines = useMemo(() => machineList(agents), [agents]);
 
   if (isPending) return <LoadingSkeleton label="Loading machines" />;
-  // A refresh that failed keeps the rows it has; with no rows there is nothing to keep.
   if (isError && agents.length === 0) {
     return <p className={dangerText}>Could not load agents: {error}</p>;
   }
@@ -48,7 +40,6 @@ export function MachinesPage(): ReactNode {
         </p>
       </header>
       {machines.length === 0 ? (
-        // Only a current list says that nobody is connected.
         current ? (
           <EmptyState
             label="Machines empty state"
@@ -56,27 +47,7 @@ export function MachinesPage(): ReactNode {
           />
         ) : null
       ) : (
-        <ul className="space-y-2" data-testid="machine-list">
-          {machines.map((machine) => (
-            <li
-              className={`rounded-xl border ${card} ${borderDefault}`}
-              data-in-tmux={machine.inTmux}
-              data-machine={machine.host}
-              data-sessions={machine.sessions}
-              data-testid="machine-row"
-              key={machine.host}
-            >
-              <Link className="flex w-full flex-col px-3 py-2" to={buildMachinePath(machine.host)}>
-                <span className={`min-w-0 break-words font-medium ${textPrimaryOnCanvas}`}>
-                  {machine.host}
-                </span>
-                <span className={`text-xs ${textMutedOnCanvas}`}>
-                  {sessionCountSentence(machine)}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <MachineList machines={machines} />
       )}
     </section>
   );

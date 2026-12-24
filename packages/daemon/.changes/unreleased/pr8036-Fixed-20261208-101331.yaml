@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    `TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost` waits for the ladder to take its
+    running mark off before it counts GitHub's reads and the running ladders, rather than counting
+    as soon as the issue reaches accepting: the ladder takes the mark off only after the read whose
+    answer moved the issue, so the count could run first. It still asserts two reads and no running
+    ladder, and a mark that stays fails the wait.
+time: 2026-12-08T10:13:31Z
+custom:
+    Issue: pr8036

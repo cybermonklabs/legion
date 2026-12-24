@@ -1,0 +1,696 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+const signOffReason = "sign-off"
+
+func newSignOffWakeRig(t *testing.T) *priorityWakeRig {
+	t.Helper()
+	r := newPriorityWakeRig(t)
+	r.rt.fake().InPod = true
+	return r
+}
+
+func (r *priorityWakeRig) rootIn(at phase.Phase) string {
+	r.t.Helper()
+	r.issue++
+	key := fmt.Sprintf("LEGION-%d", r.issue)
+	putOutboxIssue(r.t, r.pool, r.records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: at,
+		Generation: 1, Status: workflow.PhaseStatus(at), Rank: "U"})
+	if _, err := r.st.OpenTreeLifecycle(r.t.Context(), "legion", key, "workflow"); err != nil {
+		r.t.Fatal(err)
+	}
+	return key
+}
+
+func (r *priorityWakeRig) engine() *workflow.Engine {
+	r.t.Helper()
+	tables, err := r.st.PodRecordsOf("LEGION")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables,
+		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
+}
+
+func (r *priorityWakeRig) queuedStarts(issue string, role claim.Role) []record.OutboxRow {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select id, kind, issue, payload, created_at, next_at from outbox
+		where kind = 'supervise' and issue = $1 and payload->>'op' = 'start' and payload->>'role' = $2 order by id`,
+		issue, string(role))
+	if err != nil {
+		r.t.Fatalf("read the starts of %s's %s: %v", issue, role, err)
+	}
+	starts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var out record.OutboxRow
+		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload, &out.CreatedAt, &out.NextAt)
+	})
+	if err != nil {
+		r.t.Fatalf("read the starts of %s's %s: %v", issue, role, err)
+	}
+	return starts
+}
+
+func (r *priorityWakeRig) runQueuedStart(issue string, role claim.Role, at phase.Phase) claim.Token {
+	r.t.Helper()
+	starts := r.queuedStarts(issue, role)
+	if len(starts) != 1 {
+		r.t.Fatalf("the outbox holds %d starts of %s's %s, want the one the workflow queued", len(starts), issue, role)
+	}
+	row := starts[0]
+	decoded, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		r.t.Fatalf("decode the start of %s's %s: %v", issue, role, err)
+	}
+	if start, ok := decoded.(record.SuperviseRequest); !ok || start.Phase != at {
+		r.t.Fatalf("the outbox holds %+v for %s's %s, want the start of its phase %s", decoded, issue, role, at)
+	}
+	if err := r.runner.execute(r.t.Context(), row); err != nil {
+		r.t.Fatalf("execute row %d, the start of %s's %s: %v", row.ID, issue, role, err)
+	}
+	return mustClaimToken(r.t, issue, role)
+}
+
+func (r *priorityWakeRig) phaseStart(role claim.Role, at phase.Phase) claim.Token {
+	r.t.Helper()
+	key := r.rootIn(at)
+	holdSlot(r.t, r.pool, key)
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return workflow.StartOrOwe(ctx, tx, r.records, key, record.SuperviseRequest{Op: "start", Tree: key, Role: role,
+			Task: fmt.Sprintf("Work the %s phase of %s.", at, key), Phase: at, Generation: 1}, r.clock.Now())
+	}); err != nil {
+		r.t.Fatalf("queue the start of %s's %s: %v", key, role, err)
+	}
+	return r.runQueuedStart(key, role, at)
+}
+
+func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string) {
+	r.t.Helper()
+	if got := readIssue(r.t, r.pool, issue); got == nil || got.Phase != want {
+		r.t.Fatalf("after %s the record holds %s as %+v, want it in %s", what, issue, got, want)
+	}
+}
+
+func (r *priorityWakeRig) signedOffIntoMerging() string {
+	r.t.Helper()
+	key := r.rootIn(phase.Accepting)
+	r.signOffIntoMerging(key)
+	return key
+}
+
+func (r *priorityWakeRig) signOffIntoMerging(key string) {
+	r.t.Helper()
+	owner := mustClaimToken(r.t, key, claim.RoleArchitect)
+	seedAcceptanceRun(r.t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
+	engine := r.engine()
+	r.signOff(key, engine)
+	r.wantPhase(key, phase.Retro, "the owner's sign-off")
+	r.completeRetro(key, "sha-"+key, engine)
+	r.wantPhase(key, phase.Merging, "the retro's completion")
+}
+
+func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
+	r.t.Helper()
+	ctx := r.t.Context()
+	key := r.rootIn(phase.Admitted)
+	head, number := fmt.Sprintf("%040d", r.issue), 100+r.issue
+	holdSlot(r.t, r.pool, key)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(r.t, key, claim.RoleArchitect), GivenAt: r.clock.Now()}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
+			State: record.TaskWaiting}
+		roles := planwords.BuiltinRoles()
+		var steps []record.PlanStep
+		for i, word := range []string{"implementer", "acceptance:owner", "reviewer"} {
+			role, agent, _ := strings.Cut(word, ":")
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: role,
+				AgentKey: agent, Type: roles[role].Type})
+		}
+		if err := r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
+			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), HeadSHA: head, CheckedHead: head,
+			Failing: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	}); err != nil {
+		r.t.Fatalf("seed the plan and the pull request of %s: %v", key, err)
+	}
+	engine := r.engine()
+	if err := store.TransactScoped(ctx, r.pool, "the first step's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = engine.OpenFact(ctx)
+		admitted, err := r.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if err := engine.StartFirstPhase(ctx, tx, *admitted, nil); err != nil {
+			return err
+		}
+		return engine.SettleFact(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("start the first step of %s: %v", key, err)
+	}
+	r.wantPhase(key, phase.Implementing, "admission's start of its first step")
+	if oldLine {
+		tag, err := r.pool.Exec(ctx, `update run_retros set retro_beside_merge = false where issue = $1 and generation = 1`, key)
+		if err != nil || tag.RowsAffected() != 1 {
+			r.t.Fatalf("mark the run of %s as one of the line before the retro beside the merge: %d rows, %v", key, tag.RowsAffected(), err)
+		}
+	}
+	applyCompletion(r.t, r.pool, "implemented-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+		Role: claim.RoleImplementer, Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "implemented",
+		Commit: head, HandoffRecord: "implement-" + key, HandoffVersion: 1}, engine)
+	r.wantPhase(key, phase.Accepting, "the implementer's completion")
+	r.signOff(key, engine)
+	r.wantPhase(key, phase.Reviewing, "the owner's sign-off")
+	seedReviewerSession(r.t, r.pool, "LEGION", key, "ses-reviewer")
+	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
+		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
+		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
+	var reviewed record.Run
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		reviewed, found, err = r.records.LatestRun(ctx, tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
+		if err == nil && !found {
+			return fmt.Errorf("the reviewer's run of %s is missing", key)
+		}
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
+		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
+		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
+	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
+		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
+	if oldLine {
+		r.wantPhase(key, phase.Retro, "the reviewer's approval")
+		r.completeRetro(key, head, engine)
+	}
+	r.wantPhase(key, phase.Merging, "the pass of the task's last step")
+	return key
+}
+
+func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
+	r.t.Helper()
+	var entry record.StepEntry
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		entry, err = openStepNow(ctx, tx, r.records, key)
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the run of %s's acceptance: %v", key, err)
+	}
+	applyFact(r.t, r.pool, "api", "sign-off-"+key, intake.SignOff{Issue: key, By: mustClaimToken(r.t, key, claim.RoleArchitect),
+		Generation: 1, Entry: entry}, engine)
+}
+
+func (r *priorityWakeRig) completeRetro(key, commit string, engine *workflow.Engine) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, "retro-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+		Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "retro done", Commit: commit}, engine)
+}
+
+func (r *priorityWakeRig) mergerAfterSignOff() claim.Token {
+	r.t.Helper()
+	return r.runQueuedStart(r.signedOffIntoMerging(), claim.RoleMerger, phase.Merging)
+}
+
+func (r *priorityWakeRig) retiredMerger(key string) claim.Token {
+	r.t.Helper()
+	token := mustClaimToken(r.t, key, claim.RoleMerger)
+	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
+	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", key, key, claim.RoleMerger
+	c.State, c.ServingGeneration, c.Locator = supervise.StateRetired, 1, nil
+	m, created, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c, "")
+	if err != nil {
+		r.t.Fatalf("record the retired merger of %s: %v", key, err)
+	}
+	if got := m.Claim(); !created || got.Token != token || got.State != supervise.StateRetired {
+		r.t.Fatalf("the supervisor holds %s as %s (created %t), want the retired merger %s", got.Token, got.State, created, token)
+	}
+	return token
+}
+
+func (r *priorityWakeRig) displacedRelaunches(n int) []claim.Token {
+	r.t.Helper()
+	tokens := make([]claim.Token, 0, n)
+	for range n {
+		c := r.seed(supervise.StateWorking)
+		r.observe(c, true)
+		tokens = append(tokens, c.Token)
+	}
+	return tokens
+}
+
+func (r *priorityWakeRig) wantWaitingInThePacing(token claim.Token) {
+	r.t.Helper()
+	m, ok := r.sup.Machine(token)
+	if !ok {
+		r.t.Fatalf("the rig supervises no claim %s", token)
+	}
+	if view := m.View(); view.WakeWaiting == nil || len(r.rt.launches()) != 0 {
+		r.t.Fatalf("%s is %s waiting %+v with launches %v, want its launch waiting in the pacing and nothing launched",
+			token, view.State, view.WakeWaiting, r.rt.launches())
+	}
+}
+
+func (r *priorityWakeRig) wantHeldByThePause(token claim.Token) {
+	r.t.Helper()
+	m, ok := r.sup.Machine(token)
+	if !ok {
+		r.t.Fatalf("the rig supervises no claim %s", token)
+	}
+	if view := m.View(); view.State != supervise.StateLaunching || view.Locator != nil || view.WakeWaiting != nil || len(r.rt.launches()) != 0 {
+		r.t.Fatalf("%s is %s recording %+v waiting %+v with launches %v, want its launch held by the pause's gate and nothing launched",
+			token, view.State, view.Locator, view.WakeWaiting, r.rt.launches())
+	}
+}
+
+func (r *priorityWakeRig) wantWakeReason(token claim.Token, queue, reason string) {
+	r.t.Helper()
+	line, ok := wakeLineOf(r.t, r.logged, token)
+	if !ok {
+		r.t.Errorf("%s wrote no wake line", token)
+		return
+	}
+	got, named := line["reason"]
+	if line["queue"] != queue || (reason == "" && named) || (reason != "" && got != reason) {
+		r.t.Errorf("the launch of %s wrote %v; want the queue %q with the reason %q (none for \"\")", token, line, queue, reason)
+	}
+}
+
+func (r *priorityWakeRig) pausable() *projectPause {
+	r.t.Helper()
+	cfg := config.Config{Project: "LEGION", WorkerWakesPerMinute: testWakeRate, WorkerWakeBurst: testWakeBurst,
+		Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+			IdleRelease: config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 120}}}}
+	w := &workflowRuntime{pool: r.pool, records: r.records, handlers: []intake.Handler{r.engine()}, log: quietLogger()}
+	pauses, err := newProjectPause(r.t.Context(), cfg, r.st, "legion", w, r.clock, quietLogger(), nil)
+	if err != nil {
+		r.t.Fatalf("build the project's pause: %v", err)
+	}
+	r.sup.deps.Paused, r.sup.deps.PauseStopped = pauses.service.Paused, pauses.stopped
+	pauses.supervisor = r.sup
+	return pauses
+}
+
+func (r *priorityWakeRig) drainEveryMachine(what string) {
+	r.t.Helper()
+	for _, m := range r.sup.supervised() {
+		token := m.Published().Token
+		done := make(chan struct{})
+		r.sup.drained(token, done)
+		testwait.Receive(r.t, fmt.Sprintf("the machine of %s to handle %s", token, what), done)
+	}
+}
+
+func (r *priorityWakeRig) superviseRowOf(issue, what, where string) record.OutboxRow {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select id, kind, issue, payload, created_at, next_at from outbox
+		where kind = 'supervise' and issue = $1 and `+where+` order by id`, issue)
+	if err != nil {
+		r.t.Fatalf("read %s: %v", what, err)
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var out record.OutboxRow
+		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload, &out.CreatedAt, &out.NextAt)
+	})
+	if err != nil {
+		r.t.Fatalf("read %s: %v", what, err)
+	}
+	if len(found) != 1 {
+		r.t.Fatalf("the outbox holds %d rows of %s, want one", len(found), what)
+	}
+	return found[0]
+}
+
+func (r *priorityWakeRig) pauseStopsTheWaitingMerger(pauses *projectPause, key string, merger claim.Token) record.OutboxRow {
+	r.t.Helper()
+	r.wantWaitingInThePacing(merger)
+	if _, err := pauses.service.Pause(r.t.Context(), pauseOperator, "the model provider is refusing every request"); err != nil {
+		r.t.Fatalf("pause LEGION: %v", err)
+	}
+	stop := r.superviseRowOf(key, "the pause's stop of the merger", `payload->>'op' = 'pause_stop' and payload->>'role' = 'merger'`)
+	if err := r.runner.execute(r.t.Context(), stop); err != nil {
+		r.t.Fatalf("execute row %d, the pause's stop of %s: %v", stop.ID, merger, err)
+	}
+	m, _ := r.sup.Machine(merger)
+	if c := m.Claim(); c.State != supervise.StateSuspended || !c.SignOffMarked() {
+		r.t.Fatalf("the pause's stop left %s %s, its sign-off mark standing %t; want it suspended and its mark standing",
+			merger, c.State, c.SignOffMarked())
+	}
+	start := r.superviseRowOf(key, "the pause's start of the merger",
+		`payload->>'op' = 'start' and payload->>'role' = 'merger' and payload->>'wakeKind' = 'pause'`)
+	decoded, err := record.DecodeOutboxPayload(start)
+	if err != nil {
+		r.t.Fatalf("decode row %d, the pause's start of %s: %v", start.ID, merger, err)
+	}
+	if request, ok := decoded.(record.SuperviseRequest); !ok || !request.AfterSignOff || request.Phase != "" || request.Task != "" {
+		r.t.Fatalf("the pause's start of %s is %+v; want it to carry the sign-off's mark of the launch the pause stopped", merger, decoded)
+	}
+	return start
+}
+
+type owingStore struct {
+	*store.Store
+	owe atomic.Bool
+}
+
+func (s *owingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+	if s.owe.CompareAndSwap(true, false) {
+		return errors.New("the database did not answer the claim's write")
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
+	t.Parallel()
+	t.Run("no plan rows", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		displaced := r.displacedRelaunches(20)
+		tester := r.phaseStart(claim.RoleTester, phase.Testing)
+		merger := r.mergerAfterSignOff()
+		reviewer := r.phaseStart(claim.RoleReviewer, phase.Reviewing)
+
+		launches := r.run(23)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range slices.Concat(displaced, []claim.Token{tester, reviewer}) {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced, []claim.Token{tester, reviewer}))
+		if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+			t.Fatalf("the merger launched at %s; want the earliest held turn, %s", at, wakeOrigin.Add(testWakeInterval))
+		}
+	})
+
+	for _, line := range []struct {
+		name    string
+		oldLine bool
+	}{{"the retro beside the merge", false}, {"the retro before the merge", true}} {
+		t.Run("implementer acceptance:owner reviewer, "+line.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSignOffWakeRig(t)
+			displaced := r.displacedRelaunches(20)
+			merger := r.runQueuedStart(r.signedOffBeforeTheReview(line.oldLine), claim.RoleMerger, phase.Merging)
+			r.wantWaitingInThePacing(merger)
+
+			launches := r.run(21)
+			r.wantWakeReason(merger, "message", signOffReason)
+			for _, token := range displaced {
+				r.wantWakeReason(token, "other", "")
+			}
+			wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced))
+			if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+				t.Fatalf("the merger launched at %s; want the earliest held turn, %s", at, wakeOrigin.Add(testWakeInterval))
+			}
+		})
+	}
+
+	t.Run("a retired merger with a free token", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		key := r.rootIn(phase.Accepting)
+		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
+		r.clock.advance(testWakeInterval)
+		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		testwait.Eventually(t, "the retired merger's launch", func() bool { return len(r.rt.launches()) > 0 })
+		launches := r.rt.launches()
+		if want := wakeOrigin.Add(testWakeInterval); len(launches) != 1 || launches[0].claim != merger || !launches[0].at.Equal(want) {
+			t.Fatalf("the start of the retired merger made the launches %v; want the one of %s at %s, with no turn waited", launches, merger, want)
+		}
+		r.wantWakeReason(merger, "message", signOffReason)
+		if line, _ := wakeLineOf(t, r.logged, merger); line["waited"] != false {
+			t.Errorf("the launch of %s wrote %v; want a launch that waited no turn", merger, line)
+		}
+	})
+
+	t.Run("a retired merger behind a backlog", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		displaced := r.displacedRelaunches(20)
+		key := r.rootIn(phase.Accepting)
+		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
+		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		r.wantWaitingInThePacing(merger)
+
+		launches := r.run(21)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range displaced {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced))
+		if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+			t.Fatalf("the merger launched at %s; want the earliest held turn, %s", at, wakeOrigin.Add(testWakeInterval))
+		}
+	})
+
+	t.Run("the start's record of its row owed, then the row run again", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		displaced := r.displacedRelaunches(20)
+		key := r.signedOffIntoMerging()
+		owing := &owingStore{Store: r.st}
+		r.sup.deps.Store = owing
+		starts := r.queuedStarts(key, claim.RoleMerger)
+		if len(starts) != 1 {
+			t.Fatalf("the outbox holds %d starts of %s's merger, want the one the workflow queued", len(starts), key)
+		}
+		owing.owe.Store(true)
+		if err := r.runner.execute(t.Context(), starts[0]); err == nil || !strings.Contains(err.Error(), "record the start of claim") {
+			t.Fatalf("the merger's start with its record of the row unwritten = %v; want the row failed at that record for its retry", err)
+		}
+		merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		r.wantWaitingInThePacing(merger)
+
+		launches := r.run(21)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range displaced {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced))
+	})
+}
+
+func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
+	t.Parallel()
+	t.Run("a restart", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		older := r.start(pods.WakeChecks)
+		merger := r.mergerAfterSignOff()
+		r.wantWaitingInThePacing(merger)
+		claims := r.bootOwing(owedWork{older.Token, wakeOrigin.Add(-time.Hour)})
+		read := map[claim.Token]supervise.Claim{}
+		for _, c := range claims {
+			read[c.Token] = c
+		}
+		if early, late := owedSince(read[older.Token]), owedSince(read[merger]); compareOwed(early, late) >= 0 {
+			t.Fatalf("the boot read the resume owed since %s and the merger since %s; want the resume owed first, so the owed order alone launches it first",
+				early, late)
+		}
+		launches := r.run(2)
+		r.wantWakeReason(merger, "message", signOffReason)
+		r.wantWakeReason(older.Token, "other", "")
+		wantWakeOrder(t, launches, []claim.Token{merger, older.Token})
+	})
+
+	t.Run("a pause", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		pauses := r.pausable()
+		displaced := r.displacedRelaunches(20)
+		key := r.signedOffIntoMerging()
+		if _, err := pauses.service.Pause(t.Context(), pauseOperator, "the model provider is refusing every request"); err != nil {
+			t.Fatalf("pause LEGION: %v", err)
+		}
+		merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		r.wantHeldByThePause(merger)
+		if _, _, err := pauses.service.Resume(t.Context(), pauseOperator); err != nil {
+			t.Fatalf("resume LEGION: %v", err)
+		}
+		r.drainEveryMachine("the resume's event")
+
+		launches := r.run(21)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range displaced {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced))
+		if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+			t.Fatalf("the merger launched at %s; want the earliest held turn, %s", at, wakeOrigin.Add(testWakeInterval))
+		}
+	})
+
+	t.Run("a pause that stops the merger's waiting launch", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		pauses := r.pausable()
+		displaced := r.displacedRelaunches(20)
+		key := r.signedOffIntoMerging()
+		merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		start := r.pauseStopsTheWaitingMerger(pauses, key, merger)
+		if _, _, err := pauses.service.Resume(t.Context(), pauseOperator); err != nil {
+			t.Fatalf("resume LEGION: %v", err)
+		}
+		r.drainEveryMachine("the resume's event")
+		if err := r.runner.execute(t.Context(), start); err != nil {
+			t.Fatalf("execute row %d, the pause's start of %s: %v", start.ID, merger, err)
+		}
+
+		launches := r.run(21)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range displaced {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced))
+	})
+
+	t.Run("a pause that stops the merger's waiting launch, then a restart", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		pauses := r.pausable()
+		older := r.start(pods.WakeChecks)
+		key := r.signedOffIntoMerging()
+		merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		start := r.pauseStopsTheWaitingMerger(pauses, key, merger)
+		if _, _, err := pauses.service.Resume(t.Context(), pauseOperator); err != nil {
+			t.Fatalf("resume LEGION: %v", err)
+		}
+		r.drainEveryMachine("the resume's event")
+		r.bootOwing(owedWork{older.Token, wakeOrigin.Add(-time.Hour)})
+		if err := r.runner.execute(t.Context(), start); err != nil {
+			t.Fatalf("execute row %d, the pause's start of %s after the restart: %v", start.ID, merger, err)
+		}
+
+		launches := r.run(2)
+		r.wantWakeReason(merger, "message", signOffReason)
+		r.wantWakeReason(older.Token, "other", "")
+		wantWakeOrder(t, launches, []claim.Token{merger, older.Token})
+	})
+}
+
+func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		enterAgain bool
+	}{{"the issue left merging", false}, {"the issue left merging and entered it again unsigned", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSignOffWakeRig(t)
+			pauses := r.pausable()
+			displaced := r.displacedRelaunches(20)
+			key := r.signedOffIntoMerging()
+			merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+			start := r.pauseStopsTheWaitingMerger(pauses, key, merger)
+			engine := r.engine()
+			applyFact(t, r.pool, "api", "back-"+key, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Retro,
+				Reason: "the retro missed a finding"}, engine)
+			r.wantPhase(key, phase.Retro, "the merger's move back")
+			if tc.enterAgain {
+				applyCompletion(t, r.pool, "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+					Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "retro done again", Commit: "sha-" + key}, engine)
+				r.wantPhase(key, phase.Merging, "the retro's end again")
+			}
+			if _, _, err := pauses.service.Resume(t.Context(), pauseOperator); err != nil {
+				t.Fatalf("resume LEGION: %v", err)
+			}
+			r.drainEveryMachine("the resume's event")
+			if err := r.runner.execute(t.Context(), start); err != nil {
+				t.Fatalf("execute row %d, the pause's start of %s: %v", start.ID, merger, err)
+			}
+
+			launches := r.run(21)
+			r.wantWakeReason(merger, "other", "")
+			wantWakeOrder(t, launches, slices.Concat(displaced, []claim.Token{merger}))
+		})
+	}
+	for _, tc := range []struct {
+		name       string
+		entryMoves bool
+	}{{"the issue leaves merging at the launch's turn", false}, {"the merger's entry moves on before the launch's turn", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSignOffWakeRig(t)
+			pauses := r.pausable()
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
+			displaced := r.displacedRelaunches(20)
+			key := r.signedOffIntoMerging()
+			merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+			start := r.pauseStopsTheWaitingMerger(pauses, key, merger)
+			if _, _, err := pauses.service.Resume(t.Context(), pauseOperator); err != nil {
+				t.Fatalf("resume LEGION: %v", err)
+			}
+			r.drainEveryMachine("the resume's event")
+			if err := r.runner.execute(t.Context(), start); err != nil {
+				t.Fatalf("execute row %d, the pause's start of %s: %v", start.ID, merger, err)
+			}
+			m, _ := r.sup.Machine(merger)
+			if c := m.Claim(); !c.SignOffMarked() || c.SignOffMarkRow != start.ID {
+				t.Fatalf("the pause's start of the work it carries on left %s marked by row %d, standing %t; want its own row's mark standing",
+					merger, c.SignOffMarkRow, c.SignOffMarked())
+			}
+			r.wantWaitingInThePacing(merger)
+			engine := r.engine()
+			retroEnds := func(id string) {
+				t.Helper()
+				applyCompletion(t, r.pool, id, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+					Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "retro done: " + id, Commit: "sha-" + key}, engine)
+				r.wantPhase(key, phase.Merging, "the retro's end "+id)
+			}
+			applyFact(t, r.pool, "api", "back-"+key, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Retro,
+				Reason: "the retro missed a finding"}, engine)
+			r.wantPhase(key, phase.Retro, "the merger's move back")
+			if tc.entryMoves {
+				retroEnds("retro-again-" + key)
+			}
+
+			wantWakeOrder(t, r.run(20), displaced)
+			if c := m.Claim(); c.SignOffMarked() || !c.SignOffMarkAt.IsZero() {
+				t.Fatalf("the launch of work the issue left ended with %s's mark of row %d at %s; want it ended", merger, c.SignOffMarkRow, c.SignOffMarkAt)
+			}
+			if !tc.entryMoves {
+				retroEnds("retro-again-" + key)
+			}
+			starts := r.queuedStarts(key, claim.RoleMerger)
+			if err := r.runner.execute(t.Context(), starts[len(starts)-1]); err != nil {
+				t.Fatalf("execute the merger's start of its next entry into merging: %v", err)
+			}
+			launches := r.run(21)
+			r.wantWakeReason(merger, "other", "")
+			wantWakeOrder(t, launches, slices.Concat(displaced, []claim.Token{merger}))
+		})
+	}
+}

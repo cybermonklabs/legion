@@ -5,6 +5,8 @@
 -- issue reaches awaiting_merge, so the packet is kept with the completion across a design gate
 -- that refused it until a human approves. The outbox kind of its merge queue publish is admitted by
 -- 0021, which sets the kind list after 0020's.
+--
+-- It carries no way back.
 alter table phases add column summary text not null default '';
 
 -- A tree close and a workspace removal name the root generation of the linger they expire

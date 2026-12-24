@@ -2,31 +2,22 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
-// A text whose whole search vector would pass Postgres's limit on one tsvector is written, and
-// indexed by the words that open it, in every table search reads (LEGION-505). Before 0087 its
-// write failed with `string is too long for tsvector`, so a document holding such text could
-// never version, and an issue titled with it, or an ask, comment or message holding it, was never
-// stored. An issue's key is indexed whole whatever its title holds.
 func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	seedSearchDocument(t, ctx, store)
 	text := searchtest.DistinctWords(100_000, "\n")
 
-	var pgErr *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, text); !errors.As(err, &pgErr) || pgErr.Code != "54000" {
-		t.Fatalf("to_tsvector of the text = %v, want 54000 string is too long for tsvector: the text must pass the limit", err)
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, text); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("to_tsvector of the text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 
 	for _, row := range []struct{ table, insert, vector string }{
@@ -68,16 +59,10 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 	}
 }
 
-// A text cut to fit is cut between two words. Postgres's parser reads what is left of a word cut
-// short as a word of its own, so a cut at a character count inside `w050000` indexed a lexeme the
-// text does not hold, and a search for it found the text. `intro ` moves every word off the halves'
-// boundaries, which the fixed width of `w000001 w000002 …` alone would put between two words.
 func TestATextCutToFitIsIndexedByWholeWords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	var fragments []string
 	var opening bool
 	if err := store.Pool.QueryRow(ctx, `
@@ -95,17 +80,10 @@ func TestATextCutToFitIsIndexedByWholeWords(t *testing.T) {
 	}
 }
 
-// search_vector runs in any query, the duplicate check's included. Its exception block opens a
-// subtransaction, which a parallel query refuses in its leader as in its workers ("cannot start
-// subtransactions during a parallel operation"), so the function is parallel unsafe and no plan
-// that calls it runs in parallel. debug_parallel_query has Postgres plan every query it can in
-// parallel, so this read fails if the function is ever marked parallel safe or restricted.
 func TestSearchVectorRunsInAQueryPostgresWouldRunInParallel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	seedSearchDocument(t, ctx, store)
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {

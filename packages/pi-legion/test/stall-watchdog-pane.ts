@@ -1,16 +1,13 @@
-// The pane the stall watch's live proof drives: one Legion phase-worker session on the real Oh My
-// Pi, with the stand-in that is its model gateway, its daemon and its Envoy listener, and the
-// helpers a case reads it with. The cases are in `extensions/legion-stall-watchdog-omp.test.ts`,
-// and what was measured to build them is in that file's own header; nothing here is a case, so
-// this module runs nothing on import but the constants below.
+import { afterEach } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import type { LegionState } from "@legion/contracts/legion-api";
+import { stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
   type Block,
   type Cleanup,
   call,
   deliveryFor,
+  isSelfCheck,
   messageStream,
   ompNatsGuard,
   ompRoot,
@@ -20,7 +17,9 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { until } from "@legion/test-fixtures/wait";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
   STALL_WATCH_ENTRY,
@@ -31,11 +30,8 @@ import {
 import { stallExitsFile } from "../src/stall-exits";
 import { awaitSettled, transcriptEntries } from "./transcript-entries";
 
-/** The binary (LEGION_TEST_OMP) and the NATS server (LEGION_TEST_NATS_URL) every case here runs
- *  against: a run without both skips, except on GitHub Actions, where it throws (`ompNatsGuard`). */
 const ompNats = ompNatsGuard();
 
-/** What the cases in extensions/legion-stall-watchdog-omp.test.ts pass `test.skipIf`. */
 export const skip = ompNats.skip;
 
 const PROJECT = "watch";
@@ -43,65 +39,62 @@ export const ROLE = "implementer";
 const TREE = "WATCH-1";
 export const ISSUE = "WATCH-2";
 
-/** The registration secret the stand-in daemon answers, and the boot token the pane starts with:
- * random, as the daemon's are, since the pane holds each (`@legion/contracts/held-secrets`). */
 const REGISTRATION_SECRET = fixtureSecret("reg");
 const BOOT_TOKEN = fixtureSecret("boot");
 
-/** The daemon's assignment, sent as the RPC prompt. Every turn of the pane's own conversation
- * carries it, which is what tells a turn from a side request. */
 const ASSIGNMENT = `Implement ${ISSUE}. WATCH-ROLE-ASSIGNMENT.`;
 
-/** Who a phase worker's stuck call is told about: the tree's architect, on the role topic
- * `roleToken` builds (`packages/contracts/src/legion-roles.ts`). */
 export const ARCHITECT_TOPIC = `notifications.role.legion-${PROJECT}-${TREE.toLowerCase()}-architect`;
 
-/** The bound for a call no deadline judges (`LEGION_STALL_CALL_BOUND_MS`): six seconds, so a
- * wedged cell is overdue one sweep after it starts rather than four hours later. */
 export const BOUND_MS = 6_000;
 
-/** The gap between the ladder's steps (`LEGION_STALL_STEP_MS`): four seconds, so each step lands
- * on the sweep after the one before it. */
-export const STEP_MS = 4_000;
+export const STEP_MS = 5_000;
 
-/** The deadline the backgrounded-call case's shell command declares, which is the rule that
- * would judge that call were its record still open, and also when the host kills the job it
- * backgrounded: twenty seconds, long enough that the steer's background always lands inside it
- * and short enough that the rule comes due well within the case. */
-export const SHELL_DEADLINE_MS = 20_000;
+export const NO_ABORT_STEP_MS = 2_500;
 
-/** How long a case waits for something the pane owes it before failing: the pane's boot and the
- * three steps of the ladder, each a 5-second sweep apart. */
-export const DEADLINE_MS = 120_000;
+export const SWEEP_MS = stallSweepMs({ stepMs: STEP_MS });
 
-/** How long `settled()` waits for the pane to finish the line it is writing. One line is one
- * `write`, so this is orders of magnitude more than it takes even on a loaded pod; it is a
- * bound, not a sleep. */
-const SETTLED_MS = 5_000;
+export const GRACE_MS = 1_000;
 
-/** How long a case watches for something that must not happen: the bound, two of the plugin's
- * 5-second sweeps, and a margin. */
-export const QUIET_MS = BOUND_MS + 12_000;
+export const SHELL_DEADLINE_MS = 10_000;
 
-export const cleanup: Cleanup = [];
+export function quietPast(dueMs: number): number {
+  return dueMs + 2 * SWEEP_MS + 2_000;
+}
 
-/** A Messages request's whole conversation, as one string to find texts in. */
+export const QUIET_MS = quietPast(BOUND_MS);
+
+export const COLD_PANE_GUARD_MS = 300_000;
+
+export function useWatchdogPane() {
+  const cleanup: Cleanup = [];
+  afterEach(async () => {
+    for (const step of cleanup.splice(0).reverse()) await step();
+  }, COLD_PANE_GUARD_MS);
+  const launch = startPane.bind(undefined, cleanup);
+  const child = childOf.bind(undefined, cleanup);
+  return {
+    scratchDir: temporaryDirectories("legion-watch"),
+    startPane: launch,
+    childOf: child,
+    async startWedgedExitPane(name: string, stateDir: string, pidFile: string) {
+      const pane = await launch({
+        name,
+        stateDir,
+        denyAbort: true,
+        gate: pidFile,
+        reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
+      });
+      await child(pane, pidFile);
+      return pane;
+    },
+  };
+}
+
 export function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-/** A Messages request's last message, which is what started the turn it answers. */
-export function lastMessage(request: Request): string {
-  const messages = Array.isArray(request.body.messages) ? request.body.messages : [];
-  return JSON.stringify(messages.at(-1) ?? null);
-}
-
-/**
- * Whether a process is still running, asked of `/proc` rather than read from a log line. A
- * process the kernel holds as a zombie has ended and is waiting for its parent to reap it, which
- * a signal of 0 still answers for: a cell that was killed while looping never reaps the child the
- * first step ended, so the state letter is what says the child is gone.
- */
 export async function runs(pid: number): Promise<boolean> {
   if (!Number.isInteger(pid) || pid <= 0) throw new Error(`${pid} is no process to ask about`);
   let stat: string;
@@ -110,8 +103,6 @@ export async function runs(pid: number): Promise<boolean> {
   } catch {
     return false;
   }
-  // `/proc/<pid>/stat` holds the executable's name in parentheses, which may itself hold spaces
-  // and parentheses, and the state letter is the field after the last of them.
   return (
     stat
       .slice(stat.lastIndexOf(")") + 1)
@@ -120,39 +111,27 @@ export async function runs(pid: number): Promise<boolean> {
   );
 }
 
-/**
- * Waits until `pid` is gone, and fails at the pane's own deadline if it never is.
- *
- * The ladder's first step sends SIGKILL and counts the signal (`src/stall-recovery.ts:242-243`);
- * it does not wait for the task to end, and the kernel ends it after that call has returned. So
- * the step's record is written while the process may still be on its way out, and a read of
- * `/proc` taken the moment a case sees that record can still find it running — once in 20 runs
- * of the first case under six busy loops on a 2-CPU pod, where the margin is thinnest
- * (dispatch://INFRA-2188). Waiting proves what the immediate read meant to prove, since a
- * process the step never ended still fails the case.
- */
 export async function gone(pane: StallPane, pid: number): Promise<void> {
   await pane.until(`process ${pid} to be gone after the step ended it`, async () =>
     (await runs(pid)) ? undefined : true
   );
 }
 
-/** The counter file one claim counts its own stall exits in, under `stateDir`. */
 export function exitsFile(stateDir: string): string {
   return stallExitsFile(stateDir, { kind: "phase-worker", role: ROLE, tree: TREE, issue: ISSUE });
 }
 
-/**
- * The cell a case wedges its turn with. It waits three seconds before it starts its child, so the
- * host's `tool_execution_start` has reached the plugin and the child is a process rule 2 can see
- * (measurement 2); with `goOn` it keeps running after that child has died, which is what carries
- * the ladder to its second step, and without it the cell is waiting on the child and returns the
- * moment the first step ends it.
- */
+function gateFile(pidFile: string): string {
+  return `${pidFile}.started`;
+}
+
 function wedgeCell(pidFile: string, options: { readonly goOn: boolean }) {
   return [
     "import pathlib, subprocess, time",
-    "time.sleep(3)",
+    `gate = pathlib.Path(${JSON.stringify(gateFile(pidFile))})`,
+    "while not gate.exists():",
+    "    time.sleep(0.05)",
+    "time.sleep(1.5)",
     'p = subprocess.Popen(["/bin/sleep", "3000"])',
     `pathlib.Path(${JSON.stringify(pidFile)}).write_text(str(p.pid))`,
     "print('the child is', p.pid)",
@@ -162,22 +141,26 @@ function wedgeCell(pidFile: string, options: { readonly goOn: boolean }) {
   ].join("\n");
 }
 
-/** The cell that warms this session's `eval` kernel: a call of its own that starts the kernel and
- * returns, so the kernel is older than every call made after it (measurement 2). */
+const WARM_CODE = "print('the kernel is ready')";
+
 export const WARM_CELL = call("eval", {
   language: "py",
-  code: "print('the kernel is ready')",
+  code: WARM_CODE,
   timeout: 600,
 });
 
-/**
- * The turns of a case whose kernel must outlive the call that wedges: the warming cell, then the
- * wedging cell, then `then` for every turn after. The warming cell is what keeps the first step
- * about the cell's own child. A kernel the wedged call itself started is a descendant of the agent
- * that started inside that call, so rule 2 of `src/stall-recovery.ts` is right to take it — and on
- * a host slower than this one to start `python3`, takes it, ending the cell with it (measurement
- * 2). A case about what becomes of the cell must therefore be a case whose kernel is older.
- */
+const HOLD_WARM_CLOCK = `export default function holdWarmClock(pi) {
+  const realNow = Date.now;
+  let warmAt;
+  Date.now = () => warmAt ?? realNow();
+  pi.on("tool_call", (event) => {
+    warmAt = event.toolName === "eval" && event.input.code === ${JSON.stringify(WARM_CODE)}
+      ? realNow()
+      : undefined;
+  });
+}
+`;
+
 export function warmedWedge(
   pidFile: string,
   options: { readonly goOn: boolean },
@@ -192,52 +175,15 @@ export function warmedWedge(
   };
 }
 
-/** The daemon's state with the issue past this pane's phase: the reviewer works it now, so the
- * phase-stall follow-up (`src/phase-stall.ts`) has no reminder for this role and every turn a case
- * sees is one it asked for. */
-const MOVED_ON = {
-  daemon: {
-    project: PROJECT.toUpperCase(),
-    schemaVersion: 1,
-    boots: 1,
-    firstBootAt: "2026-10-30T14:03:27Z",
-    startedAt: "2026-10-31T09:15:02Z",
-  },
-  admission: { cap: 1, active: [TREE], waiting: [], blocked: [] },
-  issues: {
-    [ISSUE]: {
-      key: ISSUE,
-      generation: 1,
-      phase: "reviewing",
-      status: "in_progress",
-      repo: "acme/widgets",
-      defaultBranch: "main",
-      workers: {},
-    },
-  },
-  pendingStatusWrites: [],
-  heldOutboxRows: [],
-  strandedClaims: [],
-  capabilities: [],
-  repositories: {
-    owners: ["acme"],
-    mapped: [{ repo: "acme/widgets", default: true }],
-    refused: [],
-    withoutWebhookApp: [],
-    caches: [],
-  },
-  settings: { review_round_cap: 3, worker_boot_timeout_seconds: 120 },
-  consumers: [],
-} satisfies LegionState;
+const gateExtension = (pidFile: string): string => `import { writeFileSync } from "node:fs";
+export default function gate(pi) {
+  pi.on("tool_execution_start", (event) => {
+    if (!JSON.stringify(event.args ?? {}).includes(${JSON.stringify(pidFile)})) return;
+    writeFileSync(${JSON.stringify(gateFile(pidFile))}, "");
+  });
+}
+`;
 
-/**
- * The one-handler extension the last step's cases load beside the plugin. `abort` is not an own
- * property of the session context: it lives on the object every context is made from, so dropping
- * it there leaves every extension of that run — this plugin included — with the host
- * `src/stall-abort.ts` documents, the one whose `ctx.abort()` is not a function. The plugin's own
- * second step still runs; it fails for the host's reason and the ladder goes on to the step that
- * ends the process.
- */
 const NO_ABORT_EXTENSION = `export default function noAbort(pi) {
   pi.on("session_start", (_event, context) => {
     const host = Object.getPrototypeOf(context);
@@ -248,37 +194,16 @@ const NO_ABORT_EXTENSION = `export default function noAbort(pi) {
 }
 `;
 
-/** What the steering delivery below carries, and what the pane's answer to it must contain, so a
- * case can find the turn the steer started among the pane's own. */
 export const STEER_TEXT = "WATCH-STEER: your architect asks how the work is going.";
 
-/** The file the extension below writes one line into for each run end of its session, under the
- * pane's own state directory. */
 const AGENT_ENDS_FILE = "agent-ends.jsonl";
 
-/** What an extension of the pane is handed at one run end: the two fields a continuing end sets
- * and the one the host answers for a steered one, as the entry's `agent_end` handler could read
- * them. */
 export interface AgentEndSeen {
   readonly willContinue: boolean | null;
   readonly awaitingAsyncWork: boolean | null;
   readonly pendingMessages: boolean | null;
 }
 
-/**
- * The one-handler extension a steering case loads beside the plugin. It sends one steering
- * delivery as the call whose arguments carry `marker` begins — the case's wedging call — with the
- * options an Envoy role delivery is sent with
- * (`pi.sendMessage(…, { deliverAs: "steer", triggerTurn: false })` in
- * `packages/pi-envoy/extensions/envoy.ts`), so what lands on the running turn is what a message
- * from this worker's architect lands as. Nothing of the plugin is replaced: this extension only
- * does what a delivery on this session's own consumer would have done, which this case's
- * stand-in listener relays none of.
- *
- * It also writes down what each run end hands an extension, which is how a case shows that the
- * entry's close at either end is a choice: the host does tell them apart, and the watch reads
- * none of it.
- */
 const steerExtension = (
   text: string,
   marker: string,
@@ -303,72 +228,31 @@ export default function steer(pi) {
 }
 `;
 
-/** How one pane differs from the others. */
 export interface PaneOptions {
-  /** The scratch root's prefix. */
   readonly name: string;
-  /** `LEGION_STATE_DIR`: where this claim's stall exit count lives, shared by its launches. */
   readonly stateDir: string;
-  /** Answers turn `index` (1 for the first) of the pane's own conversation. */
   readonly reply: (index: number, request: Request) => readonly Block[];
-  /** `LEGION_STALL_CALL_BOUND_MS` for this pane, `BOUND_MS` by default. A case whose
-   * proposition is about the deadline rule raises it, so the bound judges nothing of its own
-   * while it waits. */
   readonly boundMs?: number;
-  /** Loads the extension above, so the host has no `abort()` and the ladder reaches its last
-   * step. A pane that loads it may end its own process, which `until` then expects. */
   readonly denyAbort?: boolean;
-  /** Loads the steering extension above: `text` is delivered as the call whose arguments carry
-   * `when` begins. */
   readonly steer?: { readonly text: string; readonly when: string };
+  readonly gate?: string;
 }
 
-/** One running pane, and what a case may ask of it. */
 export interface StallPane {
-  /** Every request the stand-in served: the gateway's, the daemon's and the listener's. */
   readonly requests: Request[];
-  /** The turns of the pane's own conversation, in order. */
   readonly turns: () => Request[];
-  /** Every `POST /v1/messages/publish` the pane made: the stuck call's notice, and the notice
-   * that the ladder stopped short of a step. */
   readonly publishes: () => Record<string, unknown>[];
-  /** This launch's stall-watch records, in the order its transcript holds them. */
   readonly records: () => Promise<StallWatchRecord[]>;
-  /** The text of each message the worker sent its own session to start the work again. */
   readonly restarts: () => Promise<string[]>;
-  /** Every RPC frame omp printed, in order: what the host says it did, beside what the plugin
-   * recorded that it did. */
   readonly frames: () => Record<string, unknown>[];
-  /** What each run end of this session handed an extension, in order; empty for a pane that
-   * loads no steering extension (`steerExtension`). */
   readonly agentEnds: () => Promise<AgentEndSeen[]>;
-  /** The status omp exited with, once it has. */
   readonly exited: Promise<number>;
-  /** Whether omp is still running. */
   readonly running: () => boolean;
-  /** Waits until a read of the transcript finds it ending on a finished line. A case that reads
-   * an empty result as proof a record is absent calls this first, after the quiet period in
-   * which nothing should be written: the only line that could falsify such a read is one a
-   * write has not finished, which `records()` withholds while the pane runs. It is a separate
-   * read from the one that follows, so it does not promise that one finds the file whole — it
-   * narrows the window to the gap between the two. Throws naming the file at its bound. */
   settled(): Promise<void>;
-  /** Polls `probe` until it answers, failing on `what` at the deadline. */
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
 }
 
-/**
- * Starts one Legion phase-worker pane on the real Oh My Pi: pi-envoy's extension and this
- * package's, the role's `LEGION_*` environment against a stand-in that is the model gateway, the
- * daemon's claim, grant, state and activity routes and the Envoy listener, and the three stall
- * numbers set low. The pane takes no NATS delivery of its own and is given a real server all the
- * same (`LEGION_TEST_NATS_URL`): a session receives only what its own consumer holds
- * (INFRA-771), so one that can open no relay subject is answered no consumer, every registration
- * of its fails, and its claim boot ends the session rather than running on deaf. A side request —
- * the run-end self-check, a routing hint — is answered at once with one word, since none of them
- * is a turn; a turn of the pane's own conversation is answered from `reply`.
- */
-export async function startPane(options: PaneOptions): Promise<StallPane> {
+async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallPane> {
   const { binary, nats } = ompNats.setup();
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
@@ -388,9 +272,7 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
   const { requests, base } = serveStandin(cleanup, (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const request: Request = { path: url.pathname, body };
-      const own =
-        conversation(request).includes("WATCH-ROLE-ASSIGNMENT") &&
-        !lastMessage(request).includes("<btw>");
+      const own = conversation(request).includes("WATCH-ROLE-ASSIGNMENT") && !isSelfCheck(request);
       if (!own) {
         sides += 1;
         return new Response(
@@ -420,11 +302,7 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
     }
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 });
-    // The stall notice's record check and the phase reminder's both read one issue's record
-    // (dispatch://INFRA-2694); no reader of this pane asks for the whole project body.
-    if (url.pathname === `/legion/v1/issues/${ISSUE}/record`) {
-      return Response.json(MOVED_ON.issues[ISSUE]);
-    }
+    if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: false, work: "" });
     if (url.pathname === "/legion/v1/grants") {
       grants += 1;
       return Response.json({
@@ -435,15 +313,10 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
-    // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, the
-    // publish below, and any other `/v1/` read answer with an interest. A path outside it is a
-    // route this stand-in does not serve, and it is refused.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
     if (url.pathname === "/v1/messages/publish") {
-      // The listener's answer to a publish it took: an envelope, which the client parses before it
-      // answers the worker (`EnvelopeSchema`, packages/contracts/src/envelope.ts).
       const key = String(body.idempotency_key ?? "");
       return Response.json({
         event_id: `evt-${key}`,
@@ -456,10 +329,6 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
         trace_id: `trace-${key}`,
       });
     }
-    // Registration, the role claim, and any other `/v1/` read answer with an interest. A
-    // registration is answered a consumer on the session's own relay subject, the one path a
-    // message reaches a session by (INFRA-771); an answer without one leaves the pane deaf and
-    // its claim boot fails.
     return Response.json({
       session_id: typeof body.session_id === "string" ? body.session_id : "",
       machine_id: `${PROJECT}-machine`,
@@ -470,7 +339,10 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
   });
   await writeStandinProfile(home, base);
 
+  const warmClock = path.join(root, "hold-warm-clock.ts");
+  await writeFile(warmClock, HOLD_WARM_CLOCK);
   const extensions = [
+    warmClock,
     path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
     path.resolve(import.meta.dir, "../extensions/legion.ts"),
   ];
@@ -485,8 +357,11 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
     await writeFile(file, steerExtension(options.steer.text, options.steer.when, endsFile));
     extensions.push(file);
   }
-  // The `eval` kernel is written under this pane's own TMPDIR, as it is under a pod's, rather than
-  // into the machine's shared /tmp.
+  if (options.gate !== undefined) {
+    const file = path.join(root, "gate.ts");
+    await writeFile(file, gateExtension(options.gate));
+    extensions.push(file);
+  }
   const temporary = path.join(root, "tmp");
   await mkdir(temporary, { recursive: true });
 
@@ -511,16 +386,14 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
         LEGION_BOOT_TOKEN: BOOT_TOKEN,
         LEGION_STATE_DIR: options.stateDir,
         LEGION_WORKSPACE: workspace,
-        LEGION_STALL_CALL_GRACE_MS: "1000",
+        LEGION_STALL_CALL_GRACE_MS: String(GRACE_MS),
         LEGION_STALL_CALL_BOUND_MS: String(options.boundMs ?? BOUND_MS),
-        LEGION_STALL_STEP_MS: String(STEP_MS),
+        LEGION_STALL_STEP_MS: String(options.denyAbort === true ? NO_ABORT_STEP_MS : STEP_MS),
       },
       onFrame: (frame) => frames.push(frame as Record<string, unknown>),
     },
     cleanup
   );
-  // The stream closing is how a case learns the pane ended itself; the rejection is handled here,
-  // so a case reads `exited` and `running` rather than racing a promise.
   rpc.closed.catch(() => undefined);
   let running = true;
   void rpc.exited.then(() => {
@@ -528,13 +401,6 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
   });
   rpc.send({ type: "prompt", message: ASSIGNMENT });
 
-  /** This launch's transcript entries of `customType`. The file is appended to as the session
-   * runs, so a case reads it while the pane is still running — and after it has ended itself.
-   * While it runs, a read can land between a line's bytes and its newline, so the unfinished
-   * last line is withheld rather than handed to `JSON.parse` half-written
-   * (`transcript-entries.ts`, dispatch://INFRA-2188); once the pane has exited nothing will
-   * finish it, so every line is parsed and a fragment throws where it is written. A case that
-   * reads an empty result as proof a record is absent waits for `settled()` first. */
   const entries = async (customType: string): Promise<Record<string, unknown>[]> =>
     transcriptEntries(sessions, customType, running ? "alive" : "gone");
 
@@ -551,9 +417,6 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
       (await entries(STALL_RESTART_MESSAGE)).map((entry) => String(entry.content ?? "")),
     frames: () => frames,
     agentEnds: async () => {
-      // Read the pane's state before the file, never after: a read that catches half a line
-      // while the pane then exits would be marked "gone" and parsed, and the parse error would
-      // stand in for the real failure, which is that omp exited (dispatch://INFRA-2188).
       const writer = running ? "alive" : "gone";
       let written: string;
       try {
@@ -561,28 +424,23 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
       } catch {
         return [];
       }
-      // The pane's own extension appends to this file (`steerExtension`), so the last line can
-      // be half-written while the pane runs; see `entries` above.
       return writtenLines(written, writer).map(
         (line): AgentEndSeen => JSON.parse(line) as AgentEndSeen
       );
     },
     exited: rpc.exited,
     running: () => running,
-    settled: () => awaitSettled(sessions, SETTLED_MS),
+    settled: () => awaitSettled(sessions),
     async until(what, probe) {
-      const deadline = Date.now() + DEADLINE_MS;
-      for (;;) {
+      const answered = await until(what, async () => {
         const value = await probe();
-        if (value !== undefined) return value;
+        if (value !== undefined) return { value };
         if (options.denyAbort !== true && !running) {
           throw new Error(`omp exited while this case waited for ${what}`);
         }
-        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-        // A poll, because what is awaited is a line in a transcript the pane writes and a request
-        // it makes, neither of which this process can be woken by.
-        await Bun.sleep(100);
-      }
+        return undefined;
+      });
+      return answered.value;
     },
   };
   await pane.until("the pane's registration with the Envoy listener", () =>
@@ -591,9 +449,7 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
   return pane;
 }
 
-/** The pid the pane's cell wrote to `pidFile`, once it has; the case ends that process at
- * cleanup, so no `sleep` of a case outlives its run. */
-export async function childOf(pane: StallPane, pidFile: string): Promise<number> {
+async function childOf(cleanup: Cleanup, pane: StallPane, pidFile: string): Promise<number> {
   const pid = await pane.until("the pid of the child the cell started", async () => {
     try {
       const read = Number(await readFile(pidFile, "utf8"));
@@ -605,14 +461,11 @@ export async function childOf(pane: StallPane, pidFile: string): Promise<number>
   cleanup.push(async () => {
     try {
       process.kill(pid, "SIGKILL");
-    } catch {
-      // The step under test ended it, which is what most of these cases are about.
-    }
+    } catch {}
   });
   return pid;
 }
 
-/** The records of one kind this launch wrote. */
 export function ofKind<K extends StallWatchRecord["kind"]>(
   records: readonly StallWatchRecord[],
   kind: K
@@ -622,7 +475,6 @@ export function ofKind<K extends StallWatchRecord["kind"]>(
   );
 }
 
-/** The step of `kind` this launch recorded, if it has recorded one. */
 export function stepOf(
   records: readonly StallWatchRecord[],
   step: "end-processes" | "abort-turn" | "exit-process"
@@ -630,8 +482,6 @@ export function stepOf(
   return ofKind(records, "step").find((record) => record.step === step);
 }
 
-/** This session's `eval` kernel, as the evidence found it in the agent's tree: the one process
- * whose command is the Python runner (`STALL_TOOL_RUNNERS`, `src/stall-recovery.ts`). */
 export function kernelOf(evidence: StallEvidenceRecord): StallEvidenceProcess {
   if (!evidence.tree.read) throw new Error(`the tree was not read: ${evidence.tree.reason}`);
   const kernel = evidence.tree.processes.find((process) =>

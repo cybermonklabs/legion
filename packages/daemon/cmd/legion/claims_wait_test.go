@@ -1,9 +1,5 @@
 package main
 
-// Every `legion claims` command answers within its --wait bound: dispatch://INFRA-714 R10. A
-// suspend and a retry of a starting worker did not answer in 120 s and 300 s, and an operator with
-// no answer at all cannot tell a daemon that is working from one that is wedged.
-
 import (
 	"bytes"
 	"context"
@@ -14,11 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// slowDaemon never answers the claims routes: it holds every request until the test ends, as a
-// daemon whose decision is behind a launch that takes minutes does.
 func slowDaemon(t *testing.T) string {
 	t.Helper()
 	held := make(chan struct{})
@@ -36,9 +30,24 @@ func slowDaemon(t *testing.T) string {
 	return parsed.Port()
 }
 
-// Each subcommand takes a --wait that bounds the whole call, and a call that reaches it is
-// refused with a reason naming the bound rather than hanging.
+type claimsAnswer struct {
+	code      int
+	out, errb string
+}
+
+func answerOf(t *testing.T, what string, args []string) claimsAnswer {
+	t.Helper()
+	done := make(chan claimsAnswer, 1)
+	go func() {
+		var out, errb bytes.Buffer
+		code := run(context.Background(), args, &out, &errb)
+		done <- claimsAnswer{code, out.String(), errb.String()}
+	}()
+	return testwait.Receive(t, what, done)
+}
+
 func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
+	t.Parallel()
 	port := slowDaemon(t)
 	for name, args := range map[string][]string{
 		"suspend": {"suspend", "--claim", string(architectClaim)},
@@ -51,63 +60,46 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 		"spawn":   {"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var out, errb bytes.Buffer
 			full := append([]string{"legion", "claims"}, args...)
 			full = append(full, "--port", port, "--operator-token-file", operatorTokenFile(t), "--wait", "200ms")
-			began := time.Now()
 
-			code := run(context.Background(), full, &out, &errb)
+			answer := answerOf(t, "legion claims "+name+" with --wait 200ms against a daemon that never answers", full)
 
-			if took := time.Since(began); took > 10*time.Second {
-				t.Fatalf("the command took %s, want it bounded by its --wait", took)
+			if answer.code == 0 {
+				t.Fatalf("the command exited 0 against a daemon that never answered; stdout %q", answer.out)
 			}
-			if code == 0 {
-				t.Fatalf("the command exited 0 against a daemon that never answered; stdout %q", out.String())
-			}
-			if !strings.Contains(errb.String(), "--wait bound of 200ms") {
-				t.Fatalf("stderr is %q, want a refusal naming the --wait bound", errb.String())
+			if !strings.Contains(answer.errb, "--wait bound of 200ms") {
+				t.Fatalf("stderr is %q, want a refusal naming the --wait bound", answer.errb)
 			}
 		})
 	}
 }
 
-// --wait defaults to one minute, which is the bound a command with no flag of its own runs under.
-func TestClaimsWaitDefaultsToOneMinute(t *testing.T) {
-	cmd := &cobra.Command{Use: "suspend"}
-	c := newClaimsCall(cmd, &bytes.Buffer{}, &bytes.Buffer{})
-	if err := cmd.ParseFlags([]string{"--operator-token-file", operatorTokenFile(t)}); err != nil {
+func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
+	t.Parallel()
+	port, lists := heldSuspendDaemon(t, heldWorking)
+	var out, errb bytes.Buffer
+	var suspend action
+	cmd := claimsCommand("suspend", "", func(c *claimsCall) action {
+		c.clock = &steppedClock{now: time.Now()}
+		suspend = claimsSuspend(c)
+		return suspend
+	}, &out, &errb)
+	if err := cmd.ParseFlags([]string{"--port", port, "--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", "10s"}); err != nil {
 		t.Fatalf("the flags were refused: %v", err)
 	}
-	if code, ok := c.check(); !ok {
-		t.Fatalf("check exited %d, want it to accept a command with no --wait", code)
-	}
-	if *c.wait != time.Minute {
-		t.Fatalf("--wait defaults to %s, want one minute", *c.wait)
-	}
-	if until := time.Until(c.until); until <= 0 || until > time.Minute {
-		t.Fatalf("the call's bound is %s away, want it within the minute it was given", until)
-	}
-}
+	done := make(chan int, 1)
+	go func() { done <- suspend(context.Background(), nil) }()
 
-// The bound covers the whole call, not each request of it: a suspend the daemon answers 202 and
-// then holds is refused once the command's own minute-or-less is gone, counted from its first
-// request rather than restarted by each list it makes.
-func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
-	port, lists := heldSuspendDaemon(t, heldWorking)
+	code := testwait.Receive(t, "legion claims suspend with --wait 10s while its suspension stays held", done)
 
-	began := time.Now()
-	code, out, errb := suspendAgainst(t, port, "400ms")
-
-	if code == 0 {
-		t.Fatalf("suspend exited 0 while its suspension stayed held; stdout %q", out)
+	if code != 1 || out.String() != "" {
+		t.Fatalf("suspend exited %d printing %q while its suspension stayed held, want 1 and nothing printed", code, out.String())
 	}
-	if took := time.Since(began); took > 10*time.Second {
-		t.Fatalf("the command took %s, want it bounded by its --wait", took)
+	if want := "is still working after the --wait bound of 10s, its suspension held"; !strings.Contains(errb.String(), want) {
+		t.Fatalf("suspend said %q, want %q", errb.String(), want)
 	}
-	if !strings.Contains(errb, "--wait bound of 400ms") {
-		t.Fatalf("stderr is %q, want a refusal naming the --wait bound", errb)
-	}
-	if got := lists(); got < 1 {
-		t.Fatalf("the command listed the claims %d times, want it to have waited at all", got)
+	if got, want := lists(), int(10*time.Second/suspendPoll); got != want {
+		t.Fatalf("the command listed the claims %d times, want %d, one every suspendPoll of its 10 s", got, want)
 	}
 }

@@ -1,19 +1,50 @@
-import type { StepRecord } from "@legion/contracts";
+import type { PlannedStep, StepRecord } from "@legion/contracts";
+import { answeredText, setModelText } from "@legion/contracts";
+import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
+import { oneLineJson } from "./one-line-json";
 
-/** A field the record does not hold prints `-`, so every line keeps its columns. */
-function orDash(value: string | null): string {
-  return value === null || value === "" ? "-" : value;
+export function orDash(value: string | null | undefined): string {
+  return value === null || value === undefined || value === "" ? "-" : value;
 }
 
-/** One run of a step: where it stands in its task, who ran it on which model, and how it ended.
- *  A run that has not ended holds no end and no result, and prints `running` for both. */
+const BLANK = /[\p{Mn}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+function quotedCheck(check: string): string {
+  return oneLineJson(check).replace(BLANK, jsonEscape);
+}
+
+function commitsAndFix(record: StepRecord): string[] {
+  const words: string[] = [];
+  if (record.start_commit || record.end_commit) {
+    const start = record.start_commit?.slice(0, 10) || "-";
+    words.push("at", `${start}..${record.end_commit?.slice(0, 10) || "-"}`);
+  }
+  const check = record.fix_check;
+  if (check) {
+    const quoted = quotedCheck(check);
+    words.push("fix of", /\s/u.test(check) || quoted !== `"${check}"` ? quoted : check);
+  }
+  return words;
+}
+
+function profileWords(record: StepRecord): string[] {
+  const profile = record.profile ?? "";
+  return profile === "" ? [] : ["profile", profile];
+}
+
+function pullRequestWords(record: StepRecord): string[] {
+  const repo = record.repo ?? "";
+  const number = record.pull_request ?? null;
+  return repo === "" || number === null ? [] : ["pr", `${repo}#${number}`];
+}
+
 function stepLine(record: StepRecord): string {
   return [
-    record.task,
+    orDash(record.task),
     record.step,
     record.kind,
-    record.role,
+    orDash(record.role),
     orDash(record.type),
     "attempt",
     record.attempt,
@@ -23,20 +54,50 @@ function stepLine(record: StepRecord): string {
     ...(record.ended_at === null
       ? ["running", "running"]
       : [record.ended_at, orDash(record.result)]),
+    "set",
+    orDash(setModelText(record)),
+    "answered",
+    answeredText(record),
+    ...profileWords(record),
+    ...pullRequestWords(record),
+    ...commitsAndFix(record),
   ].join(" ");
 }
 
-/** `dispatch steps`: each run of each step of an issue, task by task, as Dispatch lists them. */
+function taskLine(
+  task: string,
+  needs: readonly string[] | null,
+  planned: readonly PlannedStep[]
+): string {
+  const states = planned.map((step) => `${step.step} ${step.name} ${step.state}`);
+  const needed = needs === null ? "-" : `[${needs.join(",")}]`;
+  return `task ${task} needs ${needed}: ${states.join(", ")}`;
+}
+
+function variantLines(records: readonly StepRecord[]): string[] {
+  const newest = Math.max(...records.map((record) => record.generation));
+  const named = records.find(
+    (record) => record.generation === newest && record.experiment != null && record.variant != null
+  );
+  return named === undefined ? [] : [`Experiment ${named.experiment}: variant ${named.variant}.`];
+}
+
 export async function stepsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client, issue } = context;
   const read = await client.listSteps(issue());
-  // The generated shape lets either list be null; Dispatch writes `[]`, and null reads the same.
-  const tasks = (read.tasks ?? []).map((task) => ({ task: task.task, steps: task.steps ?? [] }));
+  const tasks = (read.tasks ?? []).map((task) => ({ ...task, steps: task.steps ?? [] }));
   const records = tasks.flatMap((task) => task.steps);
+  const lines = tasks.flatMap((task) => {
+    const runs = task.steps.map(stepLine);
+    const planned = task.planned ?? [];
+    if (planned.length === 0) return runs;
+    return [taskLine(task.task, task.needs ?? null, planned), ...runs];
+  });
   return {
     text: [
       `${read.issue}: ${records.length} steps in ${tasks.length} tasks`,
-      ...records.map(stepLine),
+      ...variantLines(records),
+      ...lines,
     ].join("\n"),
     details: { issue: read.issue, tasks },
   };

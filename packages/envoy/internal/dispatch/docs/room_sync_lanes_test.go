@@ -5,18 +5,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Room sync runs each handler on a lane of its own, at the same time as the others (roomSyncLane).
-// What one lane does on the pool must not refuse another's: a catch-up holding a pooled connection
-// - a transaction, an open cursor - is no reason for the issue-open lane's read of an issue to be
-// taken for a second connection of the same caller. Refused, that read loses the close or reopen
-// it was handling, so the process's rooms keep the scope the issue no longer has: a reader keeps
-// typing into a closed issue, or stays read-only on a reopened one.
-//
-// Here the catch-up lane holds a transaction while the issue closes. The close must still reach
-// the room, and alice's browser must be closed.
 func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	task, server := newTestServiceInstance(t, database)
@@ -40,7 +34,7 @@ func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *
 			close(release)
 		}
 	}
-	t.Cleanup(releaseOnce)
+	testcleanup.Add(t, releaseOnce)
 	lane.push(func(ctx context.Context) {
 		tx, err := task.store.Pool.Begin(ctx)
 		if err != nil {
@@ -52,7 +46,7 @@ func TestAnIssueCloseReachesTheRoomsWhileAnotherRoomSyncLaneHoldsAConnection(t *
 		<-release
 		_ = tx.Rollback(context.Background())
 	})
-	<-holding
+	testwait.Receive(t, "room sync's catch-up lane to run the transaction it holds", holding)
 
 	writeIssueClosed(t, task.store, "DOC-1", true)
 	requireEnds(t, alice, "closing the issue while room sync's catch-up lane held a pooled connection left alice's browser connected")

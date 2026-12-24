@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// 0060 adds where a pull request's head moves started: the head a counted fix attempt moved from
-// and the head the current head replaced. A pull request recorded before it, its count standing,
-// gets an empty one of each, which no chain of pushes starts from, so a late push takes nothing
-// back from it and settles its planned mark only as that head's own push.
 func TestAPullRequestRecordedBefore0060NamesNoStartOfItsMoves(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 59)

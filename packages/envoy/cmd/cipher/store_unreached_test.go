@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/store_unreached_test.go
-//
-// A Secret Manager call that never reached Secret Manager: gRPC fails it Unavailable with text of
-// its own, which names the address it dialed and the system's reason. Its line says the call did
-// not reach the store, and why by a fixed class, and keeps the one x509 phrase gax reads to stop
-// retrying.
 package main
 
 import (
@@ -21,6 +15,8 @@ import (
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	gax "github.com/googleapis/gax-go/v2"
+	"golang.org/x/oauth2/google"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/balancer"
@@ -32,24 +28,43 @@ import (
 	"google.golang.org/grpc/resolver/manual"
 	"google.golang.org/grpc/status"
 
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// unknownAuthority is crypto/x509's words for a certificate no root this machine trusts signed,
-// which gax reads to stop retrying a call.
 const unknownAuthority = "x509: certificate signed by unknown authority"
 
-// unreachedTarget is a Secret Manager address no call reaches, with the dial options that make it
-// so, and the texts of it no line may print.
+func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
+	t.Helper()
+	stores := newTestStores(t)
+	gcptest.UseNoADC(t, &stores.gcp)
+	gcptest.UseNoGcloud(t, &stores.gcp)
+	gcptest.UseLentAccessToken(t, &stores.gcp, "lent-interceptor-token", "ada@example.com")
+	var interceptor grpc.UnaryClientInterceptor
+	stores.gcp.ClientDial = func(ctx context.Context, _ *google.Credentials, i grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
+		interceptor = i
+		conn, err := grpc.NewClient("127.0.0.1:1", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return nil, err
+		}
+		return secretmanager.NewClient(ctx, option.WithGRPCConn(conn))
+	}
+	w, err := openSecretBackend(context.Background(), stores.env(), cipheraddr.New("https://broker.example"), gcpTestSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	return interceptor
+}
+
 type unreachedTarget struct {
 	target string
 	opts   []grpc.DialOption
 	hidden []string
 }
 
-// tlsUnreached is a TLS listener that offers h2, as gRPC asks, and whose certificate no root of
-// this machine's signed, so the handshake fails with unknownAuthority.
 func tlsUnreached(t *testing.T) unreachedTarget {
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
 	srv.EnableHTTP2 = true
@@ -59,14 +74,11 @@ func tlsUnreached(t *testing.T) unreachedTarget {
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{}))}, []string{addr}}
 }
 
-// refusedUnreached is a loopback port that refuses every dial for the whole test.
 func refusedUnreached(t *testing.T) unreachedTarget {
 	addr := testport.Refused(t)
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{addr}}
 }
 
-// unresolvedUnreached is a host whose lookup finds no such host: the dial fails as net's lookup
-// does, with no network asked, as the passthrough resolver's dial of a real name fails.
 func unresolvedUnreached() unreachedTarget {
 	const host = "secretmanager.unreached.invalid"
 	dial := func(context.Context, string) (net.Conn, error) {
@@ -75,8 +87,6 @@ func unresolvedUnreached() unreachedTarget {
 	return unreachedTarget{"passthrough:///" + host + ":443", []grpc.DialOption{grpc.WithContextDialer(dial), grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{host}}
 }
 
-// dialFailing is an address whose every dial fails with err, with no network asked: gRPC words
-// the failure "connection error: desc = ..." around err's text.
 func dialFailing(err error) func(*testing.T) unreachedTarget {
 	return func(*testing.T) unreachedTarget {
 		dial := func(context.Context, string) (net.Conn, error) { return nil, err }
@@ -84,16 +94,12 @@ func dialFailing(err error) func(*testing.T) unreachedTarget {
 	}
 }
 
-// baseBalancerName is a balancer built on grpc's balancer/base, which words a connection it could
-// not make "last connection error: ..." before gRPC's own words for it, as base's users and
-// grpclb do; Secret Manager's own dial uses pick_first, which does not.
 const baseBalancerName = "agent_secrets_test_base"
 
 func init() {
 	balancer.Register(base.NewBalancerBuilder(baseBalancerName, firstReady{}, base.Config{}))
 }
 
-// firstReady picks a ready connection, the one the base balancer gives it.
 type firstReady struct{}
 
 func (firstReady) Build(info base.PickerBuildInfo) balancer.Picker {
@@ -103,22 +109,18 @@ func (firstReady) Build(info base.PickerBuildInfo) balancer.Picker {
 	return base.NewErrPicker(balancer.ErrNoSubConnAvailable)
 }
 
-// pickOnly picks sc for every call.
 type pickOnly struct{ sc balancer.SubConn }
 
 func (p pickOnly) Pick(balancer.PickInfo) (balancer.PickResult, error) {
 	return balancer.PickResult{SubConn: p.sc}, nil
 }
 
-// baseBalancedRefused is a refused loopback port dialed under baseBalancerName.
 func baseBalancedRefused(t *testing.T) unreachedTarget {
 	addr := testport.Refused(t)
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"` + baseBalancerName + `":{}}]}`)}, []string{addr}}
 }
 
-// zeroAddressesUnreached is a name the resolver answers with no address, as gRPC's dns resolver
-// answers a name that does not exist.
 func zeroAddressesUnreached() unreachedTarget {
 	r := manual.NewBuilderWithScheme("unreached")
 	r.InitialState(resolver.State{})
@@ -135,13 +137,14 @@ func zeroAddressesUnreached() unreachedTarget {
 // failed connection reached nothing it can claim: it prints as Secret Manager's answer, its message
 // not printed. Control: Secret Manager's own Unavailable, with a made-up secret in its message,
 // prints as its answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 	planted := "hunter2pw-" + "unavailable-" + "6d2c"
 	forbidden := []string{planted, "connection error", "transport:", "desc =", "127.0.0.1", "resolver error", "zero addresses"}
 	for _, row := range []struct {
-		name string
-		to   func(t *testing.T) unreachedTarget
-		// answers is the message of the Unavailable a local server answers, where to is nil.
+		name    string
+		to      func(t *testing.T) unreachedTarget
 		answers string
 		says    string
 	}{
@@ -166,7 +169,7 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 			"Secret Manager ListSecrets answered Unavailable (its message is not printed)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			fake := newFakeSecretManager()
+			fake := gcptest.NewFakeSecretManager()
 			var to unreachedTarget
 			if row.to != nil {
 				to = row.to(t)
@@ -183,12 +186,13 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 				t.Cleanup(server.Stop)
 				to = unreachedTarget{lis.Addr().String(), []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{"10.0.0.1", "did not reach"}}
 			}
-			useGCPDialTo(t, to.target, to.opts...)
-			useNoADC(t)
-			useNoGcloud(t)
-			useLentGCPAccessToken(t, "lent-store-token", "ada@example.com")
+			stores := newTestStores(t)
+			gcptest.UseDialTo(&stores.gcp, to.target, to.opts...)
+			gcptest.UseNoADC(t, &stores.gcp)
+			gcptest.UseNoGcloud(t, &stores.gcp)
+			gcptest.UseLentAccessToken(t, &stores.gcp, "lent-store-token", "ada@example.com")
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runSecretOn(t, stores, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
@@ -204,6 +208,8 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 // the clock: the call's deadline is a minute, far past gax's first backoff, and a second attempt
 // ends the call (its context is cancelled once that attempt returns), so a retry is counted, not
 // timed, and a row ends as soon as it has its answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.gcpInterceptor, gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77). (main.gcpInterceptor, gcptest.UseNoADC, t.Setenv at internal/cipher/secretstore/gcp/gcptest/use.go:178).
 func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
 	attempts := func(t *testing.T, to unreachedTarget) (int32, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -217,7 +223,7 @@ func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
 			}
 			return err
 		}
-		conn, err := grpc.NewClient(to.target, append(to.opts, grpc.WithChainUnaryInterceptor(count, (&gcpBackend{}).storeInterceptor))...)
+		conn, err := grpc.NewClient(to.target, append(to.opts, grpc.WithChainUnaryInterceptor(count, gcpInterceptor(t)))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +232,7 @@ func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = client.Close() })
-		_, err = client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: "projects/p/secrets/s/versions/latest"})
+		_, err = client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: "projects/p/secrets/s/versions/latest"}, withShortRetryPauses(client.CallOptions.AccessSecretVersion))
 		return tries.Load(), err
 	}
 	t.Run("a TLS handshake no root here trusts", func(t *testing.T) {
@@ -239,4 +245,29 @@ func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
 			t.Fatalf("tried %d times, err %v; want gax to try the call again", tries, err)
 		}
 	})
+}
+
+func withShortRetryPauses(defaults []gax.CallOption) gax.CallOption {
+	var settings gax.CallSettings
+	for _, o := range defaults {
+		o.Resolve(&settings)
+	}
+	return gax.WithRetry(func() gax.Retryer {
+		if settings.Retry == nil {
+			return nil
+		}
+		if r := settings.Retry(); r != nil {
+			return shortRetryPauses{r}
+		}
+		return nil
+	})
+}
+
+type shortRetryPauses struct{ gax.Retryer }
+
+func (r shortRetryPauses) Retry(err error) (time.Duration, bool) {
+	if _, again := r.Retryer.Retry(err); !again {
+		return 0, false
+	}
+	return time.Millisecond, true
 }

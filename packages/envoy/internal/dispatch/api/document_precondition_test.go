@@ -4,13 +4,16 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type documentPreconditionRead struct {
@@ -36,19 +39,17 @@ type documentPreconditionConflict struct {
 		Document string                      `json:"document"`
 		Blocks   []documentPreconditionBlock `json:"blocks"`
 	} `json:"current"`
-	Mismatches []documentPreconditionMismatch `json:"mismatches"`
+	Error           string                         `json:"error"`
+	Mismatches      []documentPreconditionMismatch `json:"mismatches"`
+	UnguardedBlocks []model.EditBlockPrecondition  `json:"unguarded_blocks"`
 }
 
-// preconditionTestHandler is newTestServer with settlement held back for the test's duration.
 func preconditionTestHandler(t *testing.T) (http.Handler, *store.Store, docs.API) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	return handler, database, deps.Docs
 }
 
-// readDocumentPrecondition is the text read of a document and the token it carries now, which
-// an upload replacing it names (uploadBase). It takes a benchmark's TB as well as a test's,
-// since the upload benchmark reads its spec's token through it.
 func readDocumentPrecondition(t testing.TB, handler http.Handler, artifactID string) documentPreconditionRead {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
@@ -91,6 +92,7 @@ func documentMutationCounts(t *testing.T, database *store.Store, artifactID stri
 }
 
 func TestDocumentEditPreconditionRejectsStaleDocumentWithoutMutation(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := preconditionTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Document precondition", "before")
 
@@ -135,6 +137,7 @@ func TestDocumentEditPreconditionRejectsStaleDocumentWithoutMutation(t *testing.
 	}
 }
 func TestDocumentEditPreconditionChecksEmptyBatch(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := preconditionTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Empty precondition", "before")
 	stale := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
@@ -163,13 +166,9 @@ func TestDocumentEditPreconditionChecksEmptyBatch(t *testing.T) {
 	if accepted.Code != http.StatusOK || !strings.Contains(accepted.Body.String(), `"applied":0`) {
 		t.Fatalf("fresh empty precondition: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	// The check applied no operation, so the document it read is the one the caller's next
-	// guarded edit meets: the response carries that token, not an empty one.
 	if token := decodeBody[documentEditResult](t, accepted).Token; token != fresh.Token {
 		t.Fatalf("checked empty batch token = %q, want the document's current token %q", token, fresh.Token)
 	}
-	// Under a block guard there is no document token in the request to echo back, and the answer
-	// is still the whole-document token the next guarded edit needs.
 	blocks := readDocumentPreconditionBlocks(t, handler, issue.PrimaryArtifactID)
 	guarded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []any{},
@@ -204,10 +203,8 @@ func guardedDocumentEdit(t *testing.T, handler http.Handler, artifactID, find, w
 	return decodeBody[documentEditResult](t, response)
 }
 
-// A chain of guarded edits reads the document once: each edit returns the token of the tree its
-// own transaction wrote, which is the next edit's precondition, so no edit re-reads the document
-// to learn a token the edit before it just minted.
 func TestDocumentEditReturnsTheTokenItProduced(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Chained document edits", "before")
 
@@ -216,7 +213,6 @@ func TestDocumentEditReturnsTheTokenItProduced(t *testing.T) {
 	if first.Token == "" || first.Token == start.Token {
 		t.Fatalf("first edit token = %q, want the token it produced, not the one it was given (%q)", first.Token, start.Token)
 	}
-	// No read between the two edits: the second guards on what the first returned.
 	second := guardedDocumentEdit(t, handler, issue.PrimaryArtifactID, "first", "second", first.Token)
 	current := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
 	if current.Markdown != "second\n" {
@@ -226,8 +222,6 @@ func TestDocumentEditReturnsTheTokenItProduced(t *testing.T) {
 		t.Fatalf("second edit token = %q, want the document's own token %q", second.Token, current.Token)
 	}
 
-	// A batch that changes nothing returns the token the document still carries, so the chain
-	// continues through it.
 	unchanged := guardedDocumentEdit(t, handler, issue.PrimaryArtifactID, "second", "second", second.Token)
 	if unchanged.Changed || unchanged.Token != current.Token {
 		t.Fatalf("unchanged batch = %#v, want changed=false and the current token %q", unchanged, current.Token)
@@ -241,27 +235,8 @@ func TestDocumentEditReturnsTheTokenItProduced(t *testing.T) {
 	}
 }
 
-func TestDocumentEditWithoutPreconditionRemainsUnconditional(t *testing.T) {
-	handler, _, _ := preconditionTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Unconditional document edit", "before")
-
-	for _, edit := range []map[string]string{
-		{"op": "replace", "find": "before", "with": "first"},
-		{"op": "replace", "find": "first", "with": "second"},
-	} {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]string{edit},
-		}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("unconditional edit %q: status=%d body=%s", edit["with"], response.Code, response.Body.String())
-		}
-	}
-	if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID); got.Markdown != "second\n" {
-		t.Fatalf("unconditional edits = %q, want second", got.Markdown)
-	}
-}
-
 func TestDocumentEditBlockPreconditionsAllowIndependentEdits(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Independent blocks", "alpha\n\nbeta")
 	blocks := readDocumentPreconditionBlocks(t, handler, issue.PrimaryArtifactID)
@@ -300,6 +275,7 @@ func TestDocumentEditBlockPreconditionsAllowIndependentEdits(t *testing.T) {
 }
 
 func TestDocumentEditBlockPreconditionMustCoverEveryTouchedBlock(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Covered blocks", "guard\n\ntarget old")
 	blocks := readDocumentPreconditionBlocks(t, handler, issue.PrimaryArtifactID)
@@ -326,6 +302,7 @@ func TestDocumentEditBlockPreconditionMustCoverEveryTouchedBlock(t *testing.T) {
 }
 
 func TestDocumentEditContainerDeleteUsesItsOwnBlockToken(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Container token", "- Parent\n  - Child")
 	blocks := readDocumentPreconditionBlocks(t, handler, issue.PrimaryArtifactID)
@@ -343,6 +320,7 @@ func TestDocumentEditContainerDeleteUsesItsOwnBlockToken(t *testing.T) {
 }
 
 func TestDocumentPreconditionRejectsAnchorAddedAfterRead(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Anchor freshness", "The quick brown fox")
 	stale := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
@@ -378,9 +356,21 @@ func TestDocumentPreconditionRejectsAnchorAddedAfterRead(t *testing.T) {
 }
 
 func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.T) {
+	t.Parallel()
 	service, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Precondition race", "before")
 	stale := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
+
+	peer := connectBrowserPeer(t, service, issue.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	written, err := pmdoc.Parse("writer")
+	if err != nil {
+		t.Fatalf("parse the browser's document: %v", err)
+	}
+	rendered, err := pmdoc.Render(written)
+	if err != nil {
+		t.Fatalf("render the browser's document: %v", err)
+	}
 
 	blocker, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -391,10 +381,11 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 		t.Fatalf("lock document room: %v", err)
 	}
 
-	// A browser's edit reaches the room at once, and its durable append waits for the room's
-	// lock: the one writer that does not first take the document's owner row, as every server
-	// write and the conditional edit below do.
-	writeBrowserDocument(t, service, issue.PrimaryArtifactID, "writer")
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		tree.Children = written.Children
+		return nil
+	})
+	waitForLiveText(t, service, issue.PrimaryArtifactID, rendered)
 	waitForDatabaseLocks(t, blocker, 1)
 
 	conditionalDone := make(chan *httptest.ResponseRecorder, 1)
@@ -421,11 +412,8 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 	}
 }
 
-// A `replace` that writes blocks is a conditional edit like any other (INFRA-1520 R9): a `blocks`
-// precondition naming the matched block's current token takes it, the blocks it adds need no token
-// of their own, having no earlier version to name, and a stale token for that block refuses it with
-// nothing written. A `replace` that parses to one paragraph answers the same way.
 func TestDocumentEditBlockPreconditionCoversAReplaceThatWritesBlocks(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ name, with, want string }{
 		{
 			name: "a with that writes blocks",
@@ -463,6 +451,331 @@ func TestDocumentEditBlockPreconditionCoversAReplaceThatWritesBlocks(t *testing.
 			t.Logf("the precondition sent named %s at its current token, and the answer was %s", target.ID, applied.Body.String())
 			if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID); got.Markdown != test.want {
 				t.Fatalf("the conditional edit wrote %q, want %q", got.Markdown, test.want)
+			}
+		})
+	}
+}
+
+func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedChangeIsRefusedThenStaleWithTheListAsRead(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := preconditionTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Marker delete guard", "- Parent\n  - Child\n- Other\n")
+	artifact := issue.PrimaryArtifactID
+	deleteParent := map[string]string{"op": "delete", "find": "- Parent"}
+	parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
+	nested := listedBlock(t, handler, artifact, "bullet_list", "- Child")
+	writer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Child", "with": "Child, changed by another writer"}},
+	}, "alice")
+	if writer.Code != http.StatusOK {
+		t.Fatalf("the other writer's change: status=%d body=%s", writer.Code, writer.Body.String())
+	}
+	changed := readDocumentPrecondition(t, handler, artifact)
+	changedList := listedBlock(t, handler, artifact, "bullet_list", "- Child, changed by another writer")
+	if changedList.ID != nested.ID || changedList.Token == nested.Token {
+		t.Fatalf("the nested list after the other writer's change = %#v, want %s at a token other than the %s the caller read",
+			changedList, nested.ID, nested.Token)
+	}
+	response := blockGuardedEdit(t, handler, artifact, deleteParent, parent)
+	if !refusedUnguarded(t, response, changed.Token, changedList) {
+		t.Fatalf("a marker delete guarded on the item's paragraph alone, after a nested item changed: status=%d body=%s, "+
+			"want 409 PRECONDITION_FAILED naming the nested list %s at its token now, %s", response.Code, response.Body.String(), changedList.ID, changedList.Token)
+	}
+	again := blockGuardedEdit(t, handler, artifact, deleteParent, parent, nested)
+	if !refusedStale(t, again, nested.ID) {
+		t.Fatalf("the delete sent again with the nested list in its guard at the token the caller read: status=%d body=%s, "+
+			"want 409 PRECONDITION_FAILED on %s", again.Code, again.Body.String(), nested.ID)
+	}
+	if mismatch := decodeBody[documentPreconditionConflict](t, again).Mismatches[0]; mismatch.Expected != nested.Token ||
+		mismatch.Current == nil || *mismatch.Current != changedList.Token {
+		t.Fatalf("the stale refusal's mismatch = %#v, want %s changed from %s to %s", mismatch, nested.ID, nested.Token, changedList.Token)
+	}
+	if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != changed.Markdown {
+		t.Fatalf("document after the two refused deletes = %q, want the other writer's %q", got, changed.Markdown)
+	}
+}
+
+func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedListWasAddedIsRefusedThenReadAgain(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := preconditionTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Marker delete after an added list", "- Parent\n- Other\n")
+	artifact := issue.PrimaryArtifactID
+	read := listedBlocks(t, handler, artifact)
+	parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
+	writer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Parent", "with": "Parent\n\n- Child, added by another writer"}},
+	}, "alice")
+	if writer.Code != http.StatusOK {
+		t.Fatalf("the other writer's nested list: status=%d body=%s", writer.Code, writer.Body.String())
+	}
+	changed := readDocumentPrecondition(t, handler, artifact)
+	if want := "- Parent\n  - Child, added by another writer\n- Other\n"; changed.Markdown != want {
+		t.Fatalf("document after the other writer's replace = %q, want %q, a list nested under Parent", changed.Markdown, want)
+	}
+	added := listedBlock(t, handler, artifact, "bullet_list", "- Child, added by another writer")
+	for _, block := range read {
+		if block.ID == added.ID {
+			t.Fatalf("the caller's read listed %s before the other writer added it: %#v", added.ID, read)
+		}
+	}
+	response := blockGuardedEdit(t, handler, artifact, map[string]string{"op": "delete", "find": "- Parent"}, parent)
+	if !refusedUnguarded(t, response, changed.Token, added) {
+		t.Fatalf("a marker delete guarded on the item's paragraph alone, after another writer added a list under it: status=%d body=%s, "+
+			"want 409 PRECONDITION_FAILED naming the added list %s at its token now, %s", response.Code, response.Body.String(), added.ID, added.Token)
+	}
+	const unlisted = "if they differ, or your read listed no token for it, another writer changed or added it since your read, " +
+		"so read the document again before you remove it"
+	if refusal := decodeBody[documentPreconditionConflict](t, response).Error; !strings.Contains(refusal, unlisted) {
+		t.Fatalf("the refusal's error = %q, want it to say %q", refusal, unlisted)
+	}
+
+	if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != changed.Markdown {
+		t.Fatalf("the document read again after the refused delete = %q, want the other writer's %q", got, changed.Markdown)
+	}
+	listed := false
+	for _, block := range listedBlocks(t, handler, artifact) {
+		if block.ID == added.ID && block.Token == added.Token {
+			listed = true
+		}
+	}
+	if !listed {
+		t.Fatalf("the blocks read again do not list the added list %s at %s", added.ID, added.Token)
+	}
+}
+
+func TestAMarkerDeleteGuardedOnItsParagraphAloneIsRefusedThenTakenWithTheListAsRead(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := preconditionTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Marker delete refusal", "- Parent\n  - Child\n- Other\n")
+	artifact := issue.PrimaryArtifactID
+	deleteParent := map[string]string{"op": "delete", "find": "- Parent"}
+	before := readDocumentPrecondition(t, handler, artifact)
+	parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
+	nested := listedBlock(t, handler, artifact, "bullet_list", "- Child")
+	response := blockGuardedEdit(t, handler, artifact, deleteParent, parent)
+	if !refusedUnguarded(t, response, before.Token, nested) {
+		t.Fatalf("a marker delete guarded on the item's paragraph alone: status=%d body=%s, want 409 PRECONDITION_FAILED naming the nested list %s at its token %s",
+			response.Code, response.Body.String(), nested.ID, nested.Token)
+	}
+	if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != before.Markdown {
+		t.Fatalf("document after the refused delete = %q, want it unchanged, %q", got, before.Markdown)
+	}
+	again := blockGuardedEdit(t, handler, artifact, deleteParent, parent, nested)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the delete sent again with the nested list in its guard at the token the caller read: status=%d body=%s, want 200",
+			again.Code, again.Body.String())
+	}
+	if got := decodeBody[guardedEditAnswer](t, again).UnguardedBlocks; len(got) != 0 {
+		t.Fatalf("unguarded_blocks = %#v, want none for a delete whose guard names all it removes", got)
+	}
+	if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != "- Other\n" {
+		t.Fatalf("document after the guarded delete = %q, want the item gone with its nested item", got)
+	}
+}
+
+func TestAMarkerDeleteUnderNoGuardRemovesTheWholeItem(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := preconditionTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Marker delete unguarded", "- Parent\n  - Child\n- Other\n")
+	artifact := issue.PrimaryArtifactID
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "delete", "find": "- Parent"}},
+	}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("a marker delete under no guard: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != "- Other\n" {
+		t.Fatalf("document after the unguarded delete = %q, want the item gone with its nested item", got)
+	}
+}
+
+func TestATextDeleteThatHoistsANestedListIsTakenUnderAGuardOnItsParagraph(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, change, want string }{
+		{name: "the nested list as it was read", want: "- Child\n- Other\n"},
+		{name: "after another writer changed a nested item", change: "Child, changed by another writer", want: "- Child, changed by another writer\n- Other\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, _, _ := preconditionTestHandler(t)
+			issue := createInteractionIssue(t, handler, "TEST", "Hoisting delete guard", "- Parent\n  - Child\n- Other\n")
+			artifact := issue.PrimaryArtifactID
+			parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
+			if test.change != "" {
+				writer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+					"ops": []map[string]string{{"op": "replace", "find": "Child", "with": test.change}},
+				}, "alice")
+				if writer.Code != http.StatusOK {
+					t.Fatalf("the other writer's change: status=%d body=%s", writer.Code, writer.Body.String())
+				}
+			}
+			response := blockGuardedEdit(t, handler, artifact, map[string]string{"op": "delete", "find": "Parent"}, parent)
+			if response.Code != http.StatusOK {
+				t.Fatalf("a delete of the item's text guarded on its paragraph: status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != test.want {
+				t.Fatalf("document after the guarded delete = %q, want %q, the nested list in the item's place", got, test.want)
+			}
+			if got := decodeBody[guardedEditAnswer](t, response).UnguardedBlocks; len(got) != 0 {
+				t.Fatalf("unguarded_blocks = %#v, want none: the nested list is kept", got)
+			}
+		})
+	}
+}
+
+type guardedEditAnswer struct {
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks"`
+}
+
+func listedBlock(t *testing.T, handler http.Handler, artifactID, kind, text string) model.ArtifactBlock {
+	t.Helper()
+	markdown := readDocumentPrecondition(t, handler, artifactID).Markdown
+	blocks := listedBlocks(t, handler, artifactID)
+	for _, block := range blocks {
+		if block.Type == kind && strings.TrimSpace(markdown[block.From:block.To]) == text {
+			return block
+		}
+	}
+	t.Fatalf("no %s whose text is %q among %#v", kind, text, blocks)
+	return model.ArtifactBlock{}
+}
+
+func blockGuardedEdit(t *testing.T, handler http.Handler, artifactID string, op map[string]string, guard ...model.ArtifactBlock) *httptest.ResponseRecorder {
+	t.Helper()
+	blocks := make([]map[string]string, 0, len(guard))
+	for _, block := range guard {
+		blocks = append(blocks, map[string]string{"id": block.ID, "token": block.Token})
+	}
+	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		"ops":          []map[string]string{op},
+		"precondition": map[string]any{"blocks": blocks},
+	}, "alice")
+}
+
+func refusedUncovered(response *httptest.ResponseRecorder, id string) bool {
+	return response.Code == http.StatusBadRequest &&
+		strings.Contains(response.Body.String(), `"code":"INVALID_PRECONDITION"`) &&
+		strings.Contains(response.Body.String(), "blocks must include tokens for resolved blocks: "+id+`"`)
+}
+
+func refusedStale(t *testing.T, response *httptest.ResponseRecorder, id string) bool {
+	t.Helper()
+	if response.Code != http.StatusConflict {
+		return false
+	}
+	conflict := decodeBody[documentPreconditionConflict](t, response)
+	return conflict.Code == "PRECONDITION_FAILED" && len(conflict.Mismatches) == 1 && conflict.Mismatches[0].BlockID == id
+}
+
+func refusedUnguarded(t *testing.T, response *httptest.ResponseRecorder, document string, removed model.ArtifactBlock) bool {
+	t.Helper()
+	if response.Code != http.StatusConflict {
+		return false
+	}
+	conflict := decodeBody[documentPreconditionConflict](t, response)
+	return conflict.Code == "PRECONDITION_FAILED" && conflict.Current.Document == document && len(conflict.Mismatches) == 0 &&
+		len(conflict.UnguardedBlocks) == 1 && conflict.UnguardedBlocks[0] == (model.EditBlockPrecondition{ID: removed.ID, Token: removed.Token}) &&
+		strings.Contains(conflict.Error, strconv.Quote(removed.ID))
+}
+
+func TestAMarkerDeleteIsGuardedOnTheWholeItemItRemoves(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := preconditionTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Marker delete coverage", "- Parent\n  - Child\n- Other\n")
+	artifact := issue.PrimaryArtifactID
+	deleteParent := map[string]string{"op": "delete", "find": "- Parent"}
+	parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
+	nested := listedBlock(t, handler, artifact, "bullet_list", "- Child")
+
+	writer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Child", "with": "Child, changed by another writer"}},
+	}, "alice")
+	if writer.Code != http.StatusOK {
+		t.Fatalf("the other writer's change: status=%d body=%s", writer.Code, writer.Body.String())
+	}
+	changed := readDocumentPrecondition(t, handler, artifact).Markdown
+	if stale := blockGuardedEdit(t, handler, artifact, deleteParent, parent, nested); !refusedStale(t, stale, nested.ID) {
+		t.Fatalf("a marker delete guarded on the item's paragraph and nested list, read before a nested item changed: status=%d body=%s, want 409 PRECONDITION_FAILED on %s", stale.Code, stale.Body.String(), nested.ID)
+	}
+	if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != changed || !strings.Contains(got, "Child, changed by another writer") {
+		t.Fatalf("document after the stale delete = %q, want the other writer's %q", got, changed)
+	}
+
+	fresh := blockGuardedEdit(t, handler, artifact, deleteParent,
+		listedBlock(t, handler, artifact, "paragraph", "Parent"),
+		listedBlock(t, handler, artifact, "bullet_list", "- Child, changed by another writer"))
+	if fresh.Code != http.StatusOK {
+		t.Fatalf("a marker delete guarded on the whole item as it stands: status=%d body=%s, want 200", fresh.Code, fresh.Body.String())
+	}
+	if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != "- Other\n" {
+		t.Fatalf("document after the covered delete = %q, want the item gone with its nested item", got)
+	}
+}
+
+func TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := preconditionTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Typed block delete coverage",
+		":::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n\nBeta.\n:::\n\n"+
+			"- Lead\n\n  :::callout{#c2 kind=\"note\" title=\"T\"}\n  Gamma.\n\n  Delta.\n  :::\n- Other\n")
+	artifact := issue.PrimaryArtifactID
+	read := map[string]model.ArtifactBlock{}
+	for _, block := range listedBlocks(t, handler, artifact) {
+		read[block.ID] = block
+	}
+	c1, c2 := read["c1"], read["c2"]
+	if c1.Token == "" || c2.Token == "" {
+		t.Fatalf("blocks = %#v, want the callouts c1 and c2", read)
+	}
+	alpha := listedBlock(t, handler, artifact, "paragraph", "Alpha.")
+	lead := listedBlock(t, handler, artifact, "paragraph", "Lead")
+
+	writer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+		"ops": []map[string]string{
+			{"op": "replace", "find": "Beta.", "with": "Beta, changed by another writer."},
+			{"op": "replace", "find": "Delta.", "with": "Delta, changed by another writer."},
+		},
+	}, "alice")
+	if writer.Code != http.StatusOK {
+		t.Fatalf("the other writer's change: status=%d body=%s", writer.Code, writer.Body.String())
+	}
+	changed := readDocumentPrecondition(t, handler, artifact)
+	current := map[string]model.ArtifactBlock{}
+	for _, block := range listedBlocks(t, handler, artifact) {
+		current[block.ID] = block
+	}
+
+	deleteC1 := map[string]string{"op": "delete", "block": "c1"}
+	deleteLead := map[string]string{"op": "delete", "find": "- Lead"}
+	for _, test := range []struct {
+		name           string
+		op             map[string]string
+		guard          []model.ArtifactBlock
+		stale, removed bool
+		id             string
+	}{
+		{name: "delete {block} under the typed block's guard read before", op: deleteC1, guard: []model.ArtifactBlock{c1}, stale: true, id: "c1"},
+		{name: "delete {block} under its first paragraph's guard alone", op: deleteC1, guard: []model.ArtifactBlock{alpha}, id: "c1"},
+		{
+			name: "a marker delete of the item holding a typed block, under the item's paragraph and the typed block read before",
+			op:   deleteLead, guard: []model.ArtifactBlock{lead, c2}, stale: true, id: "c2",
+		},
+		{
+			name: "a marker delete of the item holding a typed block, under the item's paragraph alone",
+			op:   deleteLead, guard: []model.ArtifactBlock{lead}, removed: true, id: "c2",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := blockGuardedEdit(t, handler, artifact, test.op, test.guard...)
+			switch {
+			case test.stale && !refusedStale(t, response, test.id):
+				t.Fatalf("status=%d body=%s, want 409 PRECONDITION_FAILED on %s", response.Code, response.Body.String(), test.id)
+			case test.removed && !refusedUnguarded(t, response, changed.Token, current[test.id]):
+				t.Fatalf("status=%d body=%s, want 409 PRECONDITION_FAILED naming %s at its token %s", response.Code, response.Body.String(), test.id, current[test.id].Token)
+			case !test.stale && !test.removed && !refusedUncovered(response, test.id):
+				t.Fatalf("status=%d body=%s, want 400 INVALID_PRECONDITION naming %s", response.Code, response.Body.String(), test.id)
+			}
+			if got := readDocumentPrecondition(t, handler, artifact).Markdown; got != changed.Markdown {
+				t.Fatalf("document after the refused delete = %q, want the other writer's %q", got, changed.Markdown)
 			}
 		})
 	}

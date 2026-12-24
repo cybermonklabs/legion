@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `dispatch answer --ask <id> [--option <label>]... [--text <words>] --edited-at <time|null>`
+  answers an open ask in the name of the person the credential names. It needs a credential
+  with the person scope. It reads the ask first, and refuses an approval request (which the
+  person reviews on the document's page) and an ask off the reference that names it before it writes.
+  `--edited-at` is the wording the caller read: the time of the ask's new `Edited:` line in
+  `dispatch read`, or `null` for an ask nobody edited. Dispatch refuses an answer to a wording
+  edited since with `409 ASK_EDITED` and records nothing. AskGate reviews the call, and
+  `dispatch api` names `dispatch answer` when it refuses a POST to the answer route.
+time: 2026-12-03T04:02:57Z
+custom:
+  Issue: INFRA-7561

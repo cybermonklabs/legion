@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// 20261029120400 records the commit a push left a pull request's base branch at. No release before it
-// recorded a push onto a base at all, so a pull request written before it has none to carry: the
-// column takes the empty value, which reads as "no push onto the base recorded", and the daemon
-// reads that pull request again at its issue's next event, its next handoff or the next start.
 func TestAPullRequestRecordedBefore20261029120400HasNoMovedBase(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 20261029120300)

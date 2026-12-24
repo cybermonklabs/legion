@@ -16,8 +16,6 @@ import (
 
 type tokenSource struct{}
 
-// Token leases the role's App: the implement App is legion-implementer[bot], the review App
-// legion-reviewer[bot].
 func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
 	name := "legion-implementer[bot]"
 	if role == appauth.Review {
@@ -26,15 +24,12 @@ func (tokenSource) Token(_ context.Context, role appauth.AppRole, _ string) (app
 	return appauth.Lease{Token: "installation-token", ExpiresAt: time.Now().Add(time.Hour), Identity: appauth.GitIdentity{Name: name}}, nil
 }
 
-// ReadToken is Token's lease with "-read" appended to the token text.
 func (s tokenSource) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
 	lease, err := s.Token(ctx, role, "")
 	lease.Token += "-read"
 	return lease, err
 }
 
-// InstalledOwners is the owner accounts each App is installed on, which a gh bundle reads from
-// GitHub at every build (appauth.OwnerInstallations): the two these harnesses serve.
 func (tokenSource) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"acme", "sjawhar"}, nil
 }
@@ -65,11 +60,8 @@ func controllerGrant(t *testing.T, h *harness) GrantResponse {
 	return grant
 }
 
-// A claim's capability belongs to its registered, running agent. When the process dies (before the
-// relaunch registers), is suspended (its issue's close, or an operator), or is stopped, the old secret mints no
-// grant and a grant it already minted redeems nothing, as the shipped daemon revokes a session's
-// capability and grants on death, retirement, and teardown.
 func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
+	t.Parallel()
 	for _, exit := range []string{"died", "suspended", "stopped"} {
 		t.Run(exit, func(t *testing.T) {
 			h := newCredentialHarness(t, &tokenSource{})
@@ -97,12 +89,12 @@ func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
 					t.Fatalf("suspend: %v", err)
 				}
 			case "stopped":
-				if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: token}); err != nil {
+				if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
 					t.Fatalf("stop: %v", err)
 				}
 			}
 			refused(t, mint(), http.StatusForbidden, "INVALID_SESSION_SECRET")
-			refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo"}, nil),
+			refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7}, nil),
 				http.StatusForbidden, "GRANT_REVOKED")
 			if stored := h.stored(token); len(stored.CapabilityHash) != 0 {
 				t.Fatalf("stored claim after %s keeps capability hash %x", exit, stored.CapabilityHash)

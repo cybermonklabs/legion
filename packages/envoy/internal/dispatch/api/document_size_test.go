@@ -10,13 +10,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// renderWatch is a document service that records, while watching, every read that renders a
-// document: its text, its blocks, or where one of its blocks stands.
 type renderWatch struct {
 	docs.API
 	mu       sync.Mutex
@@ -48,6 +49,11 @@ func (w *renderWatch) TextWithToken(ctx context.Context, artifactID string) (str
 	return w.API.TextWithToken(ctx, artifactID)
 }
 
+func (w *renderWatch) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
+	w.record("TextWithSchemaVersion", artifactID)
+	return w.API.TextWithSchemaVersion(ctx, artifactID)
+}
+
 func (w *renderWatch) Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
 	w.record("Blocks", artifactID)
 	return w.API.Blocks(ctx, artifactID)
@@ -63,7 +69,6 @@ func (w *renderWatch) BlockPath(ctx context.Context, artifactID, blockID string)
 	return w.API.BlockPath(ctx, artifactID, blockID)
 }
 
-// requireSize fails the test unless version carries want as its stored byte size.
 func requireSize(t *testing.T, read string, version model.Version, want int) {
 	t.Helper()
 	if version.Size == nil {
@@ -74,26 +79,19 @@ func requireSize(t *testing.T, read string, version model.Version, want int) {
 	}
 }
 
-// The artifact list, a document's metadata and each version's metadata say how big the stored
-// document is, so a person or a monitor can find one near the cap without the read that renders
-// it. A document 101 bytes under the cap is listed with its markdown's byte size on every route
-// that lists or reads its versions, and none of those reads renders it or loads its stored
-// history: the document service saw no render, and a load failure armed before the reads is still
-// waiting for the first read that loads the document.
 func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testing.T) {
+	t.Parallel()
 	var broken *invalidLoadOnceStore
 	watch := &renderWatch{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 		service := docs.New(docs.Deps{Store: database, Persistence: broken, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		watch.API = service
 		return watch
 	})
 	const spec = "Spec.\n"
 	issue := createInteractionIssue(t, handler, "TEST", "Document sizes", spec)
-	// One paragraph line of words is its own canonical rendering, so the stored markdown is
-	// exactly what was sent.
 	nearCap := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-100)/5)
 	nearCap = nearCap[:len(nearCap)-1] + "\n"
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -112,7 +110,6 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 		t.Fatalf("the stored version is not the uploaded markdown (equal=%v, %v)", stored, err)
 	}
 
-	// No room holds either document now, so a read that renders one loads its stored history.
 	if err := watch.Quiesce(context.Background()); err != nil {
 		t.Fatalf("close the live documents: %v", err)
 	}
@@ -183,11 +180,8 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	}
 }
 
-// Every version a write answers, every version its event carries, and every version a reference
-// read lists carry the version's stored byte size: an upload's, a named version's, an edit's named
-// version and its artifact.version event, and the cited document's versions on an issue's
-// reference closure and on a document's outgoing references.
 func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const cited = "Spec.\n"
 	target := createInteractionIssue(t, handler, "TEST", "Transport decision", cited)

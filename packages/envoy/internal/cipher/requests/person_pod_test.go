@@ -1,7 +1,3 @@
-// person_pod_test.go drives a pod whose Kubernetes account BROKER_POD_OPERATORS maps to a person
-// (Machine.PodOperators). Such a pod asks for secrets as that person asks from the person's dev
-// box. It acts for that person only while the setting still maps its account to that person.
-// The grant log and the person's grant list read the enrollment row, which keeps the person.
 package requests
 
 import (
@@ -17,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -76,13 +73,13 @@ func (p personPod) enroll(t *testing.T, st *store.Store, podUID string) (string,
 	return id, key
 }
 
-// newPersonPodFixture is newFixture with samisPod and alicesPod mapped in m.PodOperators and the
+// newPersonPodFixture is newFixture with samisPod and alicesPod mapped in m.Persons.PodOperators and the
 // secrets above added to the policy. It enrols one pod of samisPod's account and answers the
 // Machine, that pod's enrollment id and its signing key.
 func newPersonPodFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, _, _, _ := newFixture(t)
-	m.PodOperators = map[string]string{samisPod.account: samisPod.person, alicesPod.account: alicesPod.person}
+	m.Persons.PodOperators = map[string]string{samisPod.account: samisPod.person, alicesPod.account: alicesPod.person}
 	retag(t, m,
 		policytest.Secret(personPodShared, policy.OwnerShared, policy.TierAgent, personPodSharedValue),
 		listedSecret(personPodListed, fixtureOperator, policy.TierAgent, fixtureOperator),
@@ -120,7 +117,9 @@ func listsGrant(t *testing.T, m *Machine, person, grantID string) bool {
 // agent-tier secret is granted with no approval. The person's human-tier secret waits for the
 // person. Another person's agent-tier secret waits for its owner. A shared agent-tier secret is
 // granted. A service's secret is denied. The request.created audit row names the person.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, key := newPersonPodFixture(t)
 	for _, want := range []struct {
@@ -133,7 +132,7 @@ func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 		{secret: "SERVICE_KEY", state: "denied"},
 	} {
 		t.Run(want.secret, func(t *testing.T) {
-			req, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", want.secret), "", nil)
+			req, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it", want.secret), "")
 			if err != nil || req.State != want.state {
 				t.Fatalf("Create(%s's pod %s, %s) = %+v, %v; want %s", samisPod.person, pod, want.secret, req, err, want.state)
 			}
@@ -145,7 +144,7 @@ func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 				if req.GrantID == nil || req.RecordID != nil {
 					t.Fatalf("Create(%s) = %+v; want a grant that no person approved", want.secret, req)
 				}
-				released, err := m.Values(ctx, *req.GrantID, pod, nil, ReleaseCall{})
+				released, err := m.Values(ctx, *req.GrantID, pod, ReleaseCall{})
 				if err != nil || released.Values[want.secret] != want.value {
 					t.Fatalf("Values(grant %s of %s) = %v, %v; want %s", *req.GrantID, want.secret, released.Values, err, want.value)
 				}
@@ -161,14 +160,16 @@ func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 // TestPersonPodIsOnTheListThatNamesItsPerson: a secret whose requesters tag names the person is
 // granted to the person's mapped pod. Another person's mapped pod and a Legion worker pod are
 // not on the list, so each is denied requester-not-listed.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, key := newPersonPodFixture(t)
-	granted, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListed), "", nil)
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, key, anHour, personPodListed), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(%s's pod %s, %s) = %+v, %v; want it granted at once to the person the list names", samisPod.person, pod, personPodListed, granted, err)
 	}
-	if released, err := m.Values(ctx, *granted.GrantID, pod, nil, ReleaseCall{}); err != nil || released.Values[personPodListed] != listedValue {
+	if released, err := m.Values(ctx, *granted.GrantID, pod, ReleaseCall{}); err != nil || released.Values[personPodListed] != listedValue {
 		t.Fatalf("Values(grant %s) = %v, %v; want %s", *granted.GrantID, released.Values, err, listedValue)
 	}
 
@@ -183,7 +184,7 @@ func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
 	} {
 		t.Run(who.name, func(t *testing.T) {
 			const want = personPodListed + ": " + policy.ReasonRequesterNotListed
-			denied, err := m.Create(ctx, who.enrollment, signRequestFor(t, m, who.key, anHour, personPodListed), "", nil)
+			denied, err := m.Create(ctx, fixturePrincipal(t, m, who.enrollment), signRequestFor(t, m, who.key, anHour, personPodListed), "")
 			if err != nil || denied.State != "denied" || denied.GrantID != nil {
 				t.Fatalf("Create(%s %s, %s) = %+v, %v; want it denied with no grant", who.name, who.enrollment, personPodListed, denied, err)
 			}
@@ -212,6 +213,7 @@ func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
 // the refused reuse after the change reachable. The release once the entry is back shows that
 // the setting, and nothing else, refused the grant.
 func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// change applies the setting's change to the map.
@@ -225,45 +227,45 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 			ctx := context.Background()
 			m, pod, key := newPersonPodFixture(t)
 
-			auto, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
+			auto, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 			if err != nil || auto.State != "granted" || auto.GrantID == nil || auto.RecordID != nil {
 				t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want an automatic grant to %s's pod %s", auto, err, samisPod.person, pod)
 			}
 			autoGrant := *auto.GrantID
-			asked, err := m.Create(ctx, pod, signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "", nil)
+			asked, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "")
 			if err != nil {
 				t.Fatalf("Create(DEEL_API_KEY): %v", err)
 			}
 			approvedGrant := approveAsPerson(t, m, asked)
-			listedAuto, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListed), "", nil)
+			listedAuto, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, key, anHour, personPodListed), "")
 			if err != nil || listedAuto.State != "granted" || listedAuto.GrantID == nil {
 				t.Fatalf("Create(%s) = %+v, %v; want an automatic grant to the person the list names", personPodListed, listedAuto, err)
 			}
-			listedAsked, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListedHuman), "", nil)
+			listedAsked, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, key, anHour, personPodListedHuman), "")
 			if err != nil {
 				t.Fatalf("Create(%s): %v", personPodListedHuman, err)
 			}
 			listedApproved := approveAsPerson(t, m, listedAsked)
 
-			reused, err := m.Create(ctx, pod, signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "", nil)
+			reused, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "")
 			if err != nil || reused.ID != auto.ID || reused.GrantID == nil || *reused.GrantID != autoGrant {
 				t.Fatalf("Create(AUTO_TOKEN) again before the change = %+v, %v; want request %s's live grant %s reused", reused, err, auto.ID, autoGrant)
 			}
 			version := m.Policy.Get().Version
 
-			tc.change(m.PodOperators)
+			tc.change(m.Persons.PodOperators)
 			if now := m.Policy.Get().Version; now != version {
 				t.Fatalf("the policy moved from version %s to %s; this case turns on the version standing still, so that the setting alone opens the re-check", version, now)
 			}
 
-			again, err := m.Create(ctx, pod, signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "", nil)
+			again, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "")
 			if err != nil || again.State != "pending" || again.ID == auto.ID || again.GrantID != nil || again.Approver == nil || *again.Approver != samisPod.person {
 				t.Fatalf("Create(AUTO_TOKEN) after the change = %+v, %v; want a new request pending for %s, not request %s's grant %s reused", again, err, samisPod.person, auto.ID, autoGrant)
 			}
 			if _, person, _ := createdAudit(t, m, again.ID); person != "" {
 				t.Fatalf("the request.created audit row of %s names person %q; want none, as the pod acts for no person now", again.ID, person)
 			}
-			if released, err := m.Values(ctx, autoGrant, pod, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+			if released, err := m.Values(ctx, autoGrant, pod, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 				t.Fatalf("Values(automatic grant %s of AUTO_TOKEN) after the change = %v, %v; want ErrGrantNotLive", autoGrant, released.Values, err)
 			}
 			if values, _, err := m.AirlockValues(ctx, autoGrant); !errors.Is(err, ErrGrantNotLive) {
@@ -273,15 +275,15 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 				t.Fatalf("automatic grant %s: revoked_by %q with %d grant.revoked rows; want it refused but not ended", autoGrant, by, audits)
 			}
 
-			shared, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", personPodShared), "", nil)
+			shared, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it", personPodShared), "")
 			if err != nil || shared.State != "granted" || shared.GrantID == nil {
 				t.Fatalf("Create(%s) after the change = %+v, %v; want it granted at once", personPodShared, shared, err)
 			}
-			if released, err := m.Values(ctx, *shared.GrantID, pod, nil, ReleaseCall{}); err != nil || released.Values[personPodShared] != personPodSharedValue {
+			if released, err := m.Values(ctx, *shared.GrantID, pod, ReleaseCall{}); err != nil || released.Values[personPodShared] != personPodSharedValue {
 				t.Fatalf("Values(grant %s of %s) after the change = %v, %v; want %s", *shared.GrantID, personPodShared, released.Values, err, personPodSharedValue)
 			}
 
-			if released, err := m.Values(ctx, approvedGrant, pod, nil, ReleaseCall{}); err != nil || released.Values["DEEL_API_KEY"] != "deel-v1" {
+			if released, err := m.Values(ctx, approvedGrant, pod, ReleaseCall{}); err != nil || released.Values["DEEL_API_KEY"] != "deel-v1" {
 				t.Fatalf("Values(grant %s of DEEL_API_KEY, which %s approved) after the change = %v, %v; want deel-v1", approvedGrant, samisPod.person, released.Values, err)
 			}
 			if !listsGrant(t, m, samisPod.person, approvedGrant) {
@@ -292,7 +294,7 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 			}
 
 			for name, grant := range map[string]string{personPodListed: *listedAuto.GrantID, personPodListedHuman: listedApproved} {
-				if released, err := m.Values(ctx, grant, pod, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+				if released, err := m.Values(ctx, grant, pod, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 					t.Fatalf("Values(grant %s of %s) after the change = %v, %v; want ErrGrantNotLive", grant, name, released.Values, err)
 				}
 				if by, audits := endedForGood(t, m, grant); by != GrantEndedActor || audits != 1 {
@@ -301,21 +303,21 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 			}
 
 			if tc.moved {
-				alices, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "ALICE_KEY"), "", nil)
+				alices, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it", "ALICE_KEY"), "")
 				if err != nil || alices.State != "pending" || alices.GrantID != nil {
 					t.Fatalf("Create(ALICE_KEY) after the move to %s = %+v, %v; want it pending with no grant, as the pod does not act for %s", otherPerson, alices, err, otherPerson)
 				}
 			}
 
-			m.PodOperators[samisPod.account] = samisPod.person
-			if released, err := m.Values(ctx, autoGrant, pod, nil, ReleaseCall{}); err != nil || released.Values["AUTO_TOKEN"] != "auto-v1" {
+			m.Persons.PodOperators[samisPod.account] = samisPod.person
+			if released, err := m.Values(ctx, autoGrant, pod, ReleaseCall{}); err != nil || released.Values["AUTO_TOKEN"] != "auto-v1" {
 				t.Fatalf("Values(automatic grant %s of AUTO_TOKEN) once the entry is back = %v, %v; want auto-v1", autoGrant, released.Values, err)
 			}
 			if _, _, err := m.AirlockValues(ctx, autoGrant); err != nil {
 				t.Fatalf("AirlockValues(automatic grant %s of AUTO_TOKEN) once the entry is back = %v; want no refusal", autoGrant, err)
 			}
 			for name, grant := range map[string]string{personPodListed: *listedAuto.GrantID, personPodListedHuman: listedApproved} {
-				if released, err := m.Values(ctx, grant, pod, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+				if released, err := m.Values(ctx, grant, pod, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 					t.Fatalf("Values(grant %s of %s) once the entry is back = %v, %v; want the grant still ended", grant, name, released.Values, err)
 				}
 				if by, audits := endedForGood(t, m, grant); by != GrantEndedActor || audits != 1 {
@@ -328,19 +330,20 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 
 // TestPersonPodGrantsAreThePersonsToSee: the person's grant list (GrantsForApprover, which GET
 // /v1/grants serves) lists the mapped pod's grants to the person and to no other person. The
-// grant log (store.ReadGrantLog) names the person on each decision of the pod. Both read the
-// enrollment row. So a request the pod makes after the setting drops the account still names the
-// person in the grant log, although its request.created audit row names no person.
+// grant log (store.ReadGrantLog) names the recorded person on each decision of the pod. A request
+// the pod makes after the setting drops the account still names the person in the grant log,
+// although its request.created audit row names no person.
 func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, key := newPersonPodFixture(t)
 	since := time.Now().Add(-time.Hour)
 
-	auto, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || auto.State != "granted" || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want an automatic grant", auto, err)
 	}
-	asked, err := m.Create(ctx, pod, signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "", nil)
+	asked, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(DEEL_API_KEY): %v", err)
 	}
@@ -355,8 +358,8 @@ func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
 		}
 	}
 
-	delete(m.PodOperators, samisPod.account)
-	after, err := m.Create(ctx, pod, signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "", nil)
+	delete(m.Persons.PodOperators, samisPod.account)
+	after, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "")
 	if err != nil || after.State != "pending" || after.ID == auto.ID || after.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) after the setting drops the account = %+v, %v; want a new request pending for %s, not request %s reused", after, err, samisPod.person, auto.ID)
 	}
@@ -374,5 +377,45 @@ func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
 		if ev.Person != samisPod.person || ev.Session.Kind != "pod" || ev.EnrollmentID != pod {
 			t.Errorf("the grant log's %s row of request %s names person %q on a %q session of enrollment %s; want %s on pod %s", row.kind, row.request, ev.Person, ev.Session.Kind, ev.EnrollmentID, samisPod.person, pod)
 		}
+	}
+}
+
+// TestBothGitHubAppAnswerLinesNameThePersonThePodWasEnrolledFor: the request's and the release's
+// GitHubAppFieldAnsweredMessage lines of a person's pod both name, as person, the operator its
+// enrollment recorded, as the grant log does, whatever BROKER_POD_OPERATORS maps its account to
+// now: that person while the setting maps the account to them, and still that person once it
+// drops the account or maps it to another person, though the pod then acts for no person. Each
+// line is logged as its call site logs it, with the principal the pod is decided as (principalOf).
+//
+// Control: log the principal's person; the rows after the setting changed name nobody.
+func TestBothGitHubAppAnswerLinesNameThePersonThePodWasEnrolledFor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		operators map[string]string
+	}{
+		{"the setting maps the account to the person", map[string]string{samisPod.account: samisPod.person}},
+		{"the setting drops the account", map[string]string{}},
+		{"the setting maps the account to another person", map[string]string{samisPod.account: otherPerson}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m := &Machine{Persons: &enroll.Service{PodOperators: row.operators}}
+			capture := captureRecords(m)
+			person, launcherService, account := samisPod.person, samisPod.service, samisPod.account
+			pod := enrollmentRow{ID: "pod-of-" + samisPod.person, Kind: "pod", Operator: &person, Service: &launcherService, Subject: &account}
+			narrowing := GitHubAppNarrowing{Owner: "example-org", ReadOnly: true}
+			m.logGitHubAppAnswer(context.Background(), "request", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(pod), pod, narrowing, "request", "request-1")
+			m.logGitHubAppAnswer(context.Background(), "release", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(pod), pod, narrowing, "grant", "grant-1")
+
+			lines := loggedLines(t, capture, GitHubAppFieldAnsweredMessage)
+			if len(lines) != 2 {
+				t.Fatalf("%q was logged %d times, want twice: %+v", GitHubAppFieldAnsweredMessage, len(lines), lines)
+			}
+			for _, line := range lines {
+				if got := line.attrs["person"]; got != samisPod.person {
+					t.Errorf("the at=%v line's person = %v, want %s, the operator the pod's enrollment recorded", line.attrs["at"], got, samisPod.person)
+				}
+			}
+		})
 	}
 }

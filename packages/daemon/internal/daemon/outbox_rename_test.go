@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -23,27 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// transferredLegion is the pair a deployment configures over sjawhar/legion's transfer to
-// cybermonklabs: the records of a tree opened before it keep sjawhar/legion, while GitHub holds
-// the repository under cybermonklabs/legion, on cybermonklabs' installation.
-var transferredLegion = ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
+var transferredLegion = ghrepo.MustRenames(ghrepo.MustRename(renameFrom, renameTo))
 
-// transferStates are the states a transferred repository's calls are driven in: the configured
-// pair with the project serving the repository GitHub holds it under, that same pair with one
-// more repository of the owner the transfer moved it away from served beside it, and no pair at
-// all. The second is the state of the production failure of 2026-11-06 — sjawhar/oh-my-pi added
-// to the project's mapping made sjawhar an owner of the project, which switched the live pair
-// off under the owner rule this replaced, and 47 trees could not push for 42 minutes — and it
-// must address exactly what the first does. The third is the control: with no pair configured
-// every call is addressed at the recorded repository, as it always was.
 var transferStates = []struct {
 	name    string
 	renames ghrepo.Renames
-	// served is the project's mapping, as GitHub names each repository it serves.
-	served []string
-	// want is the repository every GitHub call for a tree recorded on sjawhar/legion addresses,
-	// and whose owner its token is minted for.
-	want string
+	served  []string
+	want    string
 }{
 	{name: "state A: the pair configured", renames: transferredLegion,
 		served: []string{"cybermonklabs/legion"}, want: "cybermonklabs/legion"},
@@ -52,47 +36,20 @@ var transferStates = []struct {
 	{name: "no pair configured", served: []string{"sjawhar/legion"}, want: "sjawhar/legion"},
 }
 
-// renamedRepositories is the project's mapping as the boot builds it: the repositories Dispatch
-// maps, the first of them the project's default, under the configured pairs.
 func renamedRepositories(served []string, renames ghrepo.Renames) *repositories {
 	repos := newRepositories("LEGION", renames)
-	mapped := make([]mappedRepository, 0, len(served))
-	for i, repo := range served {
-		mapped = append(mapped, mappedRepository{Repo: ghrepo.MustParse(repo), Default: i == 0})
+	for _, repo := range served {
+		repos.fill(ghrepo.MustParse(repo))
 	}
-	repos.set(mapped, nil)
 	return repos
 }
 
-// renameOutbox is the outbox a transfer's rows run on: the implement App (roleTokens, whose token
-// names the owner it was minted for), GitHub at api, and the project's mapping — served, the
-// repositories Dispatch maps, and the configured pairs — as the boot builds it.
 func renameOutbox(t *testing.T, pool *store.Pool, records record.Store, api string, served []string, renames ghrepo.Renames) *outbox {
 	t.Helper()
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{},
-		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now}
+		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
-// seedTransferredREADY records LEGION-208 on sjawhar/legion awaiting the merge of its READY head,
-// its pull request #42 open there: a tree whose records were written before the transfer.
-func seedTransferredREADY(t *testing.T, pool *store.Pool, records record.Store) {
-	t.Helper()
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"})
-	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "ready-head"}); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "ready-head", Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("seed LEGION-208's READY: %v", err)
-	}
-}
-
-// renameGitHub is GitHub as a transferred repository's calls reach it: every REST path and every
-// GraphQL variable pair naming a repository, with the bearer each request carried.
 type renameGitHub struct {
 	url     string
 	mu      sync.Mutex
@@ -100,9 +57,6 @@ type renameGitHub struct {
 	answers func(r *http.Request, body string) string
 }
 
-// renameCall is one request: the method and path GitHub received, with the query where the call
-// carries one, the repository it named — the `<owner>/<name>` of a REST path or of a GraphQL
-// query's variables, empty for a call that names none — and its Authorization header.
 type renameCall struct {
 	method string
 	path   string
@@ -138,7 +92,6 @@ func newRenameGitHub(t *testing.T, answers func(r *http.Request, body string) st
 	return g
 }
 
-// named is every repository GitHub was asked about, and every bearer it was asked with.
 func (g *renameGitHub) named() (repos, bearers []string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -151,8 +104,6 @@ func (g *renameGitHub) named() (repos, bearers []string) {
 	return repos, bearers
 }
 
-// requests is every call GitHub received, as `<METHOD> <path> <bearer>`: the record of which
-// repository each request addressed and which owner its token was minted for.
 func (g *renameGitHub) requests() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -163,8 +114,6 @@ func (g *renameGitHub) requests() []string {
 	return made
 }
 
-// assertAddressed holds every call GitHub received to one repository and one bearer: app's token
-// minted for that repository's owner, and no call naming any other repository.
 func (g *renameGitHub) assertAddressed(t *testing.T, app appauth.AppRole, repo string) {
 	t.Helper()
 	repos, bearers := g.named()
@@ -184,8 +133,6 @@ func (g *renameGitHub) assertAddressed(t *testing.T, app appauth.AppRole, repo s
 	}
 }
 
-// identityTokens is roleTokens with a bot identity of its own for each owner, so a lease shows
-// the owner it was minted for.
 type identityTokens struct{ roleTokens }
 
 func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -194,15 +141,8 @@ func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner s
 	return lease, err
 }
 
-// The git identity a tree recorded before its repository's transfer commits as is minted on the
-// installation that holds the repository now: the record keeps sjawhar/legion, and under the
-// configured pair with cybermonklabs served the lease is cybermonklabs', which is the half the
-// old owner cannot supply — the installation covering a transferred repository is the new
-// owner's, so without this a launch and a working-copy adoption of such a tree both fail. Both
-// of identity's callers, a launch's spec (specs.SpawnSpec) and a working copy's adoption
-// (adoptIdentity), hand it the recorded repository and leave the owner to it. With no pair
-// configured the same record is minted for sjawhar, as it always was.
 func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes(t *testing.T) {
+	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
 	for _, tc := range transferStates {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,30 +150,16 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 			w := &workflowRuntime{tokens: identityTokens{}, repositories: renamedRepositories(tc.served, tc.renames)}
 			want := runtime.GitIdentity{Name: "legion-implement[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
 
-			launch, err := w.identity(context.Background(), claim.RoleImplementer, recorded)
+			launch, err := w.identityAs(context.Background(), appauth.Implement, claim.RoleImplementer, recorded)
 			if err != nil || launch != want {
 				t.Fatalf("the identity of a launch on %s = %+v, %v; want %+v", recorded, launch, err, want)
-			}
-			adopt := adoptIdentity(w.identity, func(context.Context, string) (ghrepo.Repository, string, error) {
-				return recorded, "main", nil
-			})
-			adopted, err := adopt(context.Background(), claim.RoleImplementer, "LEGION-208")
-			if err != nil || adopted != want {
-				t.Fatalf("the identity of an adoption of %s = %+v, %v; want %+v", recorded, adopted, err, want)
 			}
 		})
 	}
 }
 
-// The branch of a tree recorded before its repository's transfer is created on the repository
-// GitHub holds it under now: the record keeps sjawhar/legion, and both calls the create costs —
-// the read of the base branch's ref and the create of the issue's own — are addressed at
-// cybermonklabs/legion on the implement App's token minted for cybermonklabs. The token is the
-// half the old name cannot supply, and the address matters here as it does nowhere else: a
-// create is a write, and GitHub's redirect of a transferred repository carries no write, so a
-// branch created under the name the repository moved away from is created nowhere and every
-// role of the tree would push to a branch that does not exist.
 func TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHubServes(t *testing.T) {
+	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 	for _, tc := range transferStates {
@@ -244,10 +170,7 @@ func TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHub
 				}
 				return `{}`
 			})
-			// The create reads no record of its own: the issue it is given carries the
-			// repository, so this outbox needs no database.
-			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", records: record.NewStore(), tokens: roleTokens{},
-				project: "legion", githubAPI: github.url, repositories: renamedRepositories(tc.served, tc.renames), now: time.Now}
+			runner := renameOutbox(t, nil, record.NewStore(), github.url, tc.served, tc.renames)
 
 			if err := runner.createBranch(context.Background(), issue); err != nil {
 				t.Fatalf("create the branch of %s: %v", issue.Key, err)

@@ -10,9 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// Dispatch's runner judges what schema_migrations records of each version against the set's file
-// of that version before it applies anything, by the rule pgmigratetest.RunIdentityChecks holds it
-// to.
+//nolint:paralleltest // pgmigratetest.RunIdentityChecks swaps the default logger (logtest.SetDefault) to count the records pgmigrate logs through it.
 func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {
 	pgmigratetest.RunIdentityChecks(t, versionTable, func(t *testing.T) (pgmigratetest.Database, pgmigratetest.Migrate) {
 		store := openEmptyTestStore(t)
@@ -20,35 +18,17 @@ func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {
 	})
 }
 
-// The table main's runner from before identities leaves, as every production row is today,
-// records a version for every file of the shipped set and no name: the first boot of this runner
-// fills every row and refuses none (pgmigratetest.CheckVersionsOfAnEarlierRunner, which simulates
-// that table's shape with this runner and does not run main's). The check is the one
-// `envoy-dispatch versions` runs.
 func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
-	store := openEmptyTestStore(t)
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load the shipped set: %v", err)
-	}
+	t.Parallel()
+	store := openMigratedTestStore(t, latestVersion)
+	files := len(shippedMigrations(t))
 	databaseURL := store.Pool.Config().ConnString()
 	pgmigratetest.CheckVersionsOfAnEarlierRunner(t, versionTable, store.Pool, store.Migrate,
-		func(ctx context.Context) (*pgmigrate.VersionCheck, error) { return CheckVersions(ctx, databaseURL) }, len(migrations))
+		func(ctx context.Context) (*pgmigrate.VersionCheck, error) { return CheckVersions(ctx, databaseURL) }, files)
 }
 
-// Dispatch's runner gives its advisory key back between its first judgment of schema_migrations
-// (prepareVersionTable) and each migration, so another boot can record any version in between.
-// Before it applies a migration, the runner judges every row again against its whole set, so it
-// applies nothing while the table records a version under an identity the set refuses: here a
-// boot carrying 0001, 0002 and 0003 prepares, another boot then records version 3 under another
-// file, and the first boot's application of the pending 0002 is refused and leaves nothing, in
-// either apply mode. The control is the same sequence without the other boot's row, which applies
-// 0002.
-//
-// Control of the check itself: make pgmigrate.RecheckRecorded answer "not applied" without the
-// whole-table judgment when the version has no row, as it did when it read that version alone,
-// and the refused rows fail: 0002 is applied beside a version 3 the set refuses.
 func TestMigrateAppliesNothingWhileAnotherBootRecordsAConflictingVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for name, second := range map[string]struct {
 		text, applied string
@@ -76,7 +56,7 @@ func TestMigrateAppliesNothingWhileAnotherBootRecordsAConflictingVersion(t *test
 				if err != nil {
 					t.Fatalf("load the set: %v", err)
 				}
-				if err := store.prepareVersionTable(ctx, migrations); err != nil {
+				if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 					t.Fatalf("prepare: %v", err)
 				}
 				if conflicting {

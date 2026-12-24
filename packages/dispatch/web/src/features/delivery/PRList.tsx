@@ -1,29 +1,113 @@
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  GroupingState,
+  OnChangeFn,
+  PaginationState,
+  Row,
+  SortingFn,
+  SortingState,
+} from "@tanstack/react-table";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { DeliveryPR, DeliverySessionGroup } from "../../api/types";
 import {
+  DataTable,
+  type DataTableNames,
+  flexRender,
+  type RowNoun,
+  useDataTable,
+} from "../../components/DataTable";
+import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { inlineWarningText, successText, surfaceMutedHoverBg } from "../../theme/classes";
+import {
   borderDefault,
   dangerText,
-  inlineWarningText,
   linkText,
-  successText,
   surfaceBg,
   surfaceMutedBg,
-  surfaceMutedHoverBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
-import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
+} from "../../theme/shell-classes";
+import { useKeymapScope } from "../shell/keymap";
+import { watchFocusLeaving } from "../shell/roving";
+import {
+  type ColorFacet,
+  colorKeyFor,
+  PLACEHOLDER_COLOR,
+  type SeriesToken,
+} from "./lib/colorScale";
+import {
+  DEPLOYED_LABELS,
+  type DeployedFacet,
+  FACET_PARAMS,
+  type FacetKey,
+  ownEntry,
+  PLACEHOLDER_LABELS,
+  REWORK_LABELS,
+  type ReworkFacet,
+} from "./lib/facets";
+import { formatMinutes } from "./lib/format";
+import { parentAgentLabel } from "./lib/parentAgent";
 import {
   buildPRListRows,
   compareIssueSort,
-  formatMinutes,
+  type IssueSortKey,
   type PRListRow,
   ROW_HEIGHT_PX,
-  scrollTopToShowRow,
-  visibleRowRange,
 } from "./lib/prList";
+
+export const COLUMN_FACETS = [
+  "issue",
+  "parentAgent",
+  "author",
+  "rework",
+  "deployed",
+] as const satisfies readonly FacetKey[];
+
+export type ColumnFacet = (typeof COLUMN_FACETS)[number];
+
+export function isColumnFacet(key: string | undefined): key is ColumnFacet {
+  return COLUMN_FACETS.some((one) => one === key);
+}
+
+export const FIXED_FACET_VALUES: Partial<Record<ColumnFacet, readonly string[]>> = {
+  deployed: ["deployed", "waiting", "not_tracked"] satisfies DeployedFacet[],
+  rework: ["value", "rework"] satisfies ReworkFacet[],
+};
+
+export function columnFacetValue(
+  key: ColumnFacet,
+  value: string,
+  {
+    issueTitles,
+    sessionGroups,
+  }: {
+    readonly issueTitles: Readonly<Record<string, string>>;
+    readonly sessionGroups: readonly DeliverySessionGroup[];
+  }
+): string {
+  switch (key) {
+    case "issue":
+      return (
+        ownEntry(PLACEHOLDER_LABELS, value) ??
+        `${value} \u2014 ${ownEntry(issueTitles, value) ?? ""}`
+      );
+    case "parentAgent":
+      return parentAgentLabel(value, sessionGroups);
+    case "author":
+      return ownEntry(PLACEHOLDER_LABELS, value) ?? value;
+    case "rework":
+      return ownEntry(REWORK_LABELS, value) ?? value;
+    case "deployed":
+      return ownEntry(DEPLOYED_LABELS, value) ?? value;
+  }
+}
+
+const PR_ROW_ATTRIBUTE = "data-pr-row";
+const PR_OPEN_ATTRIBUTE = "data-pr-open";
+
+const PR_LAYOUT_KEY = "dispatch.delivery-prs";
 
 type ColumnId =
   | "color"
@@ -38,26 +122,62 @@ type ColumnId =
   | "leadTime"
   | "rework";
 
-type SortId = Exclude<ColumnId, "color">;
-
-// Column widths, shared by header and body cells so the flex rows line up; Title takes the rest.
-// Sized (with the px-1.5 cell padding) to fit their longest usual content untruncated at text-xs:
-// "deployed Sep 26, 10:48 PM", "ACME-1028 · No priority", a parent agent's title, and a sortable
-// header's label plus its arrow.
-const COLUMNS: { id: ColumnId; label: string; className: string }[] = [
-  { id: "color", label: "", className: "w-5 shrink-0" },
-  { id: "merged", label: "Merged", className: "w-28 shrink-0" },
-  { id: "pr", label: "PR", className: "w-24 shrink-0" },
-  { id: "title", label: "Title", className: "min-w-32 flex-1" },
-  { id: "issue", label: "Issue", className: "w-40 shrink-0" },
-  { id: "parentAgent", label: "Parent agent", className: "w-28 shrink-0" },
-  { id: "author", label: "Author", className: "w-29 shrink-0" },
-  { id: "size", label: "Size", className: "w-22 shrink-0" },
-  { id: "deployed", label: "Deployed", className: "w-41 shrink-0" },
-  { id: "leadTime", label: "Lead time", className: "w-21 shrink-0" },
-  { id: "rework", label: "Rework", className: "w-18 shrink-0" },
+const COLUMNS: { id: ColumnId; label: string; size: number; min: number; sortable?: false }[] = [
+  { id: "color", label: "", size: 20, min: 20, sortable: false },
+  { id: "merged", label: "Merged", size: 112, min: 96 },
+  { id: "pr", label: "PR", size: 96, min: 80 },
+  { id: "title", label: "Title", size: 128, min: 128 },
+  { id: "issue", label: "Issue", size: 160, min: 120 },
+  { id: "parentAgent", label: "Parent agent", size: 112, min: 112 },
+  { id: "author", label: "Author", size: 116, min: 96 },
+  { id: "size", label: "Size", size: 88, min: 72 },
+  { id: "deployed", label: "Deployed", size: 164, min: 128 },
+  { id: "leadTime", label: "Lead time", size: 84, min: 84 },
+  { id: "rework", label: "Rework", size: 72, min: 72 },
 ];
-const COLUMN_CLASS = Object.fromEntries(COLUMNS.map((column) => [column.id, column.className]));
+
+export const SORTABLE_COLUMNS: readonly string[] = COLUMNS.filter(
+  (column) => column.sortable !== false
+).map((column) => column.id);
+
+export function columnHeader(key: ColumnFacet): string {
+  return COLUMNS.find((column) => column.id === key)?.label ?? key;
+}
+
+const PR_LAYOUT_COLUMNS: LayoutColumns = {
+  ids: COLUMNS.map((column) => column.id),
+  minimums: Object.fromEntries(COLUMNS.map((column) => [column.id, column.min])),
+  rowAttribute: PR_ROW_ATTRIBUTE,
+  sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
+};
+
+const PR_TABLE_NAMES: DataTableNames = {
+  groupAttribute: "data-pr-group",
+  keymap: {
+    moveFrom: "row",
+    next: { id: "delivery-next", keys: "ArrowDown", label: "Next pull request" },
+    open: { id: "delivery-open", keys: "o", label: "Open the pull request's details" },
+    openOnEnter: {
+      id: "delivery-open-enter",
+      keys: "Enter",
+      label: "Open the focused pull request",
+    },
+    previous: { id: "delivery-previous", keys: "ArrowUp", label: "Previous pull request" },
+    scope: "delivery",
+  },
+  linkAttribute: PR_OPEN_ATTRIBUTE,
+  rowAttribute: PR_ROW_ATTRIBUTE,
+};
+
+const PR_NOUN: RowNoun = {
+  group: { one: "group", many: "groups" },
+  line: { one: "row", many: "rows" },
+  many: "PRs",
+  one: "PR",
+};
+
+const NO_GROUPING: GroupingState = [];
+const ONE_PAGE: PaginationState = { pageIndex: 0, pageSize: Number.MAX_SAFE_INTEGER };
 
 const DEPLOYED_TONE: Record<DeliveryPR["deployed_status"], string> = {
   deployed: successText,
@@ -72,352 +192,398 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
-type SortValue = number | string | boolean | undefined;
+const serverFiltered = () => true;
 
-function sortValue(row: PRListRow, id: SortId): SortValue {
-  switch (id) {
-    case "merged":
-      return row.mergedMs;
-    case "pr":
-      return row.prLabel;
-    case "title":
-      return row.pr.title;
-    case "issue":
-      return undefined; // compared by compareIssueSort below
-    case "parentAgent":
-      return row.parentAgentSort;
-    case "author":
-      return row.pr.author;
-    case "size":
-      return row.size;
-    case "deployed":
-      return row.deployedMs;
-    case "leadTime":
-      return row.leadTimeMinutes;
-    case "rework":
-      return row.pr.rework;
-  }
-}
+const byText: SortingFn<PRListRow> = (a, b, id) =>
+  String(a.getValue(id)).localeCompare(String(b.getValue(id)), undefined, { numeric: true });
 
-/** A row with no value for the column (no issue, not deployed, a placeholder agent) sorts last in
- *  either direction; text compares with numeric runs as numbers. */
-function compareRows(a: PRListRow, b: PRListRow, id: SortId, desc: boolean): number {
-  const direction = desc ? -1 : 1;
-  if (id === "issue") {
-    if (a.issueSort === undefined || b.issueSort === undefined) {
-      return Number(a.issueSort === undefined) - Number(b.issueSort === undefined);
-    }
-    return direction * compareIssueSort(a.issueSort, b.issueSort);
-  }
-  const left = sortValue(a, id);
-  const right = sortValue(b, id);
-  if (left === undefined || right === undefined) {
-    return Number(left === undefined) - Number(right === undefined);
-  }
-  if (typeof left === "string" && typeof right === "string") {
-    return direction * left.localeCompare(right, undefined, { numeric: true });
-  }
-  return direction * (Number(left) - Number(right));
-}
+const byNumber: SortingFn<PRListRow> = (a, b, id) =>
+  Number(a.getValue(id)) - Number(b.getValue(id));
 
-function Cell({
-  row,
-  id,
-  color,
+const byIssue: SortingFn<PRListRow> = (a, b, id) =>
+  compareIssueSort(a.getValue<IssueSortKey>(id), b.getValue<IssueSortKey>(id));
+
+function Deployed({
   onSelectRun,
+  row,
 }: {
-  row: PRListRow;
-  id: ColumnId;
-  color: string;
   onSelectRun: (runId: number) => void;
+  row: PRListRow;
 }): ReactNode {
-  const { pr } = row;
-  switch (id) {
-    case "color":
-      return (
-        <span
-          aria-hidden="true"
-          className="block size-2 rounded-full"
-          style={{ backgroundColor: color }}
-        />
-      );
-    case "merged":
-      return row.mergedMs === undefined ? null : (
-        <span title={new Date(row.mergedMs).toLocaleString()}>{dateTime.format(row.mergedMs)}</span>
-      );
-    case "pr":
-      return (
-        <a
-          className={`truncate hover:underline ${linkText}`}
-          href={pr.url}
-          onClick={(event) => event.stopPropagation()}
-          rel="noreferrer"
-          target="_blank"
-          title={pr.id}
+  const runId = row.pr.deploy_run;
+  const label = <span className={DEPLOYED_TONE[row.pr.deployed_status]}>{row.deployedLabel}</span>;
+  return (
+    <span className="truncate">
+      {runId === null ? (
+        label
+      ) : (
+        <button
+          aria-label={`Open deploy run #${runId}`}
+          className="underline"
+          onClick={(event) => {
+            event.stopPropagation();
+            onSelectRun(runId);
+          }}
+          type="button"
         >
-          {row.prLabel}
-        </a>
-      );
-    case "title":
-      return (
-        <span className="truncate" title={pr.title}>
-          {pr.title}
-        </span>
-      );
-    case "issue":
-      return (
-        <span className={`truncate ${row.issueSort === undefined ? textMutedOnSurface : ""}`}>
-          {row.issueLabel}
-        </span>
-      );
-    case "parentAgent":
-      return (
-        <span
-          className={`truncate ${row.parentAgentSort === undefined ? textMutedOnSurface : ""}`}
-          title={row.parentAgentLabel}
-        >
-          {row.parentAgentLabel}
-        </span>
-      );
-    case "author":
-      return <span className="truncate">{pr.author}</span>;
-    case "size":
-      return pr.additions === null || pr.deletions === null ? null : (
-        <span className="tabular-nums">
-          <span className={successText}>+{pr.additions}</span>{" "}
-          <span className={dangerText}>-{pr.deletions}</span>
-        </span>
-      );
-    case "deployed": {
-      const runId = pr.deploy_run;
-      const label = <span className={DEPLOYED_TONE[pr.deployed_status]}>{row.deployedLabel}</span>;
-      return (
-        <span className="truncate">
-          {runId === null ? (
-            label
-          ) : (
-            // The list's way to a deploy's drill-down, which the chart offers only to a pointer.
-            <button
-              aria-label={`Open deploy run #${runId}`}
-              className="underline"
-              onClick={(event) => {
-                event.stopPropagation();
-                onSelectRun(runId);
-              }}
-              type="button"
-            >
-              {label}
-            </button>
-          )}
-          {row.deployedMs === undefined ? null : (
-            <span className={textSecondaryOnSurface}> {dateTime.format(row.deployedMs)}</span>
-          )}
-        </span>
-      );
-    }
-    case "leadTime":
-      return row.leadTimeMinutes === undefined ? null : (
-        <span className="tabular-nums" title="Merge to production">
-          {formatMinutes(row.leadTimeMinutes)}
-        </span>
-      );
-    case "rework":
-      return pr.rework ? <span className={inlineWarningText}>rework</span> : null;
-  }
+          {label}
+        </button>
+      )}
+      {row.deployedMs === undefined ? null : (
+        <span className={textSecondaryOnSurface}> {dateTime.format(row.deployedMs)}</span>
+      )}
+    </span>
+  );
 }
 
-/** The filtered PRs as a sortable table, one line per row, coloured by the same facet as the
- *  timeline; only the rows scrolled into view are rendered. A row opens the DrillDown, and a
- *  deployed row's "deployed" opens its deploy run's. The rows are one keyboard stop: arrow up and
- *  down move between them, scrolling the next one into the rendered window, Home and End jump to
- *  the ends, and Enter opens the focused row. */
+interface PRCellInputs {
+  readonly colorBy: ColorFacet;
+  readonly colorScale: ReadonlyMap<string, SeriesToken>;
+  readonly issueTitles: Readonly<Record<string, string>>;
+  readonly onSelectRun: (runId: number) => void;
+  readonly sessionGroups: readonly DeliverySessionGroup[];
+}
+
+function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
+  const live = useRef(inputs);
+  live.current = inputs;
+  return useMemo(() => {
+    const renderings: Record<ColumnId, Partial<ColumnDef<PRListRow>>> = {
+      color: {
+        cell: ({ row }) => (
+          <span
+            aria-hidden="true"
+            className="block size-2 rounded-full"
+            style={{
+              backgroundColor: `var(${live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ?? PLACEHOLDER_COLOR})`,
+            }}
+          />
+        ),
+      },
+      merged: {
+        accessorFn: (row) => row.mergedMs,
+        sortingFn: byNumber,
+        sortUndefined: "last",
+        cell: ({ row }) =>
+          row.original.mergedMs === undefined ? null : (
+            <span title={new Date(row.original.mergedMs).toLocaleString()}>
+              {dateTime.format(row.original.mergedMs)}
+            </span>
+          ),
+      },
+      pr: {
+        accessorFn: (row) => row.prLabel,
+        sortingFn: byText,
+        cell: ({ row }) => (
+          <a
+            className={`truncate hover:underline ${linkText}`}
+            href={row.original.pr.url}
+            onClick={(event) => event.stopPropagation()}
+            rel="noreferrer"
+            target="_blank"
+            title={row.original.pr.id}
+          >
+            {row.original.prLabel}
+          </a>
+        ),
+      },
+      title: {
+        accessorFn: (row) => row.pr.title,
+        sortingFn: byText,
+        cell: ({ row }) => (
+          <span className="truncate" data-pr-open="" title={row.original.pr.title}>
+            {row.original.pr.title}
+          </span>
+        ),
+      },
+      issue: {
+        accessorFn: (row) => row.issueSort,
+        sortingFn: byIssue,
+        sortUndefined: "last",
+        cell: ({ row }) => (
+          <span
+            className={`truncate ${row.original.issueSort === undefined ? textMutedOnSurface : ""}`}
+          >
+            {row.original.issueLabel}
+          </span>
+        ),
+      },
+      parentAgent: {
+        accessorFn: (row) => row.parentAgentSort,
+        sortingFn: byText,
+        sortUndefined: "last",
+        cell: ({ row }) => (
+          <span
+            className={`truncate ${row.original.parentAgentSort === undefined ? textMutedOnSurface : ""}`}
+            title={row.original.parentAgentLabel}
+          >
+            {row.original.parentAgentLabel}
+          </span>
+        ),
+      },
+      author: {
+        accessorFn: (row) => row.pr.author,
+        sortingFn: byText,
+        cell: ({ row }) => <span className="truncate">{row.original.pr.author}</span>,
+      },
+      size: {
+        accessorFn: (row) => row.size,
+        sortingFn: byNumber,
+        sortUndefined: "last",
+        cell: ({ row }) =>
+          row.original.pr.additions === null || row.original.pr.deletions === null ? null : (
+            <span className="tabular-nums">
+              <span className={successText}>+{row.original.pr.additions}</span>{" "}
+              <span className={dangerText}>-{row.original.pr.deletions}</span>
+            </span>
+          ),
+      },
+      deployed: {
+        accessorFn: (row) => row.deployedMs,
+        sortingFn: byNumber,
+        sortUndefined: "last",
+        cell: ({ row }) => <Deployed onSelectRun={live.current.onSelectRun} row={row.original} />,
+      },
+      leadTime: {
+        accessorFn: (row) => row.leadTimeMinutes,
+        sortingFn: byNumber,
+        sortUndefined: "last",
+        cell: ({ row }) =>
+          row.original.leadTimeMinutes === undefined ? null : (
+            <span className="tabular-nums" title="Merge to production">
+              {formatMinutes(row.original.leadTimeMinutes)}
+            </span>
+          ),
+      },
+      rework: {
+        accessorFn: (row) => Number(row.pr.rework),
+        sortingFn: byNumber,
+        cell: ({ row }) =>
+          row.original.pr.rework ? <span className={inlineWarningText}>rework</span> : null,
+      },
+    };
+    return COLUMNS.map(({ id, label, min, size, sortable }) => {
+      const facet = isColumnFacet(id) ? id : undefined;
+      const fixed = facet === undefined ? undefined : FIXED_FACET_VALUES[facet];
+      return {
+        ...renderings[id],
+        header: label,
+        id,
+        minSize: min,
+        size,
+        enableSorting: sortable !== false,
+        sortDescFirst: false,
+        enableColumnFilter: facet !== undefined,
+        enableGrouping: false,
+        ...(facet === undefined
+          ? {}
+          : {
+              filterFn: serverFiltered,
+              meta: {
+                show: (value: string) => columnFacetValue(facet, value, live.current),
+                ...(fixed === undefined ? {} : { always: fixed, order: fixed }),
+              },
+            }),
+      };
+    });
+  }, []);
+}
+
 export function PRList({
-  prs,
   allRepos,
   colorBy,
   colorScale,
-  sessionGroups,
-  selectedId,
+  columnFilters,
+  counted,
+  facetCounts,
+  issueTitles,
+  onColumnFiltersChange,
   onSelect,
   onSelectRun,
+  onSortingChange,
+  prs,
+  selectedId,
+  sessionGroups,
+  sorting,
 }: {
   prs: readonly DeliveryPR[];
   allRepos: readonly string[];
   colorBy: ColorFacet;
-  colorScale: Map<string, string>;
-  sessionGroups: readonly DeliverySessionGroup[];
-  selectedId: string | undefined;
+  colorScale: ReadonlyMap<string, SeriesToken>;
+  columnFilters: ColumnFiltersState;
+  counted: boolean;
+  facetCounts: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  issueTitles: Readonly<Record<string, string>>;
+  onColumnFiltersChange: OnChangeFn<ColumnFiltersState>;
   onSelect: (id: string) => void;
   onSelectRun: (runId: number) => void;
+  onSortingChange: OnChangeFn<SortingState>;
+  selectedId: string | undefined;
+  sessionGroups: readonly DeliverySessionGroup[];
+  sorting: SortingState;
 }): ReactNode {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [sort, setSort] = useState<{ id: SortId; desc: boolean }>({ id: "merged", desc: true });
-  const [scrollTop, setScrollTop] = useState(0);
-  // Unmeasured (the first render, or a DOM with no layout), the window is the browser's height.
-  const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight);
-  // The row the keyboard is on (the one row in the tab order), and whether a key just moved it,
-  // so the render that brings it into the window also moves focus there.
-  const [focusIndex, setFocusIndex] = useState(0);
-  const focusPendingRef = useRef(false);
-  // At most one scroll update per frame: a fling fires scroll events faster than React renders.
-  const scrollFrameRef = useRef<number | null>(null);
-
+  useKeymapScope("delivery");
+  const layout = useTableLayout(PR_LAYOUT_KEY, PR_LAYOUT_COLUMNS);
+  const [openFilter, setOpenFilter] = useState<string>();
   const rows = useMemo(
     () => buildPRListRows(prs, allRepos, sessionGroups),
     [prs, allRepos, sessionGroups]
   );
-  const sorted = useMemo(
-    () => [...rows].sort((a, b) => compareRows(a, b, sort.id, sort.desc)),
-    [rows, sort]
-  );
-  const activeIndex = Math.min(focusIndex, Math.max(0, sorted.length - 1));
-
-  useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (element === null) return;
-    const measure = () => {
-      if (element.clientHeight > 0) setViewportHeight(element.clientHeight);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
-    },
-    []
-  );
-
-  const { first, last } = visibleRowRange(scrollTop, viewportHeight, sorted.length);
-
-  useLayoutEffect(() => {
-    if (!focusPendingRef.current) return;
-    focusPendingRef.current = false;
-    scrollRef.current
-      ?.querySelector<HTMLElement>(`tbody tr[aria-rowindex="${activeIndex + 2}"]`)
-      ?.focus({ preventScroll: true });
+  const columns = usePRColumns({
+    colorBy,
+    colorScale,
+    issueTitles,
+    onSelectRun,
+    sessionGroups,
   });
-
-  const moveFocus = (index: number) => {
-    const target = Math.min(sorted.length - 1, Math.max(0, index));
-    const element = scrollRef.current;
-    const top = scrollTopToShowRow(target, element?.scrollTop ?? scrollTop, viewportHeight);
-    if (element !== null) element.scrollTop = top;
-    setScrollTop(top);
-    setFocusIndex(target);
-    focusPendingRef.current = true;
+  const { state, viewKey } = useMemo(
+    () => ({
+      state: {
+        columnFilters,
+        globalFilter: "",
+        grouping: NO_GROUPING,
+        pagination: ONE_PAGE,
+        sorting,
+      },
+      viewKey: `${JSON.stringify(sorting)}|${JSON.stringify(columnFilters)}`,
+    }),
+    [columnFilters, sorting]
+  );
+  const model = useDataTable<PRListRow>({
+    columns,
+    getRowId: (row) => row.pr.id,
+    layout,
+    names: PR_TABLE_NAMES,
+    onColumnFiltersChange,
+    onGlobalFilterChange: () => {},
+    onGroupingChange: () => {},
+    onPaginationChange: () => {},
+    onSortingChange,
+    rowHeight: ROW_HEIGHT_PX,
+    rows,
+    state,
+    viewKey,
+  });
+  const jumpTo = useRef<{ id: string; cancel: () => void } | null>(null);
+  useLayoutEffect(() => () => jumpTo.current?.cancel(), []);
+  const rowElement = (id: string) =>
+    layout.scrollRef.current?.querySelector<HTMLElement>(
+      `[${PR_ROW_ATTRIBUTE}="${CSS.escape(id)}"]`
+    ) ?? null;
+  useLayoutEffect(() => {
+    const pending = jumpTo.current;
+    if (pending === null) return;
+    if (!model.displayRows.some(({ row }) => row.id === pending.id)) {
+      pending.cancel();
+      return;
+    }
+    const element = rowElement(pending.id);
+    if (element === null) return;
+    pending.cancel();
+    element.focus({ preventScroll: true });
+  });
+  const jump = (end: "first" | "last") => {
+    jumpTo.current?.cancel();
+    const lines = model.displayRows;
+    const line = end === "first" ? lines[0] : lines.at(-1);
+    if (line === undefined) return;
+    const origin = document.activeElement;
+    const pending = {
+      cancel: (): void => {
+        stopWatching();
+        if (jumpTo.current === pending) jumpTo.current = null;
+      },
+      id: line.row.id,
+    };
+    const stopWatching = watchFocusLeaving((into) => into === origin, pending.cancel);
+    jumpTo.current = pending;
+    model.virtualizer.scrollToIndex(end === "first" ? 0 : lines.length - 1, { align: "auto" });
+    const element = rowElement(line.row.id);
+    if (element !== null) {
+      pending.cancel();
+      element.focus();
+    }
   };
 
-  const toggleSort = (id: SortId) =>
-    setSort((current) => (current.id === id ? { id, desc: !current.desc } : { id, desc: false }));
+  const openFacet = isColumnFacet(openFilter) ? openFilter : undefined;
+  const counts = useMemo(() => {
+    if (openFacet === undefined) return new Map<string, number>();
+    const facet = FACET_PARAMS[openFacet];
+    return new Map(Object.entries(facetCounts[facet] ?? {}));
+  }, [facetCounts, openFacet]);
 
   return (
-    <div
-      className={`min-h-0 flex-1 overflow-auto rounded border max-xl:h-[70dvh] max-xl:flex-none ${borderDefault} ${surfaceBg} ${textPrimaryOnSurface}`}
-      onScroll={(event) => {
-        const element = event.currentTarget;
-        if (scrollFrameRef.current !== null) return;
-        scrollFrameRef.current = window.requestAnimationFrame(() => {
-          scrollFrameRef.current = null;
-          setScrollTop(element.scrollTop);
-        });
+    <DataTable
+      empty="No PRs in the current filter/window."
+      fillColumn="title"
+      filterCounted={counted}
+      filterCounts={counts}
+      label="Merged pull requests"
+      model={model}
+      noun={PR_NOUN}
+      onOpenFilterChange={setOpenFilter}
+      openFilter={openFilter}
+      renderGroup={() => null}
+      renderRow={({ index, measure, row }) => (
+        <PRRow
+          index={index}
+          measure={measure}
+          onJump={jump}
+          onSelect={onSelect}
+          row={row}
+          selected={row.original.pr.id === selectedId}
+        />
+      )}
+      scrollTestId="delivery-pr-list"
+      size="compact"
+      stackColumn="title"
+    />
+  );
+}
+
+const CELL_BOX = { height: ROW_HEIGHT_PX - 1 } as const;
+
+function PRRow({
+  index,
+  measure,
+  onJump,
+  onSelect,
+  row,
+  selected,
+}: {
+  index: number;
+  measure: (element: Element | null) => void;
+  onJump: (end: "first" | "last") => void;
+  onSelect: (id: string) => void;
+  row: Row<PRListRow>;
+  selected: boolean;
+}): ReactNode {
+  return (
+    <tr
+      aria-selected={selected}
+      className={`cursor-pointer outline-none ${selected ? surfaceMutedBg : `${surfaceBg} ${surfaceMutedHoverBg}`}`}
+      data-index={index}
+      data-pr-row={row.original.pr.id}
+      onClick={() => onSelect(row.original.pr.id)}
+      onKeyDown={(event) => {
+        if (event.key !== "Home" && event.key !== "End") return;
+        event.preventDefault();
+        onJump(event.key === "Home" ? "first" : "last");
       }}
-      ref={scrollRef}
+      ref={measure}
+      tabIndex={-1}
     >
-      <table aria-rowcount={sorted.length + 1} className="grid min-w-[1152px] text-xs">
-        <thead className={`sticky top-0 z-10 grid ${surfaceBg}`}>
-          <tr aria-rowindex={1} className={`flex w-full border-b ${borderDefault}`}>
-            {COLUMNS.map((column) => {
-              if (column.id === "color") {
-                return (
-                  <th
-                    className={`flex h-9 items-center px-1.5 ${column.className}`}
-                    key={column.id}
-                  />
-                );
-              }
-              const id = column.id;
-              const sorted = sort.id === id;
-              let ariaSort: "ascending" | "descending" | undefined;
-              if (sorted) ariaSort = sort.desc ? "descending" : "ascending";
-              let arrow = "\u2195";
-              if (sorted) arrow = sort.desc ? "\u2193" : "\u2191";
-              return (
-                <th
-                  aria-sort={ariaSort}
-                  className={`flex h-9 items-center px-1.5 font-medium ${column.className}`}
-                  key={id}
-                >
-                  <button
-                    className={`flex items-center gap-1 ${sorted ? textPrimaryOnSurface : textMutedOnSurface}`}
-                    onClick={() => toggleSort(id)}
-                    type="button"
-                  >
-                    {column.label}
-                    <span aria-hidden="true" className={sorted ? "" : "opacity-40"}>
-                      {arrow}
-                    </span>
-                  </button>
-                </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody className="relative grid" style={{ height: sorted.length * ROW_HEIGHT_PX }}>
-          {sorted.length === 0 ? (
-            <tr className="absolute flex h-9 w-full items-center">
-              <td className={`px-2 ${textMutedOnSurface}`}>No PRs in the current filter/window.</td>
-            </tr>
-          ) : null}
-          {sorted.slice(first, last).map((row, offset) => {
-            const index = first + offset;
-            const select = () => onSelect(row.pr.id);
-            const color = colorScale.get(colorKeyFor(row.pr, colorBy)) ?? PLACEHOLDER_COLOR;
-            return (
-              <tr
-                aria-rowindex={index + 2}
-                aria-selected={row.pr.id === selectedId}
-                className={`absolute flex h-9 w-full cursor-pointer items-center border-b outline-none ${borderDefault} ${row.pr.id === selectedId ? surfaceMutedBg : surfaceMutedHoverBg}`}
-                key={row.pr.id}
-                onClick={() => {
-                  setFocusIndex(index);
-                  select();
-                }}
-                onKeyDown={(event) => {
-                  const next: Record<string, number> = {
-                    ArrowDown: index + 1,
-                    ArrowUp: index - 1,
-                    Home: 0,
-                    End: sorted.length - 1,
-                  };
-                  const target = next[event.key];
-                  if (target !== undefined) {
-                    event.preventDefault();
-                    moveFocus(target);
-                    return;
-                  }
-                  // Only the row itself: Enter on a link or button inside it is that control's.
-                  if (event.key === "Enter" && event.target === event.currentTarget) select();
-                }}
-                style={{ transform: `translateY(${index * ROW_HEIGHT_PX}px)` }}
-                tabIndex={index === activeIndex ? 0 : -1}
-              >
-                {COLUMNS.map((column) => (
-                  <td
-                    className={`flex min-w-0 items-center px-1.5 py-0 whitespace-nowrap ${COLUMN_CLASS[column.id]}`}
-                    key={column.id}
-                  >
-                    <Cell color={color} id={column.id} onSelectRun={onSelectRun} row={row} />
-                  </td>
-                ))}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+      {row.getVisibleCells().map((cell) => (
+        <td
+          className={`overflow-hidden border-b px-1.5 py-0 text-xs whitespace-nowrap ${borderDefault} ${selected ? surfaceMutedBg : ""}`}
+          key={cell.id}
+          style={{ width: cell.column.getSize() }}
+        >
+          <span className="flex min-w-0 items-center" style={CELL_BOX}>
+            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+          </span>
+        </td>
+      ))}
+    </tr>
   );
 }

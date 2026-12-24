@@ -21,6 +21,7 @@ func (p *forkHistoryStore) Load(context.Context, string) (persistence.LoadResult
 }
 
 func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
+	t.Parallel()
 	for _, cold := range []bool{false, true} {
 		name := "warm"
 		if cold {
@@ -35,7 +36,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			var err error
 			if cold {
 				service.persistence = &forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
-				fork, err = service.coldFork(context.Background(), write, 1)
+				fork, err = service.coldFork(context.Background(), write, 1, 0)
 			} else {
 				fork, err = service.warmFork(write, room)
 			}

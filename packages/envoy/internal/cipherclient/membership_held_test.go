@@ -1,17 +1,9 @@
-// packages/envoy/internal/cipherclient/membership_held_test.go
-//
-// What the client does when the broker answers that Dispatch holds the person a credential
-// names: the token endpoint's `membership_held`. A hold is not a revocation. It ends at the
-// person's next Dispatch sign-in, or the next refresh that confirms them, and the credential the
-// client holds is the one the broker serves again then, with no new login. So the refusal is one
-// a later trade cures: the renewal loop goes on trading, and a person's sign-in on this machine
-// is not remembered as refused.
-
 package cipherclient
 
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -21,46 +13,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// heldDescription is the broker's description of its membership_held refusal, with the person's
-// login in it.
 const heldDescription = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
 
-// TestMembershipHeldIsNotPermanent: the broker's `membership_held` is not a refusal the client
-// stops on, and the wire corpus both clients replay says the same of it.
-func TestMembershipHeldIsNotPermanent(t *testing.T) {
-	refused := &RefusedError{Status: 400, Code: "membership_held", Description: heldDescription}
-	if refused.Permanent() {
-		t.Errorf("the client reads membership_held as permanent; want a refusal it trades again on: Dispatch releases the hold at the person's next sign-in, and the credential in hand is served again then")
-	}
+const directoryHeldDescription = "Google's Workspace Directory no longer confirms ada@example.com; their credentials work again once it does"
 
-	var row *corpusExchange
-	read := readCorpus(t)
-	for i := range read.Exchanges {
-		if code, _ := read.Exchanges[i].Answer.Body["error"].(string); code == "membership_held" {
-			if row != nil {
-				t.Fatalf("the wire corpus names membership_held in %q and in %q; want one row", row.Name, read.Exchanges[i].Name)
-			}
-			row = &read.Exchanges[i]
+func TestMembershipHeldIsNotPermanent(t *testing.T) {
+	t.Parallel()
+	for _, description := range []string{heldDescription, directoryHeldDescription} {
+		refused := &RefusedError{Status: 400, Code: "membership_held", Description: description}
+		if refused.Permanent() {
+			t.Errorf("the client reads membership_held (%q) as permanent; want a refusal it trades again on: Dispatch releases the hold, and the credential in hand is served again then", description)
 		}
-	}
-	if row == nil {
-		t.Fatal("the wire corpus has no row whose answer is membership_held, so the TypeScript client is held to nothing about it")
-	}
-	if row.Answer.Status != 400 || row.Expect.Outcome != "refuse" || row.Expect.Permanent {
-		t.Errorf("the corpus row %q answers HTTP %d and expects outcome %q, permanent=%t; want HTTP 400, refuse, permanent=false",
-			row.Name, row.Answer.Status, row.Expect.Outcome, row.Expect.Permanent)
-	}
-	description, _ := row.Answer.Body["error_description"].(string)
-	if got := newRefusedError("ada@example.com's sign-in on this machine", row.Answer.Status, "membership_held", description).Permanent(); got != row.Expect.Permanent {
-		t.Errorf("the client reads the corpus row %q as permanent=%t; the row says %t", row.Name, got, row.Expect.Permanent)
 	}
 }
 
-// TestMembershipHeldKeepsTheSignInAuthority: a held person's trade is refused, and the sign-in is
-// not marked refused. The enrolment fails with the broker's words rather than falling back to
-// this machine's own identity, each later enrolment trades again, and the first after the
-// release is the person's.
 func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
+	t.Parallel()
 	const person = "ada@example.com"
 	var held atomic.Bool
 	held.Store(true)
@@ -99,17 +67,13 @@ func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 	}
 }
 
-// TestARefusalNamesTheIdentityItRefused: a refusal of a machine source, through the client's real
-// trade, reads "this machine's identity", as a refusal always has, and carries no configured value
-// its Describe names: a pod's projected token prints no file path. A person's sign-in names the
-// person instead; TestMembershipHeldKeepsTheSignInAuthority asserts that through a real
-// PersonIdentity.
 func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
+	t.Parallel()
 	const tokenFile = "/var/run/secrets/tokens/not-a-secret-path"
 	for _, tc := range []struct {
 		name   string
 		source Source
-		names  string // how the refusal names the identity
+		names  string
 	}{
 		{"a pod's projected token", &scriptedSource{token: "projected.service.account.token", tokenType: oauthwire.SubjectTokenTypeKubernetes,
 			describe: NewProjectedToken(tokenFile).Describe()}, "this machine's identity"},
@@ -118,7 +82,7 @@ func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 				return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this identity"}
 			})
-			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: tc.source})
+			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: tc.source, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}

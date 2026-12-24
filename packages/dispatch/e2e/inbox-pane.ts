@@ -1,88 +1,99 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-/**
- * The Inbox's reading column (INFRA-575), for the specs that drive the Inbox at whatever width
- * their project gives them.
- *
- * From `READING_PANE_WIDTH` the Inbox page is two columns: short rows in `inbox-list`, and the
- * selected question's own surface - its document, or its card - in `inbox-pane`, whose head
- * carries that question's Snooze, its priority and its "Assign to me". A short row keeps every
- * `data-inbox-*` attribute it had, its checkbox, its owner link, a kind badge, the question's
- * first line and its age, and carries `data-inbox-selected="true"` while the column is showing
- * it. Below that width, and in the drawer at any width, the Inbox is the list of cards it has
- * always been: each row holds its own card and its own controls.
- *
- * Each helper reads which of the two this page is drawing off the viewport, so one spec row runs
- * under `chromium` (1280 px, the column on) and `iphone` (390 px, the column off).
- */
+import { hasReadingPane, isPhone } from "./reading-pane";
+import { clickExpandedControl, expandedState, settledState } from "./settled";
 
-/** The width the Inbox draws its reading column from (`READING_PANE_QUERY`, 80rem). */
-export const READING_PANE_WIDTH = 1280;
-
-/** Whether this page is wide enough for the Inbox page's reading column. */
-export function hasReadingPane(page: Page): boolean {
-  return (page.viewportSize()?.width ?? 0) >= READING_PANE_WIDTH;
+export function inboxList(within: Page | Locator): Locator {
+  return within.getByTestId("inbox-list");
 }
 
-/** The list column, which is the whole Inbox where there is no reading column. */
-export function inboxList(page: Page): Locator {
-  return page.getByTestId("inbox-list");
-}
-
-/** The reading column; absent below `READING_PANE_WIDTH` and in the drawer. */
 export function inboxPane(page: Page): Locator {
   return page.getByTestId("inbox-pane");
 }
 
-/** The pane's one scroller, inside it: every flow draws what it shows in this box, and it is the
- *  focus stop the keyboard reaches - `l` hands it the focus, and Escape gives it back to the
- *  row. It is there wherever the reading column is, and nowhere else. */
+export function readingView(page: Page): Locator {
+  return page.getByTestId("inbox-reading-view");
+}
+
+export function readingViewOf(page: Page, id: string): Locator {
+  return readingView(page).and(page.locator(`[data-inbox-reading-row="${id}"]`));
+}
+
 export function paneScroller(page: Page): Locator {
   return inboxPane(page).getByTestId("inbox-pane-scroller");
 }
 
-/** One question's row, at either width. */
 export function inboxRow(page: Page, askId: string): Locator {
   return page.locator(`[data-inbox-row="${askId}"]`);
 }
 
-/** The row the reading column is showing. */
 export function selectedRow(page: Page): Locator {
   return inboxList(page).locator('[data-inbox-selected="true"]');
 }
 
-/**
- * Selects a row the way the pointer does: one click both selects it and leaves the focus on it.
- * The click lands on the row's age, the one part of a short row that is neither the owner link
- * nor a control, so it reaches the row itself whatever the question's length leaves on the
- * line. Without the column there is no selection, so this is nothing to do - a click there
- * would land in the row's own card.
- */
 export async function selectRow(page: Page, askId: string): Promise<void> {
-  if (!hasReadingPane(page)) return;
   const row = inboxRow(page, askId);
+  if (hasReadingPane(page)) {
+    await expect(inboxPane(page)).toBeVisible();
+    await expect(selectedRow(page)).toHaveCount(1);
+    await row.locator("time").first().click();
+    await expect(row).toHaveAttribute("data-inbox-selected", "true");
+    return;
+  }
+  const open = readingViewOf(page, askId);
+  await expect(page.getByTestId("inbox-pane-divider")).toHaveCount(0);
+  const state = await settledState(`the Inbox before ${askId} is opened`, [
+    ["open", open],
+    ["another open", readingView(page)],
+    ["list", row],
+  ]);
+  if (state === "open") return;
+  if (state === "another open") await backToList(page);
   await row.locator("time").first().click();
-  await expect(row).toHaveAttribute("data-inbox-selected", "true");
+  await expect(open).toBeVisible();
 }
 
-/** The question's own card, where this width draws it: in the reading column, given the row
- *  first, or in the row itself. */
+export async function backToList(page: Page): Promise<void> {
+  if (hasReadingPane(page)) return;
+  await expect(readingView(page)).toBeVisible();
+  await readingView(page)
+    .getByRole("button", { exact: true, name: "Back to the Inbox list" })
+    .click();
+  await expect(readingView(page)).toHaveCount(0);
+  await expect(inboxList(page)).toBeVisible();
+}
+
 export async function askCard(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
-  return hasReadingPane(page)
-    ? inboxPane(page).getByTestId(`ask-${askId}`)
-    : page.getByTestId(`ask-${askId}`);
+  return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
-/** The box holding a question's own controls - its priority, "Assign to me", its Snooze and the
- *  owner link beside them: the reading column's head, or the row itself. */
+export async function headControls(page: Page): Promise<Locator> {
+  if (!isPhone(page)) return inboxPane(page).locator("header").first();
+  const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+  if ((await expandedState("the reading view's More", more)) === "shut") {
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    const place = await settledState("the reading view's strip", [
+      ["away", readingView(page).locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
+      [
+        "shown",
+        readingView(page).locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
+      ],
+    ]);
+    if (place === "away") {
+      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
+      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    }
+    await clickExpandedControl("the reading view's More", more, "open");
+  }
+  return readingView(page).locator("[data-inbox-more-menu] header");
+}
+
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
-  return hasReadingPane(page) ? inboxPane(page).locator("header").first() : inboxRow(page, askId);
+  return headControls(page);
 }
 
-/** The box the Inbox's rows scroll in: the list column, which scrolls in itself beside the
- *  reading column, and the window where the list is the whole page. */
 export function listScrollTop(page: Page): Promise<number> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
@@ -90,7 +101,6 @@ export function listScrollTop(page: Page): Promise<number> {
   });
 }
 
-/** Scrolls whichever box that is so the row's centre sits at the centre of what is visible. */
 export async function centreRow(row: Locator): Promise<void> {
   await row.evaluate((node) => {
     const list = node.closest<HTMLElement>('[data-testid="inbox-list"]');
@@ -102,4 +112,25 @@ export async function centreRow(row: Locator): Promise<void> {
     }
     window.scrollBy(0, rect.top + rect.height / 2 - window.innerHeight / 2);
   });
+}
+
+export const DONE = "/?show=done";
+
+export async function openAnswered(page: Page, askId: string): Promise<void> {
+  await page.goto(DONE);
+  await selectRow(page, askId);
+}
+
+export function answerCard(page: Page, askId: string): Locator {
+  return inboxPane(page).locator(`[data-answer-card="${askId}"]`);
+}
+
+export function answerEntries(page: Page, askId: string, kind?: "answer" | "reply"): Locator {
+  const of = kind === undefined ? "" : `[data-done-entry="${kind}"]`;
+  return inboxPane(page).locator(`[data-done-record] li[data-answer-row="${askId}"]${of}`);
+}
+
+export async function pressChangeAnswer(page: Page, askId: string): Promise<Locator> {
+  await inboxRow(page, askId).locator(`[data-done-change="${askId}"]`).click();
+  return answerCard(page, askId);
 }

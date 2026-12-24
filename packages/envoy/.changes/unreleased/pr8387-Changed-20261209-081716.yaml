@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The agent-secrets helper reads the server's clock (`Server.Clock`) for a dormant session's whole
+  grace: the moment the session goes dormant, whether its process exits or is found gone at start,
+  the cutoff the sweep measures the grace against, and the sweep's tick. A test that moves the
+  server's clock now moves the grace and the sweep with it. The helper as `cmd/cipher-helper` runs
+  it sets no clock, so it keeps the wall clock, the three-minute grace and the one-minute sweep.
+time: 2026-12-09T08:17:16Z
+custom:
+    Issue: pr8387

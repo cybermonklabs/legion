@@ -1,39 +1,46 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github.go
-// The GitHub stand-in a Service answers as: the App endpoints a narrowed github-app release is
-// made and given back over, and the repository read one of its tokens is spent at. It is a
-// value holding what it answers and what it was asked, as the seven stand-ins of stands.go are,
-// and it installs its Answer on a Service (Service.AnswerWith), so it may play a host of its own
-// in the command and it may play the bound host of a row that already has a service. It is in a
-// file of its own because it is the longest of the stand-ins by far — four routes, and a record
-// of what each token it minted reaches — and a person who changes another stand-in has no
-// reason to read it.
 package proxyrulestest
 
 import (
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/cgi"
+	"net/url"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 )
 
-// GitHubOptions is what a GitHubStand answers with.
+// GitHubOptions describes the App and installations the stand-in serves.
 type GitHubOptions struct {
-	// Installations is the installation id the App has on each owner, by owner. A mint for an
-	// owner no entry names finds no installation, which is what the minter's own refusal is
-	// about.
 	Installations map[string]int64
+	// AppKey verifies a bearer for GET or HEAD /app. A stand-in with no key refuses them.
+	AppKey *rsa.PublicKey
+	// Repositories lists the repositories an uncut token reaches, by installation account.
+	Repositories map[string][]string
 	// Token is the installation token every answer carries, and "" is a token of each owner's
 	// own, ghs_standin_<owner>, so a row that mints for two owners can tell the two apart. A
 	// request that named repositories is answered that token and the names it asked for, since
 	// the repository route below tells one scope from another by the token string alone.
 	Token string
 	// Lifetime is how long from now each token's expires_at is, and zero is an hour, the life
-	// GitHub gives one.
+	// GitHub gives one. Every route that takes the token refuses it once that has passed.
 	Lifetime time.Duration
+	// Now is the clock a token's expires_at is set by and read against, and nil is time.Now.
+	Now func() time.Time
 	// Answer is the answer the stand starts on, for a Go test that sets it at construction, and
 	// the zero value is the ordinary mint. GitHubStand.Answers replaces it while the stand runs,
 	// which is how one stack drives the answers one after another.
@@ -43,6 +50,67 @@ type GitHubOptions struct {
 	// string for each scope, so that two runs of a check read one value; a test that counts the
 	// tokens left live, one for each request GitHub served, sets it.
 	DistinctTokens bool
+	// Permissions is what the App's installation on each owner holds, by owner: each permission
+	// and its level. The installations listing names it, and the token route refuses a request
+	// naming a permission the owner's map does not hold at that level or above, as GitHub does.
+	// An owner it has no entry for, and every owner while it is nil, holds
+	// standInGitHubPermissions. Every installation GitHub lists holds metadata at read, so an
+	// installation of the shape GitHub lists names it: one that holds nothing else is how a test
+	// drives the empty cut (secrets' emptyCut).
+	Permissions map[string]map[string]string
+	// GitRoot is the directory of the bare repositories the git route serves, each at
+	// <owner>/<repo>.git under it, and "" serves none.
+	GitRoot string
+	// Git is the git whose http-backend serves them, and "" is the git on PATH.
+	Git string
+	// LogsURL is where a job's log redirects to, as GitHub redirects a log to storage on another
+	// host. A caller names it by IP literal, so no proxy that binds GitHub's names carries the
+	// redirected read. "" answers a log 404.
+	LogsURL string
+	// RepositoryIDs is each repository's id by its full name, owner/repo: the repository GET
+	// /repositories/{id} answers, and the one a node id on the /graphql route names by the
+	// repository id it holds (github_nodes.go). A repository it leaves out has no id here.
+	RepositoryIDs map[string]int64
+	// PublicRepositories are the full names of RepositoryIDs' repositories that every live token
+	// the stand minted reads by id and on /graphql, whatever installation it is of, as GitHub
+	// shows a public repository to every credential.
+	PublicRepositories []string
+	// PersonalTokens are tokens GitHub knows that no installation of the App minted - the personal
+	// access token a stored GitHub secret holds - by value, each with the full names, OWNER/REPO,
+	// of the repositories it reads. Such a token never expires here and holds contents and metadata
+	// at read on those repositories alone (readerScope): the routes that read a repository by name
+	// or id, POST /graphql and GET /rate_limit take it as GitHub does, and the routes only an
+	// installation token reaches (GET /installation/repositories, DELETE /installation/token)
+	// refuse it 401 as a credential no installation minted. A call made with one is recorded with
+	// no installation and as minted by nobody.
+	PersonalTokens map[string][]string
+}
+
+// GitHubCall is one request the stand answered, as a check reads it back: which host and route,
+// which credential by its SHA-256 (the hash the broker's mint line names, requests.MintMessage),
+// whether the stand had minted that credential, the validators the caller sent, and the status
+// the stand answered.
+type GitHubCall struct {
+	Host            string `json:"host"`
+	Method          string `json:"method"`
+	Path            string `json:"path"`
+	TokenSHA256     string `json:"token_sha256"`
+	Minted          bool   `json:"minted"`
+	IfNoneMatch     string `json:"if_none_match,omitempty"`
+	IfModifiedSince string `json:"if_modified_since,omitempty"`
+	Status          int    `json:"status"`
+	// Installation is the id of the installation the stand minted the credential for, and 0 for
+	// a credential it never minted: which installation's token the request carried.
+	Installation int64 `json:"installation,omitempty"`
+	// GraphQL is the field a POST /graphql document asked for, of the four that route answers
+	// (graphQLFields), and "" for every other call.
+	GraphQL string `json:"graphql,omitempty"`
+	// Dropped says the stand made what the call asked (a comment) and cut its answer before a byte
+	// of it was sent (DropNextWrite).
+	Dropped bool `json:"dropped,omitempty"`
+	// EventSubscription is the id of the Event Streams subscription the call made or named
+	// (github_events.go), and "" for every other call.
+	EventSubscription string `json:"event_subscription,omitempty"`
 }
 
 // GitHubAnswer is what a GitHubStand answers each token request with: the mode, and the one
@@ -50,7 +118,6 @@ type GitHubOptions struct {
 // part of a request and mint every other, and the part they refuse has to be named. Its zero
 // value is the ordinary mint.
 type GitHubAnswer struct {
-	// Mode is which of the answers below each token request gets, and "" is GitHubTokensOrdinary.
 	Mode GitHubTokenAnswer
 	// Repository is the repository GitHubTokensRefusedRepository refuses, read without regard to
 	// case, as GitHub reads a repository name. Every other mode reads none.
@@ -65,31 +132,31 @@ type GitHubAnswer struct {
 type GitHubTokenAnswer string
 
 const (
-	// GitHubTokensOrdinary answers each token request what its own body asked for, as GitHub does.
+	// GitHubTokensOrdinary answers each token request what its own body asked for, with metadata
+	// at read beside it, as GitHub does.
 	GitHubTokensOrdinary GitHubTokenAnswer = "ordinary"
 	// GitHubTokensRefused answers every token request HTTP 422 and mints nothing, which is what
 	// GitHub answers a body naming a permission the installation does not hold. The answer says
-	// nothing of a rate limit, so the minter reads it as the caller's narrowing and refuses the
-	// release (secrets.GitHubNarrowing.refusal) rather than as the upstream's trouble, and no token
-	// is ever released.
+	// nothing of a rate limit, so the minter reads it as the caller's scope and refuses the
+	// release (secrets' refusal) rather than as the upstream's trouble, and no token is ever
+	// released.
 	GitHubTokensRefused GitHubTokenAnswer = "refuse"
 	// GitHubTokensRefusedRepository answers that same 422 to a token request whose repositories
-	// name the answer's Repository, and answers every other token request ordinarily. So a
-	// narrowing naming that repository is refused while one naming another is minted, and a
-	// request that leaves the repositories out is minted too: that is the reading a caller
-	// asking GitHub again with less of the narrowing makes to find which part was refused.
+	// name the answer's Repository, and answers every other token request ordinarily. So a scope
+	// naming that repository is refused while one naming another is minted, and a request that
+	// leaves the repositories out is minted too: that is the reading a caller asking GitHub again
+	// with fewer repositories makes to find which one was refused.
 	GitHubTokensRefusedRepository GitHubTokenAnswer = "refuse-repository"
 	// GitHubTokensRefusedPermissions answers that 422 to a token request whose body names any
-	// permissions — the request a read-only narrowing makes — and answers every other token
-	// request ordinarily. So the read-only half of a narrowing is refused while the repositories
-	// it names are minted, which is the other part a caller looking for the refused one reads.
+	// permissions, which every profile's token request does (secrets' cut), and answers a request
+	// that names none ordinarily. A per-owner refusal of the permissions alone is
+	// GitHubOptions.Permissions instead, which refuses what that owner does not hold.
 	GitHubTokensRefusedPermissions GitHubTokenAnswer = "refuse-permissions"
 	// GitHubTokensWider answers each token request a token wider than its body asked for: every
-	// repository of the account rather than the ones the body named, and a grant past the read
-	// set a read-only body asks for. GitHub applies the body it is sent, so a token like this is
-	// one something between the broker and GitHub widened: the minter revokes it and releases
-	// nothing (secrets.GitHubNarrowing.heldBy). It is how a check drives that path, which nothing
-	// else reaches.
+	// repository of the account rather than the ones the body named, and a grant the body did not
+	// name. GitHub applies the body it is sent, so a token like this is one something between the
+	// broker and GitHub widened: the minter revokes it and releases nothing (secrets' heldBy). It
+	// is how a check drives that path, which nothing else reaches.
 	GitHubTokensWider GitHubTokenAnswer = "widen"
 	// GitHubTokensFailOnce answers the next token request HTTP 503, as a GitHub outage does, and
 	// mints nothing for it, and then answers as GitHubTokensOrdinary from the request after it on.
@@ -98,10 +165,6 @@ const (
 	GitHubTokensFailOnce GitHubTokenAnswer = "fail-once"
 )
 
-// refuses reports whether this answer refuses the token request that asked: every one of them
-// for GitHubTokensRefused; one whose repositories name the answer's Repository for
-// GitHubTokensRefusedRepository; and one whose body names any permissions for
-// GitHubTokensRefusedPermissions. Every other answer refuses nothing and mints below.
 func (a GitHubAnswer) refuses(asked githubAccessTokens) bool {
 	switch a.Mode {
 	case GitHubTokensRefused:
@@ -117,61 +180,149 @@ func (a GitHubAnswer) refuses(asked githubAccessTokens) bool {
 	}
 }
 
-// standInGitHubPermissions is what this stand-in says every installation of the App was granted:
-// what the installations listing names, and what a token holds when its request named none. It
-// holds each read a read-only narrowing asks for, so such a narrowing asks for all of them, as
-// it does of an installation that holds them (secrets' heldReadOnlyPermissions). GitHub answers a
-// request naming no permissions a token holding all of the installation's, and the minter checks
-// the permissions of a read-only narrowing alone, which always names them, so nothing but a
-// caller reading what it got reads these on a token.
+// standInGitHubPermissions is what this stand-in says an installation of the App holds where
+// GitHubOptions.Permissions names none for its owner: what the installations listing names, and
+// what a token holds when its request named none. A profile's permissions are cut to it (secrets'
+// cut), so a profile asking for a permission it does not name, or for one at a level past it,
+// has that entry left out, and the release says so.
 var standInGitHubPermissions = map[string]string{
 	"actions": "read", "checks": "read", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "read",
 }
 
-// widerPermission is the grant a widened answer holds past what its body asked for. No narrowing
-// asks for it, and the minter refuses a read-only token holding a permission outside contents,
-// metadata, pull requests, actions, checks and statuses, so it is the permission half of a token
-// wider than asked.
+// widerPermission is the grant a widened answer holds past what its body asked for. No stand-in
+// profile asks for it, and the minter refuses a token holding a permission its request did not
+// name, so it is the permission half of a token wider than asked.
 const widerPermission, widerPermissionLevel = "administration", "write"
 
-// GitHubStand is the four routes a narrowed github-app release is made, spent and given back
+// GitHubCommitSHA is the one commit every repository of the GitHub stand holds: a commit status
+// for it is written, and one for any other commit is refused 422, as GitHub refuses a status for
+// a commit the repository does not hold. cmd/dev-proxy-stands' report names it
+// (github_commit_sha), so a check script writes a status a caller can be granted.
+const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
+
+// GitHubStand serves nineteen routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
 // read a caller makes with such a token, which answers only for a token this stand-in minted
-// whose scope holds that repository; and DELETE /installation/token, the revoke the minter makes
-// of a token it minted and will not release. Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a
-// Service answering as one is what makes a github-app secret mint against this process.
+// whose scope holds that repository, or a personal token that reads it (PersonalTokens); GET
+// /repos/{owner}/{repo}/commits, the same read; each of
+// those two reads answers with an ETag, and 304 to a request whose If-None-Match names an ETag it
+// gave that request's own token (conditional); DELETE /installation/token, the revoke the minter
+// makes of a token it minted and will not release; and the three routes a check reads what a
+// token holds at (answerHeld): GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and
+// POST /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token,
+// and GET /installation/repositories lists the repositories an installation token reaches. git's
+// smart HTTP under /{owner}/{repo}.git/ (answerGit) and GET
+// /repos/{owner}/{repo}/actions/jobs/{job}/logs, which redirects (answerLogs), serve the two
+// reads of a pod that leave the API. GET /repositories/{repository_id}, POST /graphql and GET
+// /rate_limit (github_nodes.go) serve the airlock's account choice: a repository read by its id, a
+// GraphQL document that names its repository only by a node id, and a request naming its
+// repository by a header alone. GET and POST /repos/{owner}/{repo}/issues/{issue_number}/comments
+// list and make an issue's comments (github_comments.go), and the three routes under
+// /event-subscriptions answer GitHub's Event Streams (github_events.go). Each route is one row of
+// githubRoutes for each method and path form it takes (a subscription is read or deleted with or
+// without a trailing slash), and route reads that table alone, so GET and HEAD /app are two
+// operations of one route (GitHubOperations). Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a
+// Service answering as one makes a github-app secret mint against this process.
 //
-// It remembers what each token it minted reaches, since that is the whole of what the repository
-// route decides on, and one stand-in answers several callers of a stack at once, so that record
-// is held under a lock, as the Microsoft stand-in holds its exchanges. The answer its token route
-// gives is held under that same lock, since a check sets it while the stand serves (Answers).
+// It remembers what each token it minted reaches and holds and when it expires, since the
+// installation's routes decide on that scope, the token each ETag was given to, each call it
+// answered (Calls), and how many objects its GraphQL route made. The stand serves several callers
+// at once, so it holds those records and the current token-route answer under the same lock.
 type GitHubStand struct {
 	options GitHubOptions
 
 	mu     sync.Mutex
 	answer GitHubAnswer
 	scopes map[string]githubScope
-	// minted counts the token requests minted, for DistinctTokens.
 	minted int
+	etags  map[string]string
+	calls  []GitHubCall
+	// created counts the pull requests, issues and merge queue entries the GraphQL route made,
+	// which numbers each one.
+	created int
+	// comments is each issue's comments, by commentsKey, nextComment the id of the last one made,
+	// and dropWrites how many of the next comment writes have their answer cut (DropNextWrite).
+	comments    map[string][]GitHubComment
+	nextComment int64
+	dropWrites  int
+	// eventSubscriptions is every Event Streams subscription the stand made, oldest first, and
+	// nextEventSubscription the number of the last one (github_events.go).
+	eventSubscriptions    []GitHubEventSubscription
+	nextEventSubscription int
+	// objects is the repository of each object a row placed (PlaceObject), by its type and
+	// number (objectKey).
+	objects map[string]int64
+	// heads is the repository of each pull request's head a row placed (PlaceHead), by its number.
+	heads map[int64]int64
+	// graphQLSpent answers every GraphQL request from SpendGraphQL on as GitHub answers one whose
+	// installation spent its GraphQL budget: 200, no data, a RATE_LIMITED error.
+	graphQLSpent bool
+	// used counts, by installation and rate resource (githubRateResource), the API calls each
+	// installation's tokens made, which every answer to one names as GitHub's rate headers do.
+	used map[githubRateKey]int64
 }
 
-// githubScope is what one minted token reaches: the account it was minted for, and the
-// repositories of that account it names, where none is every repository the installation reaches.
-type githubScope struct {
-	owner        string
-	repositories []string
+// githubRateLimit is the hourly limit the stand's rate headers count down from.
+const githubRateLimit = 5000
+
+// githubRateKey is one installation's count of one rate resource.
+type githubRateKey struct {
+	installation int64
+	resource     string
 }
 
-// NewGitHubStand builds one, answering as its options say to begin with, where the zero Answer
-// is the ordinary mint. Install it with Service.AnswerWith(stand.Answer).
+// githubRateResource is the rate resource GitHub counts a call under: graphql for POST /graphql,
+// core for every other API call.
+func githubRateResource(seen Request) string {
+	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
+		return "graphql"
+	}
+	return "core"
+}
+
+// NewGitHubStand makes a stand-in for the given App and installations.
 func NewGitHubStand(o GitHubOptions) *GitHubStand {
 	answer := o.Answer
 	if answer.Mode == "" {
 		answer.Mode = GitHubTokensOrdinary
 	}
-	return &GitHubStand{options: o, answer: answer, scopes: map[string]githubScope{}}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Repositories != nil {
+		o.Repositories = maps.Clone(o.Repositories)
+		for owner, names := range o.Repositories {
+			names = slices.Clone(names)
+			slices.Sort(names)
+			o.Repositories[owner] = names
+		}
+	}
+	return &GitHubStand{options: o, answer: answer, scopes: map[string]githubScope{}, etags: map[string]string{}}
+}
+
+func (g *GitHubStand) held(owner string) map[string]string {
+	if held, set := g.options.Permissions[owner]; set {
+		return held
+	}
+	return standInGitHubPermissions
+}
+
+// holdsAll reports whether the App's installation on owner holds every permission asked names,
+// each at the level asked or above, and whether each is asked at a level GitHub gives it: GitHub
+// answers 422 to a request past what the installation holds, and to workflows or profile at read.
+func (g *GitHubStand) holdsAll(owner string, asked map[string]string) bool {
+	held := g.held(owner)
+	for permission, level := range asked {
+		if githubname.LevelRank(level) == 0 || githubname.LevelRank(held[permission]) < githubname.LevelRank(level) {
+			return false
+		}
+		if level == "read" && githubname.WriteOnlyPermission(permission) {
+			return false
+		}
+	}
+	return true
 }
 
 // Answers replaces what the token requests from here on are answered with - every one of them,
@@ -190,8 +341,6 @@ func (g *GitHubStand) Answers(answer GitHubAnswer) {
 	g.answer = answer
 }
 
-// answering is what the token route answers the request it is asked for now. GitHubTokensFailOnce
-// is spent by the one request it answers, and the stand answers GitHubTokensOrdinary from then on.
 func (g *GitHubStand) answering() GitHubAnswer {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -212,103 +361,205 @@ func (g *GitHubStand) owners() []string {
 	return owners
 }
 
-// token is the installation token this stand-in answers for owner, and a token of its own for a
-// request that named repositories: GitHub mints a token for each request, and a stand-in that
-// answered one string for every scope could not tell a narrowed caller from a wide one at its
-// repository route. Two requests naming the same repositories are answered the same token, so
-// two runs of a check read one value, and what that token reaches is what the last mint of that
-// scope recorded (remember) - unless DistinctTokens is set, which numbers each request's token.
-func (g *GitHubStand) token(owner string, repositories []string) string {
-	token := g.options.Token
-	if token == "" {
-		token = "ghs_standin_" + owner
+// Answer is GitHub's answer to each of the stand's routes, and to anything else a 404 that names
+// the request and every operation the stand serves (githubServed): a caller that called a route
+// this stand-in does not serve reads which one rather than an empty answer. Each answer is
+// recorded as a GitHubCall, with the installation the credential's token is of and the field a
+// GraphQL document asked for.
+func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
+	credential := githubCredential(seen)
+	if credential == "" {
+		credential = gitCredential(seen)
 	}
-	if len(repositories) > 0 {
-		token += "_" + strings.Join(repositories, "_")
+	call := GitHubCall{
+		Host: seen.Host, Method: seen.Method, Path: seen.Path,
+		IfNoneMatch: seen.Header.Get("If-None-Match"), IfModifiedSince: seen.Header.Get("If-Modified-Since"),
 	}
-	if g.options.DistinctTokens {
+	if credential != "" {
+		sum := sha256.Sum256([]byte(credential))
+		call.TokenSHA256 = hex.EncodeToString(sum[:])
+		var scope githubScope
+		scope, call.Minted = g.scopeOf(credential)
+		if call.Minted {
+			call.Installation = g.options.Installations[scope.owner]
+		}
+	}
+	if call.Minted && githubCredential(seen) != "" {
+		resource := githubRateResource(seen)
 		g.mu.Lock()
-		g.minted++
-		token += "_" + strconv.Itoa(g.minted)
+		if g.used == nil {
+			g.used = map[githubRateKey]int64{}
+		}
+		key := githubRateKey{call.Installation, resource}
+		g.used[key]++
+		used := g.used[key]
 		g.mu.Unlock()
+		w.Header().Set("X-RateLimit-Resource", resource)
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(githubRateLimit))
+		w.Header().Set("X-RateLimit-Used", strconv.FormatInt(used, 10))
+		w.Header().Set("X-RateLimit-Remaining", strconv.FormatInt(githubRateLimit-used, 10))
 	}
-	return token
+	status := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	defer func() {
+		call.Status = status.status
+		if call.Dropped {
+			call.Status = 0
+		}
+		g.mu.Lock()
+		g.calls = append(g.calls, call)
+		g.mu.Unlock()
+	}()
+	g.answerRoute(status, r, seen, &call)
+	return true
 }
 
-// remember records what the token this stand-in has just minted reaches, which is what the
-// repository route answers from.
-func (g *GitHubStand) remember(token, owner string, repositories []string) {
+// Calls is every call the stand answered, in order, as a copy of its own.
+func (g *GitHubStand) Calls() []GitHubCall {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.scopes[token] = githubScope{owner: owner, repositories: slices.Clone(repositories)}
+	return slices.Clone(g.calls)
 }
 
-// scopeOf is what token reaches, and false for a credential this stand-in never minted.
-func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	scope, minted := g.scopes[token]
-	return scope, minted
-}
-
-// forget drops what token reaches, for the revoke route, and reports whether this stand-in had
-// minted it. A token it forgot is a credential of nobody's again, so the repository route reads
-// it as it reads one this stand-in never minted.
-func (g *GitHubStand) forget(token string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	_, minted := g.scopes[token]
-	delete(g.scopes, token)
-	return minted
-}
-
-// Answer is GitHub's answer to each of the four routes, and a 404 naming anything else: a caller
-// that called a route this stand-in does not serve reads which one rather than an empty answer.
-func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
+func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen Request, call *GitHubCall) {
 	w.Header().Set("Content-Type", "application/json")
-	switch owner, repository, route := g.route(seen); route {
+	switch route := g.route(seen); route.name {
+	case "issue-comments":
+		g.answerIssueComments(w, seen, route, call)
+	case "event-subscriptions", "event-subscription", "event-stream":
+		g.answerEventSubscriptions(w, seen, route, call)
+	case "app":
+		scheme, token, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || !validAppJWT(g.options.AppKey, strings.TrimSpace(token)) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+			break
+		}
+		w.WriteHeader(http.StatusOK)
 	case "installations":
 		installations := []map[string]any{}
 		for _, owner := range g.owners() {
 			installations = append(installations, map[string]any{
 				"id":          g.options.Installations[owner],
 				"account":     map[string]string{"login": owner},
-				"permissions": standInGitHubPermissions,
+				"permissions": g.held(owner),
 			})
 		}
 		_ = json.NewEncoder(w).Encode(installations)
 	case "token":
-		g.answerToken(w, seen, owner)
+		g.answerToken(w, seen, route.owner)
 	case "repository":
-		g.answerRepository(w, githubCredential(seen), owner, repository)
+		g.answerRepository(w, seen, route)
+	case "commits":
+		g.answerCommits(w, seen, route)
+	case "installation-repositories":
+		g.answerInstallationRepositories(w, githubCredential(seen))
 	case "revoke":
 		g.answerRevoke(w, githubCredential(seen))
+	case "keys", "org-installations", "statuses":
+		g.answerHeld(w, seen, route)
+	case "git":
+		g.answerGit(w, r, seen, route)
+	case "logs":
+		g.answerLogs(w, seen, route)
+	case "repository-id":
+		g.answerRepositoryByID(w, seen, route)
+	case "graphql":
+		g.answerGraphQL(w, seen, call)
+	case "rate-limit":
+		g.answerRateLimit(w, seen)
 	default:
-		http.Error(w, "the GitHub stand-in serves GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo} and DELETE /installation/token, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
+		http.Error(w, "the GitHub stand-in serves "+githubServed()+", not "+seen.Method+" "+seen.Path, http.StatusNotFound)
 	}
-	return true
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(status int) {
+	s.status = status
+	s.ResponseWriter.WriteHeader(status)
+}
+
+// validAppJWT reports whether key verifies an RS256 token signed for at most ten minutes.
+func validAppJWT(key *rsa.PublicKey, token string) bool {
+	_, signedFor, err := AppJWTClaims(key, token)
+	return err == nil && signedFor > 0 && signedFor <= 10*time.Minute
+}
+
+// AppJWTClaims reads token as the App's JSON Web Token: three parts, a header that names RS256,
+// claims that name an iat and an exp, and a signature that key verifies. It answers the issuer,
+// iss, and how long the token is signed for, its exp less its iat, and an error, which never
+// holds the token, where it is no such token. It holds the token to no window: a caller holds
+// signedFor to its own.
+func AppJWTClaims(key *rsa.PublicKey, token string) (issuer string, signedFor time.Duration, err error) {
+	if key == nil {
+		return "", 0, errors.New("there is no App key to verify the token with")
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", 0, fmt.Errorf("the token has %d parts; want 3", len(parts))
+	}
+	var header struct {
+		Algorithm string `json:"alg"`
+	}
+	if err := decodeJWTPart(parts[0], &header); err != nil {
+		return "", 0, fmt.Errorf("the token's header: %w", err)
+	}
+	if header.Algorithm != "RS256" {
+		return "", 0, fmt.Errorf("the token's alg is %q; want RS256", header.Algorithm)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return "", 0, fmt.Errorf("the token's signature: %w", err)
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
+		return "", 0, fmt.Errorf("the App's key does not verify the token: %w", err)
+	}
+	var claims struct {
+		Issuer    string `json:"iss"`
+		IssuedAt  int64  `json:"iat"`
+		ExpiresAt int64  `json:"exp"`
+	}
+	if err := decodeJWTPart(parts[1], &claims); err != nil {
+		return "", 0, fmt.Errorf("the token's claims: %w", err)
+	}
+	if claims.IssuedAt <= 0 {
+		return "", 0, errors.New("the token's claims name no iat")
+	}
+	return claims.Issuer, time.Duration(claims.ExpiresAt-claims.IssuedAt) * time.Second, nil
+}
+
+// decodeJWTPart reads part, one dot-separated part of a JSON Web Token, base64url without padding,
+// as the JSON it holds into into.
+func decodeJWTPart(part string, into any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(part)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
 }
 
 // answerToken is GitHub's answer to one access_tokens request: the token, its expiry and what
-// GitHub says the token holds, which is what the minter checks a narrowing against
-// (secrets.GitHubNarrowing.heldBy). The answer echoes the body: a selection of the repositories
-// it named, or all of the account's when it named none, and the permissions it asked for. The
-// other answers (Answers) answer in its place: three that refuse this request or every one, one
-// that mints wider than asked, and one outage before it.
+// GitHub says the token holds, which is what the minter checks its request against (secrets'
+// heldBy). A request naming a permission the owner's installation does not hold at that level,
+// or workflows or profile at read, is answered 422 and minted nothing, as GitHub answers it
+// (holdsAll). The answer echoes the body: a selection of the repositories it named, or all of the
+// account's when it named none, and the permissions it asked for, or all the installation holds
+// when it named none, with metadata at read beside them wherever they do not name it
+// (githubname.MetadataPermission). The other answers (Answers) answer in its place: three that
+// refuse this request or every one, one that mints wider than asked, and one outage before it.
 func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner string) {
 	answering := g.answering()
 	asked := githubTokenRequest(seen)
 	if answering.Mode == GitHubTokensFailOnce {
-		// GitHub's own 503, which mints nothing. The minter retries it (secrets.Retry), and
-		// answering has already put the stand back to the ordinary mint, so the retry is minted.
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Service Unavailable", "status": "503"})
 		return
 	}
-	if answering.refuses(asked) {
-		// GitHub's own 422, which mints nothing. One body serves whichever part the answer
-		// refuses: the minter reads the status alone and quotes none of GitHub's text
-		// (secrets.GitHubNarrowing.refusal), which it writes from the narrowing it sent.
+	if answering.refuses(asked) || !g.holdsAll(owner, asked.Permissions) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"message":           "The permissions requested are not granted to this installation.",
@@ -322,26 +573,27 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 	if len(repositories) == 0 {
 		selection = "all"
 	}
-	permissions := asked.Permissions
+	permissions := maps.Clone(asked.Permissions)
 	if len(permissions) == 0 {
-		permissions = standInGitHubPermissions
+		permissions = maps.Clone(g.held(owner))
+	}
+	if permissions == nil {
+		permissions = map[string]string{}
+	}
+	if _, named := permissions[githubname.MetadataPermission]; !named {
+		permissions[githubname.MetadataPermission] = "read"
 	}
 	if answering.Mode == GitHubTokensWider {
-		// Wider on both of the rules a narrowed token is checked by: every repository of the
-		// account, and a grant the body did not ask for.
 		selection, repositories = "all", nil
 		wider := maps.Clone(permissions)
 		wider[widerPermission] = widerPermissionLevel
 		permissions = wider
 	}
-	g.remember(token, owner, repositories)
-	lifetime := g.options.Lifetime
-	if lifetime <= 0 {
-		lifetime = time.Hour
-	}
+	expires := g.expiry()
+	g.remember(token, owner, repositories, permissions, expires)
 	answer := map[string]any{
 		"token":                token,
-		"expires_at":           time.Now().Add(lifetime).UTC().Format(time.RFC3339),
+		"expires_at":           expires.Format(time.RFC3339),
 		"permissions":          permissions,
 		"repository_selection": selection,
 	}
@@ -352,48 +604,217 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 		}
 		answer["repositories"] = named
 	}
-	// 201 and an expires_at: the minter refuses any other status and refuses a token with no
-	// expiry, so an answer short of both is no answer at all.
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
 // answerRepository is the read a caller makes with a token this stand-in minted: the repository
-// for a token whose scope holds it; 404 for a repository of that same account outside the scope
-// and for a repository of any other account, which is how GitHub answers a repository a token
-// cannot see; and 401 for a credential this stand-in never minted.
-func (g *GitHubStand) answerRepository(w http.ResponseWriter, credential, owner, repository string) {
-	scope, minted := g.scopeOf(credential)
-	if !minted {
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+// for a token whose scope holds it, under an ETag (conditional), and refused's refusals of every
+// other credential.
+func (g *GitHubStand) answerRepository(w http.ResponseWriter, seen Request, route githubRoute) {
+	credential := githubCredential(seen)
+	if g.refused(w, credential, route) || g.conditional(w, seen, credential, "repository") {
 		return
 	}
-	// A scope that names no repository reaches every repository of its account, which is the
-	// token a narrowing that named none is minted as.
-	reaches := len(scope.repositories) == 0 ||
-		slices.ContainsFunc(scope.repositories, func(name string) bool { return strings.EqualFold(name, repository) })
-	if !strings.EqualFold(scope.owner, owner) || !reaches {
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"name":      route.repository,
+		"full_name": route.owner + "/" + route.repository,
+		"owner":     map[string]string{"login": route.owner},
+		"private":   true,
+	})
+}
+
+func (g *GitHubStand) answerCommits(w http.ResponseWriter, seen Request, route githubRoute) {
+	credential := githubCredential(seen)
+	if g.refused(w, credential, route) || g.conditional(w, seen, credential, "commits") {
+		return
+	}
+	_ = json.NewEncoder(w).Encode([]map[string]string{{"sha": GitHubCommitSHA}})
+}
+
+// refused writes GitHub's refusal of credential at route and reports true, or reports false where
+// the route serves it: 401 to a credential GitHub does not know (readerScope) - one this stand-in
+// never minted nor names as a personal token, one given back or ended, and one past its
+// expires_at - with the Basic challenge that makes git ask its credential helper on the git
+// route; 404 to a token of another account, or of other repositories, since GitHub shows a token
+// nothing it cannot reach; and 403 to a token that does not hold the route's permission at the
+// level it needs, naming both.
+func (g *GitHubStand) refused(w http.ResponseWriter, credential string, route githubRoute) bool {
+	scope, live := g.readerScope(credential)
+	switch {
+	case !live:
+		if route.name == "git" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+	case !scope.reaches(route.owner, route.repository):
+		message := "Not Found"
+		if route.name == "git" {
+			message = "Repository not found."
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": message})
+	case githubname.LevelRank(scope.permissions[route.permission]) < githubname.LevelRank(route.level):
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"message": "Resource not accessible by integration",
+			"needs":   route.permission + ":" + route.level,
+		})
+	default:
+		return false
+	}
+	return true
+}
+
+// conditional answers 304 and no body to a request whose If-None-Match names an ETag this
+// stand-in gave that request's own credential, and otherwise sets a new ETag on the answer, which
+// it remembers giving that credential, and reports that the caller still owes the body. GitHub's
+// ETag of a read is the credential's that made it, so a revalidation under another token is
+// answered whole.
+func (g *GitHubStand) conditional(w http.ResponseWriter, seen Request, credential, route string) bool {
+	asked := seen.Header.Get("If-None-Match")
+	g.mu.Lock()
+	if holder, given := g.etags[asked]; given && holder == credential {
+		g.mu.Unlock()
+		w.Header().Del("Content-Type")
+		w.Header().Set("ETag", asked)
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	etag := `"` + route + `-` + strconv.Itoa(len(g.etags)+1) + `"`
+	g.etags[etag] = credential
+	g.mu.Unlock()
+	w.Header().Set("ETag", etag)
+	return false
+}
+
+// answerLogs is GitHub's answer to a job's log: a 302 to LogsURL, where GitHub sends a log to
+// storage on another host, for a token of actions at read, refused's refusals of every other
+// credential, and 404 where no LogsURL is set.
+func (g *GitHubStand) answerLogs(w http.ResponseWriter, seen Request, route githubRoute) {
+	if g.refused(w, githubCredential(seen), route) {
+		return
+	}
+	if g.options.LogsURL == "" {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Not Found"})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"name":      repository,
-		"full_name": owner + "/" + repository,
-		"owner":     map[string]string{"login": owner},
-		"private":   true,
-	})
+	w.Header().Del("Content-Type")
+	w.Header().Set("Location", strings.TrimSuffix(g.options.LogsURL, "/")+"/logs/"+route.owner+"/"+route.repository+"/"+route.job)
+	w.WriteHeader(http.StatusFound)
+}
+
+// answerGit serves git's smart HTTP for a bare repository under GitRoot through git's own
+// http-backend, as GitHub serves a clone, a fetch and a push. It takes only Basic
+// x-access-token:<token>, the form an installation token is spent in over git, for a token this
+// stand-in minted whose scope reaches the repository and that holds contents at the level the
+// route names; every other request has refused's refusal, and a repository under no GitRoot 404.
+func (g *GitHubStand) answerGit(w http.ResponseWriter, r *http.Request, seen Request, route githubRoute) {
+	if g.refused(w, gitCredential(seen), route) {
+		return
+	}
+	if g.options.GitRoot == "" {
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Repository not found."})
+		return
+	}
+	git := g.options.Git
+	if git == "" {
+		git = "git"
+	}
+	path, err := exec.LookPath(git)
+	if err != nil {
+		http.Error(w, "the GitHub stand-in finds no git to serve the repository: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Del("Content-Type")
+	request := r.WithContext(r.Context())
+	request.Body = io.NopCloser(strings.NewReader(seen.Body))
+	request.ContentLength = int64(len(seen.Body))
+	backend := &cgi.Handler{Path: path, Args: []string{"http-backend"}, Env: []string{
+		"GIT_PROJECT_ROOT=" + g.options.GitRoot, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=x-access-token",
+	}}
+	backend.ServeHTTP(w, request)
+}
+
+// answerInstallationRepositories lists the named repositories of a cut token or the configured
+// repositories of an uncut token. It refuses a credential the stand did not mint, one given back
+// and one past its expiry.
+func (g *GitHubStand) answerInstallationRepositories(w http.ResponseWriter, credential string) {
+	scope, live := g.liveScope(credential)
+	if !live {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		return
+	}
+	names := scope.repositories
+	if len(names) == 0 {
+		names = g.options.Repositories[scope.owner]
+	}
+	type repository struct {
+		FullName string            `json:"full_name"`
+		Name     string            `json:"name"`
+		Owner    map[string]string `json:"owner"`
+	}
+	repositories := make([]repository, len(names))
+	if len(names) > 0 {
+		owner := map[string]string{"login": scope.owner}
+		for i, name := range names {
+			repositories[i] = repository{FullName: scope.owner + "/" + name, Name: name, Owner: owner}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(struct {
+		TotalCount   int          `json:"total_count"`
+		Repositories []repository `json:"repositories"`
+	}{TotalCount: len(repositories), Repositories: repositories})
+}
+
+// answerHeld answers one of the three routes that read what a token holds, as GitHub does:
+// refused's refusals, then the route's own answer: an empty list of deploy keys, the App's
+// installations on the organization, and a commit status written, or 422 for a commit other than
+// GitHubCommitSHA, as GitHub refuses a status for a commit the repository does not hold.
+func (g *GitHubStand) answerHeld(w http.ResponseWriter, seen Request, route githubRoute) {
+	if g.refused(w, githubCredential(seen), route) {
+		return
+	}
+	switch route.name {
+	case "keys":
+		_ = json.NewEncoder(w).Encode([]any{})
+	case "org-installations":
+		installations := []map[string]any{}
+		for _, owner := range g.owners() {
+			if strings.EqualFold(owner, route.owner) {
+				installations = append(installations, map[string]any{"id": g.options.Installations[owner], "account": map[string]string{"login": owner}})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(installations), "installations": installations})
+	case "statuses":
+		if route.sha != GitHubCommitSHA {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "No commit found for SHA: " + route.sha})
+			return
+		}
+		var asked struct {
+			State   string `json:"state"`
+			Context string `json:"context"`
+		}
+		_ = json.Unmarshal([]byte(seen.Body), &asked)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": asked.State, "context": asked.Context, "sha": route.sha})
+	}
 }
 
 // answerRevoke is GitHub's answer to the revoke a caller makes with the token itself, which the
 // minter makes of a token it minted and will not release
 // (secrets.GitHubApp.revokeInstallationToken): 204 and no body for a token this stand-in minted,
 // which it then forgets, so a later read with that token is refused as any other credential of
-// nobody's is; and 401 for a credential it never minted, as the repository route answers one.
-// GitHub's own 204 carries no body, so the content type Answer set is dropped again.
+// nobody's is; and 401 for a credential it never minted or one past its expiry, as the repository
+// route answers one. GitHub's own 204 carries no body, so the content type Answer set is dropped
+// again.
 func (g *GitHubStand) answerRevoke(w http.ResponseWriter, credential string) {
-	if !g.forget(credential) {
+	if _, live := g.liveScope(credential); !live || !g.forget(credential) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 		return
@@ -402,15 +823,11 @@ func (g *GitHubStand) answerRevoke(w http.ResponseWriter, credential string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// githubAccessTokens is the access_tokens body a token request sent, the fields the minter writes
-// into one (secrets' githubAccessTokensBody).
 type githubAccessTokens struct {
 	Repositories []string          `json:"repositories"`
 	Permissions  map[string]string `json:"permissions"`
 }
 
-// githubTokenRequest is that body as the request sent it, and both fields empty for a request
-// that sent no body, which is a mint narrowing nothing, and for a body that is no such object.
 func githubTokenRequest(seen Request) githubAccessTokens {
 	var asked githubAccessTokens
 	if strings.TrimSpace(seen.Body) == "" {
@@ -435,37 +852,213 @@ func githubCredential(seen Request) string {
 	return ""
 }
 
-// route reads which of the four routes a request is: the installations list; a token request,
-// with the owner whose installation id it names; a repository read, with the account and the
-// repository it names; and the revoke of a token, which names nothing but itself, in its
-// Authorization header. An installation id no owner holds is no route of this stand-in's: a
-// minter that asked for a token of an installation nothing was configured for reads the 404
-// above rather than a token of nobody's.
-func (g *GitHubStand) route(seen Request) (owner, repository, route string) {
-	if seen.Method == http.MethodGet && seen.Path == "/app/installations" {
-		return "", "", "installations"
+// gitCredential is the token of git's Basic credential x-access-token:<token>, the form an
+// installation token is spent in over git, and "" for any other credential or none.
+func gitCredential(seen Request) string {
+	scheme, encoded, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return ""
 	}
-	if seen.Method == http.MethodDelete && seen.Path == "/installation/token" {
-		return "", "", "revoke"
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return ""
 	}
-	if rest, isRepository := strings.CutPrefix(seen.Path, "/repos/"); isRepository && seen.Method == http.MethodGet {
-		account, name, named := strings.Cut(rest, "/")
-		if named && account != "" && name != "" && !strings.Contains(name, "/") {
-			return account, name, "repository"
+	user, token, ok := strings.Cut(string(decoded), ":")
+	if !ok || user != "x-access-token" {
+		return ""
+	}
+	return token
+}
+
+type githubRoute struct {
+	name                        string
+	owner, repository, sha, job string
+	permission, level           string
+	// id is the issue number, the repository id or the Event Streams subscription id the route's
+	// path names ({issue_number}, {repository_id} or {subscription_id}), as written.
+	id string
+}
+
+// GitHubOperation is one operation the GitHub stand-in serves: a method and a path, in which a
+// segment written {name} stands for one segment of a request's path that is not empty, {repo}.git
+// for one that ends in .git after a name that is not empty, and a last segment {path...} for the
+// rest of the path, whatever it holds.
+type GitHubOperation struct {
+	Method string
+	Path   string
+}
+
+// githubRouteRow is one operation of the stand-in's table, with the name Answer answers it under
+// and, for the routes that read what a token holds, the permission and the level the route needs:
+// GET /repos/{owner}/{repo}/keys, a repository's deploy keys, needs administration; GET
+// /orgs/{org}/installations, an organization's installations, needs organization_administration;
+// POST /repos/{owner}/{repo}/statuses/{sha}, a commit status, needs statuses at write; an issue's
+// comments need issues, at read for the list and at write for a new comment; a job's log needs
+// actions; and git's smart HTTP needs contents, at read for a clone, a fetch or an ls-remote and
+// at write for a push (route). These are the permissions of GitHub's own description for each
+// route.
+type githubRouteRow struct {
+	GitHubOperation
+	name              string
+	permission, level string
+}
+
+// githubRoutes is the one table of every operation the stand-in serves, in the order route reads
+// it: a request is the route of the first row it is, and a request that is no row is answered 404.
+// GitHubOperations answers a copy of it, so a test holds each operation the stand-in serves to a
+// row of its own and changes nothing the stand-in serves.
+var githubRoutes = []githubRouteRow{
+	{GitHubOperation{http.MethodGet, "/app"}, "app", "", ""},
+	{GitHubOperation{http.MethodHead, "/app"}, "app", "", ""},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/issues/{issue_number}/comments"}, "issue-comments", "issues", "read"},
+	{GitHubOperation{http.MethodPost, "/repos/{owner}/{repo}/issues/{issue_number}/comments"}, "issue-comments", "issues", "write"},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath}, "event-subscriptions", "", ""},
+	{GitHubOperation{http.MethodPost, githubEventSubscriptionsPath}, "event-subscriptions", "", ""},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodDelete, githubEventSubscriptionsPath + "/{subscription_id}"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}/"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodDelete, githubEventSubscriptionsPath + "/{subscription_id}/"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}/events"}, "event-stream", "", ""},
+	{GitHubOperation{http.MethodGet, "/{owner}/{repo}.git/{path...}"}, "git", "contents", "read"},
+	{GitHubOperation{http.MethodPost, "/{owner}/{repo}.git/{path...}"}, "git", "contents", "read"},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/actions/jobs/{job}/logs"}, "logs", "actions", "read"},
+	{GitHubOperation{http.MethodGet, "/repositories/{repository_id}"}, "repository-id", "", ""},
+	{GitHubOperation{http.MethodPost, "/graphql"}, "graphql", "", ""},
+	{GitHubOperation{http.MethodGet, "/rate_limit"}, "rate-limit", "", ""},
+	{GitHubOperation{http.MethodGet, "/app/installations"}, "installations", "", ""},
+	{GitHubOperation{http.MethodGet, "/installation/repositories"}, "installation-repositories", "", ""},
+	{GitHubOperation{http.MethodDelete, "/installation/token"}, "revoke", "", ""},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/keys"}, "keys", "administration", "read"},
+	{GitHubOperation{http.MethodGet, "/orgs/{org}/installations"}, "org-installations", "organization_administration", "read"},
+	{GitHubOperation{http.MethodPost, "/repos/{owner}/{repo}/statuses/{sha}"}, "statuses", "statuses", "write"},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}"}, "repository", "", ""},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/commits"}, "commits", "", ""},
+	{GitHubOperation{http.MethodPost, "/app/installations/{id}/access_tokens"}, "token", "", ""},
+}
+
+// GitHubOperations is every operation the GitHub stand-in serves, in the order its router reads
+// them, in a slice of the caller's own: a change to it changes nothing the stand-in serves.
+func GitHubOperations() []GitHubOperation {
+	operations := make([]GitHubOperation, len(githubRoutes))
+	for i, row := range githubRoutes {
+		operations[i] = row.GitHubOperation
+	}
+	return operations
+}
+
+// githubServed names every operation of githubRoutes, in the order route reads them, for the 404
+// of a request that is none of them, so the answer names no route the table does not hold.
+func githubServed() string {
+	served := make([]string, len(githubRoutes))
+	for i, row := range githubRoutes {
+		served[i] = row.Method + " " + row.Path
+	}
+	return strings.Join(served, ", ")
+}
+
+// GitHubOperationOf is the operation the GitHub stand-in routes a request of method and path to,
+// the first of GitHubOperations the request is, and false for a request that is none of them. It
+// reads the method and the path alone, so a token request for an installation id no owner holds
+// is the token operation here, and a comments request for an issue number that is no number the
+// issue-comments operation, though the stand-in answers each 404 (route).
+func GitHubOperationOf(method, path string) (GitHubOperation, bool) {
+	row, _, _, matched := firstRoute(method, path)
+	return row.GitHubOperation, matched
+}
+
+// firstRoute is the first row of githubRoutes a request of method and path is, the route it is,
+// and the installation id its path names; false for a request that is no row.
+func firstRoute(method, path string) (githubRouteRow, githubRoute, string, bool) {
+	for _, row := range githubRoutes {
+		if route, id, matched := row.match(method, path); matched {
+			return row, route, id, true
 		}
 	}
-	rest, isToken := strings.CutSuffix(strings.TrimPrefix(seen.Path, "/app/installations/"), "/access_tokens")
-	if seen.Method != http.MethodPost || !isToken {
-		return "", "", ""
+	return githubRouteRow{}, githubRoute{}, "", false
+}
+
+// match reports whether a request of method and path is the row's operation: the row's method, and
+// a path of as many segments as the row's, each literal segment the same and each {name} segment
+// not empty, but where the row ends in {path...}, which takes the rest. It answers the route, with
+// the segments {owner} or {org}, {repo} (or the name before {repo}.git's .git), {sha} and {job}
+// stand for, the segment {issue_number}, {repository_id} or {subscription_id} stands for as its id,
+// and the segment {id} stands for, the installation id route reads the owner from.
+func (row githubRouteRow) match(method, path string) (githubRoute, string, bool) {
+	if method != row.Method {
+		return githubRoute{}, "", false
 	}
-	id, err := strconv.ParseInt(rest, 10, 64)
+	route, id := githubRoute{name: row.name, permission: row.permission, level: row.level}, ""
+	pattern := row.Path
+	for {
+		want, patternRest, patternMore := strings.Cut(pattern, "/")
+		got, pathRest, pathMore := strings.Cut(path, "/")
+		switch {
+		case want == "{path...}":
+			return route, id, true
+		case !strings.HasPrefix(want, "{"):
+			if got != want {
+				return githubRoute{}, "", false
+			}
+		case got == "":
+			return githubRoute{}, "", false
+		case want == "{owner}" || want == "{org}":
+			route.owner = got
+		case want == "{repo}":
+			route.repository = got
+		case want == "{repo}.git":
+			name, isGit := strings.CutSuffix(got, ".git")
+			if !isGit || name == "" {
+				return githubRoute{}, "", false
+			}
+			route.repository = name
+		case want == "{sha}":
+			route.sha = got
+		case want == "{job}":
+			route.job = got
+		case want == "{issue_number}" || want == "{repository_id}" || want == "{subscription_id}":
+			route.id = got
+		case want == "{id}":
+			id = got
+		}
+		if !patternMore || !pathMore {
+			if patternMore != pathMore {
+				return githubRoute{}, "", false
+			}
+			return route, id, true
+		}
+		pattern, path = patternRest, pathRest
+	}
+}
+
+// route identifies one of the stand's routes, the first row of githubRoutes the request is, with
+// its account, repository, commit, job, id or required permission where it has one. A token
+// request for an installation id no owner holds is unrecognized, so the minter reads a 404 rather
+// than a token belonging to nobody, and so is a comments request for an issue number that is no
+// number.
+func (g *GitHubStand) route(seen Request) githubRoute {
+	_, route, id, matched := firstRoute(seen.Method, seen.Path)
+	if matched && route.name == "git" {
+		if query, _ := url.ParseQuery(seen.Query); strings.HasSuffix(seen.Path, "/git-receive-pack") || query.Get("service") == "git-receive-pack" {
+			route.level = "write"
+		}
+	}
+	if matched && route.name == "issue-comments" {
+		if _, err := strconv.ParseInt(route.id, 10, 64); err != nil {
+			return githubRoute{}
+		}
+	}
+	if !matched || route.name != "token" {
+		return route
+	}
+	installation, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
-		return "", "", ""
+		return githubRoute{}
 	}
 	for _, owner := range g.owners() {
-		if g.options.Installations[owner] == id {
-			return owner, "", "token"
+		if g.options.Installations[owner] == installation {
+			route.owner = owner
+			return route
 		}
 	}
-	return "", "", ""
+	return githubRoute{}
 }

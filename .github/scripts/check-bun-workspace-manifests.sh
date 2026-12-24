@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # A Bun frozen install resolves every root workspace from its manifest. Docker's cache-friendly
-# install layer therefore must COPY every root workspace package.json before each
-# `bun install --frozen-lockfile` in the Dockerfile stage that runs it. Missing one fails the
+# install layer therefore must COPY every root workspace package.json before each frozen install
+# of the Dockerfile stage that runs it (`bun install --frozen-lockfile`). Missing one fails the
 # install only after a root workspace is added, so check the Dockerfile contract directly.
 #
 # Run from anywhere: .github/scripts/check-bun-workspace-manifests.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_workspace_manifests, and its tests as
+# //.github/scripts:check_bun_workspace_manifests_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -34,6 +35,10 @@ def read_text(path: Path) -> str:
         raise SystemExit(1)
 
 
+# The Bazel target //.github/scripts:check_bun_workspace_manifests holds only the Dockerfiles this
+# walk keeps and the package.json files, as written in _WALK_CHECKS of
+# .github/scripts/families/tree_checks.bzl. A change to what this check reads changes that entry
+# too, or the target never sees the new files and passes without reading them.
 def dockerfiles() -> list[Path]:
     found = []
     stack = [Path(".")]

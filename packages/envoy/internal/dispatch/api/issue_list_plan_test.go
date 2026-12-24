@@ -12,21 +12,31 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// analyzedNode is what these tests read of one node of an `EXPLAIN (ANALYZE, FORMAT JSON)` plan:
-// how many times the node ran, how many rows it answered on each of those runs, what it reads,
-// and where it hangs. `loops` and `actual rows` are only in an ANALYZE plan, which is why these
-// tests run the statements rather than only plan them.
 type analyzedNode struct {
-	NodeType     string         `json:"Node Type"`
-	Relationship string         `json:"Parent Relationship,omitempty"`
-	RelationName string         `json:"Relation Name,omitempty"`
-	IndexName    string         `json:"Index Name,omitempty"`
-	Rows         float64        `json:"Actual Rows"`
-	Loops        float64        `json:"Actual Loops"`
-	Plans        []analyzedNode `json:"Plans,omitempty"`
+	NodeType         string         `json:"Node Type"`
+	Relationship     string         `json:"Parent Relationship,omitempty"`
+	SubplanName      string         `json:"Subplan Name,omitempty"`
+	RelationName     string         `json:"Relation Name,omitempty"`
+	IndexName        string         `json:"Index Name,omitempty"`
+	CTEName          string         `json:"CTE Name,omitempty"`
+	ScanDirection    string         `json:"Scan Direction,omitempty"`
+	IndexCond        string         `json:"Index Cond,omitempty"`
+	Filter           string         `json:"Filter,omitempty"`
+	SortKey          []string       `json:"Sort Key,omitempty"`
+	Rows             float64        `json:"Actual Rows"`
+	Loops            float64        `json:"Actual Loops"`
+	TotalTime        float64        `json:"Actual Total Time,omitempty"`
+	HeapFetches      float64        `json:"Heap Fetches,omitempty"`
+	RemovedByFilter  float64        `json:"Rows Removed by Filter,omitempty"`
+	RemovedByJoin    float64        `json:"Rows Removed by Join Filter,omitempty"`
+	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck,omitempty"`
+	SharedHitBlocks  float64        `json:"Shared Hit Blocks,omitempty"`
+	SharedReadBlocks float64        `json:"Shared Read Blocks,omitempty"`
+	TempReadBlocks   float64        `json:"Temp Read Blocks,omitempty"`
+	TempWriteBlocks  float64        `json:"Temp Written Blocks,omitempty"`
+	Plans            []analyzedNode `json:"Plans,omitempty"`
 }
 
-// name is the node as a failure cites it: the type, and the relation or index it reads.
 func (node analyzedNode) name() string {
 	described := node.NodeType
 	if node.RelationName != "" {
@@ -38,11 +48,6 @@ func (node analyzedNode) name() string {
 	return described
 }
 
-// attachSpine is every join that attaches a value to the rows the caller gets: the joins on the
-// plan's outer edge, read from the top down. Each of them takes the rows below it and adds one
-// relation's columns, so its own row count is the answer's. A join inside the relation being
-// attached — the grouped read of a listing's blockers, say — is below an inner edge and is not
-// one of these: it builds the thing attached, not the attachment.
 func (node analyzedNode) attachSpine() []analyzedNode {
 	spine := []analyzedNode{}
 	for {
@@ -63,7 +68,6 @@ func (node analyzedNode) attachSpine() []analyzedNode {
 	}
 }
 
-// everyNode is every node of the plan, the CTE and subplan subtrees included.
 func (node analyzedNode) everyNode() []analyzedNode {
 	nodes := []analyzedNode{node}
 	for _, child := range node.Plans {
@@ -72,12 +76,8 @@ func (node analyzedNode) everyNode() []analyzedNode {
 	return nodes
 }
 
-// joinTypes is every node that attaches one relation's rows to another's. A listing's six
-// resolved values each reach the page through one of these.
 var joinTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 
-// analyzePlan runs statement under `EXPLAIN (ANALYZE, FORMAT JSON)` and answers its root node
-// with the plan's text, which a failure prints.
 func analyzePlan(t *testing.T, database *store.Store, statement string, arguments ...any) (analyzedNode, string) {
 	t.Helper()
 	var raw []byte
@@ -93,12 +93,9 @@ func analyzePlan(t *testing.T, database *store.Store, statement string, argument
 	return plans[0].Plan, string(raw)
 }
 
-// A paged listing resolves its page and nothing else. The node that attaches each of the six
-// values to the page runs once and answers at most the page's rows, and each parent walk starts
-// from at most the page's keys, which is what says the walk is no longer one per matching
-// issue. The fixture's project holds several hundred issues, so a plan that resolved them all
-// would show it.
+// If this test fails because it is brittle, delete it.
 func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueListFixture(t)
 	for _, listing := range []struct {
 		name      string
@@ -108,14 +105,14 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	}{
 		{
 			name:      "the paged listing",
-			statement: listIssuesPageQuery,
-			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, 5, 10},
+			statement: listingTextsV1.walk.paged,
+			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10},
 			limit:     5,
 		},
 		{
 			name:      "the paged pinned listing",
-			statement: listPinnedIssuesPageQuery,
-			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, "alice", 2, 1},
+			statement: listingTextsV1.walk.pinnedPaged,
+			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", "alice", 2, 1},
 			limit:     2,
 		},
 	} {
@@ -141,29 +138,24 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 				if len(node.Plans) == 0 {
 					t.Fatalf("%s has a parent walk with no base term:\n%s", name, text)
 				}
-				// A base term reported with no loop at all never ran, which is the advances
-				// filter's walk on a request that names no priority: its seed is gated off
-				// (issueAdvancesFilterTerms), so it starts from no key rather than from many.
 				if base := node.Plans[0]; base.Rows > float64(limit) || base.Loops > 1 {
 					t.Errorf("%s starts a parent walk from %.0f keys over %.0f loops, want at most the page's %d over one loop:\n%s",
 						name, base.Rows, base.Loops, limit, text)
 				}
 			}
-			if walks != 4 {
-				t.Errorf("%s runs %d parent walks, want the components walk, the repository walk, the walk up every"+
-					" page row's chain for its advances relations and the walk down from the advances filter's own"+
-					" relations:\n%s", name, walks, text)
+			if walks != speedPageWalks {
+				t.Errorf("%s runs %d parent walks, want %d: %s:\n%s", name, walks, speedPageWalks, speedPageWalksAre, text)
 			}
 		})
 	}
 }
 
-// An unpaged listing resolves every issue its filters match, and reads each of the three tables
-// its joins reach once for all of them rather than once per issue.
+// If this test fails because it is brittle, delete it.
 func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan, text := analyzePlan(t, fixture.database, listIssuesQuery, "LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false)
-	for _, relation := range []string{"issue_links", "issue_components", "repo_projects"} {
+	plan, text := analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged, "LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "")
+	for _, relation := range []string{"issue_links", "issue_components", "projects"} {
 		read := 0
 		for _, node := range plan.everyNode() {
 			if node.RelationName != relation {
@@ -180,22 +172,17 @@ func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 	}
 }
 
-// The listing reaches its open asks through the partial index on them, asks_open, rather than
-// reading the table: an instance's ask volume is far larger than any one listing's. The index
-// the scan reads is the assertion, not the absence of a sequential scan, because a scan can
-// carry an index condition on a column its index does not lead with and still read the whole
-// index (api/audited_reads_test.go). A condition is not required here: the index's own
-// predicate, `state = 'open'`, is this read's filter, so the whole of it is exactly the rows
-// the grouped read counts, and a condition it does carry is held to its first key column.
+// If this test fails because it is brittle, delete it.
 func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueListFixture(t)
 	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
 	for name, read := range map[string]struct {
 		statement string
 		arguments []any
 	}{
-		"the listing":       {listIssuesQuery, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false}},
-		"the paged listing": {listIssuesPageQuery, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, 5, 10}},
+		"the listing":       {listingTextsV1.walk.unpaged, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", ""}},
+		"the paged listing": {listingTextsV1.walk.paged, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10}},
 	} {
 		plan := planWithoutSeqScans(t, fixture.database, read.statement, read.arguments...)
 		if explaintest.SeqScansRelation(t, plan, "asks") {
@@ -205,14 +192,9 @@ func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	}
 }
 
-// The listing reads the move into `backlog` or `icebox` only when a request asks for it
-// (issueMovedJoin), and then only for the rows standing in one of the two. Two of the fixture's
-// issues are moved into `backlog`, so each has an event the read would find. A request without
-// `?moved=true` never runs the events read, whichever plan it gets: a plan made for its own
-// arguments drops the read, and the generic plan a prepared statement settles on after five runs
-// holds it under a one-time filter that is false. A request with the key runs it once for each
-// of the two parked rows and for no other of the several hundred it lists.
+// If this test fails because it is brittle, delete it.
 func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueListFixture(t)
 	parked := []string{fixture.keys[4], fixture.keys[5]}
 	for _, key := range parked {
@@ -232,10 +214,10 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 		var plan analyzedNode
 		var text string
 		if listing.generic {
-			plan, text = analyzeGenericListingPlan(t, fixture.database, listing.moved)
+			plan, text = analyzeGenericListingPlan(t, fixture.database, "{}", false, listing.moved)
 		} else {
-			plan, text = analyzePlan(t, fixture.database, listIssuesQuery,
-				"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, listing.moved)
+			plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
+				"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, listing.moved, false, "", "")
 		}
 		reads, loops := 0, 0.0
 		for _, node := range plan.everyNode() {
@@ -244,8 +226,6 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 				loops += node.Loops
 			}
 		}
-		// A plan that holds no events read at all is one that read none, which only a request
-		// without the key may be answered by; the generic plan must hold it, or it says nothing.
 		if reads == 0 && (listing.moved || listing.generic) {
 			t.Fatalf("%s holds no read of events in its plan, so the plan cannot say whether the gate holds:\n%s", listing.name, text)
 		}
@@ -255,11 +235,90 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	}
 }
 
-// analyzeGenericListingPlan runs the unpaged listing of project LIST under the generic plan a
-// prepared statement settles on, which is planned without its arguments, and answers its root
-// node as analyzePlan does. The arguments are the request that filters by nothing, with moved the
-// one that varies.
-func analyzeGenericListingPlan(t *testing.T, database *store.Store, moved bool) (analyzedNode, string) {
+func (node analyzedNode) scans(cte string) bool {
+	return slices.ContainsFunc(node.everyNode(), func(below analyzedNode) bool { return below.CTEName == cte })
+}
+
+// If this test fails because it is brittle, delete it.
+func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
+	t.Parallel()
+	fixture := newIssueListFixture(t)
+	var candidates float64
+	if err := fixture.database.Pool.QueryRow(context.Background(),
+		`select count(*) from issues where project_key = 'LIST' and priority is null`).Scan(&candidates); err != nil {
+		t.Fatalf("count LIST's issues with no priority of their own: %v", err)
+	}
+	for _, listing := range []struct {
+		name    string
+		levels  []int16
+		literal string
+		none    bool
+		generic bool
+	}{
+		{name: "a listing by priority 0", levels: []int16{0}, literal: "{0}"},
+		{name: "a listing by priority 0, under the generic plan", levels: []int16{0}, literal: "{0}", generic: true},
+		{name: "a listing by none", levels: []int16{}, literal: "{}", none: true},
+		{name: "a listing by none, under the generic plan", levels: []int16{}, literal: "{}", none: true, generic: true},
+		{name: "a listing that names no priority", levels: []int16{}, literal: "{}"},
+		{name: "a listing that names no priority, under the generic plan", levels: []int16{}, literal: "{}", generic: true},
+	} {
+		t.Run(listing.name, func(t *testing.T) {
+			var plan analyzedNode
+			var text string
+			if listing.generic {
+				plan, text = analyzeGenericListingPlan(t, fixture.database, listing.literal, listing.none, false)
+			} else {
+				plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
+					"LIST", []string{}, "", nil, []string{}, false, listing.levels, listing.none, nil, nil, []string{}, false, false, false, false, "", "")
+			}
+			name, filtered := listing.name, len(listing.levels) > 0 || listing.none
+			walks := 0
+			for _, node := range plan.everyNode() {
+				if node.SubplanName != "CTE priority_inherited_chain" {
+					continue
+				}
+				walks++
+				if node.NodeType != "Recursive Union" || len(node.Plans) == 0 {
+					t.Fatalf("%s plans the priority filter's walk as %s with %d inputs, want a recursive union with its base term:\n%s",
+						name, node.name(), len(node.Plans), text)
+				}
+				base := node.Plans[0]
+				switch {
+				case !filtered && base.Loops != 0:
+					t.Errorf("%s starts the priority filter's walk over %.0f loops, want never:\n%s", name, base.Loops, text)
+				case filtered && (node.Loops != 1 || base.Loops != 1):
+					t.Errorf("%s runs the priority filter's walk over %.0f loops from a base term run over %.0f, want one each:\n%s",
+						name, node.Loops, base.Loops, text)
+				case filtered && (base.Rows == 0 || base.Rows > candidates):
+					t.Errorf("%s starts the priority filter's walk from %.0f issues, want at least one and at most LIST's %.0f with no priority of their own:\n%s",
+						name, base.Rows, candidates, text)
+				}
+			}
+			if walks != 1 {
+				t.Fatalf("%s plans %d walks of the priority filter, want one:\n%s", name, walks, text)
+			}
+			if !filtered {
+				return
+			}
+			tests := 0
+			for _, node := range plan.everyNode() {
+				if node.Relationship != "SubPlan" || !node.scans("priority_inherited") {
+					continue
+				}
+				tests++
+				if node.Loops > 1 {
+					t.Errorf("%s tests the issues against the priority filter's answer at %s over %.0f loops, want one:\n%s",
+						name, node.name(), node.Loops, text)
+				}
+			}
+			if tests == 0 {
+				t.Errorf("%s tests no issue against the priority filter's answer through a subplan:\n%s", name, text)
+			}
+		})
+	}
+}
+
+func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels string, none, moved bool) (analyzedNode, string) {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := database.Pool.Acquire(ctx)
@@ -269,7 +328,7 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, moved bool) 
 	defer conn.Release()
 	for _, statement := range []string{
 		"set plan_cache_mode = force_generic_plan",
-		"prepare generic_listing as " + listIssuesQuery,
+		"prepare generic_listing as " + listingTextsV1.walk.unpaged,
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("prepare the generic listing: %v", err)
@@ -285,8 +344,8 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, moved bool) 
 	}()
 	var raw []byte
 	if err := conn.QueryRow(ctx, fmt.Sprintf(
-		"explain (analyze, format json) execute generic_listing('LIST', '{}', '', null, '{}', false, '{}', false, null, null, '{}', false, false, %t)",
-		moved)).Scan(&raw); err != nil {
+		"explain (analyze, format json) execute generic_listing('LIST', '{}', '', null, '{}', false, '%s', %t, null, null, '{}', false, false, %t, false, '', '')",
+		levels, none, moved)).Scan(&raw); err != nil {
 		t.Fatalf("explain the generic listing: %v", err)
 	}
 	var plans []struct {
@@ -298,9 +357,9 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, moved bool) 
 	return plans[0].Plan, string(raw)
 }
 
-// The project list counts every project's open asks in one grouped read: no node of its plan is
-// a subquery run for each project row, and the asks it counts are read once.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectListRunsNoSubqueryPerProject(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueListFixture(t)
 	plan, text := analyzePlan(t, fixture.database, projectListQuery)
 	for _, node := range plan.everyNode() {

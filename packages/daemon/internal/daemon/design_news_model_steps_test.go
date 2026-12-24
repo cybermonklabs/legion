@@ -1,0 +1,635 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const newsModelLatest = 40
+
+func (m *newsModel) enabled() []string {
+	rev, tester := m.reviewer, m.tester
+	var ops []string
+	add := func(name string, times int) {
+		for range times {
+			ops = append(ops, name)
+		}
+	}
+	add("sweep", 1)
+	add("close-and-reopen", 1)
+	add("hello", 1)
+	_, stored := m.storedClaims()
+	lagging := m.lagging(rev, stored)
+	if lagging {
+		add("hello", 2)
+	}
+	held := m.r.observe()
+	reconciles, starts := slices.ContainsFunc(held, ofKind(record.OutboxKindDesignChanges)), slices.ContainsFunc(held, reviewerStarts)
+	if reconciles {
+		add("reconcile", 6)
+	}
+	if starts {
+		add("starts", 6)
+	}
+	if !reconciles && rev.reads().base == newsModelUnknown {
+		add("sweep", 2)
+	}
+	prompt := rev.turn
+	if prompt == "" {
+		prompt = rev.next
+	}
+	p := m.child.prompts[prompt]
+	tells := p != nil && p.run == m.child.run && p.tells()
+	window := tester.turn != "" && m.handovers == 1 && !m.reviewed
+	stale := false
+	if tp := m.child.prompts[tester.turn]; tester.turn != "" && m.handovers == newsModelHandovers && tp != nil {
+		stale = tp.run != m.child.run
+	}
+	passed := func(row *newsModelRow, id string) bool {
+		q := row.prompts[id]
+		if id == "" || q == nil {
+			return false
+		}
+		rec := row.record(q.record)
+		return q.run == row.run && q.opening != newsModelNoOpening && q.opening != rec.openSeq && !rec.told[rec.openSeq]
+	}
+	architectOpening := false
+	if ap := m.root.prompts[m.architect.turn]; m.architect.turn != "" && ap != nil {
+		architectOpening = ap.opening != newsModelNoOpening
+	}
+	if m.latest < newsModelLatest {
+		switch {
+		case window:
+			add("approve-changed", 1)
+			add("approve-ask-only", 1)
+		case stale:
+			add("approve-changed", 6)
+			add("approve-ask-only", 6)
+		case architectOpening, prompt != "" && tells && rev.reads().base != newsModelUnknown, prompt == "" && !reconciles && !starts:
+			add("approve-changed", 3)
+			add("approve-ask-only", 3)
+		default:
+			add("approve-changed", 1)
+			add("approve-ask-only", 1)
+		}
+	}
+	if rev.next != "" && rev.turn == "" {
+		add("turn-start", 6)
+		if window {
+			add("turn-start", 6)
+		}
+	}
+	if rev.turn != "" {
+		switch {
+		case window:
+			add("result", 12)
+		case passed(m.child, rev.turn):
+			add("result", 9)
+			add("provider-error", 3)
+		case tells:
+			add("result", 3)
+			add("provider-error", 3)
+		default:
+			add("result", 6)
+			add("provider-error", 1)
+		}
+		if pending := rev.machine.Claim().Pending; pending != nil && !pending.ConfirmedAt.IsZero() && !window {
+			add("supersede", 1)
+		}
+	}
+	if prompt == "" && m.architect.turn == "" {
+		add("restart", 1)
+	}
+	if m.clock.armedLadder() {
+		add("ladder", 4)
+	}
+	if m.claims.armed() == 0 && !lagging && !window {
+		add("fail-writes", 1)
+	}
+	switch {
+	case tester.turn != "" && m.handovers == 1:
+	case m.handoverClearDue():
+		add("reenter", 4)
+		add("readmit", 4)
+	case m.clears >= newsModelClears || prompt == "":
+	default:
+		add("reenter", 1)
+		add("readmit", 1)
+		if p != nil && p.run == m.child.run && !m.decisionOnly[m.latest] &&
+			slices.ContainsFunc(p.pairs, func(l newsModelLink) bool { return l.to == m.latest }) {
+			add("readmit", 3)
+		}
+	}
+	if m.handovers < newsModelHandovers && rev.turn == "" && tester.turn == "" && m.latest+2 <= newsModelLatest {
+		add("handover", 6)
+	}
+	if tester.turn != "" && m.handovers == 1 && m.reviewed {
+		add("tester-provider-error", 6)
+	}
+	if m.rootTaskEnabled() {
+		add("root-task", 1)
+		if m.entry == 0 {
+			add("root-task", 2)
+		}
+	}
+	if m.architect.turn != "" {
+		switch {
+		case passed(m.root, m.architect.turn):
+			add("root-task-result", 8)
+		case architectOpening:
+			add("root-task-result", 1)
+		default:
+			add("root-task-result", 2)
+		}
+	}
+	return ops
+}
+
+func (m *newsModel) rootTaskEnabled() bool {
+	m.t.Helper()
+	a := m.architect
+	if a.next != "" || a.turn != "" {
+		return false
+	}
+	row := m.r.toldOf(pathRoot, record.AudienceArchitect)
+	took, known := row.Took(record.DesignStepSpec)
+	if !known || took >= m.latest {
+		return false
+	}
+	if !row.OpeningOwed {
+		pair := record.VersionPair{ArtifactID: pathDoc, From: took, To: m.latest}
+		var recorded map[record.VersionPair]record.DesignChanges
+		m.r.inTx(func(tx pgx.Tx) error {
+			var err error
+			recorded, err = m.r.records.DesignChangesOf(m.r.ctx, tx, []record.VersionPair{pair})
+			return err
+		})
+		if _, held := recorded[pair]; !held {
+			return false
+		}
+	}
+	hears, err := m.r.sup.deps.RootHears(m.r.ctx, supervise.Claim{Token: a.token, Tree: pathRoot, Issue: pathRoot}, supervise.Delivery{})
+	if err != nil {
+		m.fail("read whether %s hears its architect: %v", pathRoot, err)
+	}
+	return hears
+}
+
+func (m *newsModel) do(name string) {
+	m.t.Helper()
+	rev := m.reviewer
+	switch name {
+	case "approve-changed", "approve-ask-only":
+		m.approve(name == "approve-ask-only")
+	case "close-and-reopen":
+		m.r.dispatchEvent(intake.DispatchArtifactChangesRequested, m.latest)
+		m.r.dispatchEvent(intake.DispatchArtifactApproved, m.latest)
+		m.opened()
+	case "reconcile":
+		m.reconcile()
+	case "sweep":
+		m.entryStarts = true
+		m.ticks++
+		applyFact(m.t, m.r.pool, "controller", fmt.Sprintf("tick-%d", m.ticks), intake.ControllerTick{}, m.r.engine, m.r.admission)
+		m.r.sweepNews()
+	case "starts":
+		m.entryStarts = true
+		m.r.later(time.Hour)
+		m.r.run(ofKind(record.OutboxKindIssueBranch))
+		m.r.run(reviewerStarts)
+	case "turn-start":
+		m.handle(rev, supervise.StreamTurnStart{Claim: rev.token})
+		rev.turn, rev.next = rev.next, ""
+	case "result":
+		m.result(rev)
+	case "provider-error":
+		m.providerError(rev)
+	case "tester-provider-error":
+		m.providerError(m.tester)
+	case "ladder":
+		m.clock.fireLadder()
+	case "supersede":
+		child := readIssue(m.t, m.r.pool, pathChild)
+		m.superseding = fmt.Sprintf("model:%d", m.step)
+		m.handle(rev, supervise.RequestDeliver{Claim: rev.token, ID: m.superseding, Task: "Review the change again.",
+			Phase: child.Phase, Generation: child.Generation})
+	case "reenter", "readmit":
+		m.entryStarts = true
+		if m.handoverClearDue() {
+			m.handoverClear++
+		} else {
+			m.clears++
+		}
+		if name == "reenter" {
+			m.reenter()
+		} else {
+			m.readmit()
+		}
+	case "handover":
+		m.entryStarts = true
+		m.handover()
+	case "restart":
+		m.restart()
+	case "hello":
+		m.handle(rev, supervise.StreamHello{Claim: rev.token, Generation: rev.machine.Claim().Generation})
+	case "fail-writes":
+		m.claims.refuse(2)
+	case "root-task":
+		m.rootTask()
+	case "root-task-result":
+		m.result(m.architect)
+	default:
+		m.fail("no step %q", name)
+	}
+	m.wait()
+}
+
+func (m *newsModel) wait() {
+	for _, a := range m.agents() {
+		if a.machine != nil {
+			m.settle(a)
+		}
+	}
+}
+
+func (m *newsModel) settle(a *newsModelAgent) {
+	m.t.Helper()
+	testwait.Returns(m.t, fmt.Sprintf("the %s's machine's decisions in flight to end (seed %d, step %d)", a.name, m.seed, m.step), a.machine.Wait)
+}
+
+func (m *newsModel) approve(decisionOnly bool) {
+	m.t.Helper()
+	m.latest++
+	m.decisionOnly[m.latest] = decisionOnly
+	m.r.dispatchEvent(intake.DispatchArtifactVersion, m.latest)
+	m.r.dispatchEvent(intake.DispatchArtifactApproved, m.latest)
+	m.opened()
+}
+
+func (m *newsModel) handoverClearDue() bool {
+	tester := m.tester
+	p := m.child.prompts[tester.turn]
+	return tester.turn != "" && m.handovers == newsModelHandovers && m.handoverClear == 0 && p != nil && p.run == m.child.run
+}
+
+func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
+	m.t.Helper()
+	if err := a.machine.Handle(m.r.ctx, ev); err != nil && !errors.Is(err, errModelWrite) {
+		m.fail("handle %T for the %s: %v", ev, a.name, err)
+	}
+	m.settle(a)
+}
+
+func (m *newsModel) result(a *newsModelAgent) {
+	m.t.Helper()
+	spent := m.claims.spentCount()
+	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
+	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true})
+	a.took = append(a.took, a.turn)
+	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
+		a.ranAt[a.turn] = spent
+	}
+	if p := a.row.prompts[a.turn]; a == m.reviewer && m.handovers == 1 && m.tester.turn != "" && p != nil && p.run == a.row.run &&
+		len(p.pairs) > 0 && !a.superseded[a.turn] {
+		m.reviewed = true
+	}
+	a.turn = ""
+}
+
+func (m *newsModel) providerError(a *newsModelAgent) {
+	m.t.Helper()
+	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
+	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true,
+		Error: "overloaded_error", HTTPStatus: 529})
+	a.errored[a.turn] = true
+	a.turn = ""
+}
+
+const (
+	newsModelClears    = 3
+	newsModelHandovers = 2
+)
+
+func reviewerStarts(row pathRow) bool {
+	request, ok := row.payload.(record.SuperviseRequest)
+	return ok && row.issue == pathChild && request.Op == "start" && request.Role == claim.RoleReviewer
+}
+
+func (m *newsModel) reconcile() {
+	m.t.Helper()
+	m.r.later(time.Hour)
+	if len(m.r.run(ofKind(record.OutboxKindDesignChanges))) == 0 {
+		return
+	}
+	m.drain()
+	_, stored := m.storedClaims()
+	m.settled(m.child, m.stepRecord(), stored)
+	m.settled(m.root, m.root.record(""), stored)
+}
+
+func (m *newsModel) settled(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery) {
+	m.t.Helper()
+	if rec.base == newsModelUnknown {
+		rec.base = m.latest - 1
+	}
+	links, opens := m.standing(row, rec, stored)
+	took, known := newsModelClosure(rec.base, append(slices.Clone(rec.final), links...))
+	if !known || took >= m.latest || !m.workUnchanged(took, m.latest) || m.owesOpening(rec, opens) {
+		return
+	}
+	rec.final = append(rec.final, newsModelLink{from: took, to: m.latest})
+}
+
+func (m *newsModel) clear(row *newsModelRow) {
+	row.run++
+	for _, rec := range row.records {
+		rec.written, rec.base, rec.final, rec.inherited = false, newsModelUnknown, nil, nil
+		rec.cleared, rec.told = map[int]bool{}, map[int]bool{}
+	}
+	for _, a := range row.agents {
+		a.ranAt = map[string]int{}
+	}
+}
+
+func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
+	rec := m.child.record(agent)
+	rec.written, rec.base, rec.inherited = true, base, nil
+	return rec
+}
+
+func (m *newsModel) reenterChild(holder claim.Role) {
+	m.t.Helper()
+	m.observe()
+	if child := readIssue(m.t, m.r.pool, pathChild); child.DispatchStatus != child.Status {
+		m.r.statusEvent(pathChild, child.Status)
+	}
+	m.r.reenter(pathChild)
+	m.childGen++
+	m.clear(m.child)
+	for range 3 {
+		child := readIssue(m.t, m.r.pool, pathChild)
+		if child.Phase == phase.Admitted {
+			m.fail("%s stands at admitted after its re-entry under an open gate, want its first phase started", pathChild)
+		}
+		if step, ok := child.FirstOpenStep(); ok && step.Role == holder {
+			break
+		}
+		m.r.complete(pathChild)
+	}
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if step, ok := child.FirstOpenStep(); !ok || step.Role != holder || child.Generation != m.childGen {
+		m.fail("%s stands in %s (running %+v) at generation %d after its next run's phases were completed, want %s holding it at generation %d",
+			pathChild, child.Phase, child.Running, child.Generation, holder, m.childGen)
+	}
+	m.entered(claim.Agent(claim.RoleTester), m.latest)
+	if holder == claim.RoleReviewer {
+		m.entered(claim.Agent(claim.RoleReviewer), m.latest)
+	}
+}
+
+func (m *newsModel) reenter() {
+	m.t.Helper()
+	m.reenterChild(claim.RoleReviewer)
+	m.startReviewer()
+	m.markOpenings(m.child)
+}
+
+func (m *newsModel) startReviewer() {
+	m.t.Helper()
+	m.r.run(ofKind(record.OutboxKindIssueBranch))
+	m.r.run(reviewerStarts)
+	m.settle(m.reviewer)
+}
+
+func (m *newsModel) handover() {
+	m.t.Helper()
+	m.handovers++
+	m.reenterChild(claim.RoleTester)
+	m.markOpenings(m.child)
+	m.approve(false)
+	m.reconcile()
+	m.r.run(ofKind(record.OutboxKindIssueBranch))
+	tester := m.tester
+	tester.next = ""
+	if ran := m.r.run(startOf(pathChild, claim.RoleTester, false)); len(ran) == 0 {
+		m.fail("no start of %s's tester ran after its run reached testing", pathChild)
+	}
+	if tester.machine == nil {
+		tester.machine, tester.conn = m.r.connect(pathChild, claim.RoleTester)
+	}
+	m.settle(tester)
+	m.observeAgent(tester)
+	if tester.next == "" && m.clock.armedLadder() {
+		m.do("ladder")
+		m.observeAgent(tester)
+	}
+	if p := m.child.prompts[tester.next]; p == nil || len(p.pairs) == 0 {
+		sent := "nothing"
+		if p != nil {
+			sent = strconv.Quote(p.text)
+		}
+		m.fail("the tester was sent %s, want its phase task telling version %d: the hand-over's own premise", sent, m.latest)
+	}
+	m.handle(tester, supervise.StreamTurnStart{Claim: tester.token})
+	tester.turn, tester.next = tester.next, ""
+	m.r.complete(pathChild)
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if child.Phase != phase.Reviewing {
+		m.fail("%s stands in %s after its tester completed, want reviewing", pathChild, child.Phase)
+	}
+	m.drain()
+	m.reviewerTakesTheTesters()
+	m.approve(false)
+	m.reconcile()
+	m.startReviewer()
+	m.reviewed = false
+}
+
+func (m *newsModel) reviewerTakesTheTesters() {
+	m.t.Helper()
+	_, stored := m.storedClaims()
+	took := m.child.record(claim.Agent(claim.RoleTester))
+	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
+	in.base, _ = newsModelClosure(took.base, took.final)
+	for _, a := range m.child.agents {
+		d := stored[a.token]
+		if a.machine == nil || d == nil || d.ConfirmedAt.IsZero() || d.Ran || len(d.Carried) == 0 {
+			continue
+		}
+		if links, opens := m.credits(m.child, took, d.Carried); len(links) > 0 || len(opens) > 0 {
+			in.credits = append(in.credits, newsModelInheritedCredit{token: a.token, confirmedAt: d.ConfirmedAt, links: links, opens: opens})
+		}
+	}
+	fresh := m.entered(claim.Agent(claim.RoleReviewer), newsModelUnknown)
+	fresh.final = slices.Clone(took.final)
+	fresh.openSeq = m.toldRows()[record.ToldKey{Issue: pathChild, Audience: record.AudienceHolder, Agent: fresh.agent}].Opening
+	in.seq = fresh.openSeq
+	fresh.inherited = in
+	fresh.start()
+	if len(in.credits) == 0 {
+		fresh.inherited = nil
+	}
+}
+
+func (m *newsModel) readmit() {
+	m.t.Helper()
+	m.observe()
+	before := readIssue(m.t, m.r.pool, pathRoot)
+	m.r.statusEvent(pathRoot, record.DoneStatus)
+	confirmOutboxNeverMerged(m.t, m.r.pool, pathRoot)
+	m.r.statusEvent(pathRoot, "todo")
+	if root := readIssue(m.t, m.r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
+		m.fail("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
+	}
+	m.rootGen++
+	m.clear(m.child)
+	child := readIssue(m.t, m.r.pool, pathChild)
+	if child == nil || len(child.Running) == 0 {
+		m.fail("%s runs no step after the re-admission of its tree, want the step its promotion started again: %+v", pathChild, child)
+	}
+	m.entered(child.Running[0].RunsAsAgent, newsModelUnknown)
+	m.clear(m.root)
+	m.root.record("").base = m.latest
+	m.r.marks++
+	applyFact(m.t, m.r.pool, "api", fmt.Sprintf("register-%s-%d", pathDoc, m.r.marks), intake.GateRegistered{Issue: pathRoot,
+		ArtifactID: pathDoc, Version: m.latest, ApprovedVersion: m.latest, ApprovedMark: record.EventMark{Seq: m.r.marks},
+		ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}}, m.r.engine, m.r.admission)
+	m.opened()
+	m.markOpenings(m.rows()...)
+	m.startReviewer()
+}
+
+func (m *newsModel) rootTask() {
+	m.t.Helper()
+	a := m.architect
+	m.entry = max(m.entry, rolePhaseRow(m.t, m.r.pool, pathRoot, claim.RoleArchitect).Entry) + 1
+	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC).Add(time.Duration(m.entry) * time.Hour)
+	stays := record.DecisionMark{Issue: pathRoot, Ref: fmt.Sprintf("dispatch://%s/ask/entry-%d-stays", pathRoot, m.entry),
+		Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at}
+	replaced := stays
+	replaced.Ref, replaced.At = fmt.Sprintf("dispatch://%s/ask/entry-%d-replaced", pathRoot, m.entry), at.Add(time.Minute)
+	keep := func(marks ...record.DecisionMark) {
+		m.r.inTx(func(tx pgx.Tx) error {
+			for _, mark := range marks {
+				if err := m.r.records.AddParkedDecision(m.r.ctx, tx, record.ParkedDecision{Issue: mark.Issue, Ref: mark.Ref,
+					Decision: mark.Decision, Actor: mark.Actor, At: mark.At}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	keep(stays, replaced)
+	task := fmt.Sprintf("A person decided on the tree of %s while nobody in it could hear them: %s and %s. Read each before you continue.",
+		pathRoot, stays.Ref, replaced.Ref)
+	m.r.architectRow(m.entry, task)
+	if a.machine != nil {
+		m.handle(a, supervise.StreamTurnStart{Claim: a.token})
+	}
+	request := record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: claim.RoleArchitect, Generation: m.rootGen, Entry: m.entry, Task: task,
+		Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{stays, replaced}}}
+	mark := m.r.lastRowID()
+	m.r.inTx(func(tx pgx.Tx) error {
+		row, err := record.NewOutboxRow(pathRoot, request, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return m.r.records.Enqueue(m.r.ctx, tx, row)
+	})
+	if ran := m.r.run(func(row pathRow) bool {
+		start, ok := row.payload.(record.SuperviseRequest)
+		return ok && row.id > mark && row.issue == pathRoot && start.Op == "start" && start.Role == claim.RoleArchitect && start.Entry == m.entry
+	}); len(ran) != 1 {
+		m.fail("the root architect's starts of entry %d run = %d, want the one queued", m.entry, len(ran))
+	}
+	newer := replaced
+	newer.At = replaced.At.Add(time.Hour)
+	keep(newer)
+	if a.machine == nil {
+		a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
+		m.settle(a)
+	} else {
+		m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
+	}
+	m.observeAgent(a)
+	if a.next == "" {
+		m.fail("the root's architect was sent no task of entry %d: %+v", m.entry, a.machine.Claim().Pending)
+	}
+	if text := m.root.prompts[a.next].text; !strings.Contains(text, stays.Ref) || strings.Contains(text, replaced.Ref) {
+		m.fail("the root's architect's task of entry %d is %q, want it naming %s alone: the narrowing, the step's own premise", m.entry, text, stays.Ref)
+	}
+	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
+	a.turn, a.next = a.next, ""
+}
+
+func (m *newsModel) opened() {
+	m.t.Helper()
+	m.r.run(ofKind(record.OutboxKindRoleMessage))
+	told := m.toldRows()
+	reached := m.stepRecord()
+	for _, row := range m.rows() {
+		for _, rec := range row.records {
+			rec.openSeq = told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}].Opening
+			if row == m.child && rec != reached {
+				rec.told[rec.openSeq] = true
+			}
+		}
+		for _, a := range row.agents {
+			messages := m.r.publishedTo(a.token)
+			for _, message := range messages[a.messages:] {
+				if strings.HasPrefix(message, "The design gate of "+pathRoot+" opened") {
+					rec := a.reads()
+					rec.told[rec.openSeq] = true
+				}
+			}
+			a.messages = len(messages)
+		}
+	}
+}
+
+func (m *newsModel) restart() {
+	m.t.Helper()
+	claims, stored := m.storedClaims()
+	for _, a := range m.agents() {
+		if m.lagging(a, stored) {
+			at := storedFrom(stored[a.token])
+			a.behind = &at
+		}
+	}
+	deps := m.r.sup.deps
+	m.r.sup.stop()
+	sup := newSupervisor(context.Background(), nil, "legion", "LEGION", m.t.TempDir(), quietLogger())
+	deps.Conns = fake.NewConns()
+	m.clock = &heldClock{}
+	deps.Clock = m.clock
+	sup.deps = deps
+	m.t.Cleanup(sup.stop)
+	if _, err := sup.restore(m.r.ctx, claims); err != nil {
+		m.fail("restore the stored claims: %v", err)
+	}
+	m.r.sup, m.r.conns, m.r.runner.supervisor = sup, deps.Conns.(*fake.Conns), sup
+	for _, a := range m.agents() {
+		if a.machine == nil {
+			continue
+		}
+		a.machine, a.conn = m.r.reconnect(a.row.issue, a.role, a.turn != "")
+		a.seen, a.next = 0, ""
+		m.handle(a, supervise.StreamHello{Claim: a.token, Generation: a.machine.Claim().Generation})
+	}
+}

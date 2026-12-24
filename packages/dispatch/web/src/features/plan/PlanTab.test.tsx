@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -6,9 +6,13 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PlanTab } from "./PlanTab";
 
-/** The words a block reference resolves to, which is what a pointer's link shows. */
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 const BLOCK_TEXT: Record<string, string> = {
   "dispatch://CORE-1/artifact/plan-md#b-t0": "Add the routes.",
   "dispatch://CORE-1/artifact/plan-md#b-t1": "Draw the panel.",
@@ -58,8 +62,6 @@ const blocks: ArtifactBlock[] = [
     type: "paragraph",
   },
   {
-    // `serves` and `needs` are `block[]` attributes in the one block schema
-    // (`pmdoc/schema/blocks.json`), each value a canonical block reference.
     attributes: [
       { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
       { kind: "block[]", name: "needs", value: "dispatch://CORE-1/artifact/plan-md#b-t0" },
@@ -105,7 +107,6 @@ test("a plan task shows the requirements it serves and the tasks it needs", asyn
     view.unmount();
   };
 
-  // Only the `plan_task` blocks are tasks; the plan's prose is the document's to draw.
   const tasks = await screen.findAllByTestId("plan-task");
   expect(tasks).toHaveLength(1);
   const task = within(tasks[0] as HTMLElement);
@@ -140,10 +141,77 @@ test("a task that serves and needs nothing says so", async () => {
   expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
 });
 
-// A plan is approved by its plan review, never by a person, and the chip beside it says so.
+test("a pointer to a block whose text is empty reads as the reference's short form", async () => {
+  const empty = "dispatch://CORE-1/artifact/plan-md#b-t8";
+  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+    {
+      attributes: [
+        { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
+        { kind: "block[]", name: "needs", value: empty },
+      ],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+  restore = () => {
+    getArtifactBlocks.mockRestore();
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const task = within(await screen.findByTestId("plan-task"));
+  await within(task.getByTestId("plan-task-serves")).findByRole("link", {
+    name: "Every issue page shows a Plan tab.",
+  });
+  expect(getReferences).toHaveBeenCalledWith(empty, { view: "node" });
+  const needs = within(task.getByTestId("plan-task-needs"));
+  expect(needs.getByRole("link").textContent).toBe("CORE-1 plan-md block");
+});
+
+test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
+  const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
+  const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";
+  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+    {
+      attributes: [
+        { kind: "block[]", name: "serves", value: comment },
+        { kind: "block[]", name: "needs", value: message },
+      ],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+  restore = () => {
+    getArtifactBlocks.mockRestore();
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const task = within(await screen.findByTestId("plan-task"));
+  await task.findByRole("link", { name: "Draw the panel." });
+  expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
+  expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
+  expect(getReferences).not.toHaveBeenCalledWith(comment);
+  expect(getReferences).not.toHaveBeenCalledWith(message);
+});
+
 test("the plan review's approval shows on the tab", async () => {
   const { getArtifactBlocks, getReferences, view } = renderTab(
-    plan({ kind: "plan_review", latest_version: 2, state: "approved", version: 2 })
+    plan({
+      carries_version: null,
+      kind: "plan_review",
+      latest_version: 2,
+      state: "approved",
+      version: 2,
+    })
   );
   restore = () => {
     getArtifactBlocks.mockRestore();
@@ -188,8 +256,6 @@ test("an issue with no plan document shows the command that makes one", () => {
   const empty = screen.getByTestId("plan-empty");
   expect(empty.textContent).toContain("CORE-1 has no plan document.");
   expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name plan.md");
-  // The note's words are asserted once, in `ArtifactUpload.test.tsx`, where they live: this
-  // case asks only that the tab shows the note.
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
   expect(getArtifactBlocks).not.toHaveBeenCalled();
 });

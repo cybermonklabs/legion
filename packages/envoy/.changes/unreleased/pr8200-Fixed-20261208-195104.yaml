@@ -1,0 +1,5 @@
+kind: Fixed
+body: The known-session store runs its hourly sweep and five-minute chunk-marker purge on its timer clock. Wall-clock time triggers no maintenance while the heartbeat-day and marker-rig tests hold that clock still. A running listener keeps the same maintenance intervals.
+time: 2026-12-08T19:51:04.157713359Z
+custom:
+    Issue: pr8200

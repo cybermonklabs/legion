@@ -1,11 +1,5 @@
 package main
 
-// Regression test from the final review of cybermonklabs/legion#4160. At 17da83d280 it failed
-// with EXPLOIT: an unlisted account's genuine Google identity token, re-sent as JWS JSON with a
-// forged claim set between dots, was admitted as a listed account (204, no refusal line). It
-// passes now that the Google branch reads every claim from the verified payload and only the
-// compact serialization verifies.
-
 import (
 	"bytes"
 	"encoding/base64"
@@ -16,16 +10,18 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
+	t.Parallel()
 	google := newGoogleStandIn(t, listenerGoogleAccount)
 	cluster := newClusterIssuer(t)
-	genuine := google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience) // unlisted account
+	genuine := google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience)
 	parts := strings.Split(genuine, ".")
 	forgedClaims, _ := json.Marshal(map[string]any{
-		"iss":            google.issuer.URL(), // production: "https://accounts.google.com"
+		"iss":            google.issuer.URL(),
 		"email":          listenerGoogleAccount,
 		"email_verified": true,
 	})
@@ -43,7 +39,7 @@ func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
 		{"beside a listed projected-token verifier and the shared token", listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, accounts: []string{listenerListedSubject}, google: google.identities}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			met := metrics.New()
 			auth := tc.auth
 			auth.logger = logging.NewWithWriter("test-machine", &logged)

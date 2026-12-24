@@ -1,7 +1,11 @@
-import { expect, test } from "bun:test";
-import { Schema } from "prosemirror-model";
-
+import { beforeAll, expect, test } from "bun:test";
+import { Schema } from "@legion/proof-editor/display";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { blockPlacements, composerKindFor, markPlacements } from "./marks";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const schema = new Schema({
   marks: {

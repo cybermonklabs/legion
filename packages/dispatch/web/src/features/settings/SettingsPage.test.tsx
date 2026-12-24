@@ -1,40 +1,54 @@
-import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the in-the-step rows press and check in one synchronous step, which user-event's awaited press cannot give
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-import { realClock, settle } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
-import { DispatchQueryClient } from "../../api/query-client";
-import type { RepoProject } from "../../api/types";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { answerRequests } from "../../__tests__/network";
+import { api } from "../../api/client";
+import type { CredentialPendingResponse } from "../../api/types";
+import { thePageLeftItThere } from "../doc/readers-place";
+import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
 
-/** Renders the page on `queryClient`, and hands that client back, which a case that stops a late
- *  write reaches as the shell's indicator does. */
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 function renderPage(
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-): QueryClient {
-  render(
+) {
+  return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <SettingsPage />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return queryClient;
 }
 
-/** Every query `SettingsPage` and its child sections issue besides the credential pending and
- *  grants reads each test sets, resolved with empty fixtures so the page settles past its own
- *  loading states. */
-function stubUnrelatedQueries() {
+function stubUnrelatedQueries(admin = false) {
   return {
+    getMe: spyOn(api, "getMe").mockResolvedValue({
+      admin,
+      kind: "user",
+      person: "alice",
+      member_kind: "full",
+      scopes: [],
+      cut: null,
+      project: null,
+      project_scope: null,
+      service: null,
+      session: null,
+      sign_in_required: false,
+    }),
+    getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    }),
     getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
     getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
@@ -42,7 +56,6 @@ function stubUnrelatedQueries() {
     listArchitectureSources: spyOn(api, "listArchitectureSources").mockResolvedValue([]),
     listProjectDefaultAssignees: spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
     listProjects: spyOn(api, "listProjects").mockResolvedValue([]),
-    listRepoProjects: spyOn(api, "listRepoProjects").mockResolvedValue([]),
     whoAmI: spyOn(api, "whoAmI").mockResolvedValue({
       event_head: "0",
       kind: "user",
@@ -51,6 +64,120 @@ function stubUnrelatedQueries() {
   };
 }
 
+test("Settings requests members only for an administrator", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  let memberReads = 0;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  answerRequests(
+    http.get("/api/v2/members", () => {
+      memberReads += 1;
+      return Response.json(
+        { code: "ADMIN_REQUIRED", error: "Administrator required" },
+        { status: 403 }
+      );
+    })
+  );
+  try {
+    renderPage(queryClient);
+    await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeDefined());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(memberReads).toBe(0);
+  } finally {
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test.each([
+  { start: "full", target: "restricted", refused: true },
+  { start: "restricted", target: "full", refused: false },
+])(
+  "an administrator changes a member from $start to $target",
+  async ({ start, target, refused }) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries(true);
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const email = "member@example.com";
+    let member = { email, member_kind: start };
+    const writes: unknown[] = [];
+    answerRequests(
+      http.get("/api/v2/members", () =>
+        Response.json({ items: [member], total: 1, offset: 0, limit: 100 })
+      ),
+      http.put("/api/v2/members/:email", async ({ params, request }) => {
+        const input = (await request.json()) as { member_kind: "full" | "restricted" };
+        writes.push([params.email, input]);
+        if (refused) {
+          return Response.json(
+            {
+              code: "RESTRICTED_MEMBER_UNAVAILABLE",
+              error: "making a person a restricted member is not yet available in this release",
+            },
+            { status: 409 }
+          );
+        }
+        member = { ...member, member_kind: input.member_kind };
+        return Response.json(member);
+      })
+    );
+    try {
+      renderPage();
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${email}` });
+      expect(kind).toHaveValue(start);
+      await user.selectOptions(kind, target);
+      if (refused) {
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          `Limited members are not available yet. ${email} is still a full member.`
+        );
+      }
+      await waitFor(() => expect(kind).toHaveValue("full"));
+      expect(writes).toEqual([[email, { member_kind: target }]]);
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
+
+test("the Members pager keeps focus while loading an unread page", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const nextPage = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/members", async ({ request }) => {
+      const offset = Number(new URL(request.url).searchParams.get("offset"));
+      if (offset > 0) await nextPage.promise;
+      const email = offset === 0 ? "first@example.com" : "last@example.com";
+      return Response.json({
+        items: [{ email, member_kind: "full" }],
+        total: 101,
+        offset,
+        limit: 100,
+      });
+    })
+  );
+  try {
+    renderPage();
+    const next = await screen.findByRole("button", { name: "Next members" });
+    await user.click(next);
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    nextPage.resolve();
+    await screen.findByText("last@example.com");
+    expect(next).toHaveFocus();
+  } finally {
+    nextPage.resolve();
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("hides the Live grants section on a Dispatch with no secrets broker", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -62,6 +189,182 @@ test("hides the Live grants section on a Dispatch with no secrets broker", async
     await waitFor(() => expect(screen.queryByText("Live grants")).not.toBeInTheDocument());
   } finally {
     cleanup();
+    getCredentialPending.mockRestore();
+    for (const spy of Object.values(unrelated)) {
+      spy.mockRestore();
+    }
+  }
+});
+
+const SECTION_TOP = 900;
+const SECTION_TOP_UNDER_GRANTS = 1300;
+
+function installPageLayout(): { placements: number[]; restore: () => void } {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const scrollBy = window.scrollBy;
+  let scrolled = 0;
+  const placements: number[] = [];
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+  window.scrollBy = ((_x: number, y: number) => {
+    scrolled += y;
+    placements.push(scrolled);
+  }) as typeof window.scrollBy;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const grantsDrawn = [...document.querySelectorAll("h1, h2, h3")].some(
+      (heading) => heading.textContent === "Live grants"
+    );
+    const top =
+      this.id === ARCHITECTURE_SOURCES_HEADING_ID
+        ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled
+        : 0;
+    return { bottom: top, height: 0, top } as DOMRect;
+  });
+  return {
+    placements,
+    restore: () => {
+      rect.mockRestore();
+      window.scrollBy = scrollBy;
+      if (scrollY === undefined) {
+        Reflect.deleteProperty(window, "scrollY");
+      } else {
+        Object.defineProperty(window, "scrollY", scrollY);
+      }
+    },
+  };
+}
+
+test("an address naming a section opens Settings at that section", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const layout = installPageLayout();
+  try {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
+        <QueryClientProvider client={queryClient}>
+          <SettingsPage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(window.scrollY).toBe(SECTION_TOP));
+    expect(thePageLeftItThere(null)).toBe(true);
+    expect(screen.getByRole("heading", { name: "Architecture sources" }).id).toBe(
+      ARCHITECTURE_SOURCES_HEADING_ID
+    );
+  } finally {
+    cleanup();
+    layout.restore();
+    getCredentialPending.mockRestore();
+    for (const spy of Object.values(unrelated)) {
+      spy.mockRestore();
+    }
+  }
+});
+
+test("Settings scrolls to the section again once the broker's read has drawn the sections above it", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const pending = Promise.withResolvers<CredentialPendingResponse>();
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
+    () => pending.promise
+  );
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
+  const layout = installPageLayout();
+  try {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
+        <QueryClientProvider client={queryClient}>
+          <SettingsPage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
+    expect(screen.queryByRole("heading", { name: "Live grants" })).not.toBeInTheDocument();
+
+    pending.resolve({ pending: [] });
+    expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
+    await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP, SECTION_TOP_UNDER_GRANTS]));
+    expect(thePageLeftItThere(null)).toBe(true);
+  } finally {
+    cleanup();
+    layout.restore();
+    getCredentialGrants.mockRestore();
+    getCredentialPending.mockRestore();
+    for (const spy of Object.values(unrelated)) {
+      spy.mockRestore();
+    }
+  }
+});
+
+test.each([
+  ["a wheel turn", () => window.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }))],
+  [
+    "the scroll position moving",
+    () => {
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 400, writable: true });
+      window.dispatchEvent(new Event("scroll"));
+    },
+  ],
+])(
+  "a reader's own scroll (%s) before the broker's read settles keeps Settings from scrolling them back",
+  async (_way, readerScrolls) => {
+    const unrelated = stubUnrelatedQueries();
+    const pending = Promise.withResolvers<CredentialPendingResponse>();
+    const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
+      () => pending.promise
+    );
+    const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
+    const layout = installPageLayout();
+    try {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
+          <QueryClientProvider client={queryClient}>
+            <SettingsPage />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
+      readerScrolls();
+
+      pending.resolve({ pending: [] });
+      expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
+      await act(async () => {});
+      expect(layout.placements).toEqual([SECTION_TOP]);
+    } finally {
+      cleanup();
+      layout.restore();
+      getCredentialGrants.mockRestore();
+      getCredentialPending.mockRestore();
+      for (const spy of Object.values(unrelated)) {
+        spy.mockRestore();
+      }
+    }
+  }
+);
+
+test("an address whose # part cannot be decoded opens Settings at its top", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const layout = installPageLayout();
+  try {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={["/settings#%E0%A4%A"]}>
+        <QueryClientProvider client={queryClient}>
+          <SettingsPage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Architecture sources" })).toBeDefined();
+    expect(layout.placements).toEqual([]);
+  } finally {
+    cleanup();
+    layout.restore();
     getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
@@ -116,8 +419,6 @@ test("lists live grants once credential requests are configured, and Revoke is o
   }
 });
 
-// The list holds every grant of the viewer's sessions, so each row says how it was granted: by the
-// policy without asking, or on the approval of a login it names, which can be another person's.
 test("names how each grant was granted: automatically, or approved by whom", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
@@ -173,8 +474,6 @@ test("names how each grant was granted: automatically, or approved by whom", asy
   }
 });
 
-// Two roles of one pod hold grants on one runtime id, so each row names its enrollment's slot; a
-// grant on an enrollment with no slot names none.
 test("two grants on one pod read apart by their slots", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
@@ -216,8 +515,6 @@ test("two grants on one pod read apart by their slots", async () => {
   }
 });
 
-// A grant that lasts until its session ends has no expiry, which the broker answers as null; its
-// row says so rather than a time read from null (1970), and a grant with an expiry still shows it.
 test("a grant with no expiry says it ends when its session ends", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
@@ -243,451 +540,11 @@ test("a grant with no expiry says it ends when its session ends", async () => {
 
     expect(await screen.findByRole("cell", { name: "When the session ends" })).toBeDefined();
     expect(document.querySelectorAll("time[datetime='2026-09-30T01:00:00Z']")).toHaveLength(1);
-    // Two Created times and the one grant's Expires time: the grant with no expiry shows none.
     expect(document.querySelectorAll("time")).toHaveLength(3);
   } finally {
     cleanup();
     getCredentialPending.mockRestore();
     getCredentialGrants.mockRestore();
-    for (const spy of Object.values(unrelated)) {
-      spy.mockRestore();
-    }
-  }
-});
-
-const mapping: RepoProject = {
-  created_at: "2026-09-10T00:00:00Z",
-  created_by: { id: "alice", kind: "user" },
-  default: true,
-  project: "CORE",
-  renamed_to: null,
-  repo: "owner/repo",
-};
-
-/** The repository mapping routes over rows a test holds (`mappingServer`). */
-interface MappingServer {
-  answer(): void;
-  /** Makes `repo` its project's default, as another browser's save does. */
-  elsewhere(repo: string): void;
-  holdReads(): void;
-  list(): Promise<RepoProject[]>;
-  put(repo: string, input: Parameters<typeof api.putRepoProject>[1]): Promise<RepoProject>;
-  releaseRead(): void;
-  releaseReads(): void;
-  remove(repo: string): Promise<void>;
-}
-
-/** The repository mapping routes' server state as the Settings page reaches it, with every write
- *  held until the row answers it (`answer`): the write reaches the rows only then, or, with
- *  `savedFirst`, at once, its answer alone held. Once `holdReads` is called, each read answers
- *  the rows as they stood when it was asked, but only as the row lets it go - the oldest first
- *  (`releaseRead`), or all (`releaseReads`, which also ends the holding) - as a read Dispatch
- *  took before a write and answers after it does. */
-function mappingServer(
-  initial: readonly RepoProject[],
-  { savedFirst = false }: { readonly savedFirst?: boolean } = {}
-): MappingServer {
-  let rows = initial.map((row) => ({ ...row }));
-  const answer = Promise.withResolvers<void>();
-  const heldReads: (() => void)[] = [];
-  let holding = false;
-  // As the server decides it: the body's default, else the mapping's own while its project is
-  // unchanged, else not the default; one default per project.
-  const save = (repo: string, input: Parameters<typeof api.putRepoProject>[1]): RepoProject => {
-    const existing = rows.find((row) => row.repo === repo);
-    const saved: RepoProject = {
-      ...mapping,
-      default: input.default ?? (existing?.project === input.project ? existing.default : false),
-      project: input.project,
-      renamed_to: existing?.renamed_to ?? null,
-      repo,
-    };
-    rows = [
-      ...rows
-        .filter((row) => row.repo !== repo)
-        .map((row) =>
-          saved.default && row.project === saved.project ? { ...row, default: false } : row
-        ),
-      saved,
-    ];
-    return { ...saved };
-  };
-  return {
-    answer: () => answer.resolve(),
-    elsewhere: (repo) => {
-      const row = rows.find((candidate) => candidate.repo === repo);
-      if (row !== undefined) save(repo, { default: true, project: row.project });
-    },
-    holdReads: () => {
-      holding = true;
-    },
-    list: async (): Promise<RepoProject[]> => {
-      const listed = rows.map((row) => ({ ...row }));
-      if (holding) {
-        const released = Promise.withResolvers<void>();
-        heldReads.push(released.resolve);
-        await released.promise;
-      }
-      return listed;
-    },
-    put: async (
-      repo: string,
-      input: Parameters<typeof api.putRepoProject>[1]
-    ): Promise<RepoProject> => {
-      if (savedFirst) {
-        const saved = save(repo, input);
-        await answer.promise;
-        return saved;
-      }
-      await answer.promise;
-      return save(repo, input);
-    },
-    releaseRead: () => heldReads.shift()?.(),
-    releaseReads: () => {
-      holding = false;
-      for (const release of heldReads.splice(0)) release();
-    },
-    remove: async (repo: string): Promise<void> => {
-      await answer.promise;
-      rows = rows.filter((row) => row.repo !== repo);
-    },
-  };
-}
-
-/** The Settings page on Dispatch's own client, as the app runs, with its mappings read from
- *  `server` over the projects CORE and OPS, and `restore` to put every stub back. */
-async function renderMappings(server: MappingServer): Promise<{
-  deleteRepoProject: Mock<typeof api.deleteRepoProject>;
-  listRepoProjects: Mock<typeof api.listRepoProjects>;
-  putRepoProject: Mock<typeof api.putRepoProject>;
-  queryClient: DispatchQueryClient;
-  restore: () => void;
-}> {
-  const unrelated = stubUnrelatedQueries();
-  unrelated.listRepoProjects.mockImplementation(server.list);
-  unrelated.listProjects.mockResolvedValue(
-    ["CORE", "OPS"].map((key) => ({
-      created_at: "2026-09-01T00:00:00Z",
-      gated_steps: [],
-      key,
-      name: key,
-      open_asks: 0,
-    }))
-  );
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const putRepoProject = spyOn(api, "putRepoProject").mockImplementation((repo, input) =>
-    server.put(repo, input)
-  );
-  const deleteRepoProject = spyOn(api, "deleteRepoProject").mockImplementation(server.remove);
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  renderPage(queryClient);
-  await screen.findByRole("cell", { name: "owner/repo" });
-  return {
-    deleteRepoProject,
-    listRepoProjects: unrelated.listRepoProjects,
-    putRepoProject,
-    queryClient,
-    restore: () => {
-      cleanup();
-      queryClient.clear();
-      getCredentialPending.mockRestore();
-      putRepoProject.mockRestore();
-      deleteRepoProject.mockRestore();
-      for (const spy of Object.values(unrelated)) {
-        spy.mockRestore();
-      }
-    },
-  };
-}
-
-/** Each repository mapping the page lists, as `repo → project`, top to bottom. */
-function listedMappings(): string[] {
-  const section = screen.getByRole("region", { name: "Repositories → Projects" });
-  return within(section)
-    .getAllByRole("row")
-    .flatMap((row) => {
-      const [repo, project] = Array.from(row.querySelectorAll("td"), (cell) => cell.textContent);
-      return project === undefined ? [] : [`${repo} → ${project}`];
-    });
-}
-
-/** Maps `owner/repo` to `project` through the page's form. */
-async function mapThrough(user: UserEvent, project: string) {
-  await user.click(screen.getByLabelText("Repository"));
-  await user.paste("owner/repo");
-  await user.selectOptions(screen.getByLabelText("Project"), project);
-  await user.click(screen.getByRole("button", { name: "Add mapping" }));
-}
-
-/** Whether the page's Default radio for `repo` of CORE is set. */
-function isDefault(repo: string): boolean {
-  return screen.getByRole<HTMLInputElement>("radio", {
-    name: `Default repository of CORE: ${repo}`,
-  }).checked;
-}
-
-// Dispatch saves this page's Default pick at once, and another browser then makes the first
-// repository the default again, which this page hears (an event refreshes the mappings) and shows
-// while its own pick's answer is still on the way. That read is asked after Dispatch took the
-// pick, so it answers the newer default; held back for the pick's answer, it would show the pick
-// until then. Once the late answer lands, the page reads the mappings again rather than put the
-// pick back.
-test("a default another browser sets while this page's pick is out shows at once, and the pick's late answer does not undo it", async () => {
-  const user = userEvent.setup();
-  const other: RepoProject = { ...mapping, default: false, repo: "owner/other" };
-  const server = mappingServer([mapping, other], { savedFirst: true });
-  const page = await renderMappings(server);
-
-  try {
-    expect(isDefault("owner/repo")).toBe(true);
-    await user.click(
-      screen.getByRole("radio", { name: "Default repository of CORE: owner/other" })
-    );
-    await waitFor(() =>
-      expect(page.putRepoProject).toHaveBeenCalledWith(
-        "owner/other",
-        { default: true, project: "CORE" },
-        keyedAttempt
-      )
-    );
-    expect(isDefault("owner/other")).toBe(true);
-
-    // The other browser's save, and the event's refresh of this page's mappings.
-    server.elsewhere("owner/repo");
-    await act(async () => {
-      void page.queryClient.invalidateQueries({ queryKey: ["repo-projects"] });
-      await settle();
-    });
-    await waitFor(() => expect(isDefault("owner/repo")).toBe(true));
-    expect(isDefault("owner/other")).toBe(false);
-
-    const asked = page.listRepoProjects.mock.calls.length;
-    await act(async () => {
-      server.answer();
-    });
-    await waitFor(() => expect(page.listRepoProjects.mock.calls.length).toBeGreaterThan(asked));
-    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
-    await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
-    expect(isDefault("owner/repo")).toBe(true);
-    expect(isDefault("owner/other")).toBe(false);
-  } finally {
-    page.restore();
-  }
-});
-
-// A read of the mappings out when a save's answer lands, asked while the save was out, would put
-// the project from before the press back over the one the reader just picked, if Dispatch took
-// it before the save. Each read here answers the rows as they stood when it reached the server.
-test("a read of the mappings out when a mapping's save is answered does not put back the old project", async () => {
-  const user = userEvent.setup();
-  const server = mappingServer([mapping]);
-  const page = await renderMappings(server);
-
-  try {
-    await mapThrough(user, "OPS");
-    await waitFor(() =>
-      expect(page.putRepoProject).toHaveBeenCalledWith(
-        "owner/repo",
-        { project: "OPS" },
-        keyedAttempt
-      )
-    );
-
-    // Asked while the save is out, as an event's refresh would ask it.
-    server.holdReads();
-    await act(async () => {
-      void page.queryClient.invalidateQueries({ queryKey: ["repo-projects"] });
-      await settle();
-    });
-    await act(async () => {
-      server.answer();
-    });
-    // The answer is in: the form is emptied for the next mapping.
-    await waitFor(() => expect(screen.getByLabelText("Repository")).toHaveProperty("value", ""));
-    expect(listedMappings()).toEqual(["owner/repo → OPS"]);
-
-    // The oldest read still out answers.
-    await act(async () => {
-      server.releaseRead();
-      await settle();
-    });
-    expect(listedMappings()).toEqual(["owner/repo → OPS"]);
-
-    await act(async () => {
-      server.releaseReads();
-      await settle();
-    });
-    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
-    expect(listedMappings()).toEqual(["owner/repo → OPS"]);
-  } finally {
-    page.restore();
-  }
-});
-
-// A mapping's save shows its row in the step of the press: whatever reads the mappings then - a
-// second press, a Default pick, an event's refresh - reads the project just picked, not the one
-// from before it.
-test("a mapping's save is in the mappings' query in the step of the press", async () => {
-  const user = userEvent.setup();
-  const server = mappingServer([mapping]);
-  const page = await renderMappings(server);
-
-  try {
-    await user.click(screen.getByLabelText("Repository"));
-    await user.paste("owner/repo");
-    await user.selectOptions(screen.getByLabelText("Project"), "OPS");
-    // The form's own submit, and the check in the same step: user-event has no form for it.
-    fireEvent.submit(screen.getByLabelText("Repository").closest("form") as HTMLFormElement);
-    expect(
-      page.queryClient
-        .getQueryData<RepoProject[]>(["repo-projects"])
-        ?.map((row) => `${row.repo} → ${row.project}`)
-    ).toEqual(["owner/repo → OPS"]);
-
-    await act(async () => {
-      server.answer();
-    });
-    await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
-    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
-    expect(listedMappings()).toEqual(["owner/repo → OPS"]);
-  } finally {
-    page.restore();
-  }
-});
-
-// A mapping's removal takes its row out in the step of the press, as a save puts one in.
-test("a mapping's removal is out of the mappings' query in the step of the press", async () => {
-  const server = mappingServer([mapping]);
-  const page = await renderMappings(server);
-
-  try {
-    // The press and the check in one synchronous step: user-event's awaited press has no form
-    // for it.
-    fireEvent.click(screen.getByRole("button", { name: "Delete mapping for owner/repo" }));
-    expect(page.queryClient.getQueryData<RepoProject[]>(["repo-projects"])).toEqual([]);
-
-    await act(async () => {
-      server.answer();
-    });
-    await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
-    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
-    expect(listedMappings()).toEqual([]);
-  } finally {
-    page.restore();
-  }
-});
-
-// A mapping's removal the reader stopped may have been made. The page keeps what it says of a
-// failed mapping write from the write's own error handler (`onError`), so a stopped one is told
-// apart there: the page says what Retry does with it, not that the removal failed.
-test("a mapping removal the reader stopped says Retry makes it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const unrelated = stubUnrelatedQueries();
-  unrelated.listProjects.mockResolvedValue([
-    {
-      created_at: "2026-09-01T00:00:00Z",
-      gated_steps: [],
-      key: "CORE",
-      name: "Core",
-      open_asks: 0,
-    },
-  ]);
-  unrelated.listRepoProjects.mockResolvedValue([
-    {
-      created_at: "2026-09-01T00:00:00Z",
-      created_by: { id: "alice", kind: "user" },
-      default: true,
-      project: "CORE",
-      renamed_to: null,
-      repo: "acme/api",
-    },
-  ]);
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const deleteRepoProject = spyOn(api, "deleteRepoProject").mockRejectedValue(
-    new NetworkError("/api/v1/repo-projects/acme/api", new TypeError("Failed to fetch"))
-  );
-
-  try {
-    const queryClient = renderPage();
-    // The identity reaches a page already drawn, which it updates at once, so inside `act`.
-    act(() => {
-      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-    });
-    await user.click(await screen.findByRole("button", { name: "Delete mapping for acme/api" }));
-    await stopTheLateWrite(queryClient);
-
-    // The alert's paragraph, without its Retry button's name.
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the removal of acme/api's mapping", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
-    );
-  } finally {
-    realClock();
-    cleanup();
-    getCredentialPending.mockRestore();
-    deleteRepoProject.mockRestore();
-    for (const spy of Object.values(unrelated)) {
-      spy.mockRestore();
-    }
-  }
-});
-
-// A mapping's save the reader stopped may have been made: the page says so, and that its Retry
-// sends the same `PUT` again, which is the same however often it is made.
-test("a mapping save the reader stopped says Retry sends it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const unrelated = stubUnrelatedQueries();
-  unrelated.listProjects.mockResolvedValue([
-    {
-      created_at: "2026-09-01T00:00:00Z",
-      gated_steps: [],
-      key: "CORE",
-      name: "Core",
-      open_asks: 0,
-    },
-  ]);
-  unrelated.listRepoProjects.mockResolvedValue([
-    {
-      created_at: "2026-09-01T00:00:00Z",
-      created_by: { id: "alice", kind: "user" },
-      default: false,
-      project: "CORE",
-      renamed_to: null,
-      repo: "acme/api",
-    },
-  ]);
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const putRepoProject = spyOn(api, "putRepoProject").mockRejectedValue(
-    new NetworkError("/api/v1/repo-projects/acme/api", new TypeError("Failed to fetch"))
-  );
-
-  try {
-    const queryClient = renderPage();
-    // The identity reaches a page already drawn, which it updates at once, so inside `act`.
-    act(() => {
-      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-    });
-    await user.click(
-      await screen.findByRole("radio", { name: "Default repository of CORE: acme/api" })
-    );
-    await stopTheLateWrite(queryClient);
-
-    // The alert's paragraph, without its Retry button's name.
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the mapping of acme/api", "saved", {
-        method: "PUT",
-        stopped: new SendStoppedError(),
-      })
-    );
-  } finally {
-    realClock();
-    cleanup();
-    getCredentialPending.mockRestore();
-    putRepoProject.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
     }

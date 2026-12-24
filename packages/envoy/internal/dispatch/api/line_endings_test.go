@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Text a caller writes reaches the document with line feeds alone: a CR LF and a lone carriage
-// return are each written as a line feed wherever text enters a document - a spec seeding it, an
-// upload making a new document or a new version, an edit's insert (a block, or rows into a table),
-// replace (in text and in code) and retype (its attributes), an accepted suggestion, a block ask's
-// edited text, and an answer written into its ask block. Each stores the document the same text
-// written with line feeds stores, so the browser editor, which reads both line endings as a line
-// feed, reads it the same way.
 func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockAskHandler(t)
 	projects := 0
 	issue := func(t *testing.T, spec string) (key, artifactID string) {
@@ -122,7 +116,6 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		}},
 		{"a block ask's edited text", func(t *testing.T, eol func(string) string) string {
 			key, artifactID := issue(t, "Context\n")
-			// Each issue's ask block has its own id, since the inbox lists them all.
 			blockID := "decision-" + strings.ToLower(key)
 			ok(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 				"actor": sessionActor(),
@@ -153,17 +146,10 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 	}
 }
 
-// answeredAt is an answered ask block's timestamp attribute, which differs between writes.
 var answeredAt = regexp.MustCompile(`answered_at="[^"]*"`)
 
-// A message's body and a comment's body are stored with line feeds alone too, though neither is a
-// document: a person or an agent writing through a Windows client sends CRLF, and a lone carriage
-// return reaches the store the same way. Each body is markdown a reader is shown, and the display
-// read is held to the line endings a stored text carries
-// (pmdoc's TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding), so the write normalises
-// what it stores (pmdoc.LineFeeds in validateCreateMessage and createCommentFor) and every
-// reader of one body is shown one text.
 func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockAskHandler(t)
 	projects := 0
 	issueKey := func(t *testing.T) string {
@@ -172,7 +158,6 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 		created := createInteractionIssue(t, handler, fmt.Sprintf("MB%c%c", 'A'+projects/26, 'A'+projects%26), "line endings of a body", "Intro.\n")
 		return created.Key
 	}
-	// An unknown directive's fence lines, the shape whose reading the line endings decide.
 	const body = "Lead **bold**\n\n:::a\nbody words\n:::\n\nAfter"
 	for _, entry := range []struct {
 		name  string
@@ -226,6 +211,23 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 				t.Fatalf("the issue lists %d comments, want the one written", len(comments))
 			}
 			return comments[0].Body
+		}},
+		{"an edited message's body", func(t *testing.T, sent string) string {
+			key := issueKey(t)
+			posted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{"body": "Before the edit.\n"}, "alice")
+			if posted.Code != http.StatusCreated {
+				t.Fatalf("create message: status=%d body=%s", posted.Code, posted.Body.String())
+			}
+			created := decodeBody[model.Message](t, posted)
+			edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+created.ID, map[string]any{"body": sent}, "alice")
+			if edited.Code != http.StatusOK {
+				t.Fatalf("edit message: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			rows := issueMessageRows(t, handler, key)
+			if len(rows) != 1 {
+				t.Fatalf("the issue lists %d messages, want the one sent", len(rows))
+			}
+			return rows[0].Message.Body
 		}},
 	} {
 		t.Run(entry.name, func(t *testing.T) {

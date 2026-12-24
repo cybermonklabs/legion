@@ -22,41 +22,24 @@ import (
 	smithyendpoints "github.com/aws/smithy-go/endpoints"
 	"github.com/aws/smithy-go/logging"
 
+	"github.com/sjawhar/envoy/awsbody"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// AWSSecretsManager is the --store value of AWS Secrets Manager.
 const AWSSecretsManager = "aws-secrets-manager"
 
-// AWS is the store type --store aws-secrets-manager names.
 var AWS = StoreType{
 	Open: OpenAWS,
 	Help: "AWS Secrets Manager. --name is the secret's name or ARN; --region overrides the region the AWS " +
 		"configuration names; pass --expect-account whenever you name a secret.",
 }
 
-// awsCurrent is the staging label of the version Secrets Manager serves by default.
 const awsCurrent = "AWSCURRENT"
 
-// firstVersionToken is the ClientRequestToken of every write generate makes, which is only ever a
-// secret's first version. Secrets Manager names the version by the token: for a token it already
-// holds, it writes nothing when the value is the same and refuses with ResourceExistsException when
-// it differs. So an SDK retry of a lost answer writes no second version, and a second run's
-// first-version write with another seed is refused rather than written beside the first. A version
-// id is per secret, so one constant serves every secret.
 const firstVersionToken = "037f74cb-0e19-4a2d-b95f-6fba44b44b4d"
 
 var awsAccountID = regexp.MustCompile(`^[0-9]{12}$`)
 
-// OpenAWS opens Secrets Manager under the caller's own AWS configuration (the environment, then the
-// shared files), in region when it is not "". Before any client is built or any credential
-// retrieved, it refuses a seed anywhere that configuration carries one (checkedAWSConfig); then a
-// seed in the endpoints the command sends to, as the two clients resolve them (endpointSeed), and
-// a configured Secrets Manager endpoint a seed would cross a network to in plain text
-// (endpointCheck); then credentials it cannot retrieve, naming the fix. Building a client sends
-// nothing: the first request is the credentials' own. With account, it then refuses unless
-// sts:GetCallerIdentity answers that account; Describe holds the secret itself to that account
-// too, so a seed never lands in, or is read from, another account's secret of the same name.
 func OpenAWS(ctx context.Context, region, account string) (Store, error) {
 	if account != "" && !awsAccountID.MatchString(account) {
 		return nil, refuse("--expect-account is a 12-digit AWS account id")
@@ -68,17 +51,14 @@ func OpenAWS(ctx context.Context, region, account string) (Store, error) {
 	if cfg.Region == "" {
 		return nil, refuse("no AWS region: pass --region, or name one in AWS_REGION or the profile")
 	}
-	client := secretsmanager.NewFromConfig(cfg)
-	identity := sts.NewFromConfig(cfg)
+	client := secretsmanager.NewFromConfig(cfg, func(o *secretsmanager.Options) { o.HTTPClient = awsbody.Client(o.HTTPClient) })
+	identity := sts.NewFromConfig(cfg, func(o *sts.Options) { o.HTTPClient = awsbody.Client(o.HTTPClient) })
 	if source := endpointSeed(ctx, client.Options(), identity.Options()); source != "" {
 		return nil, awsConfigSeed(source)
 	}
 	if err := endpointCheck(client.Options().BaseEndpoint); err != nil {
 		return nil, err
 	}
-	// The credentials cache keeps what this retrieves, so the calls below sign with it. A chain that
-	// finds no credentials fails with a plain error whose type names nothing, so only a named
-	// failure, such as an AWS error's code, is given.
 	if _, err := cfg.Credentials.Retrieve(ctx); err != nil {
 		if name, ok := errorName(err); ok {
 			return nil, refuse("no usable AWS credentials (%s); log in or set AWS_PROFILE", name)
@@ -97,12 +77,6 @@ func OpenAWS(ctx context.Context, region, account string) (Store, error) {
 	return &awsStore{client: client, region: cfg.Region, account: account}, nil
 }
 
-// checkedAWSConfig loads the caller's AWS configuration and refuses a seed (bus.HoldsSeed)
-// anywhere in what it carries into a client, naming where it came from and never the value
-// (awsConfigSeed). --region, the environment the SDK reads and the files' default paths are checked
-// before loading, since the loader's own errors quote values: a profile it cannot find, an
-// AWS_MAX_ATTEMPTS that is no number. A load error that still quotes a seed quotes the files'.
-// After loading, configSeed checks every profile the loader read and the resolved aws.Config.
 func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 	if bus.HoldsSeed(region) {
 		return aws.Config{}, awsConfigSeed("--region")
@@ -138,11 +112,6 @@ func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 	return cfg, nil
 }
 
-// awsEnvironmentSeed names the first variable, in name order, of the environment the SDK reads that
-// holds a seed, or returns "". The SDK reads only AWS_ variables, the per-service endpoint
-// variables AWS_ENDPOINT_URL_<SERVICE> among them, and _X_AMZN_TRACE_ID, which it sends as the
-// X-Amzn-Trace-Id header on Lambda (aws-sdk-go-v2 v1.47.3 aws/middleware/recursion_detection.go),
-// so every such variable is checked, whether this SDK version reads it or not.
 func awsEnvironmentSeed() string {
 	var names []string
 	for _, entry := range os.Environ() {
@@ -160,9 +129,6 @@ func awsEnvironmentSeed() string {
 	return ""
 }
 
-// configSeed names where the loaded configuration holds a seed, or returns "": each shared config
-// profile the loader read (sharedConfigSeed), then every string of the resolved aws.Config. The
-// environment was checked before loading.
 func configSeed(cfg aws.Config) string {
 	for _, source := range cfg.ConfigSources {
 		if shared, ok := source.(config.SharedConfig); ok {
@@ -177,10 +143,6 @@ func configSeed(cfg aws.Config) string {
 	return ""
 }
 
-// failedLoadSeed reads, for a load that failed, the shared config profile the loader reads, from
-// the files it reads, on its own, and names where that profile holds a seed, or returns "". A
-// failure that comes after the files are read, such as an mfa_serial with no token provider, then
-// still names the seed rather than the failure.
 func failedLoadSeed(ctx context.Context) string {
 	env, err := config.NewEnvConfig()
 	if err != nil {
@@ -205,8 +167,6 @@ func failedLoadSeed(ctx context.Context) string {
 	return sharedConfigSeed(shared)
 }
 
-// sharedConfigSeed names where a shared config profile, or the source profile it names, as a
-// profile of its own, holds a seed (profileSeed), or returns "".
 func sharedConfigSeed(shared config.SharedConfig) string {
 	for level := &shared; level != nil; level = level.Source {
 		if where := profileSeed(*level); where != "" {
@@ -216,9 +176,6 @@ func sharedConfigSeed(shared config.SharedConfig) string {
 	return ""
 }
 
-// profileSeed names where one shared config profile holds a seed, by its ini key, or returns "".
-// Its source profile is left to the caller, as a level of its own named by its own profile name,
-// which is the source_profile this level has already checked.
 func profileSeed(c config.SharedConfig) string {
 	if bus.HoldsSeed(c.Profile) {
 		return "the name of a profile the shared config reads"
@@ -231,8 +188,6 @@ func profileSeed(c config.SharedConfig) string {
 	return fmt.Sprintf("the shared config's profile %q: %s", c.Profile, sharedConfigKey(path))
 }
 
-// sharedConfigKeys are the ini keys of config.SharedConfig's string fields, by seedPath's path
-// (aws-sdk-go-v2/config v1.33.9 shared_config.go:40-130). A field the map lacks is named by its path.
 var sharedConfigKeys = map[string]string{
 	"Credentials.AccessKeyID":     "aws_access_key_id",
 	"Credentials.SecretAccessKey": "aws_secret_access_key",
@@ -266,7 +221,6 @@ var sharedConfigKeys = map[string]string{
 	"LoginSession":                "login_session",
 }
 
-// sharedConfigKey names path, a seedPath of config.SharedConfig, by its ini key.
 func sharedConfigKey(path string) string {
 	if key, ok := sharedConfigKeys[path]; ok {
 		return key
@@ -281,10 +235,6 @@ func sharedConfigKey(path string) string {
 	return path
 }
 
-// seedPath returns where in v a string holds a seed (bus.HoldsSeed): exported field names joined
-// by ".", and map keys in brackets. It follows pointers, slices and maps, never interfaces or
-// functions, which hold code rather than configuration. A map key that holds a seed ends the path
-// at its map, so the path never quotes it.
 func seedPath(v reflect.Value) (string, bool) {
 	switch v.Kind() {
 	case reflect.String:
@@ -325,7 +275,6 @@ func seedPath(v reflect.Value) (string, bool) {
 	return "", false
 }
 
-// fieldPath joins name and the path inside it.
 func fieldPath(name, rest string) string {
 	switch {
 	case rest == "":
@@ -336,13 +285,6 @@ func fieldPath(name, rest string) string {
 	return name + "." + rest
 }
 
-// endpointSeed resolves the endpoints the command sends to with the clients' own resolvers, the
-// parameters bound as each client binds them (bindEndpointParams in secretsmanager v1.50.4 and sts
-// v1.51.4 endpoints.go): Secrets Manager's, and STS's, regional and global. It names one whose URL
-// or headers hold a seed, or returns "". bus.HoldsSeed reads every part of a URL, path, query,
-// fragment and userinfo, in either case, percent-encoded or not. The SDK resolves an endpoint only
-// as it sends a request, so this resolves them before the first one; an endpoint that fails to
-// resolve is one no request is sent to either.
 func endpointSeed(ctx context.Context, secrets secretsmanager.Options, identity sts.Options) string {
 	holds := func(endpoint smithyendpoints.Endpoint, err error) bool {
 		if err != nil {
@@ -383,9 +325,6 @@ func endpointSeed(ctx context.Context, secrets secretsmanager.Options, identity 
 	return ""
 }
 
-// loadAWSConfig loads the caller's AWS configuration with the SDK's logging off: its logger and its
-// client log modes can print request and response bodies, and a write carries the seed in one, a
-// read in the other.
 func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 	options := []func(*config.LoadOptions) error{
 		config.WithLogger(logging.Nop{}),
@@ -397,17 +336,10 @@ func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 	return config.LoadDefaultConfig(ctx, options...)
 }
 
-// awsConfigSeed refuses a value of the AWS configuration that holds an nkey seed, naming source,
-// where it came from.
 func awsConfigSeed(source string) error {
 	return refuse("%s: an nkey seed, which is never AWS configuration (not echoed)", source)
 }
 
-// endpointCheck refuses a configured Secrets Manager endpoint (AWS_ENDPOINT_URL,
-// AWS_ENDPOINT_URL_SECRETS_MANAGER or a profile's services section; nil when none is, and the SDK's
-// own endpoint for the region, which is https, is used) that is not https, unless it is this
-// machine's own loopback address, as a local test endpoint is: a seed travels in a PutSecretValue
-// request and a GetSecretValue answer, and plain text sent to loopback crosses no network.
 func endpointCheck(endpoint *string) error {
 	if endpoint == nil {
 		return nil
@@ -424,22 +356,14 @@ func endpointCheck(endpoint *string) error {
 	return refuse("the Secrets Manager endpoint %s is not https, and is not this machine's loopback address: a seed is sent in plain text only to this machine", u.Redacted())
 }
 
-// awsStore is Store over Secrets Manager. Every error names the call, the secret and the AWS error
-// code (or the SDK error's class), never the error's own message, which can quote the request.
 type awsStore struct {
 	client  *secretsmanager.Client
-	region  string // the region the client sends to
-	account string // --expect-account; "" when it was not given
+	region  string
+	account string
 }
 
-// Label is AWSCURRENT.
 func (s *awsStore) Label() string { return awsCurrent }
 
-// Describe reads DescribeSecret alone, and refuses a secret whose ARN puts it in another region than
-// the client's, or, with --expect-account, in another account: STS and Secrets Manager each resolve
-// their own endpoint, so the account STS answered need not be the account of this secret. Like each
-// of the store's methods, it first refuses a name that holds an nkey seed (seededName), which every
-// one of its errors would quote.
 func (s *awsStore) Describe(ctx context.Context, name string) (Description, error) {
 	if err := seededName(name); err != nil {
 		return Description{}, err
@@ -459,8 +383,6 @@ func (s *awsStore) Describe(ctx context.Context, name string) (Description, erro
 		return Description{Exists: true, ScheduledForDeletion: true, DeletionDate: pythonDate(*out.DeletedDate, time.Local)}, nil
 	}
 	d := Description{Exists: true}
-	// AWS caps a secret's staging labels at 20 across its versions, so this map, unpaginated, is
-	// every label.
 	for version, stages := range out.VersionIdsToStages {
 		if slices.Contains(stages, awsCurrent) {
 			d.Default = &Version{ID: version}
@@ -469,8 +391,6 @@ func (s *awsStore) Describe(ctx context.Context, name string) (Description, erro
 	return d, nil
 }
 
-// expected refuses the secret whose ARN is secretARN unless it is a Secrets Manager secret in the
-// client's region and, with --expect-account, in that account.
 func (s *awsStore) expected(name, secretARN string) error {
 	parsed, err := arn.Parse(secretARN)
 	switch {
@@ -485,8 +405,6 @@ func (s *awsStore) expected(name, secretARN string) error {
 	return nil
 }
 
-// Versions counts every version ListSecretVersionIds lists with IncludeDeprecated, across every
-// page: an unlabelled version is still a seed a client may have read.
 func (s *awsStore) Versions(ctx context.Context, name string) (int, error) {
 	if err := seededName(name); err != nil {
 		return 0, err
@@ -510,9 +428,6 @@ func (s *awsStore) Versions(ctx context.Context, name string) (int, error) {
 	})
 }
 
-// Put writes value as a SecretString under firstVersionToken, which the SDK's retries resend. A
-// first version already written with another value is ResourceExistsException, a refusal: nothing
-// was written. The written version must be AWSCURRENT.
 func (s *awsStore) Put(ctx context.Context, name string, value []byte) (string, error) {
 	if err := seededName(name); err != nil {
 		return "", err
@@ -539,8 +454,6 @@ func (s *awsStore) Put(ctx context.Context, name string, value []byte) (string, 
 	return version, nil
 }
 
-// Current reads the AWSCURRENT version's SecretString. Secrets Manager answers
-// ResourceNotFoundException when no version is AWSCURRENT, as just after a first write it may.
 func (s *awsStore) Current(ctx context.Context, name string) (string, []byte, error) {
 	if err := seededName(name); err != nil {
 		return "", nil, err

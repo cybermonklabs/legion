@@ -3,19 +3,17 @@ package bus_test
 import (
 	"os"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const roleLaneMachine = "example machine"
 
-// requireRoleMessage publishes a role message as another connection of the same user and requires
-// the lane's handler to receive it within 5 s.
 func requireRoleMessage(t *testing.T, uri string, received <-chan string) {
 	t.Helper()
 	publisher, err := bus.Dial("role-publisher", []string{uri}, os.LookupEnv)
@@ -27,21 +25,16 @@ func requireRoleMessage(t *testing.T, uri string, received <-chan string) {
 	if err := publisher.Publish(topic, []byte("{}")); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	select {
-	case got := <-received:
-		if got != topic {
-			t.Fatalf("the role lane received %s, want %s", got, topic)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the role lane received nothing")
+	if got := testwait.Receive(t, "the role lane to receive the role message", received); got != topic {
+		t.Fatalf("the role lane received %s, want %s", got, topic)
 	}
 }
 
-// A user granted the shared role-lane queue group subscribes in it.
 func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+bus.RoleLaneQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -60,10 +53,8 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 	requireRoleMessage(t, uri, received)
 }
 
-// A user whose grant predates the shared group, holding only its machine's role-lane queue entry,
-// is refused the shared group, and the lane subscribes in the machine's group instead and receives
-// role messages there.
 func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	machineQueue := bus.ListenerQueue(roleLaneMachine)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue), []string{"-js"}, false)
@@ -83,8 +74,8 @@ func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *te
 	requireRoleMessage(t, uri, received)
 }
 
-// A user granted neither group gets an error, not a lane that delivers nothing.
 func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>"), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -94,9 +85,9 @@ func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
 	}
 }
 
-// A client counts each slow consumer its connection reports: a core subscription narrowed to one
-// pending message, its handler held, falls behind at the third message.
+// If this test fails because it is brittle, delete it.
 func TestClientCountsSlowConsumers(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := bus.Connect([]string{uri})
 	if err != nil {
@@ -113,7 +104,7 @@ func TestClientCountsSlowConsumers(t *testing.T) {
 	if err := sub.SetPendingLimits(1, -1); err != nil {
 		t.Fatalf("narrow the pending limits: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	publisher := testnats.Connect(t, uri)
@@ -123,8 +114,8 @@ func TestClientCountsSlowConsumers(t *testing.T) {
 			t.Fatalf("publish: %v", err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publishes: %v", err)
 	}
-	waitFor(t, 10*time.Second, "the client to count the slow consumer", func() bool { return client.SlowConsumers() == 1 })
+	waitFor(t, "the client to count the slow consumer", func() bool { return client.SlowConsumers() == 1 })
 }

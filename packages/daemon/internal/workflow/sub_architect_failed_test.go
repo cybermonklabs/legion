@@ -14,47 +14,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A child's own architect's claim failing holds nothing, even at accepting, its own phase. While
-// that claim no longer holds its role the child's notices go on up to the architect above it,
-// which must hear why: the failure is one worker-died on the child, naming the architect, the
-// child's phase and the failure the fact carries, whose reason names the child and says its
-// notices come to the reader until the daemon starts the child's architect again. The owner walk
-// sends it above the child (record.OwningArchitect). The controller hears nothing of it, since an
-// architect inside the tree is left to act. A done child, a child that left the workflow and a
-// child of a lingering tree tell nobody: a done child's claims were closed (retired, sessions
-// kept), a parked child's were suspended, and a lingering tree holds its members where they stood.
 func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
+	t.Parallel()
 	const sentence = "the architect's process died with its catch-up outstanding, and its relaunches ran out"
 	root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
 	liveRoot := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
-	// apply fails the child's architect claim, with every count against its own limit and no two
-	// pairs alike, so a notice that paired a count with another's limit reads differently.
 	apply := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Reason: sentence, Death: "the pod was evicted", Cause: supervise.CauseDied,
 			Budgets: supervise.Budgets{LaunchFailures: 1, Deaths: 3, PromptFailures: 2, PromptRetires: 1},
 			Limits:  supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
-		if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "sub-architect-failed", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "sub-architect-failed", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the child architect's failed claim: %v", err)
 		}
 	}
 
 	t.Run("a child in the workflow", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedIssue(t, pool, liveRoot)
-		seedIssue(t, pool, child)
+		seedAt(t, pool, liveRoot, phase.Implementing)
+		seedAt(t, pool, child, phase.Testing)
 		before := storedIssue(t, pool, child.Key)
 
 		apply(t, pool)
 		if after := storedIssue(t, pool, child.Key); !reflect.DeepEqual(after, before) || after.Phase != phase.Testing || after.Hold != nil {
 			t.Fatalf("the child after its architect's failure = %#v, want it as it was, in testing and not held", after)
 		}
-		// One row in the whole outbox: the worker-died, and no controller copy beside it.
 		assertOutboxKinds(t, pool, []string{string(record.OutboxKindNotice)})
 		died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Testing,
 			Reason: "LEGION-209's own architect failed; its notices come to you until it runs again, and the daemon starts it again at LEGION-209's next phase start",
@@ -110,8 +100,8 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, tc.root)
-			seedIssue(t, pool, tc.child)
+			seedAt(t, pool, tc.root, tc.root.Phase)
+			seedAt(t, pool, tc.child, tc.child.Phase)
 			before := storedIssue(t, pool, tc.child.Key)
 
 			apply(t, pool)

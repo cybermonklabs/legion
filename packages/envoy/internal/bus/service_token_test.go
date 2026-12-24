@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,8 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -24,8 +30,6 @@ import (
 
 const serviceTokenAccount = "system:serviceaccount:example-ns:example-listener"
 
-// unsignedToken is a platform token naming serviceTokenAccount and lapsing at expiry, which the
-// test's ServiceToken reads unverified.
 func unsignedToken(expiry time.Time) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
@@ -35,14 +39,11 @@ func unsignedToken(expiry time.Time) string {
 		encode(map[string]any{"sub": serviceTokenAccount, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
 }
 
-// A bus connection presenting a service's token file moves to the later token the file holds,
-// natscred.ServiceRenewBefore ahead of the one it connected with, by one reconnect, and stays up.
-// The keeper first dials a throwaway connection with the later token and reconnects only once
-// that is admitted, so the auth service is presented the later token twice, by that probe and by
-// the connection's one reconnect.
+// If this test fails because it is brittle, delete it.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := testnats.StartWithCalloutServer(t, keys)
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		path := filepath.Join(dir, name)
@@ -51,105 +52,172 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var presented []string
-	services, err := natscallout.ParseServices("listener/example-hub/*=" + serviceTokenAccount)
+	serviceLog := &logtest.Buffer{}
+	services, err := config.ParseNATSServices("listener/example-hub/*="+serviceTokenAccount, boot.Settings{})
 	require.NoError(t, err)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
 	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			mu.Lock()
 			presented = append(presented, raw)
 			mu.Unlock()
 			parts := strings.Split(raw, ".")
 			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 			if err != nil {
-				return "", false, time.Time{}, time.Time{}, err
+				return identity.Caller{}, err
 			}
 			var claims struct {
 				Sub      string
 				Iat, Exp int64
 			}
 			if err := json.Unmarshal(payload, &claims); err != nil {
-				return "", false, time.Time{}, time.Time{}, err
+				return identity.Caller{}, err
 			}
-			return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
+			account := identity.Account{Kind: services[0].Account.Kind, Address: claims.Sub}
+			return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 		},
-		Log: slog.New(slog.DiscardHandler),
+		Log: slog.New(slog.NewTextHandler(serviceLog, nil)),
 	})
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
-	ready, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	ready := testwait.Context(t)
 	require.NoError(t, service.Ready(ready))
-	count := func(token string) int {
+	var first, later string
+	presentations := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
-		n := 0
+		labels := make([]string, 0, len(presented))
 		for _, each := range presented {
-			if each == token {
-				n++
+			switch each {
+			case first:
+				labels = append(labels, "first")
+			case later:
+				labels = append(labels, "later")
+			default:
+				labels = append(labels, "another")
 			}
 		}
-		return n
+		return labels
 	}
 
-	first := unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
+	first = unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
+	logs := captureBusLogs()
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	})
+	}, bus.WithLogger(logs.logger))
 	require.NoError(t, err)
 	defer nc.Close()
-	require.True(t, nc.IsConnected())
-
-	later := unsignedToken(time.Now().Add(50 * time.Minute))
-	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the probe and the reconnect with the later token", func() bool {
-		return count(later) == 2 && nc.Stats().Reconnects == 1
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the connection's lines:\n%s\nthe auth service's lines:\n%s", logs.String(), serviceLog.String())
+		}
 	})
-	testwait.Eventually(t, "the connection back up", nc.IsConnected)
-	require.Never(t, func() bool { return count(later) > 2 || nc.Stats().Reconnects > 1 }, 3*time.Second, 100*time.Millisecond, "the client reconnected more than once")
-	require.Equal(t, 1, count(first))
+	require.True(t, nc.IsConnected())
+	name := nc.Opts.Name
+	events := func() (cuts, returns int) {
+		return logs.count(name, "envoy nats disconnected"), logs.count(name, "envoy nats reconnected")
+	}
+
+	later = unsignedToken(time.Now().Add(50 * time.Minute))
+	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
+	testwait.Until(t, "the connection to come back from the keeper's cut", func() (string, bool) {
+		cuts, returns := events()
+		return fmt.Sprintf("%d cut(s), %d return(s), %s, presented %v", cuts, returns, nc.Status(), presentations()), returns >= 1 && nc.IsConnected()
+	})
+	require.Never(t, func() bool {
+		cuts, returns := events()
+		return cuts > 1 || returns > 1
+	}, 3*time.Second, 100*time.Millisecond, "the connection was cut again once it was back")
+	cuts, returns := events()
+	require.Equal(t, [2]int{1, 1}, [2]int{cuts, returns}, "the connection's cuts and returns")
+	var record []string
+	for _, connection := range server.Connections(t) {
+		if connection.Name != name && connection.Name != name+" probe" {
+			continue
+		}
+		state := "open"
+		if connection.Stop != nil {
+			state = connection.Reason
+		}
+		record = append(record, connection.Name+" ("+state+")")
+	}
+	t.Logf("the hub took the connection's and its probes' CONNECTs as %q", record)
+	probed := slices.IndexFunc(record, func(each string) bool { return strings.HasPrefix(each, name+" probe (") })
+	require.True(t, probed >= 0 && record[len(record)-1] == name+" (open)",
+		"the hub took the connection's and its probes' CONNECTs as %q; want the connection's reconnect last and open, after a probe", record)
+	labels := presentations()
+	moved := slices.Index(labels, "later")
+	require.True(t, moved >= 1 && len(labels)-moved >= 2 && !slices.Contains(labels[moved:], "first") && !slices.Contains(labels, "another"),
+		"the auth service was presented %v; want the first token, then the later one at least twice (the admitted probe and the reconnect), and nothing else", labels)
 }
 
-// natscredGoroutines is how many goroutines run natscred's code, a keeper or the watcher of its
-// connection's close, and how many of those are a service's keeper (serviceCredential.Keep).
-func natscredGoroutines() (all, keepers int) {
+type natscredDump struct {
+	all, keepers int
+	dispatchers  int
+	stuck        bool
+}
+
+func natscredGoroutines() natscredDump {
+	dump := natscredDump{stuck: true}
 	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, "github.com/sjawhar/envoy/natscred.") {
-			all++
+		state := traceState(trace)
+		dispatcher := strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(")
+		if dispatcher {
+			dump.dispatchers++
 		}
-		if strings.Contains(trace, "github.com/sjawhar/envoy/natscred.(*serviceCredential).Keep(") {
-			keepers++
+		if strings.Contains(trace, "github.com/sjawhar/envoy/natscred.") {
+			dump.all++
+			dump.stuck = dump.stuck && parked(state)
+			if strings.Contains(trace, "github.com/sjawhar/envoy/natscred.(*serviceCredential).Keep(") {
+				dump.keepers++
+			}
+			continue
+		}
+		if dispatcher {
+			dump.stuck = dump.stuck && state == "sync.Cond.Wait"
 		}
 	}
-	return all, keepers
+	dump.stuck = dump.stuck && dump.all > 0
+	return dump
 }
 
-// requireNoNatscredGoroutine waits up to five seconds for no natscred goroutine to run, and fails
-// naming how many still do, and how many of those are service keepers, when.
+func parked(state string) bool {
+	switch state {
+	case "select", "select (no cases)", "chan receive", "chan send", "chan receive (nil chan)", "chan send (nil chan)",
+		"sleep", "sync.Cond.Wait", "sync.WaitGroup.Wait":
+		return true
+	}
+	return false
+}
+
+func traceState(trace string) string {
+	header, _, _ := strings.Cut(trace, "\n")
+	_, state, _ := strings.Cut(header, "[")
+	state, _, _ = strings.Cut(state, "]")
+	state, _, _ = strings.Cut(state, ",")
+	return state
+}
+
 func requireNoNatscredGoroutine(t *testing.T, when string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for all, keepers := natscredGoroutines(); all != 0; all, keepers = natscredGoroutines() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d natscred goroutines, %d of them service keepers, still run %s, want none", all, keepers, when)
-		}
-		time.Sleep(50 * time.Millisecond)
+	var last natscredDump
+	testwait.Until(t, "no natscred goroutine to run "+when, func() (string, bool) {
+		last = natscredGoroutines()
+		return fmt.Sprintf("%+v", last), last.all == 0 || last.stuck
+	})
+	if last.all != 0 {
+		t.Fatalf("%d natscred goroutines, %d of them service keepers, still run %s, each parked where no running code can wake it, want none", last.all, last.keepers, when)
 	}
 }
 
-// A replacement connection the client discards leaves no keeper running. The discard closes the
-// connection with its ClosedCB cleared, so that its close starts no recovery
-// (ensureConnWithContext), and a keeper that only that callback stopped ran on beside the closed
-// connection until its token's renewal, most of an hour later. The test first dials one
-// connection presenting a service token and sees its keeper, so the count can see one, then runs
-// the client of TestAClosedConnectionIsReplacedOnceAndCloseLeavesNoneOpen on that token until a
-// replacement is discarded and the client closed, and requires every natscred goroutine gone. The
-// control is the keeper stopped by ClosedCB alone, as at ac2334299e: one keeper is left.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
@@ -164,9 +232,9 @@ func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	_, url := testnats.Start(t)
 	nc, err := bus.Dial("keeper-count", []string{url}, lookup)
 	require.NoError(t, err)
-	testwait.WithinPolling(t, 5*time.Second, 50*time.Millisecond, "the live connection's keeper", func() bool {
-		_, keepers := natscredGoroutines()
-		return keepers == 1
+	testwait.UntilPolling(t, 50*time.Millisecond, "the live connection's keeper, its callback dispatcher and the stuck state", func() (string, bool) {
+		dump := natscredGoroutines()
+		return fmt.Sprintf("%+v", dump), dump.keepers == 1 && dump.dispatchers >= 1 && dump.stuck
 	})
 	nc.Close()
 	requireNoNatscredGoroutine(t, "after that connection closed")

@@ -1,12 +1,17 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, BroadcastSummary } from "../../api/types";
-
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastsPage } from "./BroadcastsPage";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const planner: Agent = {
   capabilities: ["steer"],
@@ -22,9 +27,6 @@ const planner: Agent = {
   title: "Planner",
 };
 
-// INFRA-440. A row is one link to its broadcast, and a session sender is drawn by `AgentName`,
-// whose name links to its live conversation: the sender sits beside the row's link, never inside
-// it, so neither link holds the other and the row link keeps its broadcast destination.
 test("a broadcast row draws its session sender outside the row's link", async () => {
   const sent: BroadcastSummary = {
     author: { id: "planner-session", kind: "session" },
@@ -36,7 +38,7 @@ test("a broadcast row draws its session sender outside the row's link", async ()
     replies: 1,
   };
   const listBroadcasts = spyOn(api, "listBroadcasts").mockResolvedValue([sent]);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
   const view = render(
     <MemoryRouter>
       <QueryClientProvider
@@ -58,7 +60,7 @@ test("a broadcast row draws its session sender outside the row's link", async ()
     await waitFor(() => expect(agent?.getAttribute("data-agent-state")).toBe("running"));
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     listBroadcasts.mockRestore();
   }
 });

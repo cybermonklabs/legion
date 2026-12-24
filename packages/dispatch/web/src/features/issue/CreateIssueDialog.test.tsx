@@ -1,28 +1,36 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
+import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { CreateIssueInput, Issue } from "../../api/types";
+import type { CreateIssueInput, Issue, Project } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { CreateIssueDialog } from "./CreateIssueDialog";
 
-const projects = [
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const projects: Project[] = [
   {
     created_at: "2026-09-10T00:00:00Z",
     key: "CORE",
     name: "Core",
     open_asks: 0,
     gated_steps: [],
+    proven_sessions: false,
   },
   {
     created_at: "2026-09-10T00:00:00Z",
@@ -30,6 +38,7 @@ const projects = [
     name: "Operations",
     open_asks: 0,
     gated_steps: [],
+    proven_sessions: false,
   },
 ];
 
@@ -56,16 +65,20 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
-/** The dialog, its project list and its related-item check answered here. */
+interface RenderedDialog {
+  queryClient: QueryClient;
+  user: UserEvent;
+  unmount: () => void;
+}
+
 function renderDialog(
   user: UserEvent,
   create: (input: CreateIssueInput) => Promise<Issue>,
   path = "/",
-  onClose = () => {}
-) {
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-  // Every row types a title, so the dialog's related-item check is answered here instead of
-  // reaching the network.
+  onClose = () => {},
+  readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
+): RenderedDialog {
+  const listProjects = spyOn(api, "listProjects").mockImplementation(readProjects);
   const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
     outcome: "none",
     related: [],
@@ -96,11 +109,16 @@ function renderDialog(
   };
 }
 
-/** Waits until the project read has answered and the dialog has picked its first project: the
- *  select is drawn at once and empty, and Create does nothing while no project is picked. */
+function refusalOf(control: HTMLElement): string | null {
+  const describedBy = control.getAttribute("aria-describedby");
+  return describedBy === null ? null : (document.getElementById(describedBy)?.textContent ?? null);
+}
+
 async function projectPicked(): Promise<void> {
-  const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Project" });
-  await waitFor(() => expect(select.value).toBe(projects[0]?.key));
+  const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
+  await waitFor(() =>
+    expect(trigger).toHaveAccessibleName(`Project ${projects[0]?.key} · ${projects[0]?.name}`)
+  );
 }
 
 test("preselects the route's project, submits title and spec, and opens the created issue", async () => {
@@ -116,14 +134,15 @@ test("preselects the route's project, submits title and spec, and opens the crea
     () => (closed += 1)
   );
   try {
-    const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Project" });
-    await waitFor(() => expect(select.value).toBe("OPS"));
+    const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
+    await waitFor(() => expect(trigger).toHaveAccessibleName("Project OPS · Operations"));
     const create = screen.getByRole("button", { name: "Create" });
-    expect(create).toHaveAttribute("disabled");
+    expect(create.getAttribute("aria-disabled")).toBe("true");
+    expect(create).not.toHaveAttribute("disabled");
 
     await view.user.click(screen.getByRole("textbox", { name: "Title" }));
     await view.user.paste("  Ship the keymap  ");
-    expect(create).not.toHaveAttribute("disabled");
+    expect(create).not.toHaveAttribute("aria-disabled");
     await view.user.click(screen.getByRole("textbox", { name: /Spec/ }));
     await view.user.paste("One line of spec.");
     await view.user.click(create);
@@ -140,8 +159,109 @@ test("preselects the route's project, submits title and spec, and opens the crea
   }
 });
 
-// A 5xx is no verdict: the write is tried again under its key on its own. Dispatch's refusal is
-// one, so the dialog keeps the draft, says why, and Retry asks again.
+test.each([
+  ["Create keeps the focus while the issue is created", "button", "Create", "{Enter}"],
+  [
+    "Create anyway keeps the focus while the issue is created",
+    "button",
+    "Create anyway",
+    "{Enter}",
+  ],
+  [
+    "Enter in the Title box keeps the focus in the box while the issue is created",
+    "textbox",
+    "Title",
+    "{Enter}",
+  ],
+  [
+    "a modified Enter in the Spec box keeps the focus in the box while the issue is created",
+    "textbox",
+    "Spec (optional)",
+    "{Control>}{Enter}{/Control}",
+  ],
+] as const)("%s", async (_title, role, name, press) => {
+  const answer = Promise.withResolvers<Issue>();
+  const sent: CreateIssueInput[] = [];
+  const force = name === "Create anyway";
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    if (force && input.force !== true && sent.length === 0) {
+      throw new ApiError(409, {
+        code: "POSSIBLE_DUPLICATE",
+        error: "Possible duplicate of CORE-1",
+      });
+    }
+    sent.push(input);
+    return answer.promise;
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Ship the keymap");
+    if (force) {
+      await view.user.click(screen.getByRole("button", { name: "Create" }));
+      await screen.findByRole("button", { name });
+    }
+    const pressed = screen.getByRole(role, { name });
+    await pressHeld(view.user, pressed, { name, press, sent: () => sent.length });
+    expect(sent[0]?.force).toBe(force ? true : undefined);
+    if (role === "button") expect(pressed).toHaveTextContent("Creating…");
+  } finally {
+    const input = sent[0];
+    if (input !== undefined) {
+      await act(async () => answer.resolve(issue(input, "CORE-7")));
+    }
+    view.unmount();
+  }
+});
+
+test("Create sends the spec as written, and no spec for whitespace alone", async () => {
+  for (const [spec, sent] of [
+    ["\n    code\n1) b  \n", { spec: "\n    code\n1) b  \n" }],
+    ["   - a\n   - b", { spec: "   - a\n   - b" }],
+    [" \n\t\n ", {}],
+  ] as const) {
+    const calls: CreateIssueInput[] = [];
+    const view = renderDialog(userEvent.setup(), async (input) => {
+      calls.push(input);
+      return issue(input, "CORE-4");
+    });
+    try {
+      await projectPicked();
+      await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+      await view.user.paste("Keep the spec");
+      await view.user.click(screen.getByRole("textbox", { name: /Spec/ }));
+      await view.user.paste(spec);
+      await view.user.click(screen.getByRole("button", { name: "Create" }));
+      await waitFor(() =>
+        expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-4")
+      );
+      expect(calls).toEqual([{ project: "CORE", title: "Keep the spec", ...sent }]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("a key typed in the dialog's first frame lands in its title", async () => {
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  let view: RenderedDialog | undefined;
+  try {
+    view = renderDialog(userEvent.setup(), () =>
+      Promise.reject(new Error("this row creates no issue"))
+    );
+    const title = screen.getByRole<HTMLInputElement>("textbox", { name: "Title" });
+    expect(document.activeElement, "the title took no focus as the dialog opened").toBe(title);
+    await view.user.keyboard("Fix it");
+    expect(title.value, "the keys typed in the dialog's first frame missed its title").toBe(
+      "Fix it"
+    );
+    await projectPicked();
+  } finally {
+    frames.mockRestore();
+    view?.unmount();
+  }
+});
+
 test("a refused create keeps the dialog and draft, shows the server message, and retries", async () => {
   let attempts = 0;
   const view = renderDialog(userEvent.setup(), async (input) => {
@@ -174,9 +294,6 @@ test("a refused create keeps the dialog and draft, shows the server message, and
   }
 });
 
-// Dispatch made the issue and lost its answer (`409 KEY_COMMITTED`): the dialog has no issue to
-// open, so it lets go of the draft and says what was made - and a second press, with the draft
-// gone, sends nothing, where the old draft would have made a second issue.
 test("a create answered KEY_COMMITTED drops the draft, says the issue was made, and a second press sends nothing", async () => {
   jest.useFakeTimers();
   let attempts = 0;
@@ -219,6 +336,31 @@ test("a create answered KEY_COMMITTED drops the draft, says the issue was made, 
   }
 });
 
+test("a create answered KEY_COMMITTED leaves nothing to redo in the spec box", async () => {
+  const view = renderDialog(userEvent.setup(), async () => {
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Made once");
+    const spec = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Spec/ });
+    await view.user.click(spec);
+    await view.user.keyboard("abc");
+    await view.user.keyboard("{Control>}z{/Control}");
+    expect(spec.value).toBe("");
+    // The form's own submit: user-event has no form for it.
+    fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
+    await screen.findByTestId("landed-without-answer");
+
+    await view.user.click(spec);
+    await view.user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(spec.value).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a possible duplicate names the candidate and Create anyway forces the create", async () => {
   const calls: CreateIssueInput[] = [];
   const view = renderDialog(userEvent.setup(), async (input) => {
@@ -251,8 +393,262 @@ test("a possible duplicate names the candidate and Create anyway forces the crea
   }
 });
 
-// A create the reader stopped may have made the issue: the dialog says so, and that its Retry
-// asks again under the create's key (`retryLast`), rather than a failure it cannot know of.
+test("the duplicate notice stays while the create that Create anyway sent is out", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const calls: CreateIssueInput[] = [];
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    calls.push(input);
+    if (input.force !== true) {
+      throw new ApiError(409, {
+        code: "POSSIBLE_DUPLICATE",
+        error: "possible duplicate of CORE-1: Calibrate the astrolabe",
+      });
+    }
+    return answer.promise;
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Astrolabe calibration");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("CORE-1");
+
+    await view.user.click(screen.getByRole("button", { name: "Create anyway" }));
+    await waitFor(() => expect(calls.map((call) => call.force)).toEqual([undefined, true]));
+    expect(screen.getByRole("alert")).toHaveTextContent("possible duplicate of CORE-1");
+  } finally {
+    const input = calls[1];
+    if (input !== undefined) await act(async () => answer.resolve(issue(input, "CORE-2")));
+    view.unmount();
+  }
+});
+
+test.each([
+  { label: "Title", name: "Title", press: "{Enter}", role: "textbox" },
+  { label: /^Spec/, name: "Spec", press: "{Control>}{Enter}{/Control}", role: "textbox" },
+  { label: "Create", name: "Create", press: "{Enter}", role: "button" },
+] as const)(
+  "$name, held while the create is out, keeps the focus, and a second press sends nothing",
+  async ({ label, name, press, role }) => {
+    const calls: CreateIssueInput[] = [];
+    const answer = Promise.withResolvers<Issue>();
+    const view = renderDialog(userEvent.setup(), (input) => {
+      calls.push(input);
+      return answer.promise;
+    });
+    try {
+      await projectPicked();
+      await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+      await view.user.paste("Held create");
+      await pressHeld(view.user, screen.getByRole(role, { name: label }), {
+        name,
+        press,
+        sent: () => calls.length,
+      });
+    } finally {
+      await act(async () =>
+        answer.resolve(issue(calls[0] ?? { project: "CORE", title: "Held create" }, "CORE-9"))
+      );
+      view.unmount();
+    }
+  }
+);
+
+test("pressing Create with no title writes nothing and keeps focus on Create", async () => {
+  const createIssue = mock(async (input: CreateIssueInput) => issue(input, "CORE-9"));
+  const view = renderDialog(userEvent.setup(), createIssue);
+  try {
+    await projectPicked();
+    const create = screen.getByRole("button", { name: "Create" });
+    await view.user.click(create);
+    expect(create).toHaveFocus();
+    await view.user.keyboard("{Enter}");
+    await act(async () => {});
+    expect(createIssue).not.toHaveBeenCalled();
+    expect(create).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the Create issue dialog's Project list holds a text box that narrows the projects, and a pick files the issue there", async () => {
+  const calls: CreateIssueInput[] = [];
+  let closed = 0;
+  const view = renderDialog(
+    userEvent.setup(),
+    async (input) => {
+      calls.push(input);
+      return issue(input, "OPS-8");
+    },
+    "/projects/CORE",
+    () => (closed += 1)
+  );
+  try {
+    const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
+    await waitFor(() => expect(trigger).toHaveAccessibleName("Project CORE · Core"));
+    const before = new Set(textBoxes());
+    await view.user.click(trigger);
+    await waitFor(() =>
+      expect(screen.queryAllByRole("option", { name: /^OPS\b/ }).length).toBeGreaterThan(0)
+    );
+    const own = textBoxes().filter((box) => !before.has(box));
+    expect(own, "the Project list holds no text box of its own").toHaveLength(1);
+    const list = listOf(own[0] as HTMLElement);
+    expect(within(list).getByRole("option", { name: /^CORE\b/ })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await view.user.type(own[0] as HTMLElement, "oper");
+    await waitFor(() =>
+      expect(
+        within(list).queryAllByRole("option", { name: /^CORE\b/ }),
+        `"oper" leaves CORE in the Project list`
+      ).toHaveLength(0)
+    );
+    await view.user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "Project options" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Create issue" })).toBeTruthy();
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleName("Project CORE · Core");
+    expect(closed).toBe(0);
+
+    await view.user.click(trigger);
+    await view.user.click(within(panelOf(trigger)).getByRole("option", { name: /^OPS\b/ }));
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleName("Project OPS · Operations");
+
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Crane check");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(calls).toEqual([{ project: "OPS", title: "Crane check" }]));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the Create issue dialog's Project list says its projects are loading, then that they could not be loaded, and never that there are none", async () => {
+  const read = Promise.withResolvers<Project[]>();
+  const view = renderDialog(
+    userEvent.setup(),
+    async (input) => issue(input, "CORE-9"),
+    "/",
+    () => {},
+    () => read.promise
+  );
+  try {
+    const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
+    await view.user.click(trigger);
+    const panel = panelOf(trigger);
+    expect(within(panel).getByRole("listbox")).toHaveTextContent("Loading projects…");
+    expect(within(panel).queryByText("No projects yet")).toBeNull();
+
+    await act(async () => {
+      read.reject(new Error("projects unreachable"));
+      await read.promise.catch(() => undefined);
+    });
+    expect(await within(panel).findByText("Could not load projects.")).toBeTruthy();
+    expect(within(panel).queryByText("Loading projects…")).toBeNull();
+    expect(within(panel).queryByText("No projects yet")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("with no project picked, Create refuses and the dialog files nothing", async () => {
+  for (const [state, readProjects] of [
+    ["still being read", () => new Promise<Project[]>(() => {})],
+    ["failed", () => Promise.reject(new Error("projects unreachable"))],
+    ["empty", () => Promise.resolve([])],
+  ] as const) {
+    const calls: CreateIssueInput[] = [];
+    const view = renderDialog(
+      userEvent.setup(),
+      async (input) => {
+        calls.push(input);
+        return issue(input, "CORE-9");
+      },
+      "/",
+      () => {},
+      readProjects
+    );
+    try {
+      const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
+      if (state !== "still being read") {
+        await waitFor(() => expect(trigger).toHaveTextContent("Choose a project"));
+      }
+      expect(trigger, `with the projects ${state}`).not.toHaveAccessibleName(/·/);
+      await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+      await view.user.paste("Nowhere to file");
+      const create = screen.getByRole("button", { name: "Create" });
+      expect(create, `with the projects ${state}`).toHaveAttribute("aria-disabled", "true");
+      expect(create, `with the projects ${state}`).not.toHaveAttribute("disabled");
+      expect(refusalOf(create), `with the projects ${state}`).toBe(
+        "Pick a project and write a title."
+      );
+      // as unpressable.
+      fireEvent.click(create);
+      // The form's own submit: user-event has no form for it.
+      fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
+      await act(async () => {});
+      expect(calls, `with the projects ${state}`).toEqual([]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("Create refused by an empty draft keeps focus, sends nothing and says why", async () => {
+  const calls: CreateIssueInput[] = [];
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    calls.push(input);
+    return issue(input, "CORE-3");
+  });
+  try {
+    await projectPicked();
+    const create = screen.getByRole("button", { name: "Create" });
+    create.focus();
+    // user-event will not click what it reads as unpressable, which is the row's subject.
+    fireEvent.click(create);
+
+    expect(calls).toEqual([]);
+    expect(document.activeElement).toBe(create);
+    expect(refusalOf(create)).toBe("Pick a project and write a title.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Create anyway refused by a cleared title keeps focus, sends nothing and says why", async () => {
+  const calls: CreateIssueInput[] = [];
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    calls.push(input);
+    throw new ApiError(409, {
+      code: "POSSIBLE_DUPLICATE",
+      error: "possible duplicate of CORE-1: Calibrate the astrolabe",
+    });
+  });
+  try {
+    await projectPicked();
+    const title = screen.getByRole("textbox", { name: "Title" });
+    // Create: user-event has no form for a press it reads as unpressable.
+    fireEvent.change(title, { target: { value: "Astrolabe calibration" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("alert");
+    fireEvent.change(title, { target: { value: "" } });
+
+    const anyway = screen.getByRole("button", { name: "Create anyway" });
+    anyway.focus();
+    // A press on a control the refusal already holds, with the focus the line above set.
+    fireEvent.click(anyway);
+
+    expect(calls).toHaveLength(1);
+    expect(document.activeElement).toBe(anyway);
+    expect(refusalOf(anyway)).toBe("Pick a project and write a title.");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a create the reader stopped says Retry asks again under its key, not that it failed", async () => {
   jest.useFakeTimers();
   const view = renderDialog(userOnFakeClock(), () =>
@@ -265,7 +661,6 @@ test("a create the reader stopped says Retry asks again under its key, not that 
     // The form's own submit: user-event has no form for it.
     fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
     await stopTheLateWrite(view.queryClient);
-    // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the new issue", "made", {
         method: "POST",

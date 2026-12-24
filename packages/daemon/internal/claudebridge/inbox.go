@@ -10,38 +10,33 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// InboxVariable names the inbox socket in Claude Code's environment, which its MCP servers inherit:
-// packages/claude-envoy's channel server writes each Envoy delivery there instead of a channel
-// notification, which Claude Code's print mode never delivers.
 const InboxVariable = "LEGION_CLAUDE_INBOX"
 
-// InboxDelivery is one line a client writes to the inbox: an Envoy delivery, already rendered, that
-// becomes a user turn. InboxAnswer is the line the bridge writes back once Claude Code has taken the
-// delivery, re-emitting it as the user message it reads (--replay-user-messages), or with an error
-// once it never will: the delivery is in the transcript, which is what claude-envoy's `done` says.
+const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
+
 type InboxDelivery struct {
-	ID      string `json:"id"`
-	Content string `json:"content"`
-	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
-	// delivery is more than its text: a person's own message and the pictures it embeds
-	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
-	// to Claude Code as it came — and Content stays the delivery's text, so a line without the
-	// field is the line it always was and a bridge of any age delivers the text.
-	Blocks []json.RawMessage `json:"blocks,omitempty"`
+	ID      string            `json:"id"`
+	Content string            `json:"content"`
+	Message string            `json:"message,omitempty"`
+	Blocks  []json.RawMessage `json:"blocks,omitempty"`
+	Carried string            `json:"carried,omitempty"`
 }
 
 type InboxAnswer struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID        string    `json:"id"`
+	OK        bool      `json:"ok"`
+	Error     string    `json:"error,omitempty"`
+	Code      string    `json:"code,omitempty"`
+	Outcome   string    `json:"outcome,omitempty"`
+	Withdrawn *[]string `json:"withdrawn,omitempty"`
 }
 
-// inbox is the bridge's listener: a unix socket in a directory of its own, 0700, so only this user
-// reaches it, made under the system's temporary directory because a socket's path is bounded (108
-// bytes on Linux) and a claim's directory under a state directory need not fit.
 type inbox struct {
 	dir      string
 	path     string
@@ -49,23 +44,27 @@ type inbox struct {
 	wg       sync.WaitGroup
 }
 
-// inboxDirPrefix names the inbox's directory, which os.MkdirTemp makes under the process TMPDIR,
-// and inboxSocketName the socket the bridge binds in it.
 const (
 	inboxDirPrefix  = "legion-claude-"
 	inboxSocketName = "inbox.sock"
 )
 
-// InboxLongestPath is the longest path the bridge makes under the process TMPDIR, written
-// relative to it: the inbox directory and the socket in it. The ten digits are os.MkdirTemp's own
-// suffix at its widest, a random number below 1e10. A test that runs the bridge in-process hands
-// this to testtmp.Dir as the room the TMPDIR it places needs, so that the socket's path stays
-// inside the 107 bytes Linux holds.
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
-// listenInbox opens the inbox and serves it until close, handing each delivery to the loop.
-func listenInbox(events chan<- event, stop <-chan struct{}, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp("", inboxDirPrefix)
+const inboxFallbackBase = "/tmp"
+
+func inboxBase(base string) string {
+	if base == "" {
+		base = os.TempDir()
+	}
+	if len(base)+len("/"+InboxLongestPath) < len(syscall.RawSockaddrUnix{}.Path) {
+		return base
+	}
+	return inboxFallbackBase
+}
+
+func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
+	dir, err := os.MkdirTemp(inboxBase(tempDir), inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}
@@ -90,7 +89,7 @@ func listenInbox(events chan<- event, stop <-chan struct{}, logger *log.Logger) 
 			in.wg.Add(1)
 			go func() {
 				defer in.wg.Done()
-				serveInbox(conn, events, stop, logger)
+				serveInbox(conn, events, stop, clock, logger)
 			}()
 		}
 	}()
@@ -98,33 +97,70 @@ func listenInbox(events chan<- event, stop <-chan struct{}, logger *log.Logger) 
 }
 
 const (
-	// inboxPending bounds the deliveries one client has sent and the bridge has not yet answered;
-	// past it the inbox reads that client's next line once the oldest is answered.
-	inboxPending = 64
-	// inboxFlushTimeout bounds writing what a client is owed once the inbox closes: the answers
-	// the loop gave before closing it, each one short line a reading client takes at once.
+	inboxPending      = 64
 	inboxFlushTimeout = 100 * time.Millisecond
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
-// owed is one answer a client is owed, in the order it sent its deliveries.
-type owed struct {
-	id     string
-	answer <-chan error
+var inboxFlushTimeoutBound = inboxFlushTimeout
+
+func init() {
+	programbound.Register(&inboxFlushTimeoutBound)
 }
 
-// serveInbox reads one client's deliveries, handing each to the loop as it arrives, and answers
-// them in the order they came, each once the loop has answered it. The loop answers every delivery
-// it took before the inbox closes, so those answers are written then too, within inboxFlushTimeout.
-func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, logger *log.Logger) {
-	defer conn.Close()
+type owed struct {
+	id     string
+	answer <-chan InboxAnswer
+	watch  *turnWatch
+}
+
+type turnWatch struct {
+	id       string
+	updates  chan string
+	dropped  chan struct{}
+	peerGone chan struct{}
+}
+
+func (d delivery) respond(err error) {
+	answer := InboxAnswer{ID: d.id, OK: err == nil}
+	if err != nil {
+		answer.Error = err.Error()
+	}
+	d.answer <- answer
+}
+
+func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) {
+	served, readerDone := make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(served)
+		_ = conn.Close()
+		<-readerDone
+	}()
+	hand := func(ev event) bool {
+		select {
+		case events <- ev:
+			return true
+		case <-stop:
+		case <-served:
+		}
+		return false
+	}
 	go func() {
-		<-stop
+		select {
+		case <-stop:
+		case <-served:
+			return
+		}
 		_ = conn.SetReadDeadline(time.Now())
-		_ = conn.SetWriteDeadline(time.Now().Add(inboxFlushTimeout))
+		select {
+		case <-clock.After(programbound.Of(&inboxFlushTimeoutBound)):
+			_ = conn.SetWriteDeadline(time.Now())
+		case <-served:
+		}
 	}()
 	pending := make(chan owed, inboxPending)
 	go func() {
+		defer close(readerDone)
 		defer close(pending)
 		reader := bufio.NewReaderSize(conn, 64<<10)
 		for {
@@ -132,45 +168,121 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, logger
 			if err != nil {
 				return
 			}
-			answer := make(chan error, 1)
-			var d InboxDelivery
-			if err := json.Unmarshal(line, &d); err != nil || d.ID == "" || d.Content == "" {
-				answer <- errors.New(malformedDelivery)
-			} else if !send(events, stop, event{delivery: &delivery{id: d.ID, content: d.Content, blocks: d.Blocks, answer: answer}}) {
-				return
+			var d struct {
+				InboxDelivery
+				Kind string `json:"kind"`
+				Turn string `json:"turn"`
+			}
+			answer := make(chan InboxAnswer, 1)
+			var request event
+			var watch *turnWatch
+			var refusal string
+			switch err := json.Unmarshal(line, &d); {
+			case err != nil:
+				refusal = malformedDelivery
+			case d.Kind == "" && (d.ID == "" || d.Content == ""):
+				refusal = malformedDelivery
+			case d.Kind == "":
+				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
+			case d.Kind == "turns" && d.ID == "":
+				refusal = "an inbox turns line has no id"
+			case d.Kind == "turns":
+				watch = &turnWatch{id: d.ID, updates: make(chan string, inboxPending), dropped: make(chan struct{}), peerGone: make(chan struct{})}
+			case d.Kind == "stop" && d.ID == "":
+				refusal = "an inbox stop line has no id"
+			case d.Kind == "stop" && d.Turn == "":
+				refusal = "an inbox stop line has no turn"
+			case d.Kind == "stop":
+				request = event{stop: &stopRequest{id: d.ID, turn: d.Turn, answer: answer}}
+			default:
+				refusal = "the bridge reads no inbox line of kind " + d.Kind
+			}
+			next := owed{id: d.ID, answer: answer}
+			if watch != nil {
+				next = owed{id: d.ID, watch: watch}
 			}
 			select {
-			case pending <- owed{id: d.ID, answer: answer}:
+			case pending <- next:
+			case <-served:
+				return
 			case <-stop:
 				return
 			}
+			if watch != nil {
+				_, _ = reader.ReadByte()
+				close(watch.peerGone)
+				_ = conn.Close()
+				return
+			}
+			if refusal == "" {
+				if hand(request) {
+					continue
+				}
+				refusal = errClaudeExited.Error()
+			}
+			answer <- InboxAnswer{ID: d.ID, Error: refusal}
 		}
 	}()
 	encoder := json.NewEncoder(conn)
 	for o := range pending {
-		var err error
+		if o.watch != nil {
+			serveTurns(conn, encoder, o.watch, hand, stop)
+			return
+		}
+		var answer InboxAnswer
 		select {
-		case err = <-o.answer:
+		case answer = <-o.answer:
 		case <-stop:
 			select {
-			case err = <-o.answer:
+			case answer = <-o.answer:
 			default:
 				return
 			}
 		}
-		answer := InboxAnswer{ID: o.id, OK: true}
-		if err != nil {
-			answer = InboxAnswer{ID: o.id, Error: err.Error()}
-		}
 		if err := encoder.Encode(answer); err != nil {
-			logger.Printf("could not answer inbox delivery %s: %v", o.id, err)
+			logger.Printf("could not answer inbox line %s: %v", o.id, err)
 			return
 		}
 	}
 }
 
-// close stops accepting, waits for every client, which closing stop ends, and removes the socket's
-// directory.
+func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(event) bool, stop <-chan struct{}) {
+	if !hand(event{watch: w}) {
+		return
+	}
+	defer hand(event{unwatch: w})
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-w.dropped:
+		case <-stop:
+		case <-done:
+			return
+		}
+		_ = conn.Close()
+	}()
+	for {
+		select {
+		case turn := <-w.updates:
+			state := struct {
+				ID      string `json:"id"`
+				Running bool   `json:"running"`
+				Turn    string `json:"turn,omitempty"`
+			}{ID: w.id, Running: turn != "", Turn: turn}
+			if err := encoder.Encode(state); err != nil {
+				return
+			}
+		case <-w.peerGone:
+			return
+		case <-w.dropped:
+			return
+		case <-stop:
+			return
+		}
+	}
+}
+
 func (in *inbox) close() {
 	_ = in.listener.Close()
 	in.wg.Wait()

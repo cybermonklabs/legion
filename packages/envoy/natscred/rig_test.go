@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,38 +23,58 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// daemonAccount is the service account the rig's service tokens name, listed as a daemon.
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
-// rig is a hub behind the real auth service, whose broker answers are the test's own.
+const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
+
 type rig struct {
-	url    string
-	server *testnats.Server
-	// log is the service's log, which its reporter writes while a test reads it.
-	log *logtest.Buffer
-	// registry counts the service's decisions (natscallout.NewMetrics), which a test reads to see
-	// why a connection was refused: the log has only one line a minute of them.
+	url      string
+	server   *testnats.Server
+	log      *logtest.Buffer
 	registry *metrics.Registry
 
-	// settings and deps are the auth service's, which startService starts again after a stop.
 	settings natscallout.Settings
 	deps     natscallout.Deps
 	service  *natscallout.Service
 }
 
-// newRig starts a callout hub and the auth service in front of it, deciding sessions with
-// introspect and services with serviceToken, the one service listed being a daemon on
-// daemonAccount.
 func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.Introspection, error),
-	serviceToken func(context.Context, string) (string, bool, time.Time, time.Time, error)) *rig {
+	serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
+	t.Helper()
+	return startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken})
+}
+
+func newOperatorRig(t *testing.T, serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signedAt := time.Now().UTC().Truncate(time.Microsecond)
+	held := string(natsgrant.OperatorPhaseHeld)
+	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
+	require.NoError(t, err)
+	row := natshold.Reading{Gen: 1, Phase: held, HoldID: "hold-1", SignedAt: signedAt, Sig: sig}
+	read := func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }
+	return startRig(t, "operator/-/*="+operatorAccount, natscallout.Deps{
+		ServiceToken: serviceToken,
+		Hold:         natscallout.NewHoldView(read, []ed25519.PublicKey{public}, nil, nil),
+	})
+}
+
+func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	server, url := testnats.StartWithCalloutServer(t, keys)
@@ -62,26 +84,25 @@ func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.In
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		return path
 	}
-	services, err := natscallout.ParseServices("daemon/-/*=" + daemonAccount)
+	listed, err := config.ParseNATSServices(services, boot.Settings{})
 	require.NoError(t, err)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
+	deps.Log = slog.New(slog.NewTextHandler(log, nil))
+	deps.Metrics = natscallout.NewMetrics(registry)
 	r := &rig{
 		url: url, server: server, log: log, registry: registry,
 		settings: natscallout.Settings{
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
-			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
+			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
 		},
-		deps: natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken, Log: slog.New(slog.NewTextHandler(log, nil)),
-			Metrics: natscallout.NewMetrics(registry)},
+		deps: deps,
 	}
 	r.startService(t)
 	return r
 }
 
-// startService starts the auth service in front of the rig's hub, on the hub's keys and the
-// rig's answers, closed when the test ends, and returns once the hub sends it each connection.
 func (r *rig) startService(t *testing.T) {
 	t.Helper()
 	service, err := natscallout.Start(t.Context(), r.settings, r.deps)
@@ -93,13 +114,8 @@ func (r *rig) startService(t *testing.T) {
 	r.service = service
 }
 
-// stopService stops the auth service, so the hub has nobody to ask about a connection and
-// admits none but its own users until startService.
 func (r *rig) stopService() { r.service.Close() }
 
-// refused is how many connections the service has refused under label, of every credential kind,
-// read from its decision counter. It may run off the test's goroutine (require.Eventually), so a
-// line it cannot read is reported with Errorf, never FailNow.
 func (r *rig) refused(t *testing.T, label string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -119,7 +135,6 @@ func (r *rig) refused(t *testing.T, label string) int {
 	return total
 }
 
-// thumbprint is the RFC 7638 thumbprint of key, which the broker binds a token to.
 func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	sum, err := (&jose.JSONWebKey{Key: key.Public()}).Thumbprint(crypto.SHA256)
@@ -127,7 +142,6 @@ func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// liveFor answers every token of tokens live for session ses_a, bound to jkt, for 15 minutes.
 func liveFor(jkt string, tokens func(string) bool) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(_ context.Context, token string) (oauthwire.Introspection, error) {
 		if !tokens(token) {
@@ -136,12 +150,11 @@ func liveFor(jkt string, tokens func(string) bool) func(context.Context, string)
 		return oauthwire.Introspection{
 			Active: true, Session: "ses_a", Person: "person@example.com", ClientID: ciphertoken.ExchangeClientID,
 			ProjectScope: ciphertoken.ProjectScopePerson, Thumbprint: jkt, ExpiresAt: time.Now().Add(15 * time.Minute).Unix(),
+			ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 		}, nil
 	}
 }
 
-// platformToken is an unsigned JWT naming account, issued now and lapsing at expiry: the stub
-// ServiceToken below reads it, and natscred reads its expiry, neither verifying it.
 func platformToken(account string, expiry time.Time) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
@@ -151,22 +164,25 @@ func platformToken(account string, expiry time.Time) string {
 		encode(map[string]any{"sub": account, "iat": time.Now().Unix(), "exp": expiry.Unix()}) + ".unsigned"
 }
 
-// readPlatformToken is a stub ServiceToken: the account, issue and expiry raw names, unverified.
-func readPlatformToken(raw string) (string, bool, time.Time, time.Time, error) {
+func readPlatformToken(raw string) (identity.Caller, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
-		return "", false, time.Time{}, time.Time{}, errors.New("no JWT")
+		return identity.Caller{}, errors.New("no JWT")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", false, time.Time{}, time.Time{}, err
+		return identity.Caller{}, err
 	}
 	var claims struct {
 		Sub      string `json:"sub"`
 		Iat, Exp int64
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return "", false, time.Time{}, time.Time{}, fmt.Errorf("claims: %w", err)
+		return identity.Caller{}, fmt.Errorf("claims: %w", err)
 	}
-	return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
+	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 }

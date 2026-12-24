@@ -1,10 +1,23 @@
-import { beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import type { ArtifactRebuildReport } from "@legion/contracts";
+import {
+  discardPendingEdits,
+  openPendingEdits,
+  readKeptRows,
+} from "@legion/proof-editor/pending-store";
+import { type EditorView, serverWith, typeInto, Y } from "@legion/proof-editor/testing";
+import type { RefusalOutcome } from "@legion/proof-editor/transport";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import { holdNotifications } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -18,32 +31,73 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
+import type { ArtifactText, ArtifactUploadResponse, Ask, AskRead } from "../../api/types";
+import { DeletedDocument } from "../artifacts/DeletedDocument";
+import { AskCard } from "../inbox/AskCard";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { MarginProvider } from "../margin/margin-context";
+import { anchoredAsk, comment } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { deletePendingEdits, openPendingEdits } from "./pending-edits";
+import { pendingNotice } from "./connection";
+import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
+import { DocumentRuntime } from "./runtime";
 import { compiledSchemaCreatable } from "./schema";
 
-// Whether the live editor may connect, and what the page shows when it may not or cannot: the
-// admission's own `/text` read, a socket the server refuses as outside the Proof schema, the repair
-// and rebuild it offers, and a transport or editor that fails to load.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
-// The messages the server answers `409 DOC_SCHEMA` and `409 DOCUMENT_UNLOADABLE` with
-// (`docs.ErrDocOutsideSchema`, `docs.ErrDocumentUnloadable`).
 const SCHEMA_REFUSAL =
   "document is outside the Proof schema. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document";
 const UNLOADABLE_REFUSAL =
   "the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document";
 
-async function pendingEditCount(artifactId: string): Promise<number> {
-  const store = await openPendingEdits(artifactId, -1);
-  if (store === undefined) {
-    throw new Error("fake-indexeddb refused to open");
+const rebuiltReport: ArtifactRebuildReport = {
+  head: 1,
+  removed_checkpoints: 0,
+  removed_snapshots: 0,
+  removed_updates: 3,
+  source_version: 1,
+  validation_error: "decode live document: unexpected end of input",
+};
+
+async function storedRowCount(artifactId: string): Promise<number> {
+  return (await readKeptRows(artifactId, "alice")).length;
+}
+
+async function discardAll(artifactId: string): Promise<void> {
+  await discardPendingEdits((await readKeptRows(artifactId, "alice")).map((row) => row.key));
+}
+
+async function saveTyped(
+  artifactId: string,
+  client: number,
+  deleteCount: number | undefined,
+  text: string
+): Promise<void> {
+  const browser = new Y.Doc();
+  browser.clientID = client;
+  Y.applyUpdate(browser, Y.encodeStateAsUpdate(serverWith("The live document", 100)));
+  let update: Uint8Array | undefined;
+  browser.on("update", (emitted: Uint8Array) => {
+    update = emitted;
+  });
+  typeInto(browser, text);
+  const stored = await openPendingEdits(artifactId, client, deleteCount);
+  if (stored === undefined || update === undefined) {
+    throw new Error("fake-indexeddb refused to open, or the edit emitted no update");
   }
-  try {
-    return await store.count();
-  } finally {
-    store.close();
-  }
+  await stored.record(update).written;
+  stored.close();
+}
+
+function toolbarNotice(toolbar: { current: DocumentToolbar | undefined }): string | undefined {
+  const shown = toolbar.current;
+  return shown === undefined ? undefined : pendingNotice(shown.connection, shown.pending);
 }
 
 answerTextReadsWithTheSeededText();
@@ -52,9 +106,6 @@ beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
 });
 
-// The repair replaces this document, so it uploads under the document's own name whatever the
-// picked file is called (a second `spec (1).md` would leave `spec.md` unreadable), and the read
-// that follows the upload admits the editor again.
 test("ProofDocument repairs a document outside the schema by an upload under its own name", async () => {
   const user = userEvent.setup();
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
@@ -81,6 +132,7 @@ test("ProofDocument repairs a document outside the schema by an upload under its
       markdown: "repaired\n",
       token: "sha256:repaired",
       version: 2,
+      unsettled: false,
     });
     await user.click(await screen.findByRole("button", { name: "Upload" }));
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
@@ -100,47 +152,205 @@ test("ProofDocument repairs a document outside the schema by an upload under its
   }
 });
 
-test("ProofDocument removes locally saved edits only when its artifact is gone", async () => {
-  const stored = await openPendingEdits(artifact.id, 1);
-  if (stored === undefined) {
-    throw new Error("fake-indexeddb refused to open");
+test("Upload hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<ArtifactText>();
+  const writing = Promise.withResolvers<ArtifactUploadResponse>();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
+  );
+  const upload = spyOn(api, "uploadArtifact").mockReturnValue(writing.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  const queryClient = createQueryClient();
+  const { view } = renderProofDocument({
+    queryClient,
+    wrapPage: (page) => (
+      <main>
+        <button type="button">Version history</button>
+        {page}
+      </main>
+    ),
+  });
+  try {
+    await screen.findByText(SCHEMA_REFUSAL);
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["Repaired text"], "repair.md", { type: "text/markdown" })
+    );
+    const pressed = await screen.findByRole("button", { name: "Upload" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    getText.mockReturnValue(read.promise);
+    await act(async () => {
+      writing.resolve({
+        artifact,
+        version: {
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-10-02T00:00:00Z",
+          named: true,
+          number: 2,
+          summary: null,
+        },
+      });
+    });
+    await afterFrameAndTasks();
+    await act(async () => {
+      read.resolve({
+        markdown: "Repaired text",
+        token: "sha256:repair",
+        version: 2,
+        unsettled: false,
+      });
+    });
+    await waitFor(() => expect(screen.queryByText(SCHEMA_REFUSAL)).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Version history" }));
+  } finally {
+    stopFixup();
+    view.unmount();
+    queryClient.clear();
+    upload.mockRestore();
+    getText.mockRestore();
   }
-  await stored.record(Uint8Array.of(0)).written;
-  stored.close();
+});
+
+test.each([
+  [
+    "this build's server",
+    "ARTIFACT_TEXT_NOT_FOUND",
+    "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.",
+  ],
+  ["a server of legion-envoy-v36.7.0", "ARTIFACT_NOT_FOUND", "artifact not found"],
+] as const)(
+  "ProofDocument keeps the saved edits of a removed document and shows them where the editor was, answered by %s",
+  async (_server, code, sentence) => {
+    const document = { ...artifact, id: `artifact-removed-keeps-edits-${code}` };
+    await saveTyped(document.id, 1, undefined, " check the floor first");
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(404, { code, error: sentence })
+    );
+    try {
+      const { connections, view } = renderProofDocument({ document });
+      const removed = await screen.findByTestId("removed-document");
+      expect(within(removed).getByText(sentence)).not.toBeNull();
+      expect(
+        await within(removed).findByRole("heading", { name: "This document was removed" })
+      ).not.toBeNull();
+      expect(await within(removed).findByText(/check the floor first/)).not.toBeNull();
+      expect(await storedRowCount(document.id)).toBe(1);
+      expect(connections).toHaveLength(0);
+      view.unmount();
+    } finally {
+      getArtifactText.mockRestore();
+      await discardAll(document.id);
+    }
+  }
+);
+
+test("ProofDocument keeps every saved edit of a deleted document and shows them, and leaves another document's alone", async () => {
+  const document = { ...artifact, id: "artifact-410-keeps-edits" };
+  const elsewhere = "artifact-410-elsewhere-keeps-edits";
+  for (const [id, client, count] of [
+    [document.id, 1, 0],
+    [document.id, 2, 1],
+    [document.id, 3, undefined],
+    [elsewhere, 1, undefined],
+  ] as const) {
+    await saveTyped(id, client, count, " typed");
+  }
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    new ApiError(410, {
+      code: "ARTIFACT_DELETED",
+      error: "artifact spec.md was deleted, and this Dispatch does not restore documents yet",
+    })
   );
   try {
-    const { view } = renderProofDocument();
-    await screen.findByText("This document could not load: artifact not found");
-    await waitFor(async () => expect(await pendingEditCount(artifact.id)).toBe(0));
+    const { view } = renderProofDocument({ document });
+    const removed = await screen.findByTestId("removed-document");
+    expect(
+      await within(removed).findByRole("heading", {
+        name: "This document was deleted, and this Dispatch does not restore documents yet",
+      })
+    ).not.toBeNull();
+    await waitFor(() => expect(within(removed).getAllByTestId("kept-edit")).toHaveLength(3));
+    expect(await storedRowCount(document.id)).toBe(3);
+    expect(await storedRowCount(elsewhere)).toBe(1);
     view.unmount();
   } finally {
     getArtifactText.mockRestore();
+    await discardAll(document.id);
+    await discardAll(elsewhere);
   }
 });
 
 test("ProofDocument keeps locally saved edits when another 404 blocks admission", async () => {
   const document = { ...artifact, id: "artifact-404-keeps-edits" };
-  const stored = await openPendingEdits(document.id, 1);
-  if (stored === undefined) {
-    throw new Error("fake-indexeddb refused to open");
-  }
-  await stored.record(Uint8Array.of(0)).written;
-  stored.close();
+  await saveTyped(document.id, 1, undefined, " typed");
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(404, { code: "PROXY_NOT_FOUND", error: "proxy not found" })
   );
   try {
     const { view } = renderProofDocument({ document });
     await screen.findByText("This document could not load: proxy not found");
-    expect(await pendingEditCount(document.id)).toBe(1);
+    expect(screen.queryByTestId("removed-document")).toBeNull();
+    expect(await storedRowCount(document.id)).toBe(1);
     view.unmount();
   } finally {
     getArtifactText.mockRestore();
-    // The edit this row kept stays in the process's one IndexedDB, where a rerun of this file
-    // would count it beside its own.
-    await deletePendingEdits(document.id);
+    await discardAll(document.id);
+  }
+});
+
+test("a document's deleted page drops its live state, keeps every saved edit of it, and offers no restore", async () => {
+  const document = { ...artifact, id: "artifact-deleted-keeps-edits" };
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+    [3, 2],
+    [4, undefined],
+  ] as const) {
+    await saveTyped(document.id, client, count, " typed");
+  }
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(textAnswered(1));
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  try {
+    const { connections, view } = renderProofDocument({ document, queryClient });
+    await waitFor(() => expect(connections).toHaveLength(1));
+    getArtifactText.mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error: "artifact spec.md was deleted, and this Dispatch does not restore documents yet",
+      })
+    );
+
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DeletedDocument
+            artifact={{
+              ...document,
+              deleted_at: "2026-11-30T10:00:00Z",
+              deleted_by: { id: "bob", kind: "user" },
+            }}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    const page = await screen.findByTestId("deleted-document");
+    expect(connections[0]?.destroyed).toBe(true);
+    expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
+    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
+    await waitFor(() => expect(within(page).getAllByTestId("kept-edit")).toHaveLength(4));
+    expect(await storedRowCount(document.id)).toBe(4);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    listAgents.mockRestore();
+    await discardAll(document.id);
   }
 });
 
@@ -149,6 +359,7 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
   queryClient.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "cached document",
     version: null,
+    unsettled: true,
   });
   let resolveText: (value: ArtifactText) => void;
   const textRead = new Promise<ArtifactText>((resolve) => {
@@ -162,7 +373,12 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
     expect(connections).toHaveLength(0);
 
     await act(async () => {
-      resolveText({ markdown: "fresh document", token: "sha256:fresh-document", version: null });
+      resolveText({
+        markdown: "fresh document",
+        token: "sha256:fresh-document",
+        version: null,
+        unsettled: true,
+      });
       await textRead;
     });
     await waitFor(() => expect(connections).toHaveLength(1));
@@ -172,9 +388,6 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
   }
 });
 
-// An artifact event invalidates the document's queries, its text read among them, every few
-// seconds while anyone edits. The fresh read gates admission only: a refetch after the editor
-// connects leaves that editor and its socket alone.
 test("ProofDocument keeps its connected editor through a later text refetch", async () => {
   const queryClient = createQueryClient();
   const { connections, editors, sync, view } = renderProofDocument({ queryClient });
@@ -195,10 +408,6 @@ test("ProofDocument keeps its connected editor through a later text refetch", as
   }
 });
 
-// A refetch of the text that fails - a server error, a store outage the server answers 503, or a
-// network that drops - says nothing about the connection the editor already holds, which may be
-// carrying edits made while its socket was down. The editor and its socket stay; only an
-// admission's own read decides whether to connect.
 test.each([
   ["a server error", new ApiError(500, { code: "INTERNAL", error: "internal server error" })],
   [
@@ -209,32 +418,33 @@ test.each([
     }),
   ],
   ["a network that drops", new TypeError("Failed to fetch")],
-])("ProofDocument keeps its connected editor when a later text refetch meets %s", async (_name, failure) => {
-  const queryClient = createQueryClient();
-  const { connections, editors, sync, toolbar, view } = renderProofDocument({ queryClient });
-  try {
-    await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(failure);
-    const readsBefore = getArtifactText.mock.calls.length;
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id, "text"] });
-    });
-    expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
-    expect(queryClient.getQueryState(["artifact", artifact.id, "text"])?.status).toBe("error");
-    expect(connections).toHaveLength(1);
-    expect(connections[0]?.destroyed).toBe(false);
-    expect(editors[0]?.destroyed).toBe(false);
-    expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
-    expect(within(view.container).getByRole("article").hidden).toBe(false);
-    expect(toolbar.current?.connection).not.toBe("failed");
-  } finally {
-    view.unmount();
+])(
+  "ProofDocument keeps its connected editor when a later text refetch meets %s",
+  async (_name, failure) => {
+    const queryClient = createQueryClient();
+    const { connections, editors, sync, toolbar, view } = renderProofDocument({ queryClient });
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(failure);
+      const readsBefore = getArtifactText.mock.calls.length;
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id, "text"] });
+      });
+      expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
+      expect(queryClient.getQueryState(["artifact", artifact.id, "text"])?.status).toBe("error");
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.destroyed).toBe(false);
+      expect(editors[0]?.destroyed).toBe(false);
+      expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(view.container).getByRole("article").hidden).toBe(false);
+      expect(toolbar.current?.connection).not.toBe("failed");
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
-// The server refuses a socket into a room outside the Proof schema. The mounted editor closes, and
-// a fresh read decides what follows: the repair it names, or a new connection once it reads.
 test("ProofDocument closes a refused socket and shows the repair a fresh read names", async () => {
   const { connections, editors, refuse, sync, view } = renderProofDocument();
   try {
@@ -270,9 +480,12 @@ test("ProofDocument reconnects after a refused socket when the fresh read succee
   }
 });
 
-/** The timers a refused socket schedules, held rather than run: `refuse` closes the socket the
- * server refused, and the page decides then, synchronously, when it reads the text again. */
-function refuseHoldingTimers(refuse: () => void): { delays: number[]; release(): void } {
+interface HeldTimers {
+  delays: number[];
+  release(): void;
+}
+
+function holdTimers(): HeldTimers & { stop(): void } {
   const held: Array<() => void> = [];
   const delays: number[] = [];
   const setTimeoutSpy = spyOn(window, "setTimeout").mockImplementation(((
@@ -285,11 +498,6 @@ function refuseHoldingTimers(refuse: () => void): { delays: number[]; release():
     delays.push(delay ?? 0);
     return 0;
   }) as typeof window.setTimeout);
-  try {
-    act(() => refuse());
-  } finally {
-    setTimeoutSpy.mockRestore();
-  }
   return {
     delays,
     release() {
@@ -297,11 +505,22 @@ function refuseHoldingTimers(refuse: () => void): { delays: number[]; release():
         handler();
       }
     },
+    stop() {
+      setTimeoutSpy.mockRestore();
+    },
   };
 }
 
-// A socket the server keeps refusing while the text reads is retried after 0, 1, 2, 4 and 8
-// seconds, and the sixth refusal in a row stops reconnecting and says so.
+function refuseHoldingTimers(refuse: () => void): HeldTimers {
+  const timers = holdTimers();
+  try {
+    act(() => refuse());
+  } finally {
+    timers.stop();
+  }
+  return timers;
+}
+
 test("ProofDocument backs off from a socket the server keeps refusing and stops at the sixth", async () => {
   const { connections, refuse, sync, toolbar, view } = renderProofDocument();
   try {
@@ -327,8 +546,6 @@ test("ProofDocument backs off from a socket the server keeps refusing and stops 
   }
 });
 
-// A socket that syncs ends the run of refusals, so a later refusal starts the backoff again rather
-// than counting toward the stop.
 test("ProofDocument starts the refusal backoff again once a socket syncs", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const { connections, refuse, sync, view } = renderProofDocument({ fake });
@@ -347,21 +564,388 @@ test("ProofDocument starts the refusal backoff again once a socket syncs", async
   }
 });
 
-// Only a stored history that cannot load is rebuilt: the page offers the rebuild for the code the
-// server answers that state with, and the read after the rebuild admits the editor again.
+function textAnswered(deleteCount: number | undefined): ArtifactText {
+  return {
+    delete_count: deleteCount,
+    markdown: "The live document",
+    token: "sha256:spec-text",
+    unsettled: true,
+    version: null,
+  };
+}
+
+test.each([
+  ["the count the read answered", 3, 3],
+  ["a count of 0, which is a count", 0, 0],
+  ["no count, as a server of the build before answers", undefined, undefined],
+] as const)("ProofDocument connects with %s", async (_name, answered, carried) => {
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(textAnswered(answered));
+  try {
+    const { callbacks, connections, view } = renderProofDocument();
+    await waitFor(() => expect(connections).toHaveLength(1));
+    expect(callbacks[0]?.deleteCount).toBe(carried);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("ProofDocument reads the document again when its socket is closed as opened before a delete, and keeps every saved edit", async () => {
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+  ] as const) {
+    await saveTyped(artifact.id, client, count, " typed");
+  }
+  const getArtifactText = spyOn(api, "getArtifactText")
+    .mockResolvedValueOnce(textAnswered(0))
+    .mockResolvedValue(textAnswered(1));
+  try {
+    const { callbacks, connections, editors, sync, view } = renderProofDocument();
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(callbacks[0]?.deleteCount).toBe(0);
+    expect(await storedRowCount(artifact.id)).toBe(2);
+
+    act(() => callbacks[0]?.onDeletedSinceOpened());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(await storedRowCount(artifact.id)).toBe(2);
+    expect(getArtifactText).toHaveBeenCalledTimes(2);
+    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(connections[1]?.destroyed).toBe(false);
+    expect(callbacks[1]?.deleteCount).toBe(1);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    await discardAll(artifact.id);
+  }
+});
+
+test("ProofDocument shows the deleted document's view and keeps every saved edit when the read after a delete close finds it deleted", async () => {
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+  ] as const) {
+    await saveTyped(artifact.id, client, count, " typed");
+  }
+  const getArtifactText = spyOn(api, "getArtifactText")
+    .mockResolvedValueOnce(textAnswered(0))
+    .mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error: "artifact spec.md was deleted, and this Dispatch does not restore documents yet",
+      })
+    );
+  try {
+    const { callbacks, connections, editors, sync, view } = renderProofDocument();
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(await storedRowCount(artifact.id)).toBe(2);
+
+    act(() => callbacks[0]?.onDeletedSinceOpened());
+
+    const removed = await screen.findByTestId("removed-document");
+    expect(
+      await within(removed).findByRole("heading", {
+        name: "This document was deleted, and this Dispatch does not restore documents yet",
+      })
+    ).not.toBeNull();
+    expect(await storedRowCount(artifact.id)).toBe(2);
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.destroyed).toBe(true);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    await discardAll(artifact.id);
+  }
+});
+
+test("ProofDocument's connection writes the signed-in login and the document on each row", async () => {
+  const { callbacks, connections, view } = renderProofDocument();
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    expect(callbacks[0]?.writer).toEqual({
+      document: { issue: "CORE-1", name: artifact.name, slug: artifact.slug },
+      login: "alice",
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument counts a delete close in the run of refusals it backs off by", async () => {
+  const { callbacks, connections, refuse, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    const deleted = refuseHoldingTimers(() => callbacks.at(-1)?.onDeletedSinceOpened());
+    expect(deleted.delays).toEqual([0]);
+    act(() => deleted.release());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(refuseHoldingTimers(refuse).delays).toEqual([1_000]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an update refusal reads the document again and says the edit was not saved and is kept", async () => {
+  const { connections, editors, pending, refuseUpdate, status, sync, toolbar, view } =
+    renderProofDocument();
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    act(() => pending({ count: 3, kept: 0, readOnly: false, stored: true }));
+    const getArtifactText = spyOn(api, "getArtifactText");
+    const readsBefore = getArtifactText.mock.calls.length;
+    const dropped = Promise.withResolvers<RefusalOutcome>();
+
+    act(() => refuseUpdate(dropped.promise));
+
+    expect(editors[0]?.access).toBe("read");
+    expect(connections[0]?.destroyed).toBe(false);
+    await act(async () => {
+      dropped.resolve({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
+      await dropped.promise;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => status("connected"));
+    expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(toolbarNotice(toolbar)).toBe(
+      "Your last edit was not saved: it holds content this document does not take. 2 later edits that build on it were not saved either. All are kept in this browser."
+    );
+
+    for (const count of [2, 3, 4, 5, 6]) {
+      const settled = Promise.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+      await act(async () => {
+        refuseUpdate(settled);
+        await settled;
+      });
+      await waitFor(() => expect(connections).toHaveLength(count + 1));
+    }
+    expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an update refusal keeps the old editor frozen across an access refresh and reopen until the drop commits", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const views: EditorView[] = [];
+  const builds: Promise<EditorHandle>[] = [];
+  const realEditor: CreateEditor = (root, options) => {
+    const built = createEditor(root, {
+      ...options,
+      onConstructed: (construction) => {
+        views.push(construction.view);
+        options.onConstructed?.(construction);
+      },
+    });
+    builds.push(built);
+    return built;
+  };
+  const dropped = Promise.withResolvers<RefusalOutcome>();
+  const { callbacks, connections, rerender, sync, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: realEditor } },
+  });
+  try {
+    await sync();
+    await act(async () => {
+      await builds[0];
+    });
+    const old = connections[0];
+    const editable = views[0];
+    if (old === undefined || editable === undefined) {
+      throw new Error("the document opened and built its editor");
+    }
+    const enter = () => {
+      editable.dom.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Enter", code: "Enter", keyCode: 13 })
+      );
+    };
+    expect(editable.editable).toBe(true);
+    const beforeTyping = Y.encodeStateAsUpdate(old.doc);
+    act(enter);
+    expect(Y.encodeStateAsUpdate(old.doc)).not.toEqual(beforeTyping);
+
+    act(() => callbacks[0]?.onUpdateRefused(dropped.promise));
+    expect(editable.editable).toBe(false);
+    expect(editable.dom.getAttribute("contenteditable")).toBe("false");
+
+    rerender({ isClosed: true });
+    rerender({ isClosed: false });
+    expect(editable.editable).toBe(false);
+    expect(old.readmitted).toBe(0);
+    act(() => callbacks[0]?.onAdmission(false));
+    expect(editable.editable).toBe(false);
+    expect(editable.dom.getAttribute("contenteditable")).toBe("false");
+    expect(old.readmitted).toBe(0);
+    const frozen = Y.encodeStateAsUpdate(old.doc);
+    act(enter);
+    expect(Y.encodeStateAsUpdate(old.doc)).toEqual(frozen);
+    expect(connections).toHaveLength(1);
+    expect(old.destroyed).toBe(false);
+
+    await act(async () => {
+      dropped.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+      await dropped.promise;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(old.destroyed).toBe(true);
+    expect(editable.isDestroyed).toBe(true);
+    await act(async () => {
+      callbacks[1]?.onSynced();
+      await builds[1];
+    });
+    expect(views[1]?.editable).toBe(true);
+  } finally {
+    dropped.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+    view.unmount();
+  }
+});
+
+async function refuseUpdateHoldingTimers(
+  refuseUpdate: (outcome: Promise<RefusalOutcome>) => void,
+  outcome: RefusalOutcome
+): Promise<HeldTimers> {
+  const settled = Promise.resolve(outcome);
+  const timers = holdTimers();
+  try {
+    await act(async () => {
+      refuseUpdate(settled);
+      await settled;
+    });
+  } finally {
+    timers.stop();
+  }
+  return timers;
+}
+
+test("an update refusal that trimmed only a recovery row reads the document again at once without backing off", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument({
+    fake,
+  });
+  try {
+    await sync();
+    act(() => status("connected"));
+    act(() => pending({ count: 0, kept: 0, readOnly: false, stored: true }));
+    for (const count of [1, 2, 3, 4, 5, 6]) {
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+        changed: true,
+        dropped: 0,
+        kept: 0,
+        keptInTab: 0,
+      });
+      await waitFor(() => expect(connections).toHaveLength(count + 1));
+      expect(refusal.delays.some((delay) => delay <= 8_000)).toBe(false);
+    }
+    act(() => status("connected"));
+    expect(toolbarNotice(toolbar)).toBe(undefined);
+    expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an update refusal that changed nothing reads the document again on the refusal schedule, which a sync does not restart, and stops at the sixth", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, refuseUpdate, sync, toolbar, view } = renderProofDocument({ fake });
+  try {
+    await sync();
+    for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+        changed: false,
+        dropped: 0,
+        kept: 0,
+        keptInTab: 0,
+      });
+      expect(refusal.delays).toEqual([delay]);
+      expect(connections).toHaveLength(index + 1);
+      act(() => refusal.release());
+      await waitFor(() => expect(connections).toHaveLength(index + 2));
+      act(() => fake.sync());
+    }
+    expect(
+      (
+        await refuseUpdateHoldingTimers(refuseUpdate, {
+          changed: false,
+          dropped: 0,
+          kept: 0,
+          keptInTab: 0,
+        })
+      ).delays
+    ).toEqual([]);
+    expect(
+      await within(view.container).findByText(
+        "This document could not load: the server keeps refusing this page's edits; reload the page to try again"
+      )
+    ).not.toBeNull();
+    expect(connections).toHaveLength(6);
+    expect(connections.every((connection) => connection.destroyed)).toBe(true);
+    await waitFor(() => expect(toolbar.current?.connection).toBe("failed"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an update refusal that changed nothing but cost an edit says the edit was not saved and is kept in this tab, and backs off", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument({
+    fake,
+  });
+  try {
+    await sync();
+    act(() => status("connected"));
+    act(() => pending({ count: 1, kept: 0, readOnly: false, stored: true }));
+    const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+      changed: false,
+      dropped: 1,
+      kept: 1,
+      keptInTab: 1,
+    });
+    expect(refusal.delays).toEqual([0]);
+    expect(connections).toHaveLength(1);
+    act(() => refusal.release());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => status("connected"));
+    expect(toolbarNotice(toolbar)).toBe(
+      "Your last edit was not saved: it holds content this document does not take. It is kept in this tab."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an update refusal whose edit is kept in this tab reads the document again at once and passes keptInTab into the notice", async () => {
+  const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument();
+  try {
+    await sync();
+    act(() => status("connected"));
+    act(() => pending({ count: 1, kept: 0, readOnly: false, stored: true }));
+    const settled = Promise.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 1 });
+    await act(async () => {
+      refuseUpdate(settled);
+      await settled;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => status("connected"));
+    expect(toolbarNotice(toolbar)).toBe(
+      "Your last edit was not saved: it holds content this document does not take. It is kept in this tab."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("ProofDocument offers a rebuild for a history that cannot load and reconnects after it", async () => {
   const user = userEvent.setup();
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
   );
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue({
-    head: 1,
-    removed_checkpoints: 0,
-    removed_snapshots: 0,
-    removed_updates: 3,
-    source_version: 1,
-    validation_error: "decode live document: unexpected end of input",
-  });
+  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue(rebuiltReport);
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { connections, view } = renderProofDocument();
   try {
@@ -371,6 +955,7 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
       markdown: "The live document",
       token: "sha256:live-document",
       version: 1,
+      unsettled: false,
     });
     await user.click(screen.getByRole("button", { name: "Rebuild from the latest version" }));
     await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
@@ -387,8 +972,95 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
   }
 });
 
-// A rebuild the reader stopped may have been made: the page says so, and that its button is a
-// press of its own, rather than the stopped write's own words, which are a composer's.
+for (const inside of [false, true]) {
+  describe(inside ? "inside NoTooltips" : "outside NoTooltips", () => {
+    test("Rebuild from the latest version hands the focus on once its write lands", async () => {
+      const user = userEvent.setup();
+      const read = Promise.withResolvers<ArtifactText>();
+      const writing = Promise.withResolvers<ArtifactRebuildReport>();
+      const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+        new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+      );
+      const rebuild = spyOn(api, "rebuildArtifact").mockReturnValue(writing.promise);
+      const confirm = spyOn(window, "confirm").mockReturnValue(true);
+      const stopFixup = emulateChromiumFocusFixup();
+      const queryClient = createQueryClient();
+      const { view } = renderProofDocument({
+        queryClient,
+        wrapPage: (page) => (
+          <main>
+            <button type="button">Version history</button>
+            {inside ? <NoTooltips>{page}</NoTooltips> : page}
+          </main>
+        ),
+      });
+      try {
+        const pressed = await screen.findByRole("button", {
+          name: "Rebuild from the latest version",
+        });
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(1));
+        getText.mockReturnValue(read.promise);
+        await act(async () => {
+          writing.resolve(rebuiltReport);
+        });
+        await afterFrameAndTasks();
+        const readNotifications = holdNotifications();
+        try {
+          await act(async () => {
+            read.resolve({
+              markdown: "Rebuilt text",
+              token: "sha256:rebuilt",
+              version: 1,
+              unsettled: false,
+            });
+          });
+        } finally {
+          readNotifications.tell();
+        }
+        await waitFor(() => expect(pressed).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(
+          screen.getByRole("button", { name: "Version history" })
+        );
+      } finally {
+        stopFixup();
+        view.unmount();
+        queryClient.clear();
+        confirm.mockRestore();
+        rebuild.mockRestore();
+        getText.mockRestore();
+      }
+    });
+  });
+}
+
+test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async () => {
+  const user = userEvent.setup();
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const answer = Promise.withResolvers<ArtifactRebuildReport>();
+  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockReturnValue(answer.promise);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const { view } = renderProofDocument();
+  try {
+    const name = "Rebuild from the latest version";
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => rebuildArtifact.mock.calls.length });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => {
+      answer.resolve(rebuiltReport);
+    });
+    view.unmount();
+    confirm.mockRestore();
+    rebuildArtifact.mockRestore();
+    getArtifactText.mockRestore();
+  }
+});
+
 test("a rebuild the reader stopped says it may have been made, not a message's words", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(409, {
@@ -426,8 +1098,6 @@ test("a rebuild the reader stopped says it may have been made, not a message's w
   }
 });
 
-// A room or store that could not serve the document is not a history to discard: the page says
-// the document could not load, and offers no rebuild.
 test("ProofDocument offers no rebuild for a document service that is unavailable", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(503, {
@@ -452,10 +1122,6 @@ test("ProofDocument offers no rebuild for a document service that is unavailable
   }
 });
 
-// A document holding content this build of Dispatch cannot read was written by a newer build
-// during a release. Nothing on this page repairs it, and a replacement would delete that content,
-// so the page offers no upload or rebuild: it says the document reloads, reads the text again on
-// the refusal schedule, and connects once a read succeeds.
 test("ProofDocument shows content this build cannot show yet without a replace drop zone, and reloads", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(409, {
@@ -482,8 +1148,9 @@ test("ProofDocument shows content this build cannot show yet without a replace d
       markdown: "The live document",
       token: "sha256:live-document",
       version: 1,
+      unsettled: false,
     });
-    await waitFor(() => expect(connections).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(connections).toHaveLength(1));
     expect(
       within(view.container).queryByText(
         "This document holds content this version of Dispatch cannot show yet. It reloads in a minute."
@@ -495,9 +1162,6 @@ test("ProofDocument shows content this build cannot show yet without a replace d
   }
 });
 
-// A reading column (the Inbox's) is not the document's page: it offers no repair and no rebuild,
-// because a reader beside a list of questions has not come to mend a document. Each blocked
-// admission is reported to the host instead, which shows the question's own card in its place.
 test("a pane draws neither prompt for a blocked admission and reports it to its host", async () => {
   const repair = new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL });
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(repair);
@@ -540,7 +1204,7 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
 test("a transport that fails to load is reported instead of connecting forever", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const rejection = Promise.reject(new TypeError("Failed to fetch"));
-  rejection.catch(() => undefined); // avoid an unhandled-rejection warning before the fake below is read
+  rejection.catch(() => undefined);
   fake.runtime.loadTransport = () => rejection;
   const { toolbar, view } = renderProofDocument({ fake });
 
@@ -557,7 +1221,7 @@ test("a transport that fails to load is reported instead of connecting forever",
 test("an editor that fails to load after sync is reported the same way, and later provider status stays out of the way", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const rejection = Promise.reject(new Error("editor chunk missing"));
-  rejection.catch(() => undefined); // avoid an unhandled-rejection warning before the fake below is read
+  rejection.catch(() => undefined);
   fake.runtime.createEditor = () => rejection;
   const { status, sync, toolbar, view } = renderProofDocument({ fake });
 
@@ -567,7 +1231,6 @@ test("an editor that fails to load after sync is reported the same way, and late
     const alert = within(view.container).getByRole("alert");
     expect(alert.textContent).toBe("This document could not load: editor chunk missing");
     expect(toolbar.current?.connection).toBe("failed");
-    // The live connection is still up and may reconnect; its dot must not contradict the alert.
     act(() => status("connected"));
     expect(toolbar.current?.connection).toBe("failed");
     expect(within(view.container).getByRole("alert")).toHaveTextContent("editor chunk missing");
@@ -575,6 +1238,247 @@ test("an editor that fails to load after sync is reported the same way, and late
     view.unmount();
   }
 });
+
+function askRead(ask: Ask, replies: readonly string[]): AskRead {
+  return {
+    answers: [],
+    ask,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: replies.map((body, index) => ({
+      ...comment,
+      anchor: null,
+      ask_id: ask.id,
+      body,
+      id: `${ask.id}-reply-${index}`,
+    })),
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+}
+
+for (const opening of [
+  "offline",
+  "synced",
+  "connected",
+  "refused",
+  "refused-after-bound",
+] as const) {
+  const name = {
+    offline:
+      "a connection that goes offline before its first sync lets the margin's reads and their refreshes go",
+    synced:
+      "a connection that syncs keeps the margin's reads together until the document's first wave mounts",
+    connected:
+      "a connected socket that never syncs releases the margin's reads within the first-sync bound including transport loading",
+    refused:
+      "a re-admitted connection that never syncs releases the margin's reads by the original load's bound",
+    "refused-after-bound":
+      "a refusal after the bound releases the margin's reads despite the earlier connection's sync",
+  }[opening];
+  test(name, async () => {
+    jest.useFakeTimers();
+    const fake = fakeDocumentRuntime({ text: "The live document" });
+    const releaseBuild = fake.holdBuilds();
+    const transportReady = Promise.withResolvers<void>();
+    const loadTransport = fake.runtime.loadTransport;
+    if (opening === "connected") {
+      fake.runtime.loadTransport = async () => {
+        await transportReady.promise;
+        return loadTransport();
+      };
+    }
+    const client = createQueryClient();
+    const card: Ask = {
+      ...anchoredAsk,
+      author: { id: "alice", kind: "user" },
+      id: "ask-card",
+      options: [{ label: "#q2" }],
+    };
+    const otherCard: Ask = { ...card, id: "other-card", options: [] };
+    const optionAsk: Ask = {
+      ...card,
+      id: "9a8b7c6d-0000-4000-8000-000000000002",
+      options: [],
+      question: "Take the blue road?",
+    };
+    const cardRead = "/api/v1/asks/ask-card";
+    const otherRead = "/api/v1/asks/other-card";
+    const optionRead = "/api/v1/asks/9a8b7c6d-0000-4000-8000-000000000002";
+    const map = {
+      document: artifact.id,
+      questions: [
+        { ask: optionAsk.id, block_id: "q2", reference: `dispatch://CORE-1/ask/${optionAsk.id}` },
+      ],
+    };
+    client.setQueryData(["references", "questions", "ask", card.id], map);
+    client.setQueryData(["references", "questions", "artifact", artifact.id], map);
+    client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    let replies = ["First reply on the card."];
+    const reads = spyOn(api, "getReferenceReads").mockImplementation(
+      async (paths) =>
+        ({
+          items: paths.map((read) => {
+            let body: AskRead;
+            if (read === cardRead) {
+              body = askRead(card, replies);
+            } else if (read === otherRead) {
+              body = askRead(otherCard, ["Reply on the other card."]);
+            } else if (read === optionRead) {
+              body = askRead(optionAsk, []);
+            } else {
+              throw new Error(`the page read ${read}, which this row does not answer`);
+            }
+            return { body, read, status: 200 };
+          }),
+          limit: paths.length,
+          offset: 0,
+          total: paths.length,
+        }) as never
+    );
+    const started = Date.now();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <DocumentRuntime.Provider value={fake.runtime}>
+            <PageReadTogether page="/issues/CORE-1/spec">
+              <MarginProvider>
+                <ProofDocument
+                  artifact={artifact}
+                  highlight={undefined}
+                  isClosed={false}
+                  onVersionChange={() => {}}
+                  owner={{ key: "CORE-1", kind: "issue" }}
+                  showDiff={false}
+                  user={{ event_head: "0", kind: "user", login: "alice" }}
+                />
+                <MarginReadTogether gathered>
+                  <AskCard ask={card} documentLink={false} variant="compact" />
+                  <AskCard ask={otherCard} documentLink={false} variant="compact" />
+                </MarginReadTogether>
+              </MarginProvider>
+            </PageReadTogether>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await act(async () =>
+        onRealTurns(
+          () =>
+            client.getQueryState(["ask-thread", card.id])?.fetchStatus === "fetching" &&
+            client.getQueryState(["ask-thread", otherCard.id])?.fetchStatus === "fetching" &&
+            client.getQueryState(["ask", optionAsk.id])?.fetchStatus === "fetching",
+          "the two margin threads and the option's title have subscribed"
+        )
+      );
+      if (opening === "connected") {
+        await tick(999);
+        expect(Date.now() - started).toBe(1_000);
+        expect(fake.connections).toHaveLength(0);
+        expect(reads).not.toHaveBeenCalled();
+        await act(async () => transportReady.resolve());
+      }
+      await onRealTurns(
+        () => fake.connections.length === 1,
+        "the document's transport has connected"
+      );
+      act(() => fake.status("connecting"));
+      await tick(0);
+      expect(reads).not.toHaveBeenCalled();
+
+      if (opening === "offline") {
+        act(() => fake.status("offline"));
+        await tick(0);
+      } else if (opening === "connected") {
+        act(() => fake.status("connected"));
+        await tick(2_498 - (Date.now() - started));
+        expect(Date.now() - started).toBe(2_499);
+        expect(reads).not.toHaveBeenCalled();
+        await tick(1);
+      } else {
+        await act(async () => {
+          fake.status("connected");
+          fake.sync();
+        });
+        await onRealTurns(() => fake.editors.length === 1, "the synced editor is building");
+        if (opening !== "refused") {
+          await tick(3_000);
+          expect(reads).not.toHaveBeenCalled();
+        }
+        if (opening === "synced") {
+          await act(async () => releaseBuild());
+          await onRealTurns(
+            () => fake.editors[0]?.references !== undefined,
+            "the document's first wave has mounted"
+          );
+          await tick(0);
+        } else {
+          act(() => fake.refuse());
+          await tick(0);
+          await onRealTurns(
+            () => fake.connections.length === 2,
+            "the refused document has been re-admitted"
+          );
+          act(() => fake.callbacks[1]?.onStatus("connected"));
+          if (opening === "refused") {
+            await tick(2_498 - (Date.now() - started));
+            expect(Date.now() - started).toBe(2_499);
+            expect(reads).not.toHaveBeenCalled();
+            await tick(1);
+          } else {
+            await tick(0);
+          }
+        }
+      }
+      expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+        [cardRead, otherRead, optionRead].sort(),
+      ]);
+      const firstCard = within(view.getByTestId(`ask-${card.id}`));
+      const secondCard = within(view.getByTestId(`ask-${otherCard.id}`));
+      await tick(0);
+      await onRealTurns(
+        () =>
+          firstCard.queryByText("First reply on the card.") !== null &&
+          secondCard.queryByText("Reply on the other card.") !== null &&
+          firstCard.queryByRole("radio", { name: "Take the blue road?" }) !== null,
+        "the replies and the option's title are drawn"
+      );
+      expect(firstCard.getByText("First reply on the card.")).toBeInTheDocument();
+      expect(secondCard.getByText("Reply on the other card.")).toBeInTheDocument();
+      expect(firstCard.getByRole("radio", { name: "Take the blue road?" })).toBeInTheDocument();
+
+      act(() => fake.status("connecting"));
+      replies = [...replies, "Second reply on the card."];
+      act(() => {
+        void client.invalidateQueries({ exact: true, queryKey: ["ask-thread", card.id] });
+      });
+      await tick(0);
+      await onRealTurns(
+        () => firstCard.queryByText("Second reply on the card.") !== null,
+        "the margin draws the refresh after reconnect"
+      );
+      expect(firstCard.getByText("Second reply on the card.")).toBeInTheDocument();
+      expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+        [cardRead, otherRead, optionRead].sort(),
+        [cardRead],
+      ]);
+    } finally {
+      releaseBuild();
+      transportReady.resolve();
+      view.unmount();
+      client.clear();
+      await tick(0);
+      realClock();
+      reads.mockRestore();
+      subscribers.mockRestore();
+    }
+  });
+}
 
 test("ProofDocument makes a schema-read-only admission non-editable and reloadable", async () => {
   const { admit, connections, editors, status, sync, view } = renderProofDocument();
@@ -588,7 +1492,6 @@ test("ProofDocument makes a schema-read-only admission non-editable and reloadab
     expect(editors[0]?.access).toBe("read");
     expect(within(view.container).getByRole("article")).toHaveAttribute("data-read-only", "true");
     expect(within(view.container).getByText("Reload to edit.")).toBeDefined();
-    // A socket that is not connected names no reload: its reconnect's admission decides.
     act(() => status("offline"));
     expect(within(view.container).queryByText("Reload to edit.")).not.toBeInTheDocument();
     act(() => status("connected"));
@@ -598,13 +1501,6 @@ test("ProofDocument makes a schema-read-only admission non-editable and reloadab
   }
 });
 
-// The server admits a closed issue's socket read-only as it admits a schema version it does not
-// serve, and the page cannot tell those apart. While the issue is closed the page shows the
-// closed line and no reload, which could not make that document editable. Once the issue is open
-// again, a reload does make it editable, because the reload's new socket is admitted on the issue
-// as it stands. The older rule - that a socket admitted while the issue was closed names no
-// reload, not even after the reopen - was wrong for exactly that case: it left a reader of a
-// reopened issue in front of a read-only editor with no line telling them what to do.
 test("ProofDocument names a reload once a read-only admission's issue is open again", async () => {
   const { admit, connections, editors, rerender, status, sync, view } = renderProofDocument({
     isClosed: true,
@@ -624,16 +1520,12 @@ test("ProofDocument names a reload once a read-only admission's issue is open ag
     expect(closedLine()).toBeInTheDocument();
     expect(reloadLine()).not.toBeInTheDocument();
 
-    // Reopened while that socket still holds the document: the editor stays read-only, and the
-    // page shows the reload that makes it editable again.
     act(() => rerender({ isClosed: false }));
     expect(editors[0]?.access).toBe("read");
     expect(within(view.container).getByRole("article")).toHaveAttribute("data-read-only", "true");
     expect(closedLine()).not.toBeInTheDocument();
     expect(reloadLine()).toBeInTheDocument();
 
-    // The drop the reopen may make, and the reconnect's draw: a socket that is not connected names
-    // no reload, and the reconnect names it again until its own admission says otherwise.
     for (const step of ["offline", "connecting"] as const) {
       act(() => status(step));
       expect(reloadLine()).not.toBeInTheDocument();
@@ -641,7 +1533,6 @@ test("ProofDocument names a reload once a read-only admission's issue is open ag
     act(() => status("connected"));
     expect(reloadLine()).not.toBeNull();
 
-    // A writable admission names neither line.
     act(() => admit(false));
     expect(editors[0]?.access).toBe("edit");
     expect(within(view.container).getByRole("article")).toHaveAttribute("data-read-only", "false");
@@ -656,9 +1547,6 @@ test("ProofDocument names a reload once a read-only admission's issue is open ag
   }
 });
 
-// The page cannot tell a close that dropped its socket from one that did not - a close served by
-// another server process, or a room read that failed - so a close and a reopen on one socket leave
-// its admission as it was: a schema's read-only admission still names the reload that fixes it.
 test("ProofDocument names a reload again for a schema's admission when a close and a reopen leave its socket", async () => {
   const { admit, connections, editors, rerender, status, sync, view } = renderProofDocument();
   const reloadLine = () => within(view.container).queryByText("Reload to edit.");
@@ -681,10 +1569,6 @@ test("ProofDocument names a reload again for a schema's admission when a close a
   }
 });
 
-// During a release the process that answers the page can be of the other build, and its schema
-// route names that build's manifest, not the one this page's editor builds. So the page presents
-// the manifest it was built with: its version, and the highest version that reads every element
-// it creates (`compiledSchemaCreatable`), and it asks no server for a schema.
 test("ProofDocument connects with the schema it was built with and reads none from the server", async () => {
   const realFetch = globalThis.fetch;
   const schemaReads: string[] = [];
@@ -709,9 +1593,6 @@ test("ProofDocument connects with the schema it was built with and reads none fr
   }
 });
 
-// The server admits every socket on a closed issue's document read-only, so that admission says
-// nothing about this editor's schema, and the document takes comments by quote through it. On an
-// open issue a read-only admission means an outdated schema, and the document takes nothing.
 test("a closed issue's document takes comments by quote through its read-only admission; an open one's does not", async () => {
   const { admit, connections, editors, rerender, sync, view } = renderProofDocument({
     isClosed: true,
@@ -733,10 +1614,6 @@ test("a closed issue's document takes comments by quote through its read-only ad
   }
 });
 
-// The server decides a socket's admission once, as it connects, and admits every socket on a
-// closed issue read-only. Reopened from the page, the issue's document is admitted again: it stays
-// read-only until that admission arrives, and takes edits once it is read-write. A close asks
-// nothing of the page, since the server closes the issue's rooms itself.
 test("a reopened issue's document is admitted again and takes edits once that admission is read-write", async () => {
   const { admit, connections, editors, rerender, sync, view } = renderProofDocument({
     isClosed: true,
@@ -766,6 +1643,43 @@ test("a reopened issue's document is admitted again and takes edits once that ad
     expect(connections).toHaveLength(1);
     expect(editors[0]?.destroyed).toBe(false);
   } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument applies a read-only admission that arrives while the editor is building", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const buildStarted = Promise.withResolvers<void>();
+  const buildDone = Promise.withResolvers<void>();
+  let editorCreated: Promise<unknown> | undefined;
+  const innerCreateEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = (root, options) => {
+    const created = (async () => {
+      buildStarted.resolve();
+      await buildDone.promise;
+      return innerCreateEditor(root, options);
+    })();
+    editorCreated = created;
+    return created;
+  };
+  const { admit, connections, editors, status, sync, view } = renderProofDocument({ fake });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    act(() => status("connected"));
+    act(() => admit(false));
+    await sync();
+    await buildStarted.promise;
+    act(() => admit(true));
+
+    await act(async () => {
+      buildDone.resolve();
+      await editorCreated;
+    });
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("read");
+  } finally {
+    buildDone.resolve();
     view.unmount();
   }
 });

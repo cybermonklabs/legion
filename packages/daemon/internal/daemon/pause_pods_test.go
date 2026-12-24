@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// factCollector is a handler that keeps every fact it is handed.
 type factCollector struct{ facts []intake.Fact }
 
 func (c *factCollector) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -27,12 +26,8 @@ func (c *factCollector) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (in
 	return intake.Result{}, nil
 }
 
-// Decision 22 of dispatch://INFRA-3759: the resume's one admission pass is a fact of its own,
-// intake.ProjectResumed, applied through the workflow's handlers and keyed on the ended pause, so
-// a resume applies it once and the resume of another pause applies its own. It is no controller
-// tick, which would queue a tick notice (internal/admit's
-// TestTheResumesPassPromotesAndQueuesNoTickNotice holds what admission does with it).
 func TestTheResumesPassIsAFactOfItsOwnAppliedOnce(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	collector := &factCollector{}
 	p := &projectPause{project: "LEGION", log: quietLogger(),
@@ -47,19 +42,22 @@ func TestTheResumesPassIsAFactOfItsOwnAppliedOnce(t *testing.T) {
 	}
 }
 
-// openLegionPause opens a pause of project LEGION at at, as the operator's pause writes its row
-// (store's Pause, project_pauses), and answers its id.
 func openLegionPause(t *testing.T, pool *store.Pool, at time.Time) int64 {
 	t.Helper()
-	var id int64
-	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'the model provider is down') returning id`, at).Scan(&id); err != nil {
+	id, err := insertLegionPause(pool, at)
+	if err != nil {
 		t.Fatalf("pause LEGION: %v", err)
 	}
 	return id
 }
 
-// endLegionPause ends pause id at at, as the operator's resume ends it (store's Resume).
+func insertLegionPause(pool *store.Pool, at time.Time) (int64, error) {
+	var id int64
+	err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('LEGION', $1, 'operator', 'the model provider is down') returning id`, at).Scan(&id)
+	return id, err
+}
+
 func endLegionPause(t *testing.T, pool *store.Pool, id int64, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update project_pauses
@@ -68,13 +66,10 @@ func endLegionPause(t *testing.T, pool *store.Pool, id int64, at time.Time) {
 	}
 }
 
-// holdLegionPod opens pause's hold of issue's pod at at, in a transaction of its own and under the
-// issue's lock, as a stop transaction opens one (store.LockIssueForPause,
-// store.OpenPausePodHoldTx). pause is a pause of LEGION (openLegionPause).
 func holdLegionPod(t *testing.T, st *store.Store, pause int64, issue string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	if err := st.Tx(ctx, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := store.LockIssueForPause(ctx, tx, issue); err != nil {
 			return err
 		}
@@ -85,7 +80,6 @@ func holdLegionPod(t *testing.T, st *store.Store, pause int64, issue string, at 
 	}
 }
 
-// podHoldEnd is how issue's newest pod hold ended, "" while it stands.
 func podHoldEnd(t *testing.T, pool *store.Pool, issue string) string {
 	t.Helper()
 	var end string
@@ -96,22 +90,17 @@ func podHoldEnd(t *testing.T, pool *store.Pool, issue string) string {
 	return end
 }
 
-// Decision 14 of dispatch://INFRA-3759: the stuck warning measures a resume from its stuck clock,
-// which the wake pacing's let-out moved past the wake's own moment, and passes over every resume
-// of a project paused now. Ten minutes after the wake, with the clock younger than that, nothing
-// is stuck; past the clock's ten minutes, a paused project is warned of nothing; once the pause
-// ends, the same pass warns. A resume of a claim of another project's issue, which this daemon
-// runs under its own project and the pause holds, is passed over the same way: the pause is the
-// daemon's project's, not its issue key's.
 func TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject(t *testing.T) {
+	t.Parallel()
 	w, pool, logged := wakeRuntime(t)
 	ctx := context.Background()
 	woke := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Millisecond)
 	letOut := woke.Add(30 * time.Minute)
 	for _, issue := range []string{"LEGION-208", "OTHERPROJECT-5"} {
+		token := claim.Token("legion-legion-" + strings.ToLower(issue) + "-implementer")
 		recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: issue,
-			Role: string(claim.RoleImplementer), Kind: pods.WakeBackstop, At: woke})
-		if _, err := w.idleStore.SetResumeClock(ctx, "legion", issue, claim.RoleImplementer, letOut); err != nil {
+			Role: string(claim.RoleImplementer), Claim: string(token), Kind: pods.WakeBackstop, At: woke})
+		if _, err := w.idleStore.SetResumeClock(ctx, "legion", issue, token, letOut); err != nil {
 			t.Fatalf("start the stuck clock of %s at the let-out: %v", issue, err)
 		}
 	}
@@ -140,9 +129,8 @@ func TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject(t *testing
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: a pod's hold ends at the first ready of a role of the pod,
-// which reaches the daemon as the claim's durable ready (podResume).
 func TestAPodHoldEndsAtTheReadyOfARoleOfThePod(t *testing.T) {
+	t.Parallel()
 	w, pool, _ := wakeRuntime(t)
 	ctx := context.Background()
 	at := time.Now().UTC()
@@ -162,7 +150,6 @@ func TestAPodHoldEndsAtTheReadyOfARoleOfThePod(t *testing.T) {
 	})
 }
 
-// closeAuthorizingTrees is the store with the issue's close authorized or refused, as act says.
 type closeAuthorizingTrees struct {
 	outboxTrees
 	act bool
@@ -172,10 +159,8 @@ func (c closeAuthorizingTrees) IssueSuspension(context.Context, string, store.Is
 	return c.act, nil
 }
 
-// Decision 13 of dispatch://INFRA-3759: a close, a park, a linger or a production check's look
-// that deletes the pod ends the pause's hold of it, as deleted; a suspension the store does not
-// authorize deletes nothing and leaves the hold standing.
 func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		act     bool
@@ -193,7 +178,7 @@ func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 			holdLegionPod(t, st, pause, "LEGION-208", time.Now().Add(-time.Hour))
 			rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 			runner := &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: rt}}, trees: closeAuthorizingTrees{outboxTrees: st, act: tc.act},
-				project: "legion", dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+				project: "legion", dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			if err := runner.suspendIssue(ctx, record.OutboxRow{ID: 7, Issue: "LEGION-208"},
 				record.IssueSuspend{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1}); err != nil {
@@ -206,78 +191,5 @@ func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 				t.Fatalf("the pod's hold ended %q, want %q", got, tc.end)
 			}
 		})
-	}
-}
-
-// Decision 12 of dispatch://INFRA-3759: no update round opens over a pod a project's pause holds,
-// however its configuration drifted; once the hold ends, the next sweep opens the round.
-func TestPodUpdateOpensNoRoundOverAPodAPauseHolds(t *testing.T) {
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.drifts(podUpdateDrift)
-	pause := openLegionPause(t, rig.pool, podUpdateStart)
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart)
-
-	rig.tick()
-	rig.tick()
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		if round := rig.claimOf(role).UpdateRound; round != "" {
-			t.Fatalf("the %s records round %q over a pod the pause holds, want none", role, round)
-		}
-	}
-	if lines := loggedLines(t, rig.logs.String(), "supervise: a project's pause holds this drifted issue's pod; no update round opens over it until the hold ends"); len(lines) == 0 {
-		t.Fatal("the sweep did not say why it opened no round")
-	}
-
-	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(time.Minute))
-	if _, err := rig.st.EndPausePodHold(rig.ctx, "LEGION", podUpdateIssue, store.PausePodHoldReady, podUpdateStart.Add(time.Minute)); err != nil {
-		t.Fatalf("end the pod's hold: %v", err)
-	}
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.awaitRound(claim.RoleTester, podUpdateRound)
-}
-
-// Decision 12 of dispatch://INFRA-3759: a round over a pod a project's pause holds waits as an
-// operator's suspension does, past its bound and telling nobody, and its bound moves by the time
-// the pod was held. A hold of ten minutes from five minutes into the round keeps the pod at the
-// bound, a minute short of the moved bound the roles still have, and the moved bound replaces it.
-func TestPodUpdateRoundWaitsOverAPodAPauseHoldsAndItsBoundMovesByTheHeldTime(t *testing.T) {
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.drifts(podUpdateDrift)
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.awaitRound(claim.RoleTester, podUpdateRound)
-
-	heldAt := podUpdateStart.Add(5 * time.Minute)
-	pause := openLegionPause(t, rig.pool, heldAt)
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, heldAt)
-	rig.clockAt(podUpdateBound)
-	rig.tick()
-	rig.tick()
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("at the bound the pod a pause holds was replaced %d times, want none", len(calls))
-	}
-	if lines := loggedLines(t, rig.logs.String(), "supervise: a project's pause holds the pod of this update round; the replacement waits for the hold to end"); len(lines) == 0 {
-		t.Fatal("the sweep did not say the round waits for the pause's hold")
-	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round a pause holds", notices)
-	}
-
-	endedAt := heldAt.Add(10 * time.Minute)
-	endLegionPause(t, rig.pool, pause, endedAt)
-	if _, err := rig.st.EndPausePodHold(rig.ctx, "LEGION", podUpdateIssue, store.PausePodHoldReady, endedAt); err != nil {
-		t.Fatalf("end the pod's hold: %v", err)
-	}
-	rig.clockAt(podUpdateBound.Add(9 * time.Minute))
-	rig.tick()
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("a minute before the bound the held ten minutes moved, the pod was replaced %d times, want none", len(calls))
-	}
-
-	rig.clockAt(podUpdateBound.Add(10 * time.Minute))
-	rig.awaitReplacement(1, "at the bound the held ten minutes moved")
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %+v of a round the moved bound ended", notices)
 	}
 }

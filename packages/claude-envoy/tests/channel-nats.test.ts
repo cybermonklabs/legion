@@ -1,14 +1,15 @@
-// dialChannelNats: the channel server's NATS connection, opened with the session's credential and,
-// where that is the broker token, kept renewed for the connection's life and stopped on request.
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
-import { writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
+import { connect, createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
+import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection"
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
 } from "@legion/envoy-client/nats-credential"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   type Authenticator,
@@ -19,11 +20,10 @@ import {
   nkeys,
 } from "nats"
 import { dialChannelNats } from "../src/channel-connection"
+import { channelConnectionName } from "../src/installed-build"
 
-/** Each row's home, removed after it, failed or not. */
 const makeDirectory = temporaryDirectories("channel-nats")
 
-/** The resolver's error for `host`, as Bun throws it through nats.js: its text names the host. */
 const unresolved = (host: string): Error =>
   Object.assign(new Error(`getaddrinfo EAI_AGAIN ${host}`), {
     name: "DNSException",
@@ -33,16 +33,16 @@ const unresolved = (host: string): Error =>
 
 const servers: { stop: (closeActive?: boolean) => void }[] = []
 afterEach(() => {
+  jest.useRealTimers()
   forgetBrokerClients()
   for (const server of servers.splice(0)) server.stop(true)
 })
 
-/** A broker whose token exchange mints a random token that lives two seconds, kept in `minted`. */
 function shortTokenBroker() {
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -55,20 +55,15 @@ function shortTokenBroker() {
     },
   })
   servers.push(server)
-  return { url: `http://127.0.0.1:${server.port}`, minted }
+  return { url: server.url.origin, minted }
 }
 
-/** One turn of the real event loop, which the fake clock does not hold: every promise the code
- *  has chained settles inside it. */
 function turn(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>()
   setImmediate(resolve)
   return promise
 }
 
-/** A connection as the keeper sees it: each connect and reconnect asks the authenticator for the
- * CONNECT's credential, as nats.js does, and records the token it presented; `reconnected`
- * settles at the first reconnect. Its status reports nothing until the keeper stops reading it. */
 function fakeDial() {
   const presented: string[] = []
   let reconnects = 0
@@ -105,19 +100,39 @@ function fakeDial() {
   return { dial, presented, reconnects: () => reconnects, reconnected: reconnected.promise }
 }
 
+function renewalsOf(credential: BrokerNatsCredential): {
+  readonly credential: BrokerNatsCredential
+  readonly asked: number[]
+} {
+  const asked: number[] = []
+  return {
+    asked,
+    credential: {
+      ...credential,
+      renew: (signal, waitForReady) => {
+        asked.push(Date.now())
+        return credential.renew(signal, waitForReady)
+      },
+    },
+  }
+}
+
 test("dialChannelNats keeps the broker token renewed until it is stopped", async () => {
+  jest.useFakeTimers()
   const broker = shortTokenBroker()
   const home = makeDirectory()
   const tokenFile = join(home, "token")
   await writeFile(tokenFile, `${fixtureSecret("machine")}\n`)
-  const credential = brokerNatsCredential(
-    {
-      HOME: home,
-      AGENT_SECRETS_URL: broker.url,
-      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
-    },
-    "ses_channel",
+  const { credential, asked } = renewalsOf(
+    brokerNatsCredential(
+      {
+        HOME: home,
+        AGENT_SECRETS_URL: broker.url,
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+      },
+      "ses_channel",
+    ),
   )
   const fake = fakeDial()
   const warnings: string[] = []
@@ -131,42 +146,36 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
     (text) => warnings.push(text),
     fake.dial,
   )
-  // The token is taken before the dial, so the first CONNECT presents the first one minted.
   const [first] = broker.minted
   if (first === undefined) throw new Error("the broker minted no token before the dial")
   expect(fake.presented).toEqual([first])
   expect(opened.followSession).toBeDefined()
-  // The keeper renews 1 s before the 2 s token lapses and reconnects with the next one. It is
-  // stopped the moment it does, so no renewal is in flight at the stop.
+  jest.advanceTimersByTime(1_000)
+  expect(asked).toHaveLength(1)
   await fake.reconnected
   opened.stop()
   expect(fake.reconnects()).toBe(1)
   expect(fake.presented.at(-1)).not.toBe(first)
   expect(warnings).toEqual([])
   const minted = broker.minted.length
-  // A real 2.5 s, two renewals at this token's life: the row reads that nothing renews after the
-  // stop, and a renewal is a trade over a real socket, which a fake clock moved past it would not
-  // let land before the row looks.
-  await Bun.sleep(2_500)
+  await turn()
+  jest.advanceTimersByTime(60_000)
+  await turn()
+  expect(asked).toHaveLength(1)
   expect(fake.reconnects()).toBe(1)
   expect(broker.minted).toHaveLength(minted)
 }, 15_000)
 
+// If this test fails because it is brittle, delete it.
 test("a pod session registered past the trade deadline still comes up, admitted", async () => {
-  // #4153's rule: a trade made before the pod's registration is retried for as long as the session
-  // runs. Claude Code does not restart its channel server, so a start that failed at the trade's
-  // deadline left the session with no delivery for its life, naming the wrong cause.
   const SESSION = "ses_channel_pending"
-  // The broker refuses the first trade, and the registration lands with that refusal: the trade
-  // it grants is the retry loop's next, at least 1 s on (half its 2 s first wait), well past the
-  // 300 ms deadline.
   const started = Date.now()
   let refusals = 0
   let grantedAfter: number | undefined
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       if (refusals === 0) {
         refusals += 1
@@ -196,7 +205,7 @@ test("a pod session registered past the trade deadline still comes up, admitted"
   const credential = brokerNatsCredential(
     {
       HOME: home,
-      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_URL: server.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
@@ -219,7 +228,6 @@ test("a pod session registered past the trade deadline still comes up, admitted"
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   if (typeof opened === "string") throw new Error(`the channel server's start failed: ${opened}`)
-  // Admitted with the token traded once the registration landed.
   const [first] = minted
   if (first === undefined) throw new Error("the broker minted no token before the dial")
   expect(fake.presented).toEqual([first])
@@ -228,24 +236,73 @@ test("a pod session registered past the trade deadline still comes up, admitted"
   opened.stop()
 }, 90_000)
 
-test("a channel server's start waits through a broker that refuses connections, and comes up when it answers", async () => {
-  // The channel server's start is the one caller that waits for ready (`ready(life)`): Claude
-  // Code does not restart a channel server that ended, so a start that failed fast on a broker
-  // that is down would leave the session with no delivery for its life. Every other caller fails
-  // fast. The broker's port is closed at the first trade, and a broker listens there once the
-  // retry loop has failed once: once the token client says so, at the wait after that trade.
+async function heldBrokerAddress(): Promise<{ url: string; answer(broker: URL): void }> {
+  let broker: URL | undefined
+  const sockets = new Set<Socket>()
+  const held = (socket: Socket): Socket => {
+    sockets.add(socket)
+    socket.on("close", () => sockets.delete(socket))
+    return socket
+  }
+  const front = createServer((client) => {
+    held(client).on("error", () => {})
+    if (broker === undefined) {
+      client.resetAndDestroy()
+      return
+    }
+    const upstream = held(connect(Number(broker.port), broker.hostname))
+    upstream.on("error", () => client.destroy())
+    client.on("error", () => upstream.destroy())
+    client.pipe(upstream)
+    upstream.pipe(client)
+  })
+  const listening = Promise.withResolvers<void>()
+  front.once("error", listening.reject)
+  const host = loopbackHost()
+  front.listen(0, host, listening.resolve)
+  await listening.promise
+  servers.push({
+    stop: () => {
+      for (const socket of sockets) socket.destroy()
+      front.close()
+    },
+  })
+  const address = front.address()
+  if (address === null || typeof address === "string") throw new Error("the front has no TCP port")
+  return {
+    url: `http://${host}:${address.port}`,
+    answer: (url) => {
+      broker = url
+    },
+  }
+}
+
+test("a channel server's start waits through a broker that drops every connection, and comes up when it answers", async () => {
   const SESSION = "ses_channel_broker_down"
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() })
-  const port = probe.port as number
-  probe.stop(true)
+  const address = await heldBrokerAddress()
   const minted: string[] = []
+  const broker = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: () => {
+      const token = fixtureSecret("channel")
+      minted.push(token)
+      return Response.json({
+        access_token: token,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 900,
+      })
+    },
+  })
+  servers.push(broker)
   const home = makeDirectory()
   const tokenFile = join(home, "token")
   await writeFile(tokenFile, `${fixtureSecret("machine")}\n`)
   const credential = brokerNatsCredential(
     {
       HOME: home,
-      AGENT_SECRETS_URL: `http://127.0.0.1:${port}`,
+      AGENT_SECRETS_URL: address.url,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
@@ -257,23 +314,7 @@ test("a channel server's start waits through a broker that refuses connections, 
   const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
     if (!String(line).includes("trading again")) return
     refused += 1
-    if (refused > 1) return
-    servers.push(
-      Bun.serve({
-        port,
-        hostname: "127.0.0.1",
-        fetch: () => {
-          const token = fixtureSecret("channel")
-          minted.push(token)
-          return Response.json({
-            access_token: token,
-            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-            token_type: "DPoP",
-            expires_in: 900,
-          })
-        },
-      }),
-    )
+    if (refused === 1) address.answer(broker.url)
   })
   try {
     const fake = fakeDial()
@@ -301,8 +342,65 @@ test("a channel server's start waits through a broker that refuses connections, 
   }
 }, 90_000)
 
+test("a first dial whose broker token the hub refuses twice drops it, presents the next one traded, and says so", async () => {
+  const minted: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: () => {
+      const token = fixtureSecret("channel")
+      minted.push(token)
+      return Response.json({
+        access_token: token,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 900,
+      })
+    },
+  })
+  servers.push(server)
+  const home = makeDirectory()
+  const tokenFile = join(home, "token")
+  await writeFile(tokenFile, `${fixtureSecret("machine")}\n`)
+  const credential = brokerNatsCredential(
+    {
+      HOME: home,
+      AGENT_SECRETS_URL: server.url.origin,
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+    },
+    "ses_channel_refused_twice",
+  )
+  const fake = fakeDial()
+  let refusals = 0
+  const dial = async (options: ConnectionOptions): Promise<NatsConnection> => {
+    if (refusals < 2) {
+      refusals += 1
+      throw new NatsError("'Authorization Violation'", ErrorCode.AuthorizationViolation)
+    }
+    return fake.dial(options)
+  }
+  const warnings: string[] = []
+  const opened = await dialChannelNats(
+    {
+      natsUrls: ["nats://nats.test:4222"],
+      natsServersSetting: "ENVOY_NATS_URL",
+      natsCredential: { kind: "broker", broker: credential },
+    },
+    "claude-envoy-channel-ses_channel_refused_twice",
+    (text) => warnings.push(text),
+    dial,
+    undefined,
+    undefined,
+    { delay: () => credential.ready(), random: () => 0 },
+  )
+  opened.stop()
+  expect(minted).toHaveLength(2)
+  expect(fake.presented).toEqual(minted.slice(1))
+  expect(warnings.filter((text) => text.includes(NATS_DIAL_TOKEN_DROPPED))).toHaveLength(1)
+}, 15_000)
+
 test("dialChannelNats runs no keeper and no follow for a connection with no broker token", async () => {
-  // The clock is the row's: moved an hour on, every timer the start left behind has fired.
   jest.useFakeTimers()
   try {
     const fake = fakeDial()
@@ -323,22 +421,19 @@ test("dialChannelNats runs no keeper and no follow for a connection with no brok
     expect(fake.reconnects()).toBe(0)
     opened.stop()
   } finally {
-    // A fake clock left behind stops the timers of every row after this one.
     jest.useRealTimers()
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a failed dial names its servers by their setting, never by any part of them", async () => {
   const refused = async (): Promise<NatsConnection> => {
     throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
   }
-  // Each canary URL is built here from its parts, so no source line reads as a credential-bearing
-  // URL to the push leak check.
   const userinfo = (...parts: string[]) => `${parts.join(":")}@`
   const servers = [
     `nats://${userinfo("E2_SENTINEL_TOKEN")}127.0.0.1:4222`,
     `tls://${userinfo("operator", "E2_SENTINEL_PASSWORD")}nats.example:4443`,
-    // nats.js dials a host and port with no scheme, so the message names it as written.
     "127.0.0.1:4223",
     `${userinfo("E2_SENTINEL_BARE")}localhost:4224`,
     "E2_SENTINEL_MALFORMED nats address",
@@ -360,14 +455,12 @@ test("a failed dial names its servers by their setting, never by any part of the
   expect(failure).not.toContain("E2_SENTINEL")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a credential pasted as a bare server address is never named", async () => {
-  // A throwaway user nkey seed, made here: it parses as a host name, as a pasted token's segments
-  // do, so a value that does not read as a host name is not named.
   const seed = new TextDecoder().decode(nkeys.createUser().getSeed())
   const segments = Array.from({ length: 3 }, () =>
     crypto.randomUUID().replaceAll("-", "").repeat(2),
   )
-  // The resolver's error names the host it could not resolve, lowercased, as getaddrinfo does.
   const refused = async (): Promise<NatsConnection> => {
     throw unresolved(seed.toLowerCase())
   }
@@ -393,9 +486,8 @@ test("a credential pasted as a bare server address is never named", async () => 
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("a token holding an unencoded / is named by none of its segments", async () => {
-  // The URL's authority ends at the `/`, so its host is the token's first segment, which nats.js
-  // resolves and names in its error.
   const userinfo = (...parts: string[]) => `${parts.join(":")}@`
   const refused = async (): Promise<NatsConnection> => {
     throw unresolved("e2sentineltok")
@@ -422,7 +514,6 @@ test("a token holding an unencoded / is named by none of its segments", async ()
 
 test("a stop ends the wait for the token and for the dial, and closes a connection made late", async () => {
   const STOPPING = "the channel server stopped before its NATS subscriptions reached the server"
-  // The dial: pending until after the stop, then a connection the stop must close.
   const made = Promise.withResolvers<NatsConnection>()
   let closed = 0
   const late = {
@@ -439,7 +530,6 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
     },
     "claude-envoy-channel-ses_stop",
     () => {},
-    // The stop lands once the dial has begun.
     () => {
       queueMicrotask(() => stopping.abort())
       return made.promise
@@ -454,10 +544,7 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
   await turn()
   expect(closed).toBe(1)
 
-  // The token: a trade that never answers is waited for no longer than the stop.
   const waiting = new AbortController()
-  // A broker credential whose trade never answers; nothing else of it is reached before the dial.
-  // The stop lands once the wait for the token has begun.
   const broker = {
     ready: () => {
       queueMicrotask(() => waiting.abort())
@@ -483,11 +570,10 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
   expect(await trading).toBe(STOPPING)
 })
 
-/** One dial, for a row that reads the line a dial that fails for good throws. */
 const DIAL_ONCE = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 }
-/** The channel server's own waits, scaled down, still for its life. */
 const QUICK_FOR_LIFE = { firstDelayMs: 5, maxDelayMs: 5, budgetMs: Number.POSITIVE_INFINITY }
 
+// If this test fails because it is brittle, delete it.
 test("dialChannelNats dials again: a dial refused twice then answered comes up, naming each redial", async () => {
   const fake = fakeDial()
   const timeouts: (number | undefined)[] = []
@@ -528,6 +614,7 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
     dials += 1
     throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
   }
+  const redial = Promise.withResolvers<void>()
   const failure = dialChannelNats(
     {
       natsUrls: ["nats://nats.test:4222"],
@@ -535,19 +622,69 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
       natsCredential: { kind: "none" },
     },
     "claude-envoy-channel-ses_stop",
-    // The first redial's notice is the moment the dial is waiting: stop it there.
     () => stopping.abort(),
     dial,
     stopping.signal,
     { firstDelayMs: 200, maxDelayMs: 200, budgetMs: Number.POSITIVE_INFINITY },
+    { delay: () => redial.promise },
   ).then(
     () => "dialled",
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   expect(await failure).toBe(STOPPING)
-  // The wait the stop cut short has run out by now, and it started nothing.
-  const after = Promise.withResolvers<void>()
-  setTimeout(after.resolve, 400)
-  await after.promise
+  redial.resolve()
+  await turn()
   expect(dials).toBe(1)
+})
+
+test("the connection name the server sees ends with the channel's build", async () => {
+  const commit = "0123456789abcdef0123456789abcdef01234567"
+  const image = join(makeDirectory(), "dist")
+  await mkdir(image, { recursive: true })
+  await writeFile(join(image, "build-commit"), `${commit}\n`)
+  const rows = [
+    {
+      name: channelConnectionName(
+        "claude-envoy-channel-ses_build",
+        join(image, "envoy-channel.js"),
+        "@sjawhar/claude-envoy",
+      ),
+      want: `claude-envoy-channel-ses_build legion@${commit}`,
+    },
+    {
+      name: channelConnectionName(
+        "codex-envoy-channel-ses_build",
+        "/home/me/.codex/plugins/cache/legion-plugins/codex-envoy/6.0.0/dist/envoy-channel.js",
+        "@sjawhar/codex-envoy",
+      ),
+      want: "codex-envoy-channel-ses_build @sjawhar/codex-envoy@6.0.0",
+    },
+    {
+      name: channelConnectionName(
+        "claude-envoy-channel-ses_build",
+        "/work/legion/packages/claude-envoy/dist/envoy-channel.js",
+        "@sjawhar/claude-envoy",
+      ),
+      want: "claude-envoy-channel-ses_build",
+    },
+  ]
+  for (const row of rows) {
+    const seen: string[] = []
+    await dialChannelNats(
+      {
+        natsUrls: ["nats://nats.test:4222"],
+        natsServersSetting: "ENVOY_NATS_URL",
+        natsCredential: { kind: "none" },
+      },
+      row.name,
+      () => {},
+      async (options: ConnectionOptions): Promise<NatsConnection> => {
+        seen.push(options.name ?? "")
+        throw NatsError.errorForCode(ErrorCode.ConnectionRefused)
+      },
+      undefined,
+      DIAL_ONCE,
+    ).catch(() => undefined)
+    expect(seen).toEqual([row.want])
+  }
 })

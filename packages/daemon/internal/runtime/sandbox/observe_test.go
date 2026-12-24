@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -43,9 +44,8 @@ func unscheduledFor(age time.Duration) corev1.PodStatus {
 	}}}
 }
 
-// The mapping, row by row and in the order the rows apply, against the synced stores. Every
-// observation carries the recorded locator whatever it saw; the uid it saw goes in the detail.
 func TestTheMappingRowByRowInPrecedence(t *testing.T) {
+	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
 	withPod := func(mode string, conditions []metav1.Condition, uid, owner string, status corev1.PodStatus, edit ...func(*corev1.Pod)) []k8sruntime.Object {
@@ -72,7 +72,7 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	failed := func(statuses ...corev1.ContainerStatus) corev1.PodStatus {
 		status := corev1.PodStatus{Phase: corev1.PodFailed}
 		for _, s := range statuses {
-			if s.Name == initContainer || s.Name == fetchContainer {
+			if s.Name == initContainer {
 				status.InitContainerStatuses = append(status.InitContainerStatuses, s)
 			} else {
 				status.ContainerStatuses = append(status.ContainerStatuses, s)
@@ -80,8 +80,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		}
 		return status
 	}
-	// launchedUnder is a pod whose containers are the ones a runtime with testOptions edited by edit
-	// creates, as a daemon under that configuration left it running.
 	launchedUnder := func(edit func(*Options)) func(*corev1.Pod) {
 		opts := testOptions()
 		edit(&opts)
@@ -93,8 +91,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		return func(p *corev1.Pod) { p.Spec.Containers = containers }
 	}
 	unmoved := func(*Options) {}
-	// withoutConnect drops the tester launcher's --connect and its address, as no pod this runtime
-	// builds is.
 	withoutConnect := func(p *corev1.Pod) {
 		for i := range p.Spec.Containers {
 			if c := &p.Spec.Containers[i]; c.Name == workerContainer {
@@ -103,15 +99,11 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			}
 		}
 	}
-	// withRecord annotates the Sandbox of objects with value as the tester's address record.
 	withRecord := func(objects []k8sruntime.Object, value string) []k8sruntime.Object {
 		s := objects[0].(*unstructured.Unstructured)
 		s.SetAnnotations(map[string]string{addressesAnnotation(claim.RoleTester): value})
 		return objects
 	}
-	// recordUnder is the tester's record of generation, as a runtime with testOptions edited by edit
-	// writes it when it starts that generation, from the launch's own enrollment decision
-	// (Runtime.enrollsIn): a launch that builds its pod carries the configuration as it reads.
 	recordUnder := func(edit func(*Options), generation uint64) string {
 		opts := testOptions()
 		edit(&opts)
@@ -119,15 +111,13 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		record, err := r.recordFor(claim.RoleTester, generation, r.enrollsIn(nil, claim.RoleTester))
+		record, err := r.recordFor(claim.RoleTester, generation, r.enrollsIn(nil, claim.RoleTester), false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return record
 	}
 	movedDaemon := func(o *Options) { o.DaemonURL = movedDaemonURL }
-	// displacing names uid, on the Sandbox of objects, as the live pod a relaunch replaced
-	// (displacedAnnotation), beside whatever else the Sandbox is annotated with.
 	displacing := func(objects []k8sruntime.Object, uid string) []k8sruntime.Object {
 		s := objects[0].(*unstructured.Unstructured)
 		annotations := s.GetAnnotations()
@@ -138,8 +128,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		s.SetAnnotations(annotations)
 		return objects
 	}
-	// ending records, on the Sandbox of objects, end as the end of the pod uid a launch replaced
-	// after it had ended (endedPodAnnotation), beside whatever else the Sandbox is annotated with.
 	ending := func(objects []k8sruntime.Object, uid, end string) []k8sruntime.Object {
 		s := objects[0].(*unstructured.Unstructured)
 		annotations := s.GetAnnotations()
@@ -155,12 +143,9 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		now := metav1.NewTime(rigNow)
 		p.DeletionTimestamp, p.Finalizers = &now, []string{"test/hold"}
 	}
-	// killedInit is a pod still inside its init containers whose running workspace-init the kubelet
-	// terminated non-zero: what the daemon's own delete of a pod it is replacing leaves behind, and
-	// what an init container failing on its own leaves too. The pod's DeletionTimestamp is the only
-	// thing that tells them apart (verdict).
 	killedInit := corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
-		Name: initContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}},
+		Name: initContainer, RestartCount: initRestartGrace + 1,
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}},
 	}}}
 	exited := &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 143, Signal: "terminated"}}
 	pending := corev1.PodStatus{Phase: corev1.PodPending}
@@ -254,15 +239,15 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			detail:     []string{"pod " + name, "init container workspace-init terminated (Error, exit code 1)", "last lines of workspace-init:"},
 		},
 		{
-			row: "5 workspace-fetch failed, its repository's cache failing",
-			objects: append(withPod(modeRunning, nil, recorded, sandboxUID, failed(terminated(fetchContainer, 1, "Error")), func(p *corev1.Pod) {
-				p.Spec.InitContainers = []corev1.Container{{Name: fetchContainer, Command: []string{"/opt/legion/bin/legion", "workspace-init", "fetch", "--repo", "acme/widgets", "--feed", FeedDir}}}
+			row: "5 workspace-init failed, its repository's cache failing",
+			objects: append(withPod(modeRunning, nil, recorded, sandboxUID, failed(terminated(initContainer, 1, "Error")), func(p *corev1.Pod) {
+				p.Spec.InitContainers = []corev1.Container{{Name: initContainer, Command: []string{"/opt/legion/bin/legion", "workspace-init", "provision", "--repo", "acme/widgets"}}}
 			}), cacheObject(t, cacheRepo, "uid-cache", modeRunning, ""), crashLooping(cachePod(cacheRepo, "uid-cache-pod", "uid-cache", testImage, corev1.PodRunning))),
 			want:       runtime.Gone,
 			initFailed: true,
 			detail: []string{
-				"init container workspace-fetch terminated (Error, exit code 1)",
-				"; the repository cache of acme/widgets, which a fresh feed comes from alone, is failing: container cache CrashLoopBackOff: back-off 5m0s restarting failed container (restarted 4 times)",
+				"init container workspace-init terminated (Error, exit code 1)",
+				"; the repository cache of acme/widgets, which workspace-init fills the clone from, is failing: container cache CrashLoopBackOff: back-off 5m0s restarting failed container (restarted 4 times)",
 			},
 		},
 		{
@@ -354,8 +339,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			absent: []string{"restarted", "waiting"},
 		},
 		{
-			// The one container runs every role's launcher, so its crash loop reads as each role's
-			// launcher disconnected; the detail says why, from the kubelet's own status.
 			row: "8 the pod's one container crash-loops with no launcher connected",
 			objects: withPod(modeRunning, nil, recorded, sandboxUID, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
 				Name: workerContainer, RestartCount: 5,
@@ -505,7 +488,7 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(tc.row, func(t *testing.T) {
-			g := newRig(t, tc.objects, withoutController())
+			g := newRig(t, tc.objects, withoutController(), withTestBootTimeout())
 			if tc.launcher != nil {
 				g.reportLauncher(workerToken, *tc.launcher)
 			}
@@ -543,9 +526,6 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	}
 }
 
-// breakablePods serves the pod informer's list and watch from the tracker until a test breaks
-// them: then every list and watch request fails, as they do while the API server is unreachable,
-// and the watch in flight ends.
 type breakablePods struct {
 	g      *rig
 	broken atomic.Bool
@@ -599,7 +579,6 @@ func withBreakablePods(b *breakablePods) rigOption {
 	}
 }
 
-// fail makes every pod list and watch request fail and ends the watch in flight.
 func (b *breakablePods) fail() {
 	b.broken.Store(true)
 	b.mu.Lock()
@@ -609,10 +588,8 @@ func (b *breakablePods) fail() {
 	}
 }
 
-// A store whose watch keeps failing after it synced holds what it last heard: while the latest
-// list or watch request failed, the runtime answers Uncertain from it (row 1), never the Alive it
-// last saw, and answers from the store again once a request succeeds.
 func TestAFailingWatchMakesTheStoreUncertainUntilItRecovers(t *testing.T) {
+	t.Parallel()
 	pods := &breakablePods{}
 	g := newRig(t, nil, withBreakablePods(pods))
 	loc := g.spawn(workerSpec(t))
@@ -630,17 +607,10 @@ func TestAFailingWatchMakesTheStoreUncertainUntilItRecovers(t *testing.T) {
 	pods.fail()
 	waitFor := func(what string, kind runtime.ObservationKind) runtime.Observation {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for {
+		return testwait.Until(t, what, func() (runtime.Observation, bool) {
 			obs := probe()
-			if obs.Kind == kind {
-				return obs
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: still %s %q", what, obs.Kind, obs.Detail)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			return obs, obs.Kind == kind
+		})
 	}
 	obs := waitFor("the pod watch failing", runtime.Uncertain)
 	if !strings.Contains(obs.Detail, "connection refused") || !strings.Contains(obs.Detail, "pod store") {

@@ -14,14 +14,18 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table position",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n")
@@ -77,9 +81,6 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 		t.Fatalf("ask anchor_block = %#v, want the route's %#v", askRead.Ask.AnchorBlock, path)
 	}
 
-	// Negative controls: the block list did not grow, lists carry no position, an unknown block
-	// is the usual 404, a floating comment has no position, a top-level paragraph has a
-	// one-entry path with no table.
 	if blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")); len(blocks) != 2 {
 		t.Fatalf("GET /blocks lists %d blocks, want the paragraph and the table alone: %#v", len(blocks), blocks)
 	}
@@ -108,8 +109,6 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 		t.Fatalf("top-level paragraph anchor_block = %#v, want paragraph[0] and no table", got)
 	}
 
-	// The block leaves the document (its row is deleted once nothing open anchors there): the
-	// position leaves the read with it; the anchor row keeps its stale block_id.
 	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]string{"text": "Today."}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
@@ -132,13 +131,8 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	}
 }
 
-// The position is one derived field of a comment's or ask's read, so a document Dispatch cannot
-// read leaves the read standing: 200, no anchor_block, and anchor_block_error saying why. Each
-// case reads through a second server on the same database, where the document's room is not
-// resident, so the read goes to its store: one that cannot load it (a persistence outage), one
-// whose live tree leaves the schema, or one whose live tree holds an element this build does not
-// know.
 func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) {
+	t.Parallel()
 	writer, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, writer, "TEST", "Table position",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n")
@@ -158,9 +152,9 @@ func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) 
 		store docs.VersionedStore
 		want  string
 	}{
-		{"the store cannot load the document", failingLoadStore{VersionedStore: docs.NewPgVersioned(database)}, codeDocServiceUnavailable},
-		{"the live tree leaves the schema", outsideSchemaStore{VersionedStore: docs.NewPgVersioned(database)}, codeDocSchema},
-		{"the live tree holds an element this build does not know", outsideSchemaStore{VersionedStore: docs.NewPgVersioned(database), element: docs.UnknownElementForTest}, codeDocNewerContent},
+		{"the store cannot load the document", failingLoadStore{VersionedStore: docs.NewPgVersioned(database)}, apicode.DocServiceUnavailable.V1Name()},
+		{"the live tree leaves the schema", outsideSchemaStore{VersionedStore: docs.NewPgVersioned(database)}, apicode.DocSchema.V1Name()},
+		{"the live tree holds an element this build does not know", outsideSchemaStore{VersionedStore: docs.NewPgVersioned(database), element: docs.UnknownElementForTest}, apicode.DocNewerContent.V1Name()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reader := readingServer(t, database, test.store, nil)
@@ -181,7 +175,6 @@ func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) 
 					t.Fatalf("GET %s: body=%s, want its anchor, no anchor_block and anchor_block_error %q", read.path, body, test.want)
 				}
 			}
-			// Negative control: a comment with no anchor reads no document and carries neither field.
 			plain := dispatchRequest(t, reader, http.MethodGet, "/api/v1/comments/"+floating, nil, "alice")
 			if plain.Code != http.StatusOK || strings.Contains(plain.Body.String(), "anchor_block") {
 				t.Fatalf("a floating comment read: status=%d body=%s, want 200 without either field", plain.Code, plain.Body.String())
@@ -190,12 +183,8 @@ func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) 
 	}
 }
 
-// A room fails with the cause that failed it, and a writer whose client went away during its
-// commit fails the room with a cause that holds context.Canceled. That cancellation is the
-// writer's, so a live read of the same document still answers 200 without the position, while a
-// read whose own request has gone away fails. The two reads meet the same error; only the request
-// differs.
 func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
+	t.Parallel()
 	writer, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, writer, "TEST", "Cancelled writer", "Intro.\n\nThe quoted line.\n")
 	created := func(path string, body map[string]any) string {
@@ -209,7 +198,6 @@ func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 		{"/api/v1/comments/" + created("/api/v1/issues/"+issue.Key+"/comments", map[string]any{"anchor": anchor, "body": "Quoted."}), "comment"},
 		{"/api/v1/asks/" + created("/api/v1/issues/"+issue.Key+"/asks", map[string]any{"anchor": anchor, "question": "Keep it?"}), "ask"},
 	}
-	// What a room failed by a writer's cancelled commit answers a read that may not wait for it.
 	failedRoom := fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, fmt.Errorf("commit live document write: %w", context.Canceled))
 
 	for _, read := range reads {
@@ -225,8 +213,8 @@ func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 		if err := json.Unmarshal(decodeBody[map[string]json.RawMessage](t, response)[read.record], &record); err != nil {
 			t.Fatalf("live GET %s: decode %s: %v", read.path, read.record, err)
 		}
-		if _, carried := record["anchor_block"]; carried || string(record["anchor_block_error"]) != `"`+codeDocServiceUnavailable+`"` {
-			t.Fatalf("live GET %s: body=%s, want no anchor_block and anchor_block_error %q", read.path, body, codeDocServiceUnavailable)
+		if _, carried := record["anchor_block"]; carried || string(record["anchor_block_error"]) != `"`+apicode.DocServiceUnavailable.V1Name()+`"` {
+			t.Fatalf("live GET %s: body=%s, want no anchor_block and anchor_block_error %q", read.path, body, apicode.DocServiceUnavailable.V1Name())
 		}
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -237,21 +225,14 @@ func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 		request.Header.Set("X-Dispatch-User", "alice")
 		cancelled := httptest.NewRecorder()
 		gone.ServeHTTP(cancelled, request)
-		if cancelled.Code != http.StatusInternalServerError || !strings.Contains(cancelled.Body.String(), `"code":"`+codeInternal+`"`) {
-			t.Fatalf("cancelled GET %s: status=%d body=%s, want 500 %s", read.path, cancelled.Code, cancelled.Body.String(), codeInternal)
+		if cancelled.Code != http.StatusInternalServerError || !strings.Contains(cancelled.Body.String(), `"code":"`+apicode.InternalError.V1Name()+`"`) {
+			t.Fatalf("cancelled GET %s: status=%d body=%s, want 500 %s", read.path, cancelled.Code, cancelled.Body.String(), apicode.InternalError.V1Name())
 		}
 	}
 }
 
-// A comment's or ask's anchor_block_error names a document error as the block route answers the
-// same error, since both reads place one block and writeHandlerError serves the route's error. A
-// failed room is DOC_SERVICE_UNAVAILABLE on both, whatever failed it: both take that code before
-// any branch that reads a cause, so the cause another operation failed the room with - settlement's
-// schema refusal, an error that wraps a closed issue's refusal, or an error that would name an
-// invalid operation or a missing block on its own - never becomes this request's answer, and the
-// room serves the document again once it is evicted. A live tree outside the schema is DOC_SCHEMA
-// on both, and any other failure INTERNAL.
 func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
+	t.Parallel()
 	writer, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, writer, "TEST", "One code", "Intro.\n\nThe quoted line.\n")
 	created := func(path string, body map[string]any) (string, string) {
@@ -268,7 +249,6 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 	anchor := map[string]any{"artifact": "spec", "quote": "The quoted line."}
 	comment, blockID := created("/api/v1/issues/"+issue.Key+"/comments", map[string]any{"anchor": anchor, "body": "Quoted."})
 	ask, _ := created("/api/v1/issues/"+issue.Key+"/asks", map[string]any{"anchor": anchor, "question": "Keep it?"})
-	// What awaitRoomRecovery answers a read that may not wait for a room failed with cause.
 	failedRoom := func(cause error) error { return fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, cause) }
 	outsideSchema := fmt.Errorf("%w: callout needs at least one block", docs.ErrDocSchema)
 
@@ -278,12 +258,12 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"a room settlement's schema refusal failed", failedRoom(outsideSchema), http.StatusServiceUnavailable, codeDocServiceUnavailable},
-		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, codeDocServiceUnavailable},
-		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, codeDocServiceUnavailable},
-		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, codeDocServiceUnavailable},
-		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, codeDocSchema},
-		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, codeInternal},
+		{"a room settlement's schema refusal failed", failedRoom(outsideSchema), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, apicode.DocSchema.V1Name()},
+		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError.V1Name()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reader := readingServer(t, database, docs.NewPgVersioned(database), func(documents docs.API) docs.API {
@@ -313,10 +293,8 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 	}
 }
 
-// A refusal of the caller's own write keeps its code when its reason wraps a schema refusal the
-// renderer gave, since writeHandlerError takes DOC_SCHEMA only after the refusals that name the
-// caller's input; the same refusal inside a failed room is that room's 503, which comes first.
 func TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal(t *testing.T) {
+	t.Parallel()
 	refusal := &docs.ErrInvalidAskBlock{Reason: fmt.Errorf("%w: ask \"ask-1\" renders outside the schema", docs.ErrDocSchema)}
 	for _, test := range []struct {
 		name   string
@@ -325,11 +303,11 @@ func TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal(t *testing
 		code   string
 	}{
 		{"the refusal itself", refusal, http.StatusBadRequest, "INVALID_ASK_BLOCK"},
-		{"a room the refusal failed", fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, refusal), http.StatusServiceUnavailable, codeDocServiceUnavailable},
+		{"a room the refusal failed", fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, refusal), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			(&server{}).writeHandlerError(recorder, test.err)
+			(&server{}).writeHandlerError(recorder, nil, test.err)
 			if recorder.Code != test.status || !strings.Contains(recorder.Body.String(), `"code":"`+test.code+`"`) {
 				t.Fatalf("status=%d body=%s, want %d %s", recorder.Code, recorder.Body.String(), test.status, test.code)
 			}
@@ -337,8 +315,6 @@ func TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal(t *testing
 	}
 }
 
-// failingBlockPath is a document service whose block placement fails with err, running during
-// first when it is set, as the reading request's own cancellation would land mid-read.
 type failingBlockPath struct {
 	docs.API
 	err    error
@@ -352,13 +328,11 @@ func (f failingBlockPath) BlockPath(context.Context, string, string) (model.Bloc
 	return model.BlockPath{}, f.err
 }
 
-// readingServer is a second server on database whose document service reads through persist,
-// behind wrap's document service when wrap is set.
 func readingServer(t *testing.T, database *store.Store, persist docs.VersionedStore, wrap func(docs.API) docs.API) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Persistence: persist, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	var service docs.API = documents
 	if wrap != nil {
 		service = wrap(documents)
@@ -373,13 +347,10 @@ func readingServer(t *testing.T, database *store.Store, persist docs.VersionedSt
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 
-// outsideSchemaStore loads every document, for a room or a cold read, as a live tree the Proof
-// schema refuses: element alone, which is an empty callout, needing at least one block, when it is
-// empty, and an element this build does not know otherwise.
 type outsideSchemaStore struct {
 	docs.VersionedStore
 	element string

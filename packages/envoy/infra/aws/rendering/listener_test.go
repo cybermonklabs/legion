@@ -2,6 +2,7 @@ package rendering_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// listenerEnv is a ListenerEnv that Check passes, with both webhooks.
 func listenerEnv() rendering.ListenerEnv {
 	appID, trigger := "1234567", "@legion"
 	return rendering.ListenerEnv{
@@ -23,25 +23,21 @@ func listenerEnv() rendering.ListenerEnv {
 	}
 }
 
-// withoutGitHub drops github's own inputs, as a listener that does not list github gives none.
-func withoutGitHub(e *rendering.ListenerEnv) { e.ReviewerAppId, e.MentionTrigger = nil, nil }
+func withoutGitHub(e *rendering.ListenerEnv) {
+	e.ReviewerAppId, e.VerdictAppId, e.MentionTrigger = nil, nil, nil
+}
 
-// Check refuses each value the listener cannot run on, naming its input. This is the one table of
-// these refusals: aws:WebhookListener tests that its validate runs Check, and `envoy-infra render
-// webhook-listener-env` the flag each refused input maps to. core.ListenerConfig.Check's own
-// refusals are core's; one row here shows that Check runs it.
 func TestListenerEnvCheck(t *testing.T) {
 	appID := func(v string) *string { return &v }
 	intRef := func(v int) *int { return &v }
 	for _, row := range []struct {
 		name   string
 		mutate func(*rendering.ListenerEnv)
-		input  string // the input a refusal names
+		input  string
 		err    string
 	}{
 		{name: "github and slack", mutate: func(*rendering.ListenerEnv) {}},
 		{name: "no webhook", mutate: func(e *rendering.ListenerEnv) { withoutGitHub(e); e.Webhooks = []string{} }},
-		// The webhooks lists this version takes: none, or github then slack.
 		{
 			name:   "github alone",
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"github"} },
@@ -62,7 +58,6 @@ func TestListenerEnvCheck(t *testing.T) {
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"github", "slack", "ghostwispr"} },
 			input:  "webhooks", err: `webhooks ["github" "slack" "ghostwispr"] is not supported`,
 		},
-		// github's inputs while github is listed.
 		{
 			name:   "github without reviewerAppId",
 			mutate: func(e *rendering.ListenerEnv) { e.ReviewerAppId = nil },
@@ -78,7 +73,30 @@ func TestListenerEnvCheck(t *testing.T) {
 			mutate: func(e *rendering.ListenerEnv) { e.MentionTrigger = nil },
 			input:  "mentionTrigger", err: `mentionTrigger is required with webhook "github"`,
 		},
-		// github's inputs while github is not listed, which would otherwise be dropped silently.
+		{name: "github with a verdictAppId", mutate: func(e *rendering.ListenerEnv) { e.VerdictAppId = appID("5341240") }},
+		{
+			name:   "github with a blank verdictAppId",
+			mutate: func(e *rendering.ListenerEnv) { e.VerdictAppId = appID(" ") },
+			input:  "verdictAppId", err: "verdictAppId is blank: give the verdict App's id, or leave it out",
+		},
+		{
+			name:   "github with a verdictAppId that is not a number",
+			mutate: func(e *rendering.ListenerEnv) { e.VerdictAppId = appID("not-a-number") },
+			input:  "verdictAppId", err: `verdictAppId "not-a-number" is not a GitHub App id: a whole number above 0, with no leading zero`,
+		},
+		{
+			name:   "github with a verdictAppId with a leading zero",
+			mutate: func(e *rendering.ListenerEnv) { e.VerdictAppId = appID("05341240") },
+			input:  "verdictAppId", err: `verdictAppId "05341240" is not a GitHub App id`,
+		},
+		{
+			name: "a verdictAppId with github unlisted",
+			mutate: func(e *rendering.ListenerEnv) {
+				withoutGitHub(e)
+				e.Webhooks, e.VerdictAppId = []string{"slack"}, appID("5341240")
+			},
+			input: "verdictAppId", err: `verdictAppId is given for webhook "github", which webhooks does not list`,
+		},
 		{
 			name:   "a reviewerAppId with github unlisted",
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks, e.MentionTrigger = []string{"slack"}, nil },
@@ -99,12 +117,11 @@ func TestListenerEnvCheck(t *testing.T) {
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks, e.ReviewerAppId = []string{}, nil },
 			input:  "mentionTrigger", err: `mentionTrigger is given for webhook "github", which webhooks does not list`,
 		},
-		// The rest of the environment.
 		{
-			name:   "a machineId with a dot, refused by core.ListenerConfig.Check",
-			mutate: func(e *rendering.ListenerEnv) { e.MachineID = "example.host" },
+			name:   "a machineId holding '%', refused by core.ListenerConfig.Check",
+			mutate: func(e *rendering.ListenerEnv) { e.MachineID = "example%2Ehost" },
 			input:  "machineId",
-			err:    "machineId contains '.', which the listener's NATS names or the hub's grant entries cannot carry",
+			err:    "machineId holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names",
 		},
 		{
 			name:   "a blank listenHost",
@@ -125,7 +142,6 @@ func TestListenerEnvCheck(t *testing.T) {
 			name:   "five NATS replicas",
 			mutate: func(e *rendering.ListenerEnv) { e.NatsReplicas = 5 },
 		},
-		// The sender limit, core.CheckSenderLimit's rule, whose own refusals are core's.
 		{
 			name:   "a sender limit",
 			mutate: func(e *rendering.ListenerEnv) { e.SenderMessagesPerMinute, e.SenderMessageBurst = intRef(4), intRef(8) },
@@ -150,4 +166,19 @@ func TestListenerEnvCheck(t *testing.T) {
 			require.Equal(t, row.input, refused.Input)
 		})
 	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestListenerEnvWritesTheVerdictAppIdOnlyWhenGiven(t *testing.T) {
+	e := listenerEnv()
+	e.NatsUrls = []string{"nats://example-bus.example-namespace.internal.example:4222"}
+	without, err := e.Variables()
+	require.NoError(t, err)
+	require.NotContains(t, strings.Join(without, "\n"), "ENVOY_VERDICT_APP_ID")
+
+	verdictApp := "5341240"
+	e.VerdictAppId = &verdictApp
+	with, err := e.Variables()
+	require.NoError(t, err)
+	require.Equal(t, append(without, "ENVOY_VERDICT_APP_ID=5341240"), with)
 }

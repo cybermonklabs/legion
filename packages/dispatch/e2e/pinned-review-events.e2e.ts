@@ -1,19 +1,10 @@
+/** @stack real the server writes each review's event with the document and version it reviewed, and
+ *  the Pinned tab reads the pins back from the reader's stored issue state */
 import { createIssue, createNamedVersion, createProject, reviewArtifact } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// The review margin's Pinned tab draws a pinned event by its own line (`event-description.ts`,
-// through `EventBody`), and a review event's line once read `Approved v1` with no document, so
-// a reader could not tell which document was reviewed. This row pins an approval of the spec's
-// version 1 and a changes request on its version 2, and reads each line whole: the document and
-// the version.
-//
-// The title carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
-//
 // SLOW(>=2s): 3.5 s - a project, an issue with its spec, an approval, a named version and a
-// changes request written first; then one load of the Activity tab, two pin writes and the
-// margin's Pinned tab, which draws each pinned event's own line.
 test("the Pinned tab names the document and the version of each review event", async ({
   browser,
 }) => {

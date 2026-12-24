@@ -1,140 +1,378 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  borderDefault,
-  focusVisibleRing,
-  surfaceBg,
-  textPrimaryOnCanvas,
+  type ChangeEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { heldPress } from "../../components/held-press";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import {
+  bgTransparent,
+  borderStrongHover,
+  focusBorder,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
 } from "../../theme/classes";
+import {
+  borderTransparent,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  focusVisibleRing,
+  inputClasses,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
+import { useTextareaHistory } from "../conversation/textarea-history";
+import {
+  answered,
+  arrival,
+  NOTHING_KEPT,
+  type SentText,
+  usedOn,
+  type WriteAnswer,
+} from "./field-arrival";
 
-/** How long the reader may stop typing before what they wrote is saved. Nothing else in
- *  Dispatch asks a person to press Save, so a priority's title and description are saved as
- *  they are written: once the typing rests, and at once when the field is left. */
-const SAVE_AFTER_MS = 500;
+export const SAVE_AFTER_MS = 500;
 
-/**
- * A field edited where it is read: no edit mode, no Save button. What the reader types is kept
- * here until it rests, then written once; leaving the field writes it immediately, and Enter in
- * a one-line field does both. The reader's own text stands until `value` itself changes, so a
- * refresh of the row underneath never pulls a half-typed word out from under them and the
- * round trip of their own write never shows them the old text again.
- */
-export function InPlaceField({
-  autoFocus = false,
+export function ChangedMeanwhile({
   id,
   label,
-  multiline = false,
-  onDone,
+  mine,
+  onKeepTheirs,
+  onUse,
+}: {
+  id?: string;
+  label: string;
+  mine: readonly string[];
+  onKeepTheirs: () => void;
+  onUse: (text: string) => void;
+}): ReactNode {
+  return (
+    <span
+      aria-label={`${label}, changed by another person`}
+      className={`mt-1 block space-y-1 rounded-lg border p-2 text-sm font-normal ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      id={id}
+      role="alert"
+    >
+      {mine.length === 1 ? (
+        <>
+          <span className="block">Another person changed this while you wrote. Your text:</span>
+          <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
+          <span className="flex flex-wrap gap-3">
+            <button
+              className="font-semibold underline"
+              {...heldPress(false, () => onUse(mine[0]))}
+              type="button"
+            >
+              Use my text
+            </button>
+            <button className="underline" {...heldPress(false, onKeepTheirs)} type="button">
+              Keep their text
+            </button>
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="block">
+            Another person changed this while you wrote. Your texts, newest first:
+          </span>
+          {mine.map((text) => (
+            <span className="block space-y-1" key={text}>
+              <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
+              <button
+                className="font-semibold underline"
+                {...heldPress(false, () => onUse(text))}
+                type="button"
+              >
+                Use this text
+              </button>
+            </span>
+          ))}
+          <button className="block underline" {...heldPress(false, onKeepTheirs)} type="button">
+            Keep their text
+          </button>
+        </>
+      )}
+    </span>
+  );
+}
+
+function stopTimer(timer: { current: number | undefined }): void {
+  window.clearTimeout(timer.current);
+  timer.current = undefined;
+}
+
+function heldText(draft: string, base: string, required: boolean): string {
+  const typed = draft.trim();
+  return required && typed === "" ? base : typed;
+}
+
+function oneLine(text: string): string {
+  return text.replace(/[\r\n]/g, "");
+}
+
+const TITLE_TYPE = "text-[22px] leading-7 font-semibold tracking-tight";
+
+export const HEADING_BOX = `-mx-2 min-w-0 break-words rounded-lg border px-2 py-1 md:py-0 ${TITLE_TYPE} ${borderTransparent} ${textPrimaryOnSurface}`;
+
+export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
+
+export function InPlaceField({
+  closed,
+  kept: keptByPage,
+  keptMadeOn,
+  label,
+  maxLength,
+  noticeAt,
+  onKeptChange,
   onSave,
   options,
   placeholder,
-  rows = 8,
+  required = false,
   value,
 }: {
-  /** Takes the focus as it is drawn: a field the reader opened by clicking what it edits. */
-  autoFocus?: boolean;
-  /** The field's own id, where a visible label points at it rather than wrapping it. */
-  id?: string;
+  closed?: "chip" | "heading";
+  kept?: readonly string[];
+  keptMadeOn?: (text: string) => string | undefined;
   label: string;
-  multiline?: boolean;
-  /** Told when the reader leaves the field, after what they wrote has been sent. */
-  onDone?: () => void;
-  onSave: (next: string) => void;
-  /** What other rows already hold, offered beside the field: a reader picks one of the owners
-   *  the deployment uses, or writes a new one, since nothing bounds what an owner may be. */
+  maxLength?: number;
+  noticeAt?: HTMLElement | null;
+  onKeptChange?: (kept: readonly string[]) => void;
+  // biome-ignore lint/suspicious/noConfusingVoidType: a page that does not say whether its write landed - the owner's - hands a callback that returns nothing, which no answer is (`WriteAnswer`), so the field never reads it as one
+  onSave: (next: string, from: string, on: string) => Promise<WriteAnswer> | void;
   options?: readonly string[];
   placeholder?: string;
-  rows?: number;
+  required?: boolean;
   value: string;
 }): ReactNode {
   const [draft, setDraft] = useState(value);
-  const [editing, setEditing] = useState(false);
+  const [ownKept, setOwnKept] = useState(NOTHING_KEPT);
+  const kept = keptByPage ?? ownKept;
+  const setKept = onKeptChange ?? setOwnKept;
   const timer = useRef<number | undefined>(undefined);
-  const latest = useRef({ draft, value, onSave });
-  latest.current = { draft, value, onSave };
+  const noticeId = useId();
+  const fieldId = useId();
+  const [opened, setOpened] = useState(false);
+  const returningFocus = useRef(false);
+  const box = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const base = useRef(value);
+  const sent = useRef<readonly SentText[]>([]);
+  const made = useRef(value);
+  const [madeOn] = useState(() => new Map<string, string>());
   const seen = useRef(value);
+  const latest = useRef({ draft, kept, onSave, required, setKept });
+  latest.current = { draft, kept, onSave, required, setKept };
 
-  // The server's text wins when it changes under a reader who is not holding the field:
-  // another writer's rename, or this writer's own write coming back. The draft stands until
-  // then, because leaving the field sends a write and the write is a round trip: resetting
-  // the draft while it is in flight would show the reader their own text being undone, and
-  // then written again when the answer lands.
+  const write = (text: string, on = made.current) => {
+    base.current = text;
+    made.current = text;
+    madeOn.set(text, on);
+    const entry: SentText = { state: "out", text };
+    sent.current = [...sent.current, entry];
+    void latest.current.onSave(text, seen.current, on)?.then((answer) => {
+      sent.current = answered(sent.current, entry, answer);
+    });
+  };
+  const save = () => {
+    stopTimer(timer);
+    const text = heldText(latest.current.draft, base.current, latest.current.required);
+    if (text !== base.current) write(text);
+  };
+  const saveNow = useRef(save);
+  saveNow.current = save;
+
   useEffect(() => {
     if (value === seen.current) return;
     seen.current = value;
-    if (!editing) setDraft(value);
-  }, [editing, value]);
+    const { draft: current, kept: mine, required: needed, setKept: keep } = latest.current;
+    const next = arrival(value, heldText(current, base.current, needed), {
+      base: base.current,
+      kept: mine,
+      made: made.current,
+      sent: sent.current,
+    });
+    base.current = next.base;
+    made.current = next.made;
+    sent.current = next.sent;
+    if (next.kept !== mine) keep(next.kept);
+    if (!next.take) return;
+    stopTimer(timer);
+    setDraft(value);
+  }, [value]);
 
-  const stop = () => {
-    if (timer.current !== undefined) window.clearTimeout(timer.current);
-    timer.current = undefined;
-  };
-  const save = () => {
-    stop();
-    const { draft: typed, value: saved, onSave: write } = latest.current;
-    if (typed !== saved) write(typed);
-  };
-  // The timer is cleared through the ref the render that set it wrote to, so the unmount takes
-  // no dependency on this render's own `stop`.
-  useEffect(
-    () => () => {
-      if (timer.current !== undefined) window.clearTimeout(timer.current);
-    },
-    []
-  );
-  // A field opened by a click on what it edits takes the focus once, with the caret at the end
-  // of the text, so the reader writes on from where the text stands.
-  const field = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   useEffect(() => {
-    const node = field.current;
-    if (!autoFocus || node === null) return;
+    const leave = () => saveNow.current();
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, []);
+
+  useEffect(() => {
+    const node = box.current;
+    if (!opened || node === null) return;
     node.focus();
     node.setSelectionRange(node.value.length, node.value.length);
-  }, [autoFocus]);
+  }, [opened]);
 
-  const common = {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` and `opened` are the triggers; the box is read as it stands
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (closed !== "heading" || node === null) return;
+    node.style.height = "auto";
+    node.style.height = `${node.scrollHeight + node.offsetHeight - node.clientHeight}px`;
+  }, [closed, draft, opened]);
+
+  const putBack = (text: string) => {
+    stopTimer(timer);
+    setKept(NOTHING_KEPT);
+    setDraft(text);
+    const newest = sent.current.at(-1);
+    if (newest?.text === text && newest.state === "out") return;
+    const on = usedOn(text, kept, (one) => madeOn.get(one) ?? keptMadeOn?.(one)) ?? made.current;
+    write(text, on);
+  };
+  const notice =
+    kept.length === 0 || noticeAt === null ? null : (
+      <ChangedMeanwhile
+        id={noticeId}
+        label={label}
+        mine={kept}
+        onKeepTheirs={() => setKept(NOTHING_KEPT)}
+        onUse={putBack}
+      />
+    );
+  const describedBy = notice === null ? undefined : noticeId;
+  const placed = noticeAt ? createPortal(notice, noticeAt) : notice;
+  const saveAndClose = () => {
+    save();
+    setDraft((typed) => heldText(typed, base.current, required));
+    setOpened(false);
+  };
+  const focusClosed = (node: HTMLElement | null) => {
+    if (node === null || !returningFocus.current) return;
+    node.focus();
+    returningFocus.current = false;
+  };
+  const took = (text: string) => {
+    setDraft(oneLine(text));
+    stopTimer(timer);
+    timer.current = window.setTimeout(save, SAVE_AFTER_MS);
+  };
+  const headingBox = useTextareaHistory({
+    hostRef: box,
+    normalize: oneLine,
+    value: draft,
+    write: took,
+  });
+  const typing = {
+    "aria-describedby": describedBy,
     "aria-label": label,
-    id,
-    onBlur: () => {
-      setEditing(false);
-      save();
-      onDone?.();
+    maxLength,
+    onBlur: saveAndClose,
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      took(event.target.value),
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (event.key !== "Enter" || inputMethodKey(event)) return;
+      event.preventDefault();
+      if (closed === undefined) {
+        event.currentTarget.blur();
+      } else {
+        returningFocus.current = true;
+        saveAndClose();
+      }
     },
-    onChange: (event: { target: { value: string } }) => {
-      setDraft(event.target.value);
-      stop();
-      timer.current = window.setTimeout(save, SAVE_AFTER_MS);
-    },
-    onFocus: () => setEditing(true),
     placeholder,
-    ref: field,
+    ref: (node: HTMLInputElement | HTMLTextAreaElement | null) => {
+      box.current = node;
+    },
     value: draft,
   };
-  // A plain bordered field: it is the text's one reading, written where it is read, so nothing
-  // hides it until the reader hovers it.
-  const className = `w-full rounded-md border px-2 py-1 text-sm ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas} ${focusVisibleRing}`;
-  if (multiline) return <textarea {...common} className={`${className} font-mono`} rows={rows} />;
+
+  if (closed === "heading") {
+    return (
+      <>
+        {opened ? (
+          <h1 className={`-mx-2 min-w-0 ${TITLE_TYPE} ${textPrimaryOnSurface}`}>
+            <textarea
+              {...typing}
+              className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+              ref={headingBox}
+              rows={1}
+            />
+          </h1>
+        ) : (
+          <h1
+            aria-describedby={describedBy}
+            className={`cursor-text ${HEADING_BOX} ${borderStrongHover}`}
+            onClick={() => setOpened(true)}
+            onFocus={() => {
+              if (!returningFocus.current) setOpened(true);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              setOpened(true);
+            }}
+            ref={focusClosed}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the heading is the title's edit control, as the issue title's heading is, and a keyboard reaches it by Tab.
+            tabIndex={0}
+          >
+            {draft}
+          </h1>
+        )}
+        {placed}
+      </>
+    );
+  }
+
   const listId = options === undefined ? undefined : `${label.replace(/\W+/g, "-")}-options`;
+  const field = (
+    <input
+      {...typing}
+      className={`${closed === undefined ? "w-full py-1" : "min-h-11 w-48 max-w-full py-0.5 sm:min-h-7"} rounded-md border px-2 text-sm text-ellipsis outline-none focus-visible:ring-2 ${inputClasses(true)} ${focusVisibleRing} ${textPrimaryOnSurface}`}
+      id={fieldId}
+      list={listId}
+      title={draft === "" ? undefined : draft}
+      type="text"
+    />
+  );
   return (
     <>
-      <input
-        {...common}
-        className={className}
-        list={listId}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter") return;
-          event.preventDefault();
-          save();
-          event.currentTarget.blur();
-        }}
-        type="text"
-      />
-      {listId === undefined ? null : (
+      {closed === undefined ? (
+        field
+      ) : opened ? (
+        <span className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
+          <label htmlFor={fieldId}>{label}</label>
+          {field}
+        </span>
+      ) : (
+        <button
+          aria-describedby={describedBy}
+          className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+          onClick={() => setOpened(true)}
+          ref={focusClosed}
+          type="button"
+        >
+          <span className="font-normal">{label}</span>
+          <span>{draft === "" ? placeholder : draft}</span>
+        </button>
+      )}
+      {listId === undefined || (closed !== undefined && !opened) ? null : (
         <datalist id={listId}>
           {(options ?? []).map((option) => (
             <option key={option} value={option} />
           ))}
         </datalist>
       )}
+      {placed}
     </>
   );
 }

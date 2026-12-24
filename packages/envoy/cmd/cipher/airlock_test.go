@@ -1,31 +1,24 @@
-// packages/envoy/cmd/cipher/airlock_test.go
-//
-// What a command gets when the broker holds its secret back: the placeholder, the proxy, the
-// NO_PROXY that keeps the bound hosts on it, the trust bundle and the wgetrc beside it, and the
-// tidying each run does first. Nothing here holds a credential — a placeholder stands for one,
-// and the certificate is a public one — so these tests print what they compare.
 package main
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// testAirlockPlaceholder is one placeholder in the broker's own shape: its prefix and 32
-// characters of the alphabet requests.mintPlaceholder draws from.
 const testAirlockPlaceholder = "agent-secrets-placeholder-aBcD1234aBcD1234aBcD1234aBcD1234"
 
-// testAirlockCertificate is the PEM the release carries as the proxy's certificate authority.
-// Nothing here parses it: the bundle is a file of concatenated PEM blocks, and what is tested is
-// that the command's bundle holds both this and the trust it came with.
 const testAirlockCertificate = "-----BEGIN CERTIFICATE-----\nMIIAIRLOCKPROXYCERTIFICATE\n-----END CERTIFICATE-----\n"
 
-// testRelease is a release of one airlock name bound to hosts, with the slots given.
 func testRelease(name string, hosts []string, slots map[string]string) *AirlockRelease {
 	return &AirlockRelease{
 		ProxyURL:      "http://airlock.broker.example:3128",
@@ -35,10 +28,22 @@ func testRelease(name string, hosts []string, slots map[string]string) *AirlockR
 	}
 }
 
-// childEnvMap is buildChildEnv's answer as a map, for a test that asks after single variables.
+func prepareAirlock(environ []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
+	return prepareProxyTrustForCommand(environ, releasedEnv{}, release, grantID, expiresAt, io.Discard)
+}
+
+func releasedOf(t *testing.T, environ []string, values map[string]string, release *AirlockRelease) releasedEnv {
+	t.Helper()
+	released, err := releasedVariables(environ, nil, values, release)
+	if err != nil {
+		t.Fatalf("releasedVariables: %v", err)
+	}
+	return released
+}
+
 func childEnvMap(t *testing.T, environ []string, values map[string]string, release *AirlockRelease, files airlockFiles) map[string]string {
 	t.Helper()
-	env, err := buildChildEnv(environ, values, release, files)
+	env, err := buildChildEnv(environ, releasedOf(t, environ, values, release), release, files)
 	if err != nil {
 		t.Fatalf("buildChildEnv: %v", err)
 	}
@@ -51,12 +56,9 @@ func childEnvMap(t *testing.T, environ []string, values map[string]string, relea
 	return out
 }
 
-// TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy pins the one list the airlock gets wrong in both
-// directions: an entry that stays takes a secret's request past the proxy with a placeholder in
-// it, and an entry that is missing sends a request the proxy refuses (a private address) or
-// cannot reach (the broker itself) through it.
 func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
-	release := testRelease("AIRLOCK_ME", []string{"api.example.com", "*.cdn.example.com"}, map[string]string{"value": testAirlockPlaceholder})
+	t.Parallel()
+	release := testRelease("AIRLOCK_ME", []string{"api.example.com", "*.cdn.example.com", "dispatch.example.test"}, map[string]string{"value": testAirlockPlaceholder})
 	for _, row := range []struct {
 		name        string
 		environ     []string
@@ -102,9 +104,83 @@ func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
 			wantEntries: []string{"broker.internal.example"},
 			wantGone:    []string{"broker.internal.example:8443"},
 		},
+		{
+			name:     "a broker host that is a parent domain of a bound host",
+			environ:  []string{"AGENT_SECRETS_URL=https://example.com"},
+			wantGone: []string{"example.com"},
+		},
+		{
+			name:     "a broker host that is a bound host on another port",
+			environ:  []string{"AGENT_SECRETS_URL=https://api.example.com:8443"},
+			wantGone: []string{"api.example.com"},
+		},
+		{
+			name:     "a broker host under a bound *. name",
+			environ:  []string{"AGENT_SECRETS_URL=https://secrets.cdn.example.com"},
+			wantGone: []string{"secrets.cdn.example.com"},
+		},
+		{
+			name: "an inherited entry with a trailing dot naming a bound host or its parent",
+			environ: []string{
+				"AGENT_SECRETS_URL=https://broker.internal.example",
+				"NO_PROXY=dispatch.example.test.,.dispatch.example.test.,example.test.,.example.test.,intranet.example.org",
+			},
+			wantEntries: []string{"intranet.example.org"},
+			wantGone:    []string{"dispatch.example.test.", ".dispatch.example.test.", "example.test.", ".example.test."},
+		},
+		{
+			name: "an inherited bound host in capitals with a trailing dot",
+			environ: []string{
+				"AGENT_SECRETS_URL=https://broker.internal.example",
+				"NO_PROXY=DISPATCH.EXAMPLE.TEST.,intranet.example.org",
+			},
+			wantEntries: []string{"intranet.example.org"},
+			wantGone:    []string{"DISPATCH.EXAMPLE.TEST."},
+		},
+		{
+			name:     "a broker host that is a bound host with a trailing dot",
+			environ:  []string{"AGENT_SECRETS_URL=https://dispatch.example.test.:8443"},
+			wantGone: []string{"dispatch.example.test.", "dispatch.example.test"},
+		},
+		{
+			name:     "a broker host that is a parent domain of a bound host with a trailing dot",
+			environ:  []string{"AGENT_SECRETS_URL=https://example.test."},
+			wantGone: []string{"example.test.", "example.test"},
+		},
+		{
+			name:        "control: a sibling entry with a trailing dot stays",
+			environ:     []string{"AGENT_SECRETS_URL=https://broker.internal.example", "NO_PROXY=secrets.example.test."},
+			wantEntries: []string{"secrets.example.test.", "broker.internal.example"},
+		},
+		{
+			name:        "an inherited bound host a space joins to another entry",
+			environ:     []string{"AGENT_SECRETS_URL=https://broker.internal.example", "NO_PROXY=other.test dispatch.example.test"},
+			wantEntries: []string{"other.test", "broker.internal.example"},
+			wantGone:    []string{"dispatch.example.test", "other.test dispatch.example.test"},
+		},
+		{
+			name:        "an inherited bound host a tab joins to another entry",
+			environ:     []string{"AGENT_SECRETS_URL=https://broker.internal.example", "NO_PROXY=other.test\tdispatch.example.test"},
+			wantEntries: []string{"other.test", "broker.internal.example"},
+			wantGone:    []string{"dispatch.example.test", "other.test\tdispatch.example.test"},
+		},
+		{
+			name:        "a list of commas, spaces, tabs and a line feed, with bound hosts among it",
+			environ:     []string{"AGENT_SECRETS_URL=https://broker.internal.example", "NO_PROXY=intranet.example.org, other.test\tapi.example.com ,\nx.example.net  .cdn.example.com"},
+			wantEntries: []string{"intranet.example.org", "other.test", "x.example.net", "broker.internal.example"},
+			wantGone:    []string{"api.example.com", ".cdn.example.com"},
+		},
+		{
+			name:        "control: a sibling broker host stays",
+			environ:     []string{"AGENT_SECRETS_URL=https://secrets.example.com"},
+			wantEntries: []string{"secrets.example.com"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := airlockNoProxy(row.environ, release)
+			if strings.ContainsFunc(got, unicode.IsSpace) {
+				t.Errorf("NO_PROXY = %q, want no white space in it", got)
+			}
 			entries := strings.Split(got, ",")
 			has := func(want string) bool {
 				for _, e := range entries {
@@ -128,9 +204,81 @@ func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
 	}
 }
 
-// TestAirlockNoProxyReachesBothSpellings: a client reads one spelling or the other, so the child
-// carries the same list under both.
+func TestAFixedNoProxyEntryOverABoundHostIsDropped(t *testing.T) {
+	t.Parallel()
+	environ := []string{"AGENT_SECRETS_URL=https://secrets.example-tailnet.ts.net"}
+	entries := func(hosts ...string) []string {
+		return strings.Split(airlockNoProxy(environ, testRelease("DISPATCH_RESULTS_TOKEN", hosts, map[string]string{"value": testAirlockPlaceholder})), ",")
+	}
+	dispatch := entries("dispatch.example-tailnet.ts.net")
+	if slices.Contains(dispatch, ".ts.net") || !slices.Contains(dispatch, "secrets.example-tailnet.ts.net") {
+		t.Fatalf("with Dispatch's tailnet name bound, NO_PROXY = %q; want no .ts.net and the broker's own name", dispatch)
+	}
+	for _, fixed := range airlockFixedNoProxy {
+		if fixed != ".ts.net" && !slices.Contains(dispatch, fixed) {
+			t.Errorf("with Dispatch's tailnet name bound, NO_PROXY = %q; want the fixed entry %q kept", dispatch, fixed)
+		}
+	}
+	if github := entries("api.github.com"); !slices.Contains(github, ".ts.net") {
+		t.Fatalf("with api.github.com bound, NO_PROXY = %q; want .ts.net kept", github)
+	}
+}
+
+func TestAirlockNoProxyReachesTheClusterAPIServerDirectly(t *testing.T) {
+	t.Parallel()
+	release := testRelease("AIRLOCK_ME", []string{"api.example.com", "*.cdn.example.com"}, map[string]string{"value": testAirlockPlaceholder})
+	broker := "AGENT_SECRETS_URL=https://broker.internal.example"
+	inherited := "NO_PROXY=intranet.example.org"
+	before := "intranet.example.org," + strings.Join(airlockFixedNoProxy, ",") + ",broker.internal.example"
+	for _, row := range []struct {
+		name    string
+		environ []string
+		release *AirlockRelease
+		want    string
+	}{
+		{"unset", []string{broker, inherited}, release, before},
+		{"empty", []string{broker, inherited, "KUBERNETES_SERVICE_HOST="}, release, before},
+		{"an address in GKE's default Service range", []string{broker, inherited, "KUBERNETES_SERVICE_HOST=34.118.224.1"}, release, before + ",34.118.224.1"},
+		{"an IPv6 address", []string{broker, inherited, "KUBERNETES_SERVICE_HOST=fd00:10:96::1"}, release, before + ",fd00:10:96::1"},
+		{"the last of two entries, as execve reads them", []string{broker, inherited, "KUBERNETES_SERVICE_HOST=198.51.100.7", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, release, before + ",34.118.224.1"},
+		{
+			"an address the inherited list already holds stays where it is, once",
+			[]string{broker, "NO_PROXY=intranet.example.org,34.118.224.1", "KUBERNETES_SERVICE_HOST=34.118.224.1"},
+			release,
+			"intranet.example.org,34.118.224.1," + strings.Join(airlockFixedNoProxy, ",") + ",broker.internal.example",
+		},
+		{
+			"an address the release binds",
+			[]string{broker, inherited, "KUBERNETES_SERVICE_HOST=34.118.224.1"},
+			testRelease("AIRLOCK_ME", []string{"api.example.com", "34.118.224.1"}, map[string]string{"value": testAirlockPlaceholder}),
+			before,
+		},
+		{
+			"an IPv6 address the release binds in brackets with a port",
+			[]string{broker, inherited, "KUBERNETES_SERVICE_HOST=fd00:10:96::1"},
+			testRelease("AIRLOCK_ME", []string{"api.example.com", "[fd00:10:96::1]:443"}, map[string]string{"value": testAirlockPlaceholder}),
+			before,
+		},
+		{
+			"an IPv6 address beside a bound address of the same /112",
+			[]string{broker, inherited, "KUBERNETES_SERVICE_HOST=fd00:10:96::1"},
+			testRelease("AIRLOCK_ME", []string{"api.example.com", "fd00:10:96::5"}, map[string]string{"value": testAirlockPlaceholder}),
+			before + ",fd00:10:96::1",
+		},
+		{"a bound host's name", []string{broker, inherited, "KUBERNETES_SERVICE_HOST=api.example.com"}, release, before},
+		{"a star", []string{broker, inherited, "KUBERNETES_SERVICE_HOST=*"}, release, before},
+		{"a list", []string{broker, inherited, "KUBERNETES_SERVICE_HOST=34.118.224.1,api.example.com"}, release, before},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := airlockNoProxy(row.environ, row.release); got != row.want {
+				t.Errorf("NO_PROXY = %q\nwant        %q", got, row.want)
+			}
+		})
+	}
+}
+
 func TestAirlockNoProxyReachesBothSpellings(t *testing.T) {
+	t.Parallel()
 	release := testRelease("AIRLOCK_ME", []string{"api.example.com"}, map[string]string{"value": testAirlockPlaceholder})
 	env := childEnvMap(t, []string{"AGENT_SECRETS_URL=https://broker.internal.example", "NO_PROXY=intranet.example.org"}, nil, release, testAirlockFiles)
 	if env["NO_PROXY"] != env["no_proxy"] || env["NO_PROXY"] == "" {
@@ -141,9 +289,8 @@ func TestAirlockNoProxyReachesBothSpellings(t *testing.T) {
 	}
 }
 
-// TestAirlockAWSSlotsReachTheirOwnVariables: an AWS key pair behind the airlock is the one secret
-// whose shape every AWS client reads from three variables of its own rather than from the name.
 func TestAirlockAWSSlotsReachTheirOwnVariables(t *testing.T) {
+	t.Parallel()
 	id, secret, token := testAirlockPlaceholder+"-id", testAirlockPlaceholder+"-secret", testAirlockPlaceholder+"-token"
 	for _, row := range []struct {
 		name      string
@@ -177,27 +324,20 @@ func TestAirlockAWSSlotsReachTheirOwnVariables(t *testing.T) {
 	}
 }
 
-// TestAirlockRefusesTwoAWSNames: one environment holds one AWS_ACCESS_KEY_ID, so a grant of two
-// AWS key pairs behind the airlock is refused rather than silently resolved.
 func TestAirlockRefusesTwoAWSNames(t *testing.T) {
-	slots := map[string]string{"aws-access-key-id": testAirlockPlaceholder, "aws-secret-access-key": testAirlockPlaceholder}
-	release := testRelease("AWS_ONE", []string{"*.amazonaws.com"}, slots)
-	release.Names["AWS_TWO"] = AirlockName{Value: testAirlockPlaceholder, Slots: slots, Hosts: []string{"*.amazonaws.com"}}
-	_, err := buildChildEnv([]string{"AGENT_SECRETS_URL=https://broker.internal.example"}, nil, release, testAirlockFiles)
-	if err == nil {
-		t.Fatalf("buildChildEnv accepted two AWS names, want a refusal")
-	}
-	for _, want := range []string{"AWS_ONE", "AWS_TWO", "AWS_ACCESS_KEY_ID"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal %q does not name %s", err, want)
-		}
-	}
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	keyDir := newKeyDir(t)
+	s := newCipherStandIn(t)
+	s.answerRelease(t, "release-empty-variables.json", map[string]releaseEntry{
+		"AWS_ONE": {from: "AIRLOCK_AWS_KEY"},
+		"AWS_TWO": {from: "AIRLOCK_AWS_KEY", shift: 10},
+	})
+	requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, fillLine("AWS_ONE", "AWS_TWO", "AWS_ACCESS_KEY_ID"), "AWS_ONE", "AWS_TWO")
 }
 
-// TestAirlockProxyURLCarriesThePasswordAndParsesBack: the proxy reads the password of a Basic
-// credential, so the URL must carry it and every client must be able to parse it out again,
-// whether or not the placeholder holds a character a URL must escape.
 func TestAirlockProxyURLCarriesThePasswordAndParsesBack(t *testing.T) {
+	t.Parallel()
 	for _, password := range []string{
 		testAirlockPlaceholder,
 		"needs:escaping/@ and?more#",
@@ -215,8 +355,8 @@ func TestAirlockProxyURLCarriesThePasswordAndParsesBack(t *testing.T) {
 		if parsed.User == nil {
 			t.Fatalf("the proxy URL %q carries no credential", got)
 		}
-		if parsed.User.Username() != "agent-secrets" {
-			t.Errorf("the proxy URL's user is %q, want agent-secrets", parsed.User.Username())
+		if !cipheraddr.NamesAirlockProxy(got) {
+			t.Errorf("the proxy URL's user is %q, which cipheraddr.NamesAirlockProxy does not know as the airlock's", parsed.User.Username())
 		}
 		back, set := parsed.User.Password()
 		if !set || back != password {
@@ -228,9 +368,8 @@ func TestAirlockProxyURLCarriesThePasswordAndParsesBack(t *testing.T) {
 	}
 }
 
-// TestAirlockProxyURLRefusesAnUnusableOne: a URL with no host would leave every client with a
-// proxy setting it cannot dial, so it is a refusal rather than a broken environment.
 func TestAirlockProxyURLRefusesAnUnusableOne(t *testing.T) {
+	t.Parallel()
 	release := testRelease("AIRLOCK_ME", nil, nil)
 	release.ProxyURL = "not a url at all"
 	if _, err := airlockProxyURL(release); err == nil {
@@ -238,12 +377,8 @@ func TestAirlockProxyURLRefusesAnUnusableOne(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockWritesTheTrustBundleAndWgetrc pins the two files: where they are, their
-// modes and their directory's, that the bundle holds the trust the command came with as well as
-// the proxy's certificate, that the wgetrc keeps the lines of an inherited one and names the
-// bundle, and that neither file is in the working directory, which a check of this change greps
-// for the secret's value.
 func TestPrepareAirlockWritesTheTrustBundleAndWgetrc(t *testing.T) {
+	t.Parallel()
 	runtimeDir := t.TempDir()
 	inheritedRoots := filepath.Join(t.TempDir(), "roots.pem")
 	const rootPEM = "-----BEGIN CERTIFICATE-----\nMIIINHERITEDROOT\n-----END CERTIFICATE-----\n"
@@ -265,7 +400,7 @@ func TestPrepareAirlockWritesTheTrustBundleAndWgetrc(t *testing.T) {
 		t.Fatalf("prepareAirlock: %v", err)
 	}
 
-	dir := filepath.Join(runtimeDir, "agent-secrets", "airlock", "grant-one")
+	dir := grantDirOf(t, filepath.Join(runtimeDir, "agent-secrets", "airlock"), "grant-one", files.bundle)
 	if filepath.Dir(files.bundle) != dir || filepath.Dir(files.wgetrc) != dir {
 		t.Fatalf("the files are at %q and %q, want both under %q", files.bundle, files.wgetrc, dir)
 	}
@@ -321,9 +456,8 @@ func TestPrepareAirlockWritesTheTrustBundleAndWgetrc(t *testing.T) {
 	}
 }
 
-// TestTrustBundleWithoutASystemOneIsTheProxyAlone: a machine with no trust file to name leaves
-// the command the proxy's certificate and nothing else, which is what it had.
 func TestTrustBundleWithoutASystemOneIsTheProxyAlone(t *testing.T) {
+	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "not-there.pem")
 	got := string(trustBundle([]string{"SSL_CERT_FILE=" + missing}, testAirlockCertificate))
 	if got != testAirlockCertificate && !strings.Contains(got, testAirlockCertificate) {
@@ -334,16 +468,8 @@ func TestTrustBundleWithoutASystemOneIsTheProxyAlone(t *testing.T) {
 	}
 }
 
-// TestTrustBundleKeepsEveryBundleVariablesTrust: the bundle is the trust the command would have
-// had, and a command that names a private authority in any bundle variable - not SSL_CERT_FILE
-// alone - would have had that authority. Its calls to that authority's hosts go direct, since
-// NO_PROXY sends every host no entry binds direct, so a bundle without it fails them. A variable
-// naming a file that cannot be read names no trust the command would have had either, and the
-// run goes on without it; a second variable naming a file already in the bundle adds nothing.
-// GRPC_DEFAULT_SSL_ROOTS_FILE_PATH is one of them: gRPC's C core reads its roots from that file
-// alone, as curl, Python requests, git and the AWS SDKs read theirs from their own variable alone,
-// and its authority joins the bundle as theirs do.
 func TestTrustBundleKeepsEveryBundleVariablesTrust(t *testing.T) {
+	t.Parallel()
 	const (
 		systemRoots = "-----BEGIN CERTIFICATE-----\nMIIINHERITEDROOT\n-----END CERTIFICATE-----\n"
 		nodeRoot    = "-----BEGIN CERTIFICATE-----\nMIIICORPORATEROOT\n-----END CERTIFICATE-----\n"
@@ -366,7 +492,7 @@ func TestTrustBundleKeepsEveryBundleVariablesTrust(t *testing.T) {
 		"SSL_CERT_FILE=" + roots,
 		"NODE_EXTRA_CA_CERTS=" + node,
 		"REQUESTS_CA_BUNDLE=" + python,
-		"AWS_CA_BUNDLE=" + node, // the same file twice: its certificate goes in once
+		"AWS_CA_BUNDLE=" + node,
 		"CURL_CA_BUNDLE=" + unreadable,
 		"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=" + grpcRoots,
 	}
@@ -403,12 +529,9 @@ func TestTrustBundleKeepsEveryBundleVariablesTrust(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockTidiesWhatEarlierRunsLeft: nothing of this CLI runs once the command starts,
-// so each run tidies first. A grant that has expired goes, one whose run never finished writing
-// (no expires file) goes, the directory a run that died left part-built goes once it is older
-// than any build, one that lasts until its session ends stays, the directory another run is
-// building now stays, and this run's own directory is there when it returns.
+// If this test fails because it is brittle, delete it.
 func TestPrepareAirlockTidiesWhatEarlierRunsLeft(t *testing.T) {
+	t.Parallel()
 	runtimeDir := t.TempDir()
 	root := filepath.Join(runtimeDir, "agent-secrets", "airlock")
 	leave := func(name, expires string, writeExpires bool) string {
@@ -451,21 +574,13 @@ func TestPrepareAirlockTidiesWhatEarlierRunsLeft(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockIsNeverSeenHalfWrittenByAnotherRunsTidy drives the interleaving two runs
-// that share a runtime directory really have - parallel tool calls of one agent do - with one
-// run preparing while another run's tidy sweeps the same root. A directory under its final name
-// must hold every file this run's command will read, the expires file among them: a tidy that
-// finds no expires file reads the directory as one a run left unfinished and removes it, which
-// takes away the other run's bundle while it is being written.
 func TestPrepareAirlockIsNeverSeenHalfWrittenByAnotherRunsTidy(t *testing.T) {
+	t.Parallel()
 	runtimeDir := t.TempDir()
 	root := filepath.Join(runtimeDir, "agent-secrets", "airlock")
 	environ := []string{"XDG_RUNTIME_DIR=" + runtimeDir}
 	expires := time.Now().Add(time.Hour)
 
-	// The other run: its tidy keeps its own grant alone, and after each sweep it reads what is
-	// left under a final name. Each complaint is sent once; the preparations go on either way,
-	// since a run that fails outright is the same bug seen from the other side.
 	complaints := make(chan string, 1)
 	stop, swept := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -483,7 +598,7 @@ func TestPrepareAirlockIsNeverSeenHalfWrittenByAnotherRunsTidy(t *testing.T) {
 			}
 			for _, entry := range entries {
 				if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-					continue // a directory a run is still building, which carries no final name
+					continue
 				}
 				for _, name := range []string{"ca-bundle.pem", "wgetrc", "expires"} {
 					if _, err := os.Stat(filepath.Join(root, entry.Name(), name)); err != nil {
@@ -505,9 +620,7 @@ func TestPrepareAirlockIsNeverSeenHalfWrittenByAnotherRunsTidy(t *testing.T) {
 			<-swept
 			t.Fatalf("%s: prepareAirlock while another run tidied the same root: %v", grant, err)
 		}
-		if filepath.Dir(files.bundle) != filepath.Join(root, grant) {
-			t.Fatalf("%s: the bundle is at %q, want it under %q", grant, files.bundle, filepath.Join(root, grant))
-		}
+		grantDirOf(t, root, grant, files.bundle)
 	}
 	close(stop)
 	<-swept
@@ -518,11 +631,8 @@ func TestPrepareAirlockIsNeverSeenHalfWrittenByAnotherRunsTidy(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockTwiceForOneGrantKeepsTheDirectoryThatIsThere: two runs can be given the same
-// grant, and the second finds the first's finished directory under the name its own would take.
-// It answers that directory rather than writing over files the first run's command may be
-// reading at that moment, and the directory it built for itself is gone.
 func TestPrepareAirlockTwiceForOneGrantKeepsTheDirectoryThatIsThere(t *testing.T) {
+	t.Parallel()
 	runtimeDir := t.TempDir()
 	environ := []string{"XDG_RUNTIME_DIR=" + runtimeDir}
 	expires := time.Now().Add(time.Hour)
@@ -534,7 +644,7 @@ func TestPrepareAirlockTwiceForOneGrantKeepsTheDirectoryThatIsThere(t *testing.T
 	if err != nil {
 		t.Fatalf("the second run for the same grant: %v", err)
 	}
-	if second != first {
+	if second.bundle != first.bundle || second.wgetrc != first.wgetrc {
 		t.Fatalf("the second run answers %+v, want the first run's %+v", second, first)
 	}
 	for _, path := range []string{first.bundle, first.wgetrc, filepath.Join(filepath.Dir(first.bundle), "expires")} {
@@ -546,24 +656,23 @@ func TestPrepareAirlockTwiceForOneGrantKeepsTheDirectoryThatIsThere(t *testing.T
 	if err != nil {
 		t.Fatalf("read the airlock root: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "grant-one" {
-		names := make([]string, len(entries))
-		for i, entry := range entries {
-			names[i] = entry.Name()
-		}
-		t.Fatalf("the airlock root holds %v, want the one grant directory: the second run's own is left behind", names)
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	if want := []string{proxyTrustKeyFile, filepath.Base(filepath.Dir(first.bundle))}; !slices.Equal(names, want) {
+		t.Fatalf("the airlock root holds %v, want %v, the key and the one grant directory: the second run's own is left behind", names, want)
 	}
 }
 
-// TestPrepareAirlockFallsBackToTheTemporaryDirectory: a session with no XDG_RUNTIME_DIR writes
-// under TMPDIR, and never into the working directory.
 func TestPrepareAirlockFallsBackToTheTemporaryDirectory(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	files, err := prepareAirlock([]string{"TMPDIR=" + tmp}, testRelease("AIRLOCK_ME", nil, nil), "grant-one", nil)
 	if err != nil {
 		t.Fatalf("prepareAirlock: %v", err)
 	}
-	want := filepath.Join(tmp, "agent-secrets", "airlock", "grant-one")
+	want := grantDirOf(t, filepath.Join(tmp, "agent-secrets", "airlock"), "grant-one", files.bundle)
 	if filepath.Dir(files.bundle) != want {
 		t.Fatalf("the bundle is at %q, want it under %q", files.bundle, want)
 	}
@@ -576,18 +685,8 @@ func TestPrepareAirlockFallsBackToTheTemporaryDirectory(t *testing.T) {
 	}
 }
 
-// TestTheSharedTemporaryRootNamesThisUser: a session with neither XDG_RUNTIME_DIR nor TMPDIR in
-// the environment it hands this CLI falls back to the system temporary directory, which every
-// other user of the machine writes in too, and what goes under the root is the trust bundle the
-// command verifies each of its direct calls against. The uid in the first element is what keeps
-// a plain "agent-secrets" another user made from being the directory this run writes in. A base
-// the session named itself is the session's own, so it carries no uid.
-//
-// The row names the system temporary directory by setting this process's own TMPDIR, which is
-// where os.TempDir reads it, rather than calling os.TempDir itself: a test file of this module
-// that calls it is one internal/testtmp's placement check refuses, since that is how a test
-// comes to place a directory wherever it runs.
 func TestTheSharedTemporaryRootNamesThisUser(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of TMPDIR).
 	joined := func(environ []string) string {
 		base, elements := airlockRootParts(environ)
 		return filepath.Join(base, elements[0], elements[1])
@@ -605,17 +704,13 @@ func TestTheSharedTemporaryRootNamesThisUser(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockRefusesARootOthersCanWriteIn: a mode that lets a group or the world in is how
-// another user comes to hold a root without the directory ever changing hands, and what they
-// would hold is the trust bundle every direct call of the command is verified against. The run is
-// refused with the path, and nothing is written under it.
 func TestPrepareAirlockRefusesARootOthersCanWriteIn(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	root := filepath.Join(base, "agent-secrets", "airlock")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatalf("make the root: %v", err)
 	}
-	// Chmod rather than a mode asked of MkdirAll, which takes the umask off what it is given.
 	if err := os.Chmod(root, 0o777); err != nil {
 		t.Fatalf("open the root to everybody: %v", err)
 	}
@@ -635,10 +730,8 @@ func TestPrepareAirlockRefusesARootOthersCanWriteIn(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockRefusesARootThatIsASymbolicLink: a link is a root whose real directory
-// whoever made the link chose, so the files would be written and read somewhere this run never
-// named. It is refused with the path, and the directory the link points at is left empty.
 func TestPrepareAirlockRefusesARootThatIsASymbolicLink(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	elsewhere := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(base, "agent-secrets"), 0o700); err != nil {
@@ -664,16 +757,8 @@ func TestPrepareAirlockRefusesARootThatIsASymbolicLink(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockRefusesAParentOthersCanWriteIn: the root is two directories this CLI makes
-// — "agent-secrets" under a base the session named, "agent-secrets-<uid>" under the shared
-// temporary one, and "airlock" under either — and the check reaches both. A parent another user
-// can write in is one they can rename the checked directory out of between the check and the
-// write, and put their own wgetrc and trust bundle where the command will read them, so the run
-// is refused with that parent's path and nothing is written under it.
-//
-// A parent another user owns is the same hole and cannot be made here, since this test runs as
-// one unprivileged user; the mode is the shape of it this pod can stand up.
 func TestPrepareAirlockRefusesAParentOthersCanWriteIn(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of TMPDIR).
 	for _, row := range []struct {
 		name   string
 		shared bool
@@ -686,9 +771,6 @@ func TestPrepareAirlockRefusesAParentOthersCanWriteIn(t *testing.T) {
 			var environ []string
 			parent := filepath.Join(base, "agent-secrets")
 			if row.shared {
-				// The system temporary directory is this process's own TMPDIR, which is
-				// where os.TempDir reads it; the CLI is handed an environment naming
-				// neither variable, which is the session that falls back to it.
 				t.Setenv("TMPDIR", base)
 				parent = filepath.Join(base, fmt.Sprintf("agent-secrets-%d", os.Getuid()))
 			} else {
@@ -697,8 +779,6 @@ func TestPrepareAirlockRefusesAParentOthersCanWriteIn(t *testing.T) {
 			if err := os.Mkdir(parent, 0o700); err != nil {
 				t.Fatalf("make the root's parent: %v", err)
 			}
-			// Chmod rather than a mode asked of Mkdir, which takes the umask off what it is
-			// given.
 			if err := os.Chmod(parent, 0o777); err != nil {
 				t.Fatalf("open the root's parent to everybody: %v", err)
 			}
@@ -720,11 +800,8 @@ func TestPrepareAirlockRefusesAParentOthersCanWriteIn(t *testing.T) {
 	}
 }
 
-// TestPrepareAirlockRefusesAParentThatIsASymbolicLink: a link in the parent's place sends the
-// root, and everything written under it, wherever whoever made the link pointed it. Making the
-// root with one Mkdir per element rather than following the link is what sees it, so the run is
-// refused with the parent's path and the directory the link points at is left empty.
 func TestPrepareAirlockRefusesAParentThatIsASymbolicLink(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	elsewhere := t.TempDir()
 	parent := filepath.Join(base, "agent-secrets")
@@ -747,11 +824,8 @@ func TestPrepareAirlockRefusesAParentThatIsASymbolicLink(t *testing.T) {
 	}
 }
 
-// TestExecFormRunsACommandForANameBehindTheAirlock is the whole form end to end against the
-// package's fake broker: a grant whose answer carries an airlock name and no value for it is not
-// the "released no value" refusal, the command runs, its source line is the one it has always
-// been, and its environment holds the placeholder and the proxy.
 func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
@@ -761,10 +835,9 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir,
 		[]string{
 			"XDG_RUNTIME_DIR=" + runtimeDir, "AGENT_SECRETS_HELPER_SOCK=",
-			// Both spellings, since the machine running this test may hold either and the
-			// lower-case one wins: what is under test is the list the child gets.
 			"NO_PROXY=api.example.com,intranet.example.org",
 			"no_proxy=api.example.com,intranet.example.org",
+			"KUBERNETES_SERVICE_HOST=34.118.224.1",
 		},
 		"AIRLOCK_ME", "--", "env")
 	if exit != 0 {
@@ -795,17 +868,26 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 			t.Errorf("the command's %s is %q, want %q", key, env[key], want)
 		}
 	}
-	// The bound host is off the inherited list and the entry that names nothing bound is on it.
 	if strings.Contains(env["NO_PROXY"], "api.example.com") || !strings.Contains(env["NO_PROXY"], "intranet.example.org") {
 		t.Errorf("the command's NO_PROXY is %q, want the bound host gone and the other inherited entry kept", env["NO_PROXY"])
 	}
-	bundle := filepath.Join(runtimeDir, "agent-secrets", "airlock", "grant-airlock", "ca-bundle.pem")
+	for _, key := range []string{"NO_PROXY", "no_proxy"} {
+		if !slices.Contains(strings.Split(env[key], ","), "34.118.224.1") {
+			t.Errorf("the command's %s is %q, want the cluster API server's address 34.118.224.1 in it", key, env[key])
+		}
+	}
+	airlockRoot := filepath.Join(runtimeDir, "agent-secrets", "airlock")
+	bundle := env["CURL_CA_BUNDLE"]
+	grantDir := grantDirOf(t, airlockRoot, "grant-airlock", bundle)
+	if filepath.Base(bundle) != "ca-bundle.pem" {
+		t.Errorf("the command's CURL_CA_BUNDLE is %q, want the grant directory's ca-bundle.pem", bundle)
+	}
 	for _, key := range airlockBundleVars {
 		if env[key] != bundle {
 			t.Errorf("the command's %s is %q, want %q", key, env[key], bundle)
 		}
 	}
-	if want := filepath.Join(runtimeDir, "agent-secrets", "airlock", "grant-airlock", "wgetrc"); env["WGETRC"] != want {
+	if want := filepath.Join(grantDir, "wgetrc"); env["WGETRC"] != want {
 		t.Errorf("the command's WGETRC is %q, want %q", env["WGETRC"], want)
 	}
 	if env["AGENT_SECRETS_URL"] != broker.URL {

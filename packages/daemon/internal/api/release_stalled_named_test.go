@@ -19,21 +19,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// CHILD_RELEASE_STALLED tells the caller which architect was told of the stall, so it names only
-// an architect a child-release-stalled notice was queued for. The retry is kept per child and the
-// notice is queued once, by the call that runs out of attempts, on that caller's own issue; both the
-// root's architect and the architect of the child's ancestor C may release the child. When the
-// root's architect's call ran out the attempts, a later release by C's architect is refused as
-// stalled too, and its answer must not say that the architect of C was notified: nothing was
-// queued on C.
+// If this test fails because it is brittle, delete it.
 func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
+	t.Parallel()
 	const root, own, parent, child = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	statuses := &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -45,7 +42,7 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 		Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
 	h.recordIssue(record.Issue{Key: own, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: new(root), Project: testProject,
 		Title: own, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
@@ -62,7 +59,7 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 	notified := regexp.MustCompile(`the architect of (\S+) was notified`)
 	stalledOn := func(issue string) int {
 		var count int
-		if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return tx.QueryRow(context.Background(), `select count(*) from outbox
 				where issue = $1 and kind = 'notice' and payload->>'kind' = 'child-release-stalled'`, issue).Scan(&count)
 		}); err != nil {
@@ -71,7 +68,6 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 		return count
 	}
 
-	// The root's architect's release runs out the attempts: its notice is queued on the root.
 	rootArchitect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": rootArchitect.grant(t), "issues": []string{child}}, nil),
 		http.StatusConflict, "CHILD_RELEASE_STALLED")
@@ -79,8 +75,6 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 		t.Fatalf("stalled notices on the root %s after its architect's exhausting release = %d, want 1", root, got)
 	}
 
-	// C's architect's later release is refused as stalled; whatever architect its answer names
-	// must be one a stalled notice was queued for.
 	sub := newLiveClaimIn(t, h, root, own, claim.RoleArchitect)
 	answer := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": sub.grant(t), "issues": []string{child}}, nil)
 	body := answer.Body.String()

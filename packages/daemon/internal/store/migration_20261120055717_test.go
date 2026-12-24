@@ -6,17 +6,10 @@ import (
 	"testing"
 )
 
-// valueSequencesVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const valueSequencesVersion = 20261120055717
 
-// valueSequencesRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const valueSequencesRelease = "the release that fences each value of the copy of Dispatch's issues"
 
-// copyRowSequences is one row of the copy of Dispatch's issues as this test reads it: the
-// sequence of the newest reading the row took (dispatch_seq), the sequence of each value, and the
-// two values no release before this one wrote.
 type copyRowSequences struct {
 	DispatchSeq, StatusSeq, ParentSeq, BlockersSeq int64
 	Labels                                         []string
@@ -24,19 +17,8 @@ type copyRowSequences struct {
 	LabelsSeq, RankSeq                             int64
 }
 
-// 20261120055717 gives each value of the copy of Dispatch's issues (dispatch_issues) the sequence
-// of the reading that wrote it, adds labels and rank, and marks each project the copy holds rows
-// of, so the first boot of that project on this release empties those rows and fills them again
-// from its listing. A row the release before left took all its values at its dispatch_seq, which
-// is what that release's rule said of it, so its status, parent and blockers each take that
-// sequence; its labels and rank, which no reading wrote, are empty at 0. A row of no project gets
-// no mark. The release before names none of the new columns, and its insert still lands, each new
-// column at its default.
-//
-// The way back, the last paragraph of the migration's header (migrations.WayBack), marks each
-// project again, so its next boot on this release refills it: the mark a boot stamped reads
-// unstamped again, and a mark no boot stamped stays as it was.
 func TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, valueSequencesVersion-1)
@@ -46,7 +28,6 @@ func TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// The release before's insert names these columns and no other (record's PutDispatchIssue).
 	const releaseBeforesInsert = `insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME', 'in_progress', '{ACME-2}', 5, 'ACME-9'),
 		('ACME-2', 'ACME', 'todo', '{}', 7, null),

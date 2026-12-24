@@ -7,12 +7,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -24,10 +22,10 @@ func pendingLine(id, owner string, firstLoad bool) string {
 
 // createdWithoutValue is a secret owned by owner at tier agent, holding no value, that the store
 // created at created, carrying the create label `agent-secrets secret create` gives a secret it
-// makes before its value (secrets.CreateLabel).
-func createdWithoutValue(name string, created time.Time) secrets.LocalSecret {
+// makes before its value (secretstore.CreateLabel).
+func createdWithoutValue(name string, created time.Time) memory.Secret {
 	s := policytest.Secret(name, owner, policy.TierAgent, "")
-	s.Tags[secrets.CreateLabel] = "0123456789abcdef0123456789abcdef"
+	s.Tags[secretstore.CreateLabel] = "0123456789abcdef0123456789abcdef"
 	s.CreatedAt = &created
 	return s
 }
@@ -41,17 +39,18 @@ func createdWithoutValue(name string, created time.Time) secrets.LocalSecret {
 // moment `agent-secrets secret create` ends its prompt and discards the secret, the load refuses
 // it no-current-value, with the ERROR line and the series that refusal has always had. The ten
 // minutes are written here as a literal, so a change of the window fails this test.
+// If this test fails because it is brittle, delete it.
 func TestASecretWithoutAValueIsPendingForItsFirstTenMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		created := time.Now()
-		store := secrets.NewLocal(createdWithoutValue("WAITING_KEY", created))
+		store := memory.New(createdWithoutValue("WAITING_KEY", created))
 		registry := metrics.New()
 		logged := policytest.CaptureLog(t)
 		cur := policytest.MeteredCurrent(t, store, registry)
 		id := policytest.ID("WAITING_KEY")
 		ctx := context.Background()
 
-		want := pendingLine(id, owner, true)
+		want := pendingLine(id, owner, true) + noProfilesLine
 		requirePending := func(when string) {
 			t.Helper()
 			set := cur.Get()
@@ -102,7 +101,7 @@ func TestASecretWithoutAValueIsPendingForItsFirstTenMinutes(t *testing.T) {
 func TestAStrandedSecretIsRefusedButNeverDeleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
-		store := secrets.NewLocal(createdWithoutValue("STRANDED_KEY", time.Now()))
+		store := memory.New(createdWithoutValue("STRANDED_KEY", time.Now()))
 		cur := policytest.Current(t, store)
 		id := policytest.ID("STRANDED_KEY")
 
@@ -114,8 +113,8 @@ func TestAStrandedSecretIsRefusedButNeverDeleted(t *testing.T) {
 		if refusal := set.Refused[id]; refusal.Reason != policy.ReasonNoCurrentValue || len(set.Pending) != 0 {
 			t.Fatalf("past the window: refused %+v, pending %+v; want STRANDED_KEY refused no-current-value", set.Refused, set.Pending)
 		}
-		held, err := store.DescribeSecret(ctx, &secretsmanager.DescribeSecretInput{SecretId: aws.String(id)})
-		if err != nil || held.DeletedDate != nil || secrets.HasCurrentVersion(held.VersionIdsToStages) {
+		held, err := store.Describe(ctx, id, secretstore.ReadOptions{IncludeDeleted: true})
+		if err != nil || !held.Deleted.IsZero() || held.HasCurrentValue {
 			t.Fatalf("the store answers %+v, %v; want it still holding STRANDED_KEY with no current value, since the broker deletes nothing", held, err)
 		}
 	})
@@ -124,13 +123,14 @@ func TestAStrandedSecretIsRefusedButNeverDeleted(t *testing.T) {
 // TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines: a pending secret whose value lands
 // within the window is served at the next reread, writing nothing beyond the one pending line;
 // one deleted within the window leaves the policy writing nothing either.
+// If this test fails because it is brittle, delete it.
 func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now()
-		store := secrets.NewLocal(createdWithoutValue("FILLED_KEY", now), createdWithoutValue("DROPPED_KEY", now))
+		store := memory.New(createdWithoutValue("FILLED_KEY", now), createdWithoutValue("DROPPED_KEY", now))
 		logged := policytest.CaptureLog(t)
 		cur := policytest.Current(t, store)
-		want := pendingLine(policytest.ID("DROPPED_KEY"), owner, true) + pendingLine(policytest.ID("FILLED_KEY"), owner, true)
+		want := pendingLine(policytest.ID("DROPPED_KEY"), owner, true) + pendingLine(policytest.ID("FILLED_KEY"), owner, true) + noProfilesLine
 		if logged.String() != want {
 			t.Fatalf("the first load logged\n%s\nwant\n%s", logged, want)
 		}
@@ -138,9 +138,9 @@ func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 		filled := policytest.Secret("FILLED_KEY", owner, policy.TierAgent, "v1")
 		filled.CreatedAt = &now
 		store.Put(filled)
-		if _, err := store.DeleteSecret(context.Background(), &secretsmanager.DeleteSecretInput{SecretId: aws.String(policytest.ID("DROPPED_KEY"))}); err != nil {
-			t.Fatal(err)
-		}
+		dropped, _ := store.Get(policytest.ID("DROPPED_KEY"))
+		dropped.DeletedAt = &now
+		store.Put(dropped)
 		for _, name := range []string{"FILLED_KEY", "DROPPED_KEY"} {
 			if _, err := cur.RefreshOne(context.Background(), name); err != nil {
 				t.Fatalf("RefreshOne(%s): %v", name, err)
@@ -160,8 +160,9 @@ func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 // a secret with no value - Secrets Manager's ListSecrets names one for every secret, so this is a
 // listing that left it out - gives the policy no way to tell a create in flight from an abandoned
 // one, so it refuses the secret no-current-value at once, as it always did.
+// If this test fails because it is brittle, delete it.
 func TestASecretWithoutAValueOrACreationTimeIsRefusedAtOnce(t *testing.T) {
-	store := secrets.NewLocal(policytest.Secret("UNDATED_KEY", owner, policy.TierAgent, ""))
+	store := memory.New(policytest.Secret("UNDATED_KEY", owner, policy.TierAgent, ""))
 	set, err := policytest.Loader(store).Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +179,7 @@ func TestAYoungSecretWithoutAValueOrTheCreateLabelIsRefusedAtOnce(t *testing.T) 
 	unlabelled := policytest.Secret("UNLABELLED_KEY", owner, policy.TierAgent, "")
 	now := time.Now()
 	unlabelled.CreatedAt = &now
-	set, err := policytest.Loader(secrets.NewLocal(unlabelled)).Load(context.Background())
+	set, err := policytest.Loader(memory.New(unlabelled)).Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,7 @@ func TestAYoungSecretWithoutAValueOrTheCreateLabelIsRefusedAtOnce(t *testing.T) 
 // it is pending, at ten minutes it is not, with the same set.
 func TestAPendingAnswerEndsAtTenMinutesWithoutAReload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := secrets.NewLocal(createdWithoutValue("WAITING_KEY", time.Now()))
+		store := memory.New(createdWithoutValue("WAITING_KEY", time.Now()))
 		cur := policytest.Current(t, store)
 		set := cur.Get()
 		time.Sleep(10*time.Minute - time.Second)
@@ -214,7 +215,7 @@ func TestAPendingAnswerEndsAtTenMinutesWithoutAReload(t *testing.T) {
 // clock has not moved.
 func TestTheLoadAndThePendingAnswerReadOneClock(t *testing.T) {
 	created := time.Now()
-	store := secrets.NewLocal(createdWithoutValue("WAITING_KEY", created))
+	store := memory.New(createdWithoutValue("WAITING_KEY", created))
 	cur := policytest.Current(t, store)
 	id := policytest.ID("WAITING_KEY")
 	if _, waits := cur.Get().Pending[id]; !waits {

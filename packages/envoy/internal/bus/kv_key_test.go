@@ -3,32 +3,26 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A KV call builds its subjects from its key, which nats.go checks only for the characters a key may
-// hold. A key long enough to take the subject past the server's protocol line would close the
-// connection every subscription and watcher of the client runs on, and one holding an empty token
-// (`a..b`, which nats.go allows) names a subject no stream matches; one outside nats.go's key
-// alphabet (`ses:bad`) nats.go refuses itself. The handle a bucket opens with refuses each as the
-// ErrRefused it is, naming the key or its size, before sending anything, on every call that builds a
-// subject from its key, and the key outside the alphabet on a get by revision too, which builds none,
-// whether the open created the bucket or found it.
 func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -53,19 +47,18 @@ func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	}
 }
 
-// requireKeysChecked fails the test unless kv refuses a key NATS would refuse on every call that
-// takes one and still takes the longest key that fits, the control keys spelled with letter.
 func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string) {
 	t.Helper()
+	leaderRead := testwait.Context(t)
 
 	calls := map[string]func(key string) error{
 		"Get": func(key string) error { _, err := kv.Get(key); return err },
-		// The leader-answered read builds its own request rather than letting nats.go build one,
-		// so it refuses the keys Get refuses itself, before anything is sent (RefusesRead).
 		"GetFromLeader": func(key string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, err := kv.GetFromLeader(ctx, key)
+			_, err := kv.GetFromLeader(leaderRead, key)
+			return err
+		},
+		"GetRevisionFromLeader": func(key string) error {
+			_, err := kv.GetRevisionFromLeader(leaderRead, key, 1)
 			return err
 		},
 		"Put":       func(key string) error { _, err := kv.Put(key, []byte("v")); return err },
@@ -88,20 +81,14 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 			return err
 		},
 	}
-	// A get by revision names the revision, not the key, in its subject, so only nats.go's alphabet
-	// check refuses a key there.
 	everyCall := maps.Clone(calls)
 	everyCall["GetRevision"] = func(key string) error { _, err := kv.GetRevision(key, 1); return err }
 	for _, tc := range []struct {
-		name string
-		key  string
-		want error
-		says string
-		// also is nats.go's own error, which a caller that asks for it still finds: the jetstream
-		// package's own ErrInvalidKey on WatchKeys and ReadHistory, which go through the jetstream
-		// handle.
-		also error
-		// calls are the calls that refuse key.
+		name  string
+		key   string
+		want  error
+		says  string
+		also  error
 		calls map[string]func(key string) error
 	}{
 		{"a key past the server's protocol line", strings.Repeat("k", 5000), ErrTooLarge, "a key of 5000 bytes", nil, calls},
@@ -130,8 +117,6 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 			})
 		}
 	}
-	// The control: the same handle still takes a key that fits, the longest one included, and
-	// watches it through the jetstream handle.
 	longest := strings.Repeat(letter, maxSubjectBytes-watchOverhead("kv_key_check"))
 	for _, key := range []string{"fits-" + letter, longest} {
 		revision, err := kv.Put(key, []byte("v"))
@@ -155,30 +140,14 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 	}
 }
 
-// A caller that holds a key from a scan of the bucket rather than from a read of it asks
-// RefusesRead whether this build can read the key at all, so it must answer exactly the refusal a
-// real Get answers before sending: it refuses the same keys, with the same ErrRefused classes and
-// the same text, and answers nil wherever the get reaches the bucket, whether that get finds the
-// key or not. nats.go's key alphabet is copied into this package (natsKeyValid) because keyValid
-// is unexported there, and this case is what pins the copy: a nats.go bump that changed the
-// alphabet must fail this build rather than silently reclassify stored keys.
-//
-// Pinning it takes a row per character of that alphabet, in both directions. A key is decided by
-// kv.check first wherever its subject would be too long or would hold an empty token or
-// whitespace, and natsKeyValid is reached only by the keys check passes, so a table of ordinary
-// `a-z` keys and one colon would leave a bump free to drop `-`, `/`, `_`, `=` or `.`, or to add a
-// character, with every row still green while RefusesRead and a real Get disagreed about stored
-// keys. Each character nats.go accepts beyond letters and digits therefore has a key of its own
-// here, stored in the bucket so the get it is compared against reaches it and answers its value,
-// and the characters it rejects have several, each still reaching natsKeyValid rather than
-// stopping at check.
 func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -188,8 +157,6 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 		t.Fatalf("create bucket: %v", err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	// The keys an earlier listener stored, which no KeyValue can write: one a direct get still
-	// reads, and one past a direct get's bound but inside a delete's.
 	readable, unreadable := testnats.LegacyKeys(bucket, "r")
 	for _, key := range []string{readable, unreadable} {
 		if _, err := raw.Put(key, []byte("legacy")); err != nil {
@@ -200,8 +167,6 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open bucket: %v", err)
 	}
-	// The keys whose character the alphabet accepts are stored, so the get each row compares
-	// RefusesRead against reaches the bucket and answers a value rather than ErrKeyNotFound.
 	for _, key := range []string{"fits-r", "ses/sub", "ses_sub", "ses=sub", "ses.sub", "0123456789"} {
 		if _, err := kv.Put(key, []byte("v")); err != nil {
 			t.Fatalf("put the %q key, which nats.go's alphabet accepts: %v", key, err)
@@ -215,19 +180,14 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 		{"a key past the server's protocol line", strings.Repeat("k", 5000)},
 		{"a key holding an empty token", "sess..x"},
 		{"a key outside nats.go's key alphabet", "ses:bad"},
-		{"an ordinary key", "fits-r"},
 		{"a stored key a direct get still reads", readable},
 		{"a stored key past a direct get's bound", unreadable},
-		// One row per character nats.go accepts beyond a letter or a digit, so a bump that
-		// dropped one of them fails here rather than reclassifying the keys holding it.
 		{"a key holding a hyphen", "fits-r"},
 		{"a key holding a slash", "ses/sub"},
 		{"a key holding an underscore", "ses_sub"},
 		{"a key holding an equals sign", "ses=sub"},
 		{"a key holding a dot", "ses.sub"},
 		{"a key of digits", "0123456789"},
-		// And the other direction, keys check passes and the alphabet refuses, so a bump that
-		// widened it fails here too.
 		{"a key holding a plus", "ses+bad"},
 		{"a key holding a wildcard", "ses*bad"},
 		{"a key holding a token wildcard", "ses>bad"},
@@ -262,18 +222,143 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 	}
 }
 
-// A key already in a bucket stays usable whatever this build would now refuse to write: a listener
-// built before the key check stored keys up to the length its own direct get could read. A write
-// of such a key is refused, since a key written now must stay readable and watchable; a read is
-// refused only where the read's own subject would be too long, and every such key still lists and
-// deletes, so a store can serve it or skip it, and a reaper can remove it, rather than fail.
-func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
+func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
+	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	const bucket = "kv_refuses_write"
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	bound := maxSubjectBytes - watchOverhead(bucket)
+	if readBound := maxSubjectBytes - getOverhead(bucket); readBound <= bound {
+		t.Fatalf("a read takes keys of up to %d bytes and a write %d; want the read's bound past the write's, which the row a byte past the write's bound stands on", readBound, bound)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		key     string
+		refused bool
+	}{
+		{"an ordinary key", "fits-w", false},
+		{"a key one byte inside the write's bound", strings.Repeat("w", bound-1), false},
+		{"a key at the write's bound", strings.Repeat("v", bound), false},
+		{"a key one byte past the write's bound", strings.Repeat("u", bound+1), true},
+		{"a key past the server's protocol line", strings.Repeat("k", 5000), true},
+		{"a key holding an empty token", "sess..x", true},
+		{"a key holding a space", "ses bad", true},
+		{"a key outside nats.go's key alphabet", "ses:bad", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answered := kv.RefusesWrite(tc.key)
+			_, err := kv.Put(tc.key, []byte("v"))
+			refused := errors.Is(err, ErrRefused)
+			if err != nil && !refused {
+				t.Fatalf("put of the %d-byte key = %v; want it written or refused", len(tc.key), err)
+			}
+			if refused != tc.refused {
+				t.Fatalf("put of the %d-byte key = %v; want refused %v", len(tc.key), err, tc.refused)
+			}
+			if refused != (answered != nil) {
+				t.Fatalf("RefusesWrite = %v, put = %v; want RefusesWrite to refuse exactly when the put does", answered, err)
+			}
+			if !refused {
+				return
+			}
+			for _, class := range []error{ErrRefused, ErrTooLarge, ErrInvalidSubject, ErrInvalidKey, nats.ErrInvalidKey} {
+				if errors.Is(answered, class) != errors.Is(err, class) {
+					t.Fatalf("RefusesWrite = %v and put = %v disagree on %v", answered, err, class)
+				}
+			}
+			if answered.Error() != err.Error() {
+				t.Fatalf("RefusesWrite says %q, the put says %q; want the same refusal", answered, err)
+			}
+		})
+	}
+	if !client.Conn.IsConnected() {
+		t.Fatalf("the refusals left the connection %v, want it connected", client.Conn.Status())
+	}
+}
+
+func TestADeleteCountsItsSendExactlyWhenItsKeyIsNotRefused(t *testing.T) {
+	t.Parallel()
+	client, err := Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	const bucket = "kv_delete_send_counts"
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	bound := maxSubjectBytes - putOverhead(bucket)
+	writeBound := maxSubjectBytes - watchOverhead(bucket)
+	if writeBound+1 >= bound {
+		t.Fatalf("a write takes keys of up to %d bytes and a delete %d; want a key past the write's bound and inside the delete's", writeBound, bound)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		key     string
+		refused bool
+	}{
+		{"an ordinary key", "fits-d", false},
+		{"a key one byte inside the delete's bound", strings.Repeat("d", bound-1), false},
+		{"a key at the delete's bound", strings.Repeat("e", bound), false},
+		{"a key one byte past the delete's bound", strings.Repeat("f", bound+1), true},
+		{"a key past the write's bound and inside the delete's", strings.Repeat("w", writeBound+1), false},
+		{"a key past the server's protocol line", strings.Repeat("k", 5000), true},
+		{"a key holding an empty token", "sess..x", true},
+		{"a key holding a space", "ses bad", true},
+		{"a key outside nats.go's key alphabet", "ses:bad", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := &sentCount{}
+			err := kv.CountingSends(sent).Delete(tc.key)
+			refused := errors.Is(err, ErrRefused)
+			if err != nil && !refused {
+				t.Fatalf("delete of the %d-byte key = %v; want it deleted or refused", len(tc.key), err)
+			}
+			if refused != tc.refused {
+				t.Fatalf("delete of the %d-byte key = %v; want refused %v", len(tc.key), err, tc.refused)
+			}
+			want := int64(1)
+			if refused {
+				want = 0
+			}
+			if got := sent.count.Load(); got != want {
+				t.Fatalf("delete of the %d-byte key (%v) counted %d sends, want %d", len(tc.key), err, got, want)
+			}
+		})
+	}
+	if !client.Conn.IsConnected() {
+		t.Fatalf("the refusals left the connection %v, want it connected", client.Conn.Status())
+	}
+}
+
+func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
+	t.Parallel()
+	client, err := Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -321,9 +406,6 @@ func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
 	}
 }
 
-// listedKeys lists the keys kv's bucket holds through one watch of every key on kv's jetstream
-// handle, delete markers skipped, as a store's listing scan does (kvwatch.ScanExistingKeys, which
-// this package cannot import).
 func listedKeys(t *testing.T, kv KeyValue) []string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -334,6 +416,7 @@ func listedKeys(t *testing.T, kv KeyValue) []string {
 	}
 	defer func() { _ = watcher.Stop() }()
 	var keys []string
+	waited := testwait.Context(t)
 	for {
 		select {
 		case entry, open := <-watcher.Updates():
@@ -344,14 +427,12 @@ func listedKeys(t *testing.T, kv KeyValue) []string {
 				return keys
 			}
 			keys = append(keys, entry.Key())
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the watch of every key delivered %d keys and no nil within 10 s, want the nil that ends its scan", len(keys))
+		case <-waited.Done():
+			t.Fatalf("the watch of every key delivered %d keys and no nil, want the nil that ends its scan", len(keys))
 		}
 	}
 }
 
-// watchKey watches key through kv's jetstream handle and fails the test unless the watch delivers
-// the key's value, then the nil that ends its scan.
 func watchKey(t *testing.T, kv KeyValue, key string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -362,13 +443,9 @@ func watchKey(t *testing.T, kv KeyValue, key string) {
 	}
 	defer func() { _ = watcher.Stop() }()
 	for _, want := range []bool{true, false} {
-		select {
-		case entry := <-watcher.Updates():
-			if (entry != nil) != want || (entry != nil && entry.Key() != key) {
-				t.Fatalf("watch of %d-byte key delivered %v, want the key and then the scan's end", len(key), entry)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("watch of %d-byte key delivered nothing within 10 s", len(key))
+		entry := testwait.Receive(t, fmt.Sprintf("a delivery from the watch of %d-byte key", len(key)), watcher.Updates())
+		if (entry != nil) != want || (entry != nil && entry.Key() != key) {
+			t.Fatalf("watch of %d-byte key delivered %v, want the key and then the scan's end", len(key), entry)
 		}
 	}
 }

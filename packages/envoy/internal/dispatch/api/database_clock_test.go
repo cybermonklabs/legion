@@ -12,23 +12,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Two envoy-dispatch processes run on hosts whose clocks need not agree, so every time a write
-// records, or a check judges against, is the database's: a claim's claimed_at, an answer's `at`,
-// and the "in the future" a snooze must be. Each is the writing transaction's now(), which every
-// other column that transaction stamps (updated_at, an event's created_at) shares to the
-// microsecond, and which no host clock ever equals.
-
-// timedEvent is one event of an issue's log as GET /api/v1/issues/{key}/events serves it: its
-// type, when its transaction stamped it, and its payload.
 type timedEvent struct {
 	Type      string          `json:"type"`
 	CreatedAt time.Time       `json:"created_at"`
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// issueEventsOfType is the issue's events of eventType, oldest first.
 func issueEventsOfType(t *testing.T, handler http.Handler, key, eventType string) []timedEvent {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", nil, "alice")
@@ -44,8 +36,6 @@ func issueEventsOfType(t *testing.T, handler http.Handler, key, eventType string
 	return matched
 }
 
-// askAnsweredAt is the created_at of the one ask.answered event for askID whose answer was given
-// at `at`, failing t when no such event is in the issue's log.
 func askAnsweredAt(t *testing.T, handler http.Handler, key, askID string, at time.Time) time.Time {
 	t.Helper()
 	for _, event := range issueEventsOfType(t, handler, key, "ask.answered") {
@@ -64,11 +54,6 @@ func askAnsweredAt(t *testing.T, handler http.Handler, key, askID string, at tim
 	return time.Time{}
 }
 
-// databaseClockAhead is a store on database whose connections read now() by ahead of the
-// database's own clock: the clock of a database host that runs ahead of the Dispatch host's. A
-// function public.now() shadows pg_catalog.now() for a connection whose search_path names public
-// first, which only this store's connections do; every other connection, and every column
-// default, still reads pg_catalog's.
 func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -77,29 +62,21 @@ func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration
 		int64(ahead/time.Second))); err != nil {
 		t.Fatalf("create the shadowing now(): %v", err)
 	}
-	config := database.Pool.Config()
-	config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool reading the clock ahead: %v", err)
-	}
-	pool := store.NewPool(opened)
-	t.Cleanup(pool.Close)
-	// Without this check a search_path the server ignored would leave the test judging against
-	// the true clock and passing for the wrong reason.
+	shadowed := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
+	})
 	var skew int64
-	if err := pool.QueryRow(ctx, `select extract(epoch from now() - pg_catalog.now())::bigint`).Scan(&skew); err != nil {
+	if err := shadowed.Pool.QueryRow(ctx, `select extract(epoch from now() - pg_catalog.now())::bigint`).Scan(&skew); err != nil {
 		t.Fatalf("read the shadowed clock: %v", err)
 	}
 	if skew != int64(ahead/time.Second) {
 		t.Fatalf("the shadowed clock reads %d s ahead, want %v", skew, ahead)
 	}
-	return &store.Store{Pool: pool}
+	return shadowed
 }
 
-// A claim's time is the transaction's that writes it: the answer's claim.at is its updated_at,
-// which the same update stamps, and the issue.claimed event's created_at.
 func TestAClaimTakesItsTimeFromTheDatabase(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	key := claimIssueKey(t, handler, "todo")
 
@@ -126,9 +103,8 @@ func TestAClaimTakesItsTimeFromTheDatabase(t *testing.T) {
 	}
 }
 
-// An answer's time is the transaction's that writes it, a first answer and a changed one alike:
-// each answer's `at` is its ask.answered event's created_at.
 func TestAnAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Answer on the database clock", "A spec")
 	ask := createChangeableAsk(t, handler, issue.Key)
@@ -152,19 +128,16 @@ func TestAnAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 	}
 }
 
-// The carry answers an open approval request in the transaction that writes the version
-// (docs.answerApprovalAsk): the request's answer `at` is that transaction's time, its
-// ask.answered event's created_at.
 func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
+	t.Parallel()
 	handler := approvalCarryHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Carry on the database clock", "Context\n")
 	reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
-	asks := insertDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveAsk, 2, map[string]string{"wave": "How many regions take the first wave?"})
+	reviseDocument(t, handler, issue.PrimaryArtifactID, "Context", "Context, revised", 2)
 	request := requestApproval(t, handler, issue.PrimaryArtifactID)
 
-	answerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
-	requireCarriedReview(t, handler, issue.PrimaryArtifactID, 3, 1, &request.ID)
+	reviseDocument(t, handler, issue.PrimaryArtifactID, "Context, revised", "Context", 3)
+	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 3, 1, restoreSentence(1), &request.ID)
 	answered := readBlockAsk(t, handler, request.ID)
 	if answered.State != "answered" || answered.Answer == nil {
 		t.Fatalf("request after the carry = state %q answer %#v, want answered", answered.State, answered.Answer)
@@ -175,10 +148,8 @@ func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 	}
 }
 
-// "In the future" is the database's future: with the database's clock a day ahead of this host's,
-// a snooze an hour out by this host is already past and refused 400, one two days out is stored,
-// and an ask that does not exist is still 404 rather than either.
 func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "CORE", "Snooze on the database clock", "A spec")
 	askID := createSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
@@ -188,8 +159,7 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	snoozes := http.NewServeMux()
 	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", directServer(ahead).putAskSnooze)
 
-	// Microseconds, as Postgres stores a timestamp, so the stored snooze reads back equal.
-	hostNow := time.Now().UTC().Truncate(time.Microsecond)
+	hostNow := databaseNow(t, database.Pool).UTC()
 	for _, probe := range []struct {
 		name   string
 		askID  string

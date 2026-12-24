@@ -9,13 +9,15 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/modeltoken"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// modelTokenTimeout bounds one sign-in, and stays under Oh My Pi's 10 s limit on an apiKey command.
-const modelTokenTimeout = 8 * time.Second
+var modelTokenTimeout = 8 * time.Second
 
-// newModelTokenCommand is `legion model-token` (internal/modeltoken): it prints the access token
-// alone on stdout, or exits 1 with the reason on stderr and nothing on stdout.
+func init() {
+	programbound.Register(&modelTokenTimeout)
+}
+
 func newModelTokenCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "model-token --region <region> --client-id <id> --username <user> --service-account-token-file <path> [--endpoint <url>]",
@@ -40,7 +42,7 @@ func newModelTokenCommand(stdout, stderr io.Writer) *cobra.Command {
 				return 1
 			}
 		}
-		signingIn, cancel := context.WithTimeout(ctx, modelTokenTimeout)
+		signingIn, cancel := context.WithTimeout(ctx, programbound.Of(&modelTokenTimeout))
 		defer cancel()
 		token, err := modeltoken.Token(signingIn, cfg)
 		if err != nil {

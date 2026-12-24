@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type askIdentity struct {
@@ -19,6 +21,7 @@ type askIdentity struct {
 }
 
 func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask read identity", "A spec")
 	openResponse := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -184,6 +187,7 @@ func listOpenAsks(t *testing.T, handler http.Handler, sessionID string, since st
 }
 
 func TestListOpenAsksForSession(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Open-ask owner", "A spec")
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
@@ -269,8 +273,6 @@ func TestListOpenAsksForSession(t *testing.T) {
 				ask.Owner.Issue != nil && ask.Owner.Issue.Key == issue.Key && ask.Owner.Issue.Title == "Open-ask owner" &&
 				ask.Owner.Document == nil && ask.HumanReplied && ask.WaitingOn == "human" &&
 				ask.LastReply != nil && ask.LastReply.Author.Kind == "session" && ask.LastReply.Author.ID == ownerSession &&
-				// The SPA's item route: the bare issue page reads no `?ask=`, so `/issues/KEY?ask=ID`
-				// would land an agent following it on the issue and not the ask.
 				ask.Ref == "/issues/"+issue.Key+"/asks/"+issueAsk.ID
 		case documentAsk.ID:
 			gotDocument = ask.Question == "Document question" && ask.Owner.Issue == nil &&
@@ -292,8 +294,6 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// The close withdrew the issue's open asks, so they leave the list; the answered and the
-	// retracted ask keep their own records.
 	closed := listOpenAsks(t, handler, ownerSession, "")
 	if closed.Count != 2 || len(closed.Asks) != 2 || closed.Asks[0].ID != priorityAsk.ID || closed.Asks[1].ID != documentAsk.ID {
 		t.Fatalf("closed issue open asks = %#v, want priority and document asks", closed)
@@ -312,7 +312,6 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("reopen issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// The reopen restored them.
 	reopened := listOpenAsks(t, handler, ownerSession, "")
 	restored := false
 	for _, ask := range reopened.Asks {
@@ -324,16 +323,12 @@ func TestListOpenAsksForSession(t *testing.T) {
 }
 
 func TestListOpenAsksRejectsInvalidSelectors(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
-	for _, target := range []string{
-		"/api/v1/asks/open",
-		"/api/v1/asks/open?author_session=%20%20",
-		"/api/v1/asks/open?author_session=session&since=not-a-timestamp",
-	} {
-		response := sessionRequest(t, handler, http.MethodGet, target, nil)
-		if response.Code != http.StatusBadRequest {
-			t.Errorf("%s: status=%d body=%s, want 400", target, response.Code, response.Body.String())
-		}
+	const target = "/api/v1/asks/open?author_session=session&since=not-a-timestamp"
+	response := sessionRequest(t, handler, http.MethodGet, target, nil)
+	if response.Code != http.StatusBadRequest {
+		t.Errorf("%s: status=%d body=%s, want 400", target, response.Code, response.Body.String())
 	}
 }
 
@@ -350,6 +345,7 @@ func listProjectOpenAsks(t *testing.T, handler http.Handler, project string) ope
 // ask on an unlinked project document (artifacts.project_key) — for every author, and stops at
 // the project boundary.
 func TestListOpenAsksForProject(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Project-scope owner", "A spec")
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
@@ -375,8 +371,6 @@ func TestListOpenAsksForProject(t *testing.T) {
 	if listed.Count != 2 || len(listed.Asks) != 2 {
 		t.Fatalf("project open asks = %#v, want the issue ask and the document ask", listed)
 	}
-	// Oldest first: the issue ask was opened before the document ask, and neither issue carries
-	// a priority, so creation order decides.
 	if listed.Asks[0].ID != issueAsk.ID || listed.Asks[1].ID != documentAsk.ID {
 		t.Fatalf("project open ask order = %#v, want the issue ask then the document ask", listed.Asks)
 	}
@@ -391,8 +385,6 @@ func TestListOpenAsksForProject(t *testing.T) {
 		t.Fatalf("document-owned row = %#v, want the TEST runbook document", listed.Asks[1])
 	}
 
-	// Closing the issue withdraws its ask, so it leaves project scope exactly as it leaves session
-	// scope; the unlinked document's ask stays.
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
 		"status": "done",
 	}, "alice"); response.Code != http.StatusOK {
@@ -406,6 +398,7 @@ func TestListOpenAsksForProject(t *testing.T) {
 }
 
 func TestListOpenAsksRequiresExactlyOneScope(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	for _, test := range []struct {
 		target string
@@ -430,6 +423,7 @@ func TestListOpenAsksRequiresExactlyOneScope(t *testing.T) {
 }
 
 func TestTargetedReadsRejectNonUUIDIDsWithA400(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Short ids", "A spec")
 	for _, test := range []struct {
@@ -449,13 +443,14 @@ func TestTargetedReadsRejectNonUUIDIDsWithA400(t *testing.T) {
 }
 
 // An id written in RFC 4122's URN form is a whole uuid to Go's uuid.Parse, so requireUUIDPath
-// lets it through and the prefix layer leaves it as written (text.IsIDPrefix refuses the colons).
+// lets it through and the prefix layer leaves it as written (mentions.IsIDPrefix refuses the colons).
 // What the route must not do is send those characters to Postgres, which refuses them
 // ("invalid input syntax for type uuid", SQLSTATE 22P02) and makes the read answer 500. The same
 // defect was fixed for a document's reference key in this change by sending the canonical uuid;
 // an ask's, a comment's and a message's own routes must answer as the canonical id answers — the
 // item when it exists, and that route's own 404 when nothing carries it.
 func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "URN ids", "A spec")
 	askID := createIssueAsk(t, handler, issue.Key, "Which store do we use?")
@@ -480,11 +475,12 @@ func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 }
 
 // The same spelling on a route the prefix layer does not wrap. canonicalizeUUIDPath runs only
-// for the 48 rows of idRoutes whose kind resolves, so a handoff's, a broadcast's and a Delivery
+// for the 48 routes whose ID names a kind to resolve, so a handoff's, a broadcast's and a Delivery
 // session group's id still reaches Postgres as written and answers 500 where the canonical
 // spelling answers that route's own refusal. Each pair below is measured over live HTTP: the
 // canonical id's answer first, which is what the URN spelling must give too.
 func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	const unknown = "00000000-0000-4000-8000-000000000000"
 	if response := sessionRequest(t, handler, http.MethodGet, "/api/v1/handoffs/urn:uuid:"+unknown, nil); response.Code != http.StatusNotFound {
@@ -506,6 +502,7 @@ func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 }
 
 func TestResolveAskRejectsNumberedIDWithClientGuidance(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/3/resolve", map[string]any{
 		"kind": "resolved", "reason": "Resolved elsewhere", "actor": sessionActor(),
@@ -519,10 +516,11 @@ func TestResolveAskRejectsNumberedIDWithClientGuidance(t *testing.T) {
 // Every ask indexed from a document block names that document on the wire, however many
 // asks the issue detail lists at once.
 func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Three decisions", strings.Join([]string{

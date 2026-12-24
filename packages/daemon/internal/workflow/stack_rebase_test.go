@@ -1,0 +1,100 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
+	t.Parallel()
+	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+		Before: "head", Sender: "web-flow", HeadSHA: "rebased", Base: "main"}
+	for _, tc := range []struct {
+		name  string
+		facts []intake.Fact
+	}{
+		{"the synchronize alone", []intake.Fact{rebase}},
+		{"the push, then the synchronize", []intake.Fact{pushedFromTo("head", "rebased", "web-flow"), rebase}},
+		{"the synchronize, then the push", []intake.Fact{rebase, pushedFromTo("head", "rebased", "web-flow")}},
+	} {
+		for _, at := range []struct {
+			phase  phase.Phase
+			status string
+		}{{phase.Accepting, "needs_review"}, {phase.Retro, "retro"}, {phase.Merging, "retro"}} {
+			t.Run(tc.name+", in "+string(at.phase), func(t *testing.T) {
+				pool := migratedPool(t)
+				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at.phase, Generation: 1, Status: at.status, Rank: "U"}, at.phase)
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+					Number: 42, Branch: "legion/LEGION-208", Base: "legion/LEGION-207", HeadSHA: "head",
+					CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "head"})
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1",
+					HandoffVersion: 1, Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
+				engine := mergingEngine()
+				var reads []PullRequestKey
+				engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
+				applyRefusingNothing(t, pool, engine, tc.facts...)
+				if !slices.Contains(reads, PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
+					t.Fatalf("after the rebase the daemon asked a merge-state read of %v, want sjawhar/legion#42", reads)
+				}
+				applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
+					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+
+				pr := recordedPR(t, pool, "LEGION-208")
+				if got := pr; got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
+					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and no merge-forward ask", got.HeadSHA, got.Base, got.MergeForward)
+				}
+				if read := pr.ForwardRead; at.phase == phase.Merging {
+					if read == nil || read.ID == "" || read.Head != "rebased" || read.Answer != nil {
+						t.Fatalf("after the rebase in merging the forward read is %+v, want a pending read of rebased", read)
+					}
+				} else if read != nil {
+					t.Fatalf("after the rebase in %s the forward read is %+v, want none", at.phase, read)
+				}
+				if got := issuePhase(t, pool); got != at.phase {
+					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
+				}
+				if got := returnCountsOf(t, pool, "LEGION-208"); got.Pass != 0 || len(got.BackwardMoves) != 0 {
+					t.Fatalf("after the rebase the task counts %d passes and moves %v, want none",
+						got.Pass, got.BackwardMoves)
+				}
+				var wantKinds []string
+				if at.phase == phase.Merging {
+					wantKinds = []string{"forward_merge_read"}
+				}
+				if got := outboxKinds(t, pool); !slices.Equal(got, wantKinds) {
+					t.Fatalf("after the rebase the outbox holds %v, want only %v", got, wantKinds)
+				}
+				if at.phase != phase.Merging {
+					return
+				}
+				applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "rebased"})
+				if got := issuePhase(t, pool); got != phase.Verifying {
+					t.Fatalf("after the merge at the rebased head the issue is in %s, want verifying: its close waits for its checks", got)
+				}
+			})
+		}
+	}
+}
+
+func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), "select kind from outbox order by id")
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	return kinds
+}

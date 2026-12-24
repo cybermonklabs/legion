@@ -1,16 +1,3 @@
-// Package ompsessions is Oh My Pi's SQL session table as Legion uses it, and the settled
-// runtime.kubernetes.session_store the daemon reads it under (store.go: the union, the file name
-// DSNFileVariable points at, libpq's own name for a unix socket, and the two URL spellings of one
-// unix-socket endpoint). The table is Oh My Pi's own (sql-session-storage.ts at
-// the release .omp-pin names): it creates and migrates omp_session_files and
-// omp_session_files_parts, and from that release on the lease table omp_session_leases, when it
-// starts, keys a session by the path its file would have had (the
-// session file a claim records), and reads a session as the row's content followed by its parts in
-// offset order. Legion reads it to hold a resume to a session the table holds (Written, the role
-// launcher's check) and to find the file of a session named by its id alone (FindByID, the same
-// launcher's lookup), seeds it once from the files sessions were kept in before (Import,
-// `legion sessions import`), and keeps a Claude Code session's files in it as Oh My Pi's own writes
-// would (Append and Replace, the role launcher's, which no Oh My Pi runs beside).
 package ompsessions
 
 import (
@@ -28,20 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/pgdsn"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// Oh My Pi's two session-storage variables (session-storage-config.ts): StorageVariable set to
-// SQLStorage keeps every session in the database whose postgres:// URL the file DSNFileVariable
-// names holds. Any other storage keeps each session a file.
-//
-// CreateTableVariable is its third, its SQL store's table creation (SESSION_SQL_CREATE_TABLE_ENV in
-// session-storage-config.ts at the release .omp-pin names): 0 or false opens the store with
-// createTable off, under which it makes no table and refuses to start, naming the table, where one
-// is missing (CreatesTables reads it as Oh My Pi does). A deployment whose session login may not
-// create in the tables' schema, the tables' owner having made them, sets it in every pod's
-// environment through the operator's pod env (runtime.kubernetes.pod.env, docs/kubernetes.md,
-// "Selecting the store").
 const (
 	StorageVariable     = "OMP_SESSION_STORAGE"
 	DSNFileVariable     = "OMP_SESSION_SQL_DSN_FILE"
@@ -49,93 +29,312 @@ const (
 	SQLStorage          = "sql"
 )
 
-// CreatesTables is whether a CreateTableVariable of value leaves table creation on, read as Oh My
-// Pi reads it: trimmed and in any case, 0 and false turn it off, and anything else, the empty value
-// of an unset variable included, leaves it on.
 func CreatesTables(value string) bool {
 	value = strings.ToLower(strings.TrimSpace(value))
 	return value != "0" && value != "false"
 }
 
-// sessionTables are Oh My Pi's two session tables at the pinned release, each with its own Postgres
-// statement (buildQueries' createTable and createPartsTable), except that the statements and the
-// names name each table bare, as every other statement of this package does, so the connecting
-// login's search_path picks its schema, where Oh My Pi names each table public.<table> and runs its
-// statements under SET LOCAL search_path = pg_catalog, pg_temp (PG_SCHEMA and PG_SEARCH_PATH,
-// sql-session-storage.ts at the pinned tag). Each statement is IF NOT EXISTS, so it changes nothing
-// Oh My Pi already made, which it migrates itself when it starts. The pinned release makes a third
-// table, its lease table omp_session_leases, which Legion writes nothing to and leaves to Oh My Pi
-// and the database's owner.
-var sessionTables = []struct{ name, create string }{
-	{"omp_session_files", "CREATE TABLE IF NOT EXISTS omp_session_files (path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms BIGINT NOT NULL, " +
-		"title TEXT, title_source TEXT, title_updated_at TEXT, byte_len BIGINT)"},
-	{"omp_session_files_parts", "CREATE TABLE IF NOT EXISTS omp_session_files_parts (path TEXT NOT NULL, start_offset BIGINT NOT NULL, content TEXT NOT NULL, " +
-		"PRIMARY KEY (path, start_offset))"},
+var sessionTables = [...]string{"omp_session_files", "omp_session_files_parts"}
+
+var createTables = []string{
+	"CREATE TABLE IF NOT EXISTS public.omp_session_files (path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms BIGINT NOT NULL, " +
+		"title TEXT, title_source TEXT, title_updated_at TEXT, byte_len BIGINT)",
+	"CREATE TABLE IF NOT EXISTS public.omp_session_files_parts (path TEXT NOT NULL, start_offset BIGINT NOT NULL, content TEXT NOT NULL, " +
+		"PRIMARY KEY (path, start_offset))",
 }
 
-// EnsureTables readies Oh My Pi's two session tables on conn as the pinned release's own start
-// does: it first reads which of them the database holds (to_regclass, on the search_path their
-// statements resolve on), and when it holds both sends nothing more. So a login that holds the rows
-// of tables their owner made and may not create in their schema passes: PostgreSQL checks CREATE on
-// the schema before CREATE TABLE IF NOT EXISTS reads whether the table is there, and refuses that
-// statement to such a login even for a table that exists. With create it then makes each missing
-// table (sessionTables), so a database no Oh My Pi has opened yet takes a session; without, it
-// refuses, naming each missing table and making none, as Oh My Pi's store refuses with createTable
-// off. Import runs it with create before its write, and the role launcher's Claude Code keeper once
-// per connection before its first write of Append and Replace, with what its generation's
-// CreateTableVariable says (CreatesTables).
-func EnsureTables(ctx context.Context, conn *pgx.Conn, create bool) error {
-	var present [2]bool
-	if err := conn.QueryRow(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL, pg_catalog.to_regclass($2) IS NOT NULL",
-		sessionTables[0].name, sessionTables[1].name).Scan(&present[0], &present[1]); err != nil {
-		return fmt.Errorf("read which of Oh My Pi's session tables the database holds: %w", err)
+const closeBound = 5 * time.Second
+
+const readOnlyCheck = "SELECT reset_val FROM pg_catalog.pg_settings WHERE name = 'default_transaction_read_only'"
+
+type ReadOnlyDefaultError struct{}
+
+func (*ReadOnlyDefaultError) Error() string {
+	return "default_transaction_read_only = on is a default of the login or the database, and the client writes no session there"
+}
+
+var errHolderClosed = errors.New("the session database connection was closed by its holder, and the client opens no new one in its place")
+
+var ErrOpeningMetadata = errors.New("the session database startup metadata has no readable server version. No SQL was sent on this physical connection")
+
+type pinned struct{ tx pgx.Tx }
+
+func (p pinned) exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	return p.tx.Exec(ctx, sql, arguments...)
+}
+
+func (p pinned) queryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
+	return p.tx.QueryRow(ctx, sql, arguments...)
+}
+
+func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
+	return p.tx.Query(ctx, sql, arguments...)
+}
+
+func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
+	if conn.evidenceSocket != nil {
+		conn.evidenceSocket.begin(ctx)
+		defer conn.evidenceSocket.end()
 	}
-	var missing []string
-	for i, table := range sessionTables {
-		if !present[i] {
-			missing = append(missing, table.name)
+	drop := func() {
+		if conn.evidenceSocket != nil {
+			closeEvidenceTransport(conn.evidenceSocket.transport)
+			_ = conn.c.Close(ctx)
+			return
 		}
+		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeBound)
+		defer cancel()
+		_ = conn.c.Close(closing)
 	}
-	if len(missing) == 0 {
-		return nil
-	}
-	if !create {
-		return fmt.Errorf("%s turns table creation off, and the database has no %s: its owner makes Oh My Pi's session tables",
-			CreateTableVariable, strings.Join(missing, " and no "))
-	}
-	for i, table := range sessionTables {
-		if present[i] {
-			continue
+	var last error
+	err := pg.UntilCommitted(ctx, pg.RetrySessionStore, nil, func(ctx context.Context, _ int) error {
+		start := pg.SessionStep{At: pg.SessionStart, Held: conn.closed, Closed: conn.c.IsClosed(), Ended: ctx.Err()}
+		start.Busy = !start.Closed && conn.c.TxStatus() != 'I'
+		switch pg.DecideSessionStep(start) {
+		case pg.SessionRefuse:
+			if start.Held {
+				return errHolderClosed
+			}
+			return fmt.Errorf("open a transaction on a connection already in a transaction (status %q): "+
+				"a call of the package runs on a connection of its own", conn.c.TxStatus())
+		case pg.SessionCloseAndReturn:
+			drop()
+			return failed("the call's context ended "+stageNames[pg.SessionStart], start.Ended, start.Ended)
+		case pg.SessionReopenConnection:
+			err := conn.c.Reopen(ctx)
+			s := pg.SessionStep{At: pg.SessionReopen, Err: err, Ended: ctx.Err()}
+			switch pg.DecideSessionStep(s) {
+			case pg.SessionCloseAndReturn:
+				return failed("the call's context ended "+stageNames[pg.SessionReopen], err, s.Ended)
+			case pg.SessionRefuse:
+				return failed("open a new connection in place of the one that ended",
+					pgdsn.ConnectError(dsnFileSetting, conn.c.Config().ConnString(), err), nil)
+			}
+			conn.openingVersion = openingUnread
 		}
-		if _, err := conn.Exec(ctx, table.create); err != nil {
-			return fmt.Errorf("create Oh My Pi's session table %s: %w", table.name, err)
+		if conn.openingVersion == openingUnread {
+			version := parseOpeningVersion(conn.c.ServerVersion())
+			if version == openingUnread {
+				return ErrOpeningMetadata
+			}
+			conn.openingVersion = version
 		}
+		opening := OpenWrite16
+		if conn.openingVersion == openingCapable {
+			opening = OpenWrite17
+			if readOnly {
+				opening = OpenRead17
+			}
+		} else if readOnly {
+			opening = OpenRead16
+		}
+		s := pg.SessionStep{At: pg.SessionOpening}
+		tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: opening})
+		if err == nil && !readOnly {
+			s.At = pg.SessionCheck
+			var reset string
+			err = tx.QueryRow(ctx, readOnlyCheck).Scan(&reset)
+			s.ReadOnlyDefault = err == nil && reset == "on"
+		}
+		if err == nil && !s.ReadOnlyDefault {
+			s.At = pg.SessionWork
+			err = fn(pinned{tx})
+		}
+		if err == nil && !s.ReadOnlyDefault {
+			s.At = pg.SessionCommit
+			err = tx.Commit(ctx)
+		}
+		s.Err, s.Closed, s.Ended = err, conn.c.IsClosed(), ctx.Err()
+		switch pg.DecideSessionStep(s) {
+		case pg.SessionGoOn:
+			return nil
+		case pg.SessionRollBack:
+			_ = tx.Rollback(ctx)
+			switch {
+			case s.ReadOnlyDefault:
+				return &ReadOnlyDefaultError{}
+			case s.At == pg.SessionCheck:
+				return failed("read whether the login or the database defaults to read-only", err, nil)
+			}
+			return err
+		case pg.SessionCloseAndReturn:
+			drop()
+			if s.Ended != nil {
+				return failed("the call's context ended "+stageNames[s.At], err, s.Ended)
+			}
+			return commitFailed(err, s.Closed)
+		}
+		drop()
+		last = err
+		return &pg.TryAgainError{Err: err}
+	})
+	if errors.Is(err, pg.ErrTriesSpent) {
+		return bounded(last)
+	}
+	return err
+}
+
+var stageNames = [...]string{
+	pg.SessionStart: "before the transaction opened", pg.SessionReopen: "while a new connection opened",
+	pg.SessionOpening: "at the opening", pg.SessionCheck: "at the read-only check",
+	pg.SessionWork: "in the transaction's work", pg.SessionCommit: "at COMMIT",
+}
+
+type stepError struct {
+	text  string
+	ended error
+}
+
+func (e *stepError) Error() string { return e.text }
+func (e *stepError) Unwrap() error { return e.ended }
+
+func failed(what string, err, ended error) error {
+	text := what
+	if err != nil {
+		text += ": " + err.Error()
+	}
+	return &stepError{text: text, ended: ended}
+}
+
+func bounded(err error) error {
+	what := fmt.Sprintf("the transaction failed on each of its %d tries, each on a connection the client then closed: ", pg.SessionStoreTries)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return failed(what+"the last failed with SQLSTATE "+fault.SQLState(err), err, nil)
+	}
+	return failed(what+"the server ended the last one's connection and gave no SQLSTATE", err, nil)
+}
+
+func commitFailed(err error, closed bool) error {
+	switch {
+	case errors.Is(err, pgx.ErrTxCommitRollback):
+		return failed("the server refused COMMIT, answering it with ROLLBACK, so the transaction did not commit, "+
+			"and the client runs it no more", err, nil)
+	case fault.SessionCommitAnswered(err, closed):
+		return failed("the server refused COMMIT with SQLSTATE "+fault.SQLState(err)+", so the transaction did not commit, "+
+			"and the client runs it no more", err, nil)
+	}
+	return failed("COMMIT was sent, and the connection ended or the server refused it, so whether the "+
+		"transaction committed is not known, and the client runs it no more", err, nil)
+}
+
+const sessionTableKinds = "SELECT c.relname, c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+	"WHERE n.nspname = 'public' AND c.relname IN ('omp_session_files', 'omp_session_files_parts') ORDER BY c.relname"
+
+var relationKinds = map[string]string{
+	"v": "a view", "m": "a materialized view", "f": "a foreign table", "p": "a partitioned table",
+	"S": "a sequence", "i": "an index", "I": "a partitioned index", "c": "a composite type", "t": "a TOAST table",
+}
+
+func CreateTables(ctx context.Context, conn *Conn) error {
+	return EnsureTables(ctx, conn, true)
+}
+
+func EnsureTables(ctx context.Context, conn *Conn, create bool) error {
+	err := inTransaction(ctx, conn, false, func(p pinned) error {
+		present, err := sessionTablesPresent(ctx, p)
+		if err != nil {
+			return err
+		}
+		var missing []string
+		for i, name := range sessionTables {
+			if !present[i] {
+				missing = append(missing, "public."+name)
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		if !create {
+			return fmt.Errorf("%s turns table creation off; the database owner must create %s",
+				CreateTableVariable, strings.Join(missing, " and "))
+		}
+		for i, statement := range createTables {
+			if !present[i] {
+				if _, err := p.exec(ctx, statement); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = sessionTablesPresent(ctx, p)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("prepare Oh My Pi's session tables: %w", err)
 	}
 	return nil
 }
 
-// undefinedTable is Postgres's SQLSTATE for a relation that does not exist.
-const undefinedTable = "42P01"
+func sessionTablesPresent(ctx context.Context, p pinned) ([len(sessionTables)]bool, error) {
+	var present [len(sessionTables)]bool
+	rows, err := p.query(ctx, sessionTableKinds)
+	if err != nil {
+		return present, err
+	}
+	defer rows.Close()
+	var refused []string
+	for rows.Next() {
+		var name, kind string
+		if err := rows.Scan(&name, &kind); err != nil {
+			return present, err
+		}
+		if kind == "r" {
+			for i, table := range sessionTables {
+				if name == table {
+					present[i] = true
+				}
+			}
+			continue
+		}
+		what, ok := relationKinds[kind]
+		if !ok {
+			what = fmt.Sprintf("a relation of kind %q", kind)
+		}
+		refused = append(refused, fmt.Sprintf("public.%s is %s, not a table", name, what))
+	}
+	if err := rows.Err(); err != nil {
+		return present, err
+	}
+	if len(refused) > 0 {
+		return present, fmt.Errorf("%s: another login made it in place of Oh My Pi's table, and Legion reads and writes no such "+
+			"relation", strings.Join(refused, "; "))
+	}
+	return present, nil
+}
 
-// ReadDSN is the connection URL a DSN file holds, trimmed as Oh My Pi trims it. Every caller reads
-// the session database's: Connect, which opens it, and the launcher's own resume lookup
-// (launcher.sessionWritten), which reads the file afresh before each attempt so a URL rewritten
-// under it is picked up. Its refusals name the file, never what it holds.
 func ReadDSN(file string) (string, error) {
 	body, err := os.ReadFile(file)
 	if err != nil {
-		return "", fmt.Errorf("read the database URL file %s: %w", file, err)
+		return "", fmt.Errorf("read the database URL file: %w", fileerr.Err(err))
 	}
 	dsn := strings.TrimSpace(string(body))
 	if dsn == "" {
-		return "", fmt.Errorf("the database URL file %s is empty", file)
+		return "", errors.New("the database URL file is empty")
+	}
+	if err := pgdsn.Refusal(dsnFileSetting, dsn); err != nil {
+		return "", err
 	}
 	return dsn, nil
 }
 
-// Connect opens the session database whose URL dsnFile holds. A refusal names the database's
-// address, never the URL's password (store.ConnectError).
-func Connect(ctx context.Context, dsnFile string) (*pgx.Conn, error) {
+type Conn struct {
+	c              *pg.SessionStoreConn
+	closed         bool
+	openingVersion openingVersion
+	evidenceSocket *evidenceSocket
+}
+
+func (c *Conn) Close(ctx context.Context) error {
+	c.closed = true
+	if c.evidenceSocket != nil {
+		closeEvidenceTransport(c.evidenceSocket.transport)
+	}
+	return c.c.Close(ctx)
+}
+
+func (c *Conn) IsClosed() bool { return c.closed || c.c.IsClosed() }
+
+func Connect(ctx context.Context, dsnFile string) (*Conn, error) {
 	dsn, err := ReadDSN(dsnFile)
 	if err != nil {
 		return nil, err
@@ -143,24 +342,45 @@ func Connect(ctx context.Context, dsnFile string) (*pgx.Conn, error) {
 	return ConnectURL(ctx, dsn)
 }
 
-// ConnectURL opens the session database at dsn, a URL ReadDSN read. A refusal names the
-// database's address, never the URL's password (store.ConnectError).
-func ConnectURL(ctx context.Context, dsn string) (*pgx.Conn, error) {
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return nil, store.ConnectError(dsn, err)
-	}
-	return conn, nil
+type sessionClosePolicy uint8
+
+const abortEvidenceSocket sessionClosePolicy = 1
+
+func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+	return connectSessionURL(ctx, dsn, 0)
 }
 
-// Written is when the session the table holds at path was last written: the row's mtime_ms, which
-// Oh My Pi sets on every write, an append included, and Import sets to the copied file's. ok is false
-// when the table holds no such session; a database no Oh My Pi has opened has no table yet, and so
-// holds none.
-func Written(ctx context.Context, conn *pgx.Conn, path string) (at time.Time, ok bool, err error) {
+func connectSessionURL(ctx context.Context, dsn string, closePolicy sessionClosePolicy) (*Conn, error) {
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
+	}
+	var socket *evidenceSocket
+	if closePolicy == abortEvidenceSocket {
+		socket = configureEvidenceTransport(config)
+		socket.begin(ctx)
+		defer socket.end()
+	}
+	conn, err := pg.DialSessionStore(ctx, config, nil)
+	if err != nil {
+		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
+	}
+	return &Conn{c: conn, evidenceSocket: socket}, nil
+}
+
+const dsnFileSetting = "the database URL file"
+
+func tableMissing(err error) bool {
+	return err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone
+}
+
+func Written(ctx context.Context, conn *Conn, path string) (at time.Time, ok bool, err error) {
 	var mtime int64
-	err = conn.QueryRow(ctx, "SELECT mtime_ms FROM omp_session_files WHERE path = $1", path).Scan(&mtime)
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	err = inTransaction(ctx, conn, true, func(p pinned) error {
+		mtime = 0
+		return p.queryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
+	})
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -169,23 +389,18 @@ func Written(ctx context.Context, conn *pgx.Conn, path string) (at time.Time, ok
 	return time.UnixMilli(mtime), true, nil
 }
 
-// FindByID is the path of the newest session the table holds under the session id id, for a start
-// of the role launcher that names a session by its id alone (shimwire.LauncherStart.ResumeSession):
-// the path of the row whose path ends in `_<id>.jsonl`, the one with the greatest mtime_ms, then
-// the least path. It compares the path's last characters with that suffix as text (right(path, n),
-// n the suffix's length in characters), never with LIKE, so a `_` or a `%` in the id matches only
-// itself. found is false when the table holds no such session; a database no Oh My Pi has opened
-// has no table yet, and so holds none, as Written answers. It refuses an id that is not a single
-// path element (empty, or holding `/` or NUL) before any query.
-func FindByID(ctx context.Context, conn *pgx.Conn, id string) (path string, found bool, err error) {
+func FindByID(ctx context.Context, conn *Conn, id string) (path string, found bool, err error) {
 	if id == "" || strings.ContainsAny(id, "/\x00") {
 		return "", false, fmt.Errorf("look up session %q by its id: the id is not a single path element", id)
 	}
 	suffix := "_" + id + ".jsonl"
-	err = conn.QueryRow(ctx,
-		"SELECT path FROM omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
-		utf8.RuneCountInString(suffix), suffix).Scan(&path)
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	err = inTransaction(ctx, conn, true, func(p pinned) error {
+		path = ""
+		return p.queryRow(ctx,
+			"SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
+			utf8.RuneCountInString(suffix), suffix).Scan(&path)
+	})
+	if tableMissing(err) || errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -194,38 +409,37 @@ func FindByID(ctx context.Context, conn *pgx.Conn, id string) (path string, foun
 	return path, true, nil
 }
 
-// Read is the session the table holds at path as Oh My Pi reads it (readFull): the row's content,
-// then each of its parts in offset order, in one statement so both come from one snapshot. ok is
-// false when the table holds no such session.
-func Read(ctx context.Context, conn *pgx.Conn, path string) (content []byte, ok bool, err error) {
-	rows, err := conn.Query(ctx,
-		"SELECT 0 AS kind, 0::bigint AS start_offset, content FROM omp_session_files WHERE path = $1 "+
-			"UNION ALL SELECT 1, start_offset, content FROM omp_session_files_parts WHERE path = $1 "+
-			"ORDER BY kind, start_offset", path)
-	if err != nil {
-		if isUndefinedTable(err) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("read session %s: %w", path, err)
-	}
-	defer rows.Close()
+func Read(ctx context.Context, conn *Conn, path string) (content []byte, ok bool, err error) {
 	var buffer bytes.Buffer
-	for rows.Next() {
-		var kind int
-		var offset int64
-		var piece string
-		if err := rows.Scan(&kind, &offset, &piece); err != nil {
-			return nil, false, fmt.Errorf("read session %s: %w", path, err)
+	err = inTransaction(ctx, conn, true, func(p pinned) error {
+		buffer.Reset()
+		ok = false
+		rows, err := p.query(ctx,
+			"SELECT 0 AS kind, 0::bigint AS start_offset, content FROM public.omp_session_files WHERE path = $1 "+
+				"UNION ALL SELECT 1, start_offset, content FROM public.omp_session_files_parts WHERE path = $1 "+
+				"ORDER BY kind, start_offset", path)
+		if err != nil {
+			return err
 		}
-		if kind == 0 {
-			ok = true
+		defer rows.Close()
+		for rows.Next() {
+			var kind int
+			var offset int64
+			var piece string
+			if err := rows.Scan(&kind, &offset, &piece); err != nil {
+				return err
+			}
+			if kind == 0 {
+				ok = true
+			}
+			buffer.WriteString(piece)
 		}
-		buffer.WriteString(piece)
+		return rows.Err()
+	})
+	if tableMissing(err) {
+		return nil, false, nil
 	}
-	if err := rows.Err(); err != nil {
-		if isUndefinedTable(err) {
-			return nil, false, nil
-		}
+	if err != nil {
 		return nil, false, fmt.Errorf("read session %s: %w", path, err)
 	}
 	if !ok {
@@ -234,17 +448,13 @@ func Read(ctx context.Context, conn *pgx.Conn, path string) (content []byte, ok 
 	return buffer.Bytes(), true, nil
 }
 
-// Outcome is what Import did with a session.
 type Outcome string
 
 const (
-	// Copied is a session Import wrote.
-	Copied Outcome = "copied"
-	// Identical is a session the table already held, byte for byte.
+	Copied    Outcome = "copied"
 	Identical Outcome = "identical"
 )
 
-// Summary names a session's content without carrying it: its size in bytes and its sha256.
 type Summary struct {
 	Bytes  int
 	SHA256 string
@@ -252,14 +462,11 @@ type Summary struct {
 
 func (s Summary) String() string { return fmt.Sprintf("%d bytes, sha256 %s", s.Bytes, s.SHA256) }
 
-// Summarize is content's Summary.
 func Summarize(content []byte) Summary {
 	sum := sha256.Sum256(content)
 	return Summary{Bytes: len(content), SHA256: hex.EncodeToString(sum[:])}
 }
 
-// ConflictError is Import's refusal of a session the table already holds with other content: an
-// agent has written it under SQL storage since, or another file was copied there.
 type ConflictError struct {
 	Path         string
 	Held, Copied Summary
@@ -270,21 +477,14 @@ func (e *ConflictError) Error() string {
 		e.Path, e.Held, e.Copied)
 }
 
-// Import writes content as the session at path the way Oh My Pi reads a row an older release of it
-// wrote: the whole of it as the row's content, byte_len its size in bytes, mtime_ms mtime, no title
-// and no parts, with any part left under path by an earlier session deleted in the same
-// transaction, since a session reads as its row followed by its parts. It first creates the two
-// tables when the database lacks either (EnsureTables). A session the table already holds is left as
-// it is: Identical when it is content byte for byte, a *ConflictError otherwise. Content Postgres
-// cannot keep as text, a byte sequence that is not UTF-8 or a NUL byte, Postgres refuses itself, and
-// the transaction writes nothing.
-func Import(ctx context.Context, conn *pgx.Conn, path string, content []byte, mtime time.Time) (Outcome, error) {
-	if err := EnsureTables(ctx, conn, true); err != nil {
+func Import(ctx context.Context, conn *Conn, path string, content []byte, mtime time.Time) (Outcome, error) {
+	if err := CreateTables(ctx, conn); err != nil {
 		return "", err
 	}
 	inserted := false
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4) "+
+	err := inTransaction(ctx, conn, false, func(p pinned) error {
+		inserted = false
+		tag, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4) "+
 			"ON CONFLICT (path) DO NOTHING", path, string(content), mtime.UnixMilli(), len(content))
 		if err != nil {
 			return err
@@ -292,7 +492,7 @@ func Import(ctx context.Context, conn *pgx.Conn, path string, content []byte, mt
 		if inserted = tag.RowsAffected() == 1; !inserted {
 			return nil
 		}
-		_, err = tx.Exec(ctx, "DELETE FROM omp_session_files_parts WHERE path = $1", path)
+		_, err = p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path)
 		return err
 	})
 	if err != nil {
@@ -314,16 +514,10 @@ func Import(ctx context.Context, conn *pgx.Conn, path string, content []byte, mt
 	return Identical, nil
 }
 
-// Absent is the byte_len a writer holds for a session the table has no row for.
 const Absent int64 = -1
 
-// partBytes is the largest part Replace stores, Oh My Pi's PART_BYTES: a full write is split into
-// parts of at most 1 MiB, where an append stores what it adds as one part.
 const partBytes = 1024 * 1024
 
-// MovedError is Append's and Replace's refusal of a session whose row is not the one its writer
-// last saved: another writer moved it since, and nothing was written. Saved is the byte_len the
-// writer last saved and Held the one the table holds, either Absent for no row.
 type MovedError struct {
 	Path        string
 	Saved, Held int64
@@ -341,53 +535,36 @@ func describeLength(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
-// Append adds content to the end of the session at path as Oh My Pi's own append does
-// (sql-session-storage.ts's append): one part at the row's old byte_len holding all of content, the
-// row's byte_len grown by content's size in bytes and its mtime_ms set to mtime, in one
-// transaction. It is a compare-and-set on the row: the row is locked first (lockSize's SELECT …
-// FOR UPDATE) and written only when its byte_len is saved, what the writer last saved, so a row
-// another writer moved, or none, is a *MovedError and nothing is written. The tables must exist
-// (EnsureTables). Content Postgres cannot keep as text, a byte sequence that is not UTF-8 or a NUL
-// byte, Postgres refuses itself, naming the session, and the transaction writes nothing.
-func Append(ctx context.Context, conn *pgx.Conn, path string, saved int64, content []byte, mtime time.Time) error {
+func Append(ctx context.Context, conn *Conn, path string, saved int64, content []byte, mtime time.Time) error {
 	if saved == Absent {
 		return fmt.Errorf("write session %s: the table holds no row to append to", path)
 	}
-	return write(ctx, conn, path, saved, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+	return write(ctx, conn, path, saved, func(p pinned) error {
+		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
 			path, saved, string(content)); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "UPDATE omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
+		_, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
 			path, saved+int64(len(content)), mtime.UnixMilli())
 		return err
 	})
 }
 
-// Replace writes content as the whole session at path as Oh My Pi's own full write does
-// (writeFull): the row's content empty, its byte_len content's size in bytes and its mtime_ms
-// mtime, every part under path deleted, and content stored as parts of at most partBytes, each
-// ending on a UTF-8 character boundary, in one transaction. It is a compare-and-set as Append is:
-// with saved Absent the row is written only when path has none (insertRowIfMissing), and
-// otherwise only when the locked row's byte_len is saved; any other row is a *MovedError and
-// nothing is written. The tables must exist (EnsureTables), and content Postgres cannot keep as
-// text is refused as Append's is.
-func Replace(ctx context.Context, conn *pgx.Conn, path string, saved int64, content []byte, mtime time.Time) error {
-	return write(ctx, conn, path, saved, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "UPDATE omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
+func Replace(ctx context.Context, conn *Conn, path string, saved int64, content []byte, mtime time.Time) error {
+	return write(ctx, conn, path, saved, func(p pinned) error {
+		if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
 			path, len(content), mtime.UnixMilli()); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM omp_session_files_parts WHERE path = $1", path); err != nil {
+		if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
 			return err
 		}
 		for start := 0; start < len(content); {
 			end := min(start+partBytes, len(content))
-			// Back off continuation bytes (0b10xxxxxx), so no character straddles two parts.
 			for end < len(content) && content[end]&0xc0 == 0x80 {
 				end--
 			}
-			if _, err := tx.Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+			if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
 				path, start, string(content[start:end])); err != nil {
 				return err
 			}
@@ -397,25 +574,23 @@ func Replace(ctx context.Context, conn *pgx.Conn, path string, saved int64, cont
 	})
 }
 
-// write runs apply in one transaction once the row at path is the one its writer last saved:
-// saved Absent inserts an empty row in its place when path has none, and otherwise the row is
-// locked and its byte_len compared. A row it is not is a *MovedError.
-func write(ctx context.Context, conn *pgx.Conn, path string, saved int64, apply func(pgx.Tx) error) error {
+func write(ctx context.Context, conn *Conn, path string, saved int64, apply func(p pinned) error) error {
 	var moved *MovedError
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	err := inTransaction(ctx, conn, false, func(p pinned) error {
+		moved = nil
 		if saved == Absent {
 			var inserted string
-			err := tx.QueryRow(ctx, "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, '', 0, 0) "+
+			err := p.queryRow(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, '', 0, 0) "+
 				"ON CONFLICT (path) DO NOTHING RETURNING path", path).Scan(&inserted)
 			if err == nil {
-				return apply(tx)
+				return apply(p)
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
 		held := Absent
-		err := tx.QueryRow(ctx, "SELECT byte_len FROM omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&held)
+		err := p.queryRow(ctx, "SELECT byte_len FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&held)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -423,7 +598,7 @@ func write(ctx context.Context, conn *pgx.Conn, path string, saved int64, apply 
 			moved = &MovedError{Path: path, Saved: saved, Held: held}
 			return moved
 		}
-		return apply(tx)
+		return apply(p)
 	})
 	if moved != nil {
 		return moved
@@ -432,9 +607,4 @@ func write(ctx context.Context, conn *pgx.Conn, path string, saved int64, apply 
 		return fmt.Errorf("write session %s: %w", path, err)
 	}
 	return nil
-}
-
-func isUndefinedTable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == undefinedTable
 }

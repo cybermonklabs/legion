@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -18,20 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// flakyRequestID is the request flakyBroker leaves pending, and flakyValue the value its grant
-// releases for FLAKY_ME.
 const (
 	flakyRequestID = "req-flaky"
 	flakyValue     = "flaky-value"
 )
 
-// pollAnswer is one answer flakyBroker gives a status poll of flakyRequestID.
 type pollAnswer func(t *testing.T, w http.ResponseWriter)
 
-// resetAfter answers a status poll by writing sent, raw, then ending the connection with a TCP
-// reset (SO_LINGER 0). With nothing sent the CLI reads `connection reset by peer` before any
-// answer; with headers and the start of a longer body sent, it reads the headers and loses the
-// answer mid-body.
 func resetAfter(sent string) pollAnswer {
 	return func(t *testing.T, w http.ResponseWriter) {
 		conn, buf, err := http.NewResponseController(w).Hijack()
@@ -62,7 +57,6 @@ var (
 	cutPoll   = resetAfter("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"state\":\"pend")
 )
 
-// statePoll answers the poll with the request in state, its grant grant-flaky once granted.
 func statePoll(state string) pollAnswer {
 	return func(_ *testing.T, w http.ResponseWriter) {
 		var grantID any
@@ -76,7 +70,6 @@ func statePoll(state string) pollAnswer {
 	}
 }
 
-// refusedPoll answers the poll with status and body as contentType.
 func refusedPoll(status int, contentType, body string) pollAnswer {
 	return func(_ *testing.T, w http.ResponseWriter) {
 		w.Header().Set("Content-Type", contentType)
@@ -85,12 +78,6 @@ func refusedPoll(status int, contentType, body string) pollAnswer {
 	}
 }
 
-// flakyBroker serves one pending request, FLAKY_ME's flakyRequestID, whose status polls get the
-// answers polls lists in turn, the last of them again for every poll after it; a granted answer
-// names grant-flaky, which releases flakyValue. It counts the polls it served. Its keep-alives
-// are off, so every poll is a connection of its own: net/http's transport sends a GET again on
-// its own when a connection it reused fails before the answer, which would spend two of these
-// answers on one poll.
 func flakyBroker(t *testing.T, polls []pollAnswer) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	served := &atomic.Int32{}
@@ -118,15 +105,9 @@ func flakyBroker(t *testing.T, polls []pollAnswer) (*httptest.Server, *atomic.In
 	return srv, served
 }
 
-// TestExecFormWaitOutlivesFailedStatusPolls: a status poll that got no answer about the request
-// (a reset connection, a 503 from the broker, a front door's bare 502) does not end the exec
-// form's wait. The command keeps polling until --wait runs out, says so once per run of such
-// failures, and runs the command when a later poll finds the request granted. A wait that runs
-// out while its polls still fail exits 75, as a wait that ran out on a pending request does,
-// naming the request, the last failure and the command that still collects the grant. A refusal
-// no retry changes (an unknown request's 404) still ends the wait at once.
 func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
-	binary := buildAgentSecrets(t)
+	t.Parallel()
+	binary := buildRecordingBackoff(t)
 	keyDir := newKeyDir(t)
 	reset, pending, granted := resetPoll, statePoll("pending"), statePoll("granted")
 	const (
@@ -135,22 +116,21 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 		checkIt      = "; nothing was run. Check it with: agent-secrets status " + flakyRequestID + "\n"
 	)
 	for _, row := range []struct {
-		name  string
-		wait  string
-		polls []pollAnswer
-		exit  int
-		// lines is how many keeps-waiting lines stderr carries: one per run of failed polls.
-		lines int
-		// says is what else stderr must carry.
-		says []string
+		name     string
+		wait     string
+		polls    []pollAnswer
+		exit     int
+		lines    int
+		says     []string
+		backoffs []string
 	}{
 		{
 			name: "two resets, then granted", wait: "1m", polls: []pollAnswer{reset, reset, granted},
-			exit: 0, lines: 1, says: []string{"connection reset by peer" + keepsWaiting},
+			exit: 0, lines: 1, says: []string{"connection reset by peer" + keepsWaiting}, backoffs: []string{"2s", "4s"},
 		},
 		{
 			name: "an answer cut off after its headers, then granted", wait: "1m", polls: []pollAnswer{cutPoll, granted},
-			exit: 0, lines: 1, says: []string{"read response: ", keepsWaiting},
+			exit: 0, lines: 1, says: []string{"read response: ", keepsWaiting}, backoffs: []string{"2s"},
 		},
 		{
 			name: "a 503, then granted", wait: "1m",
@@ -158,21 +138,32 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 				refusedPoll(http.StatusServiceUnavailable, "application/json", `{"code":"SHUTTING_DOWN","error":"the broker is shutting down and is no longer taking new traffic"}`),
 				granted,
 			},
-			exit: 0, lines: 1, says: []string{"no longer taking new traffic (SHUTTING_DOWN); asked "},
+			exit: 0, lines: 1, says: []string{"no longer taking new traffic (SHUTTING_DOWN); asked "}, backoffs: []string{"2s"},
 		},
 		{
 			name: "a front door's bare 502, then granted", wait: "1m",
 			polls: []pollAnswer{refusedPoll(http.StatusBadGateway, "text/html", "<html><body><h1>502 Bad Gateway</h1></body></html>"), granted},
-			exit:  0, lines: 1, says: []string{"HTTP 502: ", keepsWaiting},
+			exit:  0, lines: 1, says: []string{"HTTP 502: ", keepsWaiting}, backoffs: []string{"2s"},
+		},
+		{
+			name: "a front door's bare 408, then granted", wait: "1m",
+			polls: []pollAnswer{refusedPoll(http.StatusRequestTimeout, "text/html", "<html><body><h1>408 Request Timeout</h1></body></html>"), granted},
+			exit:  0, lines: 1, says: []string{"HTTP 408: ", keepsWaiting}, backoffs: []string{"2s"},
+		},
+		{
+			name: "the broker's 500, then granted", wait: "1m",
+			polls: []pollAnswer{refusedPoll(http.StatusInternalServerError, "application/json", `{"code":"INTERNAL","error":"the broker could not read its store"}`), granted},
+			exit:  0, lines: 1, says: []string{"the broker could not read its store (INTERNAL); asked ", keepsWaiting}, backoffs: []string{"2s"},
 		},
 		{
 			name: "every poll reset until the wait runs out", wait: "3s", polls: []pollAnswer{reset},
 			exit: exitPending, lines: 1,
-			says: []string{ranOut, "ran out while its status could not be read: ", "connection reset by peer" + checkIt},
+			says:     []string{ranOut, "ran out while its status could not be read: ", "connection reset by peer" + checkIt},
+			backoffs: []string{"2s", "1s"},
 		},
 		{
 			name: "a reset, a pending answer, then resets until the wait runs out", wait: "7s", polls: []pollAnswer{reset, pending, reset},
-			exit: exitPending, lines: 2, says: []string{"connection reset by peer" + checkIt},
+			exit: exitPending, lines: 2, says: []string{"connection reset by peer" + checkIt}, backoffs: []string{"2s", "4s", "1s"},
 		},
 		{
 			name: "an unknown request", wait: "1m",
@@ -183,7 +174,8 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			broker, served := flakyBroker(t, row.polls)
-			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
+			backoffs := filepath.Join(t.TempDir(), "backoffs")
+			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, []string{"GOMAXPROCS=1", backoffLogEnv + "=" + backoffs, backoffVirtualEnv + "=1"},
 				"FLAKY_ME", "--wait", row.wait, "--", "sh", "-c", `test "$FLAKY_ME" = `+flakyValue+` && echo ran-the-child`)
 			ran := strings.Contains(stdout, "ran-the-child")
 			if exit != row.exit || ran != (row.exit == 0) {
@@ -197,27 +189,24 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 					t.Errorf("stderr = %q, want it to carry %q", stderr, want)
 				}
 			}
-			// The broker's address is clean, so every line naming a failed read prints the call
-			// it made, whatever wait that read asked the broker to hold it for.
 			if strings.Contains(stderr, redact.NotPrinted) {
 				t.Errorf("stderr = %q: a read of a clean broker address prints its call", stderr)
 			}
 			if row.exit == exitPending && strings.Contains(stderr, "is still waiting for approval") {
 				t.Errorf("stderr = %q: a wait that ran out on failed polls says it read the request pending", stderr)
 			}
-			// A wait that ended on an answer asked exactly the polls the script lists; one that ran
-			// out asked at least them.
 			if n := int(served.Load()); n < len(row.polls) || (row.exit != exitPending && n != len(row.polls)) {
 				t.Errorf("the broker served %d status polls, want %d", n, len(row.polls))
+			}
+			if got := readBackoffs(t, backoffs); !slices.Equal(got, row.backoffs) {
+				t.Errorf("the command asked the backoffs %q, want %q", got, row.backoffs)
 			}
 		})
 	}
 }
 
-// TestOnlyAFailureARetryCanCureIsRetried pins retryable, the exec form's wait's test of a failed
-// status poll: a transport failure, or a 429, 502, 503 or 504 with the broker's envelope or
-// without it, is polled again; every other refusal, and a call never sent, is not.
 func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
+	t.Parallel()
 	const base = "http://broker.example"
 	reset := unreachable(cipheraddr.New(base), http.MethodGet, base+"/v1/requests/"+flakyRequestID, &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)})
 	for _, row := range []struct {
@@ -228,8 +217,6 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 		{fmt.Errorf("wrapped: %w", reset), true},
 		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}}, true},
 		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: io.ErrUnexpectedEOF}, true},
-		// The helper's socket failing under a machine session's proof is the local signer's
-		// failure, not a poll that did not reach the broker: it ends the wait, as before.
 		{fmt.Errorf("sign proof: %w", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), false},
 		{&unreachableError{"the broker's address is not a valid URL", cipheraddr.New(base), http.MethodGet, base, errNothingSent, ""}, false},
 		{&apiError{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "slow down"}, true},
@@ -238,7 +225,11 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 		{&apiError{Status: http.StatusGatewayTimeout, Message: "upstream timed out"}, true},
 		{&apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such request"}, false},
 		{&apiError{Status: http.StatusUnauthorized, Code: "PROOF_INVALID", Message: "proof invalid"}, false},
-		{&apiError{Status: http.StatusInternalServerError, Message: "internal"}, false},
+		{&apiError{Status: http.StatusInternalServerError, Message: "internal"}, true},
+		{&apiError{Status: http.StatusNotImplemented, Message: "<html>501 Not Implemented</html>"}, true},
+		{&apiError{Status: http.StatusHTTPVersionNotSupported, Message: "<html>505</html>"}, true},
+		{&apiError{Status: http.StatusRequestTimeout, Message: "<html>408 Request Timeout</html>"}, true},
+		{&apiError{Status: http.StatusConflict, Code: "CONFLICT", Message: "conflict"}, false},
 		{&refusedBeforeCall{"a request id must name one path segment"}, false},
 		{errors.New("decode request status: unexpected end of JSON input"), false},
 	} {

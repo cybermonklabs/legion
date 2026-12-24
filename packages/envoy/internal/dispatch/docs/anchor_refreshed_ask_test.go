@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// anchorDocument is the document aa resolves to in an ask read, read straight from artifacts, so a
-// test compares the fields the read resolves against the row it resolves them from.
 func anchorDocument(t *testing.T, service *Service, artifactID string) model.AskAnchorArtifact {
 	t.Helper()
 	var document model.AskAnchorArtifact
@@ -21,14 +19,8 @@ func anchorDocument(t *testing.T, service *Service, artifactID string) model.Ask
 	return document
 }
 
-// An ask an earlier release could store holds an anchor artifact_id that is not a uuid beside a
-// block_artifact_id: asks_anchor_artifact (migration 0032) casts the anchor only where
-// block_artifact_id is null, so an ask carrying both columns holds an artifact_id no index has
-// ever cast. loadAnchorRefreshedAsks guards its cast with store.CastableUUID, so the refresh event
-// such a row would need is built - with no anchor document, which is what its anchor names -
-// instead of the read answering SQLSTATE 22P02; the ask anchored canonically beside it keeps the
-// anchor document the read resolved before.
 func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
@@ -51,7 +43,7 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	}
 	defer tx.Rollback(ctx)
 
-	asks, err := loadAnchorRefreshedAsks(ctx, tx, []string{canonical, uncastable})
+	asks, scopes, err := loadAnchorRefreshedAsks(ctx, tx, []string{canonical, uncastable})
 	if err != nil {
 		t.Fatalf("load the refreshed asks: %v", err)
 	}
@@ -63,6 +55,9 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	if ask.AnchorArtifact == nil || *ask.AnchorArtifact != want {
 		t.Fatalf("canonically anchored ask's anchor document = %#v, want %#v", ask.AnchorArtifact, want)
 	}
+	if scopes[canonical] != artifactID {
+		t.Fatalf("canonically anchored ask's scope = %q, want its anchor's document %q", scopes[canonical], artifactID)
+	}
 
 	ask, read = asks[uncastable]
 	if !read {
@@ -73,5 +68,8 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	}
 	if ask.BlockArtifact == nil || ask.BlockArtifact.ID != blockDocument {
 		t.Fatalf("uncastable anchor ask's block document = %#v, want %q", ask.BlockArtifact, blockDocument)
+	}
+	if scopes[uncastable] != blockDocument {
+		t.Fatalf("uncastable anchor ask's scope = %q, want its block's document %q", scopes[uncastable], blockDocument)
 	}
 }

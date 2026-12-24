@@ -1,12 +1,15 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
+import { thePageLeftItThere } from "../doc/readers-place";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useFollowLatest } from "./use-follow-latest";
 
-// The composer sits at document top 0; the newest card (topmost `[data-turn]`) sits below it.
-// `useFollowLatest` reads both elements' `getBoundingClientRect()`, so the harness renders
-// stand-ins for them rather than a real layout engine.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 const COMPOSER_HEIGHT = 140;
 const NEWEST_TURN_DOC_TOP = 300;
 const RESTING_SCROLL_Y = NEWEST_TURN_DOC_TOP - COMPOSER_HEIGHT;
@@ -48,37 +51,51 @@ function installScrollLayoutMocks(): { restore: () => void } {
 }
 
 function Harness({
+  composerAtFoot = false,
   enabled = true,
   itemSeqs,
   onFirstPlacement,
   ownSendCount,
 }: {
+  composerAtFoot?: boolean;
   enabled?: boolean;
   itemSeqs: number[];
   onFirstPlacement?: () => void;
   ownSendCount: number;
 }): ReactNode {
-  useFollowLatest({ enabled, latestItemSeq: itemSeqs.at(0), onFirstPlacement, ownSendCount });
+  const [turnList, setTurnList] = useState<HTMLElement | null>(null);
+  useFollowLatest({
+    enabled,
+    latestItemSeq: itemSeqs.at(0),
+    turnList,
+    onFirstPlacement,
+    ownSendCount,
+  });
   return (
     <div>
-      <form aria-label="Comment composer" />
-      {itemSeqs.map((seq) => (
-        <div data-turn={`message:${seq}`} key={seq} />
-      ))}
+      <form
+        aria-label="Comment composer"
+        style={composerAtFoot ? { bottom: 64, position: "fixed" } : undefined}
+      />
+      <div ref={setTurnList}>
+        {itemSeqs.map((seq) => (
+          <div data-turn={`message:${seq}`} key={seq} />
+        ))}
+      </div>
     </div>
   );
 }
 
-test("scrolls to the newest turn on mount", () => {
+test("puts the newest turn at the top of the viewport when the composer is fixed at the foot", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const layout = installScrollLayoutMocks();
   let unmount: (() => void) | undefined;
 
   try {
     Object.defineProperty(window, "scrollY", { configurable: true, value: 4_500, writable: true });
-    unmount = render(<Harness itemSeqs={[1]} ownSendCount={0} />).unmount;
+    unmount = render(<Harness composerAtFoot itemSeqs={[1]} ownSendCount={0} />).unmount;
 
-    expect(window.scrollY).toBe(RESTING_SCROLL_Y);
+    expect(window.scrollY).toBe(NEWEST_TURN_DOC_TOP);
   } finally {
     unmount?.();
     layout.restore();
@@ -100,9 +117,6 @@ test("scrolls to reveal an own send even when the seq change lands on a later re
     unmount = view.unmount;
     expect(window.scrollY).toBe(RESTING_SCROLL_Y);
 
-    // The composer's mutation bumps `ownSendCount` in the same tick it invalidates the events
-    // query; the invalidated refetch — and the new `latestItemSeq` it produces — lands on a
-    // later render. This render observes only the `ownSendCount` change; `itemSeqs` is unchanged.
     Object.defineProperty(window, "scrollY", { configurable: true, value: 4_500, writable: true });
     act(() => {
       window.dispatchEvent(new Event("scroll"));
@@ -111,7 +125,6 @@ test("scrolls to reveal an own send even when the seq change lands on a later re
       view.rerender(<Harness itemSeqs={[1]} ownSendCount={1} />);
     });
 
-    // The own send follows regardless of scroll position, even before the refetch lands.
     expect(window.scrollY).toBe(RESTING_SCROLL_Y);
   } finally {
     unmount?.();
@@ -134,16 +147,11 @@ test("does not mistake a later arrival for the send once ownSendCount is recorde
     unmount = view.unmount;
     expect(window.scrollY).toBe(RESTING_SCROLL_Y);
 
-    // The live event feed can invalidate the events query independently of the mutation's own
-    // callback, sometimes landing the seq change *before* `ownSendCount` catches up. While the
-    // reader is still pinned this just follows, exactly like any other arrival.
     act(() => {
       view.rerender(<Harness itemSeqs={[2, 1]} ownSendCount={0} />);
     });
     expect(window.scrollY).toBe(RESTING_SCROLL_Y);
 
-    // The reader scrolls away, then `ownSendCount` finally catches up to the send that already
-    // landed above — this must not be treated as a second, still-pending own send.
     Object.defineProperty(window, "scrollY", { configurable: true, value: 4_500, writable: true });
     act(() => {
       window.dispatchEvent(new Event("scroll"));
@@ -153,7 +161,6 @@ test("does not mistake a later arrival for the send once ownSendCount is recorde
     });
     expect(window.scrollY).toBe(RESTING_SCROLL_Y);
 
-    // A stranger's turn arriving next must not be mistaken for the already-recorded send.
     Object.defineProperty(window, "scrollY", { configurable: true, value: 4_500, writable: true });
     act(() => {
       window.dispatchEvent(new Event("scroll"));
@@ -188,7 +195,6 @@ test("does not follow another turn arriving while the reader is away", () => {
       window.dispatchEvent(new Event("scroll"));
     });
 
-    // A turn from someone else arrives; `ownSendCount` never changes.
     act(() => {
       view.rerender(<Harness itemSeqs={[2, 1]} ownSendCount={0} />);
     });
@@ -262,8 +268,6 @@ test("does not follow another turn after a small reader scroll", () => {
   }
 });
 
-// `IssuePage` forgets a tab-switch scroll recorded while the list was loading when this fires,
-// so it must fire exactly once, with the reader already placed, and never again for a return.
 test("tells the caller once, after the first placement, and not on later follows", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const layout = installScrollLayoutMocks();
@@ -313,6 +317,137 @@ test("tells the caller once, after the first placement, and not on later follows
     });
 
     expect(placedAt).toEqual([RESTING_SCROLL_Y]);
+  } finally {
+    unmount?.();
+    layout.restore();
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+test("the jump to the newest turn is the page's own move, and the reader's scroll is not", () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const layout = installScrollLayoutMocks();
+  let unmount: (() => void) | undefined;
+
+  try {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 4_500, writable: true });
+    unmount = render(<Harness itemSeqs={[1]} ownSendCount={0} />).unmount;
+
+    expect(window.scrollY).toBe(RESTING_SCROLL_Y);
+    expect(thePageLeftItThere(null)).toBe(true);
+
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 900, writable: true });
+
+    expect(thePageLeftItThere(null)).toBe(false);
+  } finally {
+    unmount?.();
+    layout.restore();
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+const COLUMN_TOP = 120;
+const COLUMN_HEIGHT = 600;
+
+function installColumnLayoutMocks(): {
+  column: HTMLElement;
+  container: HTMLElement;
+  restore: () => void;
+  scrolls(top: number): void;
+} {
+  let scrolled = 0;
+  const column = document.createElement("div");
+  column.style.overflowY = "auto";
+  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => COLUMN_HEIGHT });
+  Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 10_000 });
+  Object.defineProperty(column, "scrollTop", {
+    configurable: true,
+    get: () => scrolled,
+    set: (next: number) => {
+      scrolled = next;
+    },
+  });
+  column.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === "number" ? y : options?.top;
+    if (top !== undefined) {
+      scrolled = top;
+    }
+  }) as typeof column.scrollTo;
+  const container = document.createElement("div");
+  column.append(container);
+  document.body.append(column);
+  const rectSpy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const isColumn = this === column;
+    const isComposer = this.getAttribute("aria-label") === "Comment composer";
+    const isTurn = this.hasAttribute("data-turn");
+    const height = isColumn ? COLUMN_HEIGHT : isComposer ? COMPOSER_HEIGHT : isTurn ? 50 : 0;
+    const top = isColumn ? COLUMN_TOP : COLUMN_TOP + (isTurn ? NEWEST_TURN_DOC_TOP : 0) - scrolled;
+    return {
+      bottom: top + height,
+      height,
+      left: 0,
+      right: 100,
+      toJSON: () => ({}),
+      top,
+      width: 100,
+      x: 0,
+      y: top,
+    } as DOMRect;
+  });
+  return {
+    column,
+    container,
+    restore: () => {
+      rectSpy.mockRestore();
+      column.remove();
+    },
+    scrolls(top: number) {
+      scrolled = top;
+      column.dispatchEvent(new Event("scroll"));
+    },
+  };
+}
+
+test("the newest turn is pinned in the reading column, and the reader's own scroll there is kept", () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const layout = installColumnLayoutMocks();
+  let unmount: (() => void) | undefined;
+
+  try {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0, writable: true });
+    layout.column.scrollTop = 4_500;
+    const view = render(<Harness itemSeqs={[1]} ownSendCount={0} />, {
+      container: layout.container,
+    });
+    unmount = view.unmount;
+
+    expect(layout.column.scrollTop).toBe(RESTING_SCROLL_Y);
+    expect(window.scrollY).toBe(0);
+    expect(thePageLeftItThere(layout.column)).toBe(true);
+
+    act(() => {
+      layout.scrolls(4_500);
+      view.rerender(<Harness itemSeqs={[2, 1]} ownSendCount={0} />);
+    });
+
+    expect(layout.column.scrollTop).toBe(4_500);
+
+    act(() => {
+      layout.scrolls(0);
+      view.rerender(<Harness itemSeqs={[3, 2, 1]} ownSendCount={0} />);
+    });
+
+    expect(layout.column.scrollTop).toBe(RESTING_SCROLL_Y);
   } finally {
     unmount?.();
     layout.restore();

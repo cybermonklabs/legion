@@ -5,14 +5,10 @@ import (
 	"testing"
 )
 
-// 0084 adds doc_pending_authors and a nullable last_actor on doc_settlements_pending. A database
-// that already holds documents, updates and owed settlements keeps every row: each owed
-// settlement reads back with no latest edit source, and the new table starts empty and takes an
-// author per writing update.
 func TestMigrate0084KeepsEveryOwedSettlementAndStartsWithNoPendingAuthors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, 83)
+	store := openMigratedTestStore(t, 83)
 	var artifactID string
 	if err := store.Pool.QueryRow(ctx, `
 		with p as (insert into projects (key, name) values ('CORE', 'Core') returning key),

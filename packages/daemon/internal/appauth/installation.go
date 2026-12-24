@@ -5,38 +5,53 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// Installations answers whether a GitHub App is installed on a repository. The daemon serves a
-// repository of its project's mapping only once both Apps are.
 type Installations interface {
 	InstalledOn(ctx context.Context, role AppRole, repo ghrepo.Repository) (bool, error)
+	InstalledUnder(ctx context.Context, role AppRole, repo ghrepo.Repository) (bool, error)
 }
 
 var _ Installations = (*Manager)(nil)
 
-// Logins answers each GitHub App's bot login under the App's own JWT, which needs no installation
-// on any repository: the review App's is the login the workflow judges a push's pusher and a
-// review's author by, known even while the daemon serves no repository. An App on token_command
-// has no JWT: its login is read under a token of any installation its command releases.
+func NotInstalledOn(missing []AppRole, repo string) string {
+	return AppsAre(missing, "not installed on "+repo)
+}
+
+func AppsAre(roles []AppRole, predicate string) string {
+	if len(roles) == 1 {
+		return "the " + string(roles[0]) + " App is " + predicate
+	}
+	names := make([]string, 0, len(roles))
+	for _, role := range roles {
+		names = append(names, string(role))
+	}
+	return "the " + strings.Join(names, " and ") + " Apps are " + predicate
+}
+
 type Logins interface {
 	AppLogin(ctx context.Context, role AppRole) (string, error)
 }
 
 var _ Logins = (*Manager)(nil)
 
-// AppLogin is role's App's bot login, "<slug>[bot]", read from GET /app under the App's JWT, or in
-// token mode from GraphQL's viewer under a token of any installation, checked against the
-// configured app_id (tokenIdentity).
 func (m *Manager) AppLogin(ctx context.Context, role AppRole) (string, error) {
 	app, err := m.app(role)
 	if err != nil {
 		return "", err
 	}
 	if app.TokenCommand != "" {
-		installation, err := m.anyInstallation(ctx, role, app)
+		if client := m.appOperations[m.entryRole(role)]; client != nil {
+			slug, err := cipherAppSlug(ctx, client, app.AppID)
+			if err != nil {
+				return "", fmt.Errorf("read the %s App's login: %w", role, err)
+			}
+			return slug + "[bot]", nil
+		}
+		installation, err := m.loginRelease(ctx, role, app)
 		if err != nil {
 			return "", fmt.Errorf("read the %s App's login: %w", role, err)
 		}
@@ -44,26 +59,29 @@ func (m *Manager) AppLogin(ctx context.Context, role AppRole) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read the %s App's login: %w", role, err)
 		}
+		m.forgetLoginRelease(role)
 		return identity.Name, nil
 	}
 	jwt, err := m.generateJWT(app.AppID, app.PrivateKey, m.now())
 	if err != nil {
 		return "", err
 	}
-	slug, err := m.appSlug(ctx, jwt)
+	slug, err := m.appSlug(ctx, app.AppID, jwt)
 	if err != nil {
 		return "", fmt.Errorf("read the %s App's login: %w", role, err)
 	}
 	return slug + "[bot]", nil
 }
 
-// InstalledOn reads GET /repos/{owner}/{repo}/installation under role's App JWT: GitHub answers
-// the installation that covers the repository, 2xx, or 404 when the App has none there. An owner's
-// installation may cover only some of its repositories, so the read is per repository. Any other
-// answer is an error naming the repository and the App, a TransientError when it is GitHub's
-// trouble. In token mode it reads the owner's installation's repositories instead
-// (installedFromCommand).
 func (m *Manager) InstalledOn(ctx context.Context, role AppRole, repo ghrepo.Repository) (bool, error) {
+	return m.installedOn(ctx, role, repo, false)
+}
+
+func (m *Manager) InstalledUnder(ctx context.Context, role AppRole, repo ghrepo.Repository) (bool, error) {
+	return m.installedOn(ctx, role, repo, true)
+}
+
+func (m *Manager) installedOn(ctx context.Context, role AppRole, repo ghrepo.Repository, own bool) (bool, error) {
 	app, err := m.app(role)
 	if err != nil {
 		return false, err
@@ -75,13 +93,16 @@ func (m *Manager) InstalledOn(ctx context.Context, role AppRole, repo ghrepo.Rep
 	if err != nil {
 		return false, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+	request, err := m.appRequest(ctx, app.AppID, jwt, http.MethodGet,
 		m.baseURL+"/repos/"+url.PathEscape(repo.Owner())+"/"+url.PathEscape(repo.Name())+"/installation", nil)
 	if err != nil {
 		return false, err
 	}
-	m.appHeaders(request, jwt)
-	response, err := m.client.Do(request)
+	client := m.client
+	if own {
+		client = m.noRedirect
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return false, &TransientError{Err: fmt.Errorf("read whether the %s App is installed on %s: %w", role, repo, err)}
 	}
@@ -90,6 +111,8 @@ func (m *Manager) InstalledOn(ctx context.Context, role AppRole, repo ghrepo.Rep
 	case response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices:
 		return true, nil
 	case response.StatusCode == http.StatusNotFound:
+		return false, nil
+	case own && response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest:
 		return false, nil
 	default:
 		return false, m.transient(response, body, fmt.Errorf("read whether the %s App is installed on %s failed (%d)", role, repo, response.StatusCode))

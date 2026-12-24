@@ -7,23 +7,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// A container that the kubelet lost — the node or its container runtime restarted while the
-// container ran — gets a status that the kubelet writes itself: an end with exit 137 and the reason
-// ContainerStatusUnknown. Where the container runtime answers the container's state unknown, that
-// end is State.Terminated. Where the runtime no longer knows the container, it is
-// LastTerminationState under a Waiting state, and the restart count goes up by one
-// (kubernetes v1.36.4, pkg/kubelet/kubelet_pods.go, convertToAPIContainerStatuses). The pod has no
-// deletionTimestamp, no DisruptionTarget condition and no status.reason. Such an end is a node
-// loss, which keeps the volume (R3), and not a fault on the volume (R6). So the next launch replaces
-// the pod and keeps the Sandbox and the claim that it owns.
 func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
+	t.Parallel()
 	name := SandboxName(workerToken)
-	fetched := corev1.ContainerStatus{Name: fetchContainer, State: corev1.ContainerState{
-		Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"},
-	}}
-	// lost is container as the kubelet writes it after it lost the container, with restarts
-	// restarts: under a Waiting state where waiting is set, and as the container's own state where
-	// it is not. Each form carries the kubelet's own message for it.
 	lost := func(container string, restarts int32, waiting bool) corev1.ContainerStatus {
 		end := &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "ContainerStatusUnknown",
 			Message: "The container could not be located when the pod was terminated"}
@@ -41,9 +27,10 @@ func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
 		name     string
 		statuses []corev1.ContainerStatus
 	}{
-		{"workspace-init lost, the runtime no longer knows it", []corev1.ContainerStatus{fetched, lost(initContainer, 1, true)}},
-		{"workspace-init lost, the runtime answers its state unknown", []corev1.ContainerStatus{fetched, lost(initContainer, 1, false)}},
-		{"workspace-fetch lost past its restart grace", []corev1.ContainerStatus{lost(fetchContainer, fetchRestartGrace+1, true)}},
+		{"workspace-init lost inside its restart grace, the runtime no longer knows it", []corev1.ContainerStatus{lost(initContainer, 1, true)}},
+		{"workspace-init lost inside its restart grace, the runtime answers its state unknown", []corev1.ContainerStatus{lost(initContainer, 1, false)}},
+		{"workspace-init lost past its restart grace, the runtime no longer knows it", []corev1.ContainerStatus{lost(initContainer, initRestartGrace+1, true)}},
+		{"workspace-init lost past its restart grace, the runtime answers its state unknown", []corev1.ContainerStatus{lost(initContainer, initRestartGrace+1, false)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
@@ -72,9 +59,6 @@ func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
 		})
 	}
 
-	// The rule reads the reason and not the exit code: an init container that ended 137 with the
-	// reason Error is a fault on the volume, so the next launch resets it and the Sandbox gets a
-	// new uid.
 	t.Run("workspace-init ended 137 with the reason Error", func(t *testing.T) {
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		old := g.spawn(workerSpec(t))
@@ -83,8 +67,9 @@ func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
 		}
 		before := g.sandbox(name)
 		edit := func(p *corev1.Pod) {
-			p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{fetched, {
-				Name: initContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}},
+			p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
+				Name: initContainer, RestartCount: initRestartGrace + 1,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}},
 			}}}
 		}
 		g.editPod(name, "the pod store to see the failed init container", edit)

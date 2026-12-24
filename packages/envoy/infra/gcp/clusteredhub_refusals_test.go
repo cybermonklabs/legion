@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,12 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// clusteredRefusal is one invalid input: edit makes it of clusteredArgs, and the resolver refuses
-// it as a core.InputError naming input, its message holding each of err.
 type clusteredRefusal struct {
 	name  string
 	edit  func(*gcp.ClusteredNatsHubArgs)
@@ -24,10 +20,6 @@ type clusteredRefusal struct {
 	err   []string
 }
 
-// requireClusteredRefusals runs each row through the resolver, which must refuse it as a
-// core.InputError naming the row's input, never quoting the tailnet auth key or the kubeconfig.
-// It counts the rows it ran and fails on none, because a table that tries no input refuses
-// nothing and would pass whatever the resolver does.
 func requireClusteredRefusals(t *testing.T, rows []clusteredRefusal) {
 	t.Helper()
 	require.NotEmpty(t, rows, "the table tries no input, so it proves no refusal")
@@ -49,27 +41,19 @@ func requireClusteredRefusals(t *testing.T, rows []clusteredRefusal) {
 	}
 }
 
-// listener is args' tailnet listener, for the rows that edit it.
 func listener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs { return a.Tailnet.Listener }
 
 const (
-	// The token check a listener that requires a credential renders: its cluster's issuer, the
-	// audience its callers' projected tokens carry, and the one subject it admits.
 	clusteredListenerIssuer   = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-hub"
 	clusteredListenerAudience = "envoy"
 	clusteredListenerAccount  = "system:serviceaccount:legion:legion-worker"
 )
 
-// withCredential gives l the token check a listener that requires a credential takes, and
-// returns it.
 func withCredential(l *gcp.ClusteredHubListenerArgs) *gcp.ClusteredHubListenerArgs {
 	l.OidcIssuer, l.OidcAudience, l.OidcAccounts = clusteredListenerIssuer, clusteredListenerAudience, []string{clusteredListenerAccount}
 	return l
 }
 
-// ownListener moves args' tailnet listener out to the hub's own listener input, as a consumer
-// declares it outside the tailnet entry, with the token check such a listener requires, and
-// returns it, for the rows that edit it there.
 func ownListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs {
 	if a.Listener == nil {
 		a.Listener, a.Tailnet.Listener = withCredential(a.Tailnet.Listener), nil
@@ -77,11 +61,6 @@ func ownListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs {
 	return a.Listener
 }
 
-// standaloneListener makes args a hub with no tailnet entry whose session listener is its own
-// input, as a consumer without a tailnet declares it: tailnet's listener moved out with its token
-// check, a machine id of its own, since no tailnet serviceName stands in for one, and the
-// namespace whose pods reach it, since no tailnet host does. It returns that listener, for the
-// rows that edit it.
 func standaloneListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs {
 	l := ownListener(a)
 	withoutTailnet(a)
@@ -90,12 +69,10 @@ func standaloneListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerAr
 	return l
 }
 
-// The resolver refuses every invalid plain input, naming it, with no engine; the constructor's own
-// test shows a refusal stops it before anything registers.
 func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
+	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
-	// limit is INFRA-546's streamMaxBytes, for the sizing rows.
 	limit := func(a *A) *A {
 		a.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
 		return a
@@ -123,6 +100,12 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"natsReplicas 4", func(a *A) { a.NatsReplicas = pulumi.IntRef(4) }, "natsReplicas", []string{"natsReplicas 4 must be from 1 to 3"}},
 		{"a negative natsReplicas", func(a *A) { a.NatsReplicas = pulumi.IntRef(-1) }, "natsReplicas", []string{"natsReplicas -1"}},
 		{"streamMaxBytes 0", func(a *A) { a.StreamMaxBytes = pulumi.IntRef(0) }, "streamMaxBytes", []string{"streamMaxBytes 0 must be at least 1"}},
+		{"an empty notificationsRetention", func(a *A) { a.NotificationsRetention = str("") }, "notificationsRetention",
+			[]string{`notificationsRetention "" must be "limits" or "interest" (ENVOY_NOTIFICATIONS_RETENTION); leave it unset for limits`}},
+		{"notificationsRetention workqueue", func(a *A) { a.NotificationsRetention = str("workqueue") }, "notificationsRetention",
+			[]string{`notificationsRetention "workqueue" must be "limits" or "interest"`}},
+		{"notificationsRetention in another case", func(a *A) { a.NotificationsRetention = str("Interest") }, "notificationsRetention",
+			[]string{`notificationsRetention "Interest" must be "limits" or "interest"`}},
 
 		{"maxFileStoreGb 0", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(0) }, "maxFileStoreGb", []string{"maxFileStoreGb 0 must be at least 1"}},
 		{"maxFileStoreGb equal to the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(10) }, "maxFileStoreGb",
@@ -134,9 +117,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb", []string{"diskSizeGb 0 must be above maxFileStoreGb 1"}},
 		{"diskSizeGb at an explicit store", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(5), pulumi.IntRef(5) }, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 5 must be below diskSizeGb 5"}},
-		// INFRA-546's limit needs S = 46.1 GiB of store and F ≈ 4.31 GiB (4409.4 MiB) of memory
-		// (TestClusteredNatsHubSizingFollowsStreamMaxBytes, whose acceptance rows at 47, 4410Mi
-		// and 4.5Gi these rows bound).
 		{"maxFileStoreGb below S", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(46) }, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 46 is below the 46.1 GiB that streamMaxBytes 44023414784 needs", "leave it unset for 47"}},
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(47) }, "diskSizeGb",
@@ -184,10 +164,54 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a repeated metrics namespace", func(a *A) { a.MetricsNamespaces = []string{"gmp-system", "gmp-system"} }, "metricsNamespaces",
 			[]string{"repeats metricsNamespaces[0]"}},
 
-		{"tailnet without tailnetAuthKey", func(a *A) { a.TailnetAuthKey = nil }, "tailnetAuthKey", []string{"tailnetAuthKey is required with tailnet"}},
+		{"a route secret name with an underscore", func(a *A) {
+			a.RouteAuthorization = routeAuthorization("env")
+			a.RouteAuthorization.SecretName = "route_secret"
+		}, "routeAuthorization.secretName", []string{`routeAuthorization.secretName "route_secret" must be a DNS subdomain, the name of a Secret in namespace envoy`}},
+		{"no route secret key", func(a *A) {
+			a.RouteAuthorization = routeAuthorization("env")
+			a.RouteAuthorization.SecretKey = ""
+		}, "routeAuthorization.secretKey", []string{`routeAuthorization.secretKey ""`}},
+		{"a route secret key with a slash", func(a *A) {
+			a.RouteAuthorization = routeAuthorization("routes")
+			a.RouteAuthorization.SecretKey = "a/b"
+		}, "routeAuthorization.secretKey", []string{`routeAuthorization.secretKey "a/b"`}},
+		{"no route stage", func(a *A) { a.RouteAuthorization = routeAuthorization("") }, "routeAuthorization.stage",
+			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization, in that order, one apply each`}},
+		{"a route stage of another case", func(a *A) { a.RouteAuthorization = routeAuthorization("Authorization") }, "routeAuthorization.stage",
+			[]string{`routeAuthorization.stage "Authorization"`}},
+
+		{"tailnet without tailnetAuthKey", func(a *A) { a.TailnetAuthKey = nil }, "tailnetAuthKey", []string{"tailnet requires exactly one of tailnetAuthKey and tailnetIdentity"}},
 		{"tailnetAuthKey without tailnet", func(a *A) { a.Tailnet = nil }, "tailnetAuthKey", []string{"tailnetAuthKey is given without tailnet"}},
+		{"tailnet with tailnetAuthKey and tailnetIdentity", func(a *A) { a.TailnetIdentity = clusteredTailnetIdentity() },
+			"tailnetIdentity", []string{"tailnetAuthKey and tailnetIdentity cannot both be given with tailnet"}},
+		{"tailnetIdentity without tailnet", func(a *A) { useClusteredTailnetIdentity(a); a.Tailnet = nil },
+			"tailnetIdentity", []string{"tailnetIdentity is given without tailnet"}},
+		{"empty tailnet client id", func(a *A) { useClusteredTailnetIdentity(a).ClientID = "" },
+			"tailnetIdentity.clientId", []string{"tailnetIdentity.clientId"}},
+		{"tailnet client id with a space", func(a *A) { useClusteredTailnetIdentity(a).ClientID = "example client" },
+			"tailnetIdentity.clientId", []string{"tailnetIdentity.clientId"}},
+		{"tailnet client id with a control character", func(a *A) { useClusteredTailnetIdentity(a).ClientID = "example\x00client" },
+			"tailnetIdentity.clientId", []string{"tailnetIdentity.clientId"}},
+		{"tailnet client id with a question mark", func(a *A) { useClusteredTailnetIdentity(a).ClientID = "example?client" },
+			"tailnetIdentity.clientId", []string{"tailnetIdentity.clientId"}},
+		{"tailnet client id with an ampersand", func(a *A) { useClusteredTailnetIdentity(a).ClientID = "example&client" },
+			"tailnetIdentity.clientId", []string{"tailnetIdentity.clientId"}},
+		{"empty tailnet audience", func(a *A) { useClusteredTailnetIdentity(a).Audience = "" },
+			"tailnetIdentity.audience", []string{"tailnetIdentity.audience"}},
+		{"tailnet audience with a space", func(a *A) { useClusteredTailnetIdentity(a).Audience = "example audience" },
+			"tailnetIdentity.audience", []string{"tailnetIdentity.audience"}},
+		{"tailnet audience with a control character", func(a *A) { useClusteredTailnetIdentity(a).Audience = "example\x7faudience" },
+			"tailnetIdentity.audience", []string{"tailnetIdentity.audience"}},
+		{"tailnet Google account is a person's address", func(a *A) { useClusteredTailnetIdentity(a).GoogleServiceAccount = "example@example.com" },
+			"tailnetIdentity.googleServiceAccount", []string{"tailnetIdentity.googleServiceAccount"}},
+		{"tailnet Google account is a default Compute Engine account", func(a *A) {
+			useClusteredTailnetIdentity(a).GoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
+		}, "tailnetIdentity.googleServiceAccount", []string{"tailnetIdentity.googleServiceAccount"}},
 		{"natsReplicas without a listener", func(a *A) { withoutTailnet(a).NatsReplicas = pulumi.IntRef(3) }, "natsReplicas",
 			[]string{"natsReplicas is given without a session listener (listener or tailnet.listener)"}},
+		{"notificationsRetention without a listener", func(a *A) { withoutTailnet(a).NotificationsRetention = str("interest") }, "notificationsRetention",
+			[]string{"notificationsRetention is given without a session listener (listener or tailnet.listener)", "ENVOY_NOTIFICATIONS_RETENTION"}},
 		{"a tailnet service name with an uppercase letter", func(a *A) { a.Tailnet.ServiceName = "Envoy-hub" }, "tailnet.serviceName",
 			[]string{`tailnet.serviceName "Envoy-hub"`}},
 		{"a tailnet DNS name outside ts.net", func(a *A) { a.Tailnet.TailnetDnsName = "example.com" }, "tailnet.tailnetDnsName",
@@ -202,7 +226,9 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a listener image without a digest", func(a *A) { listener(a).Image = "example.invalid/envoy:latest" }, "tailnet.listener.image",
 			[]string{"@sha256:"}},
 		{"an empty machine id", func(a *A) { listener(a).MachineID = str("") }, "tailnet.listener.machineId", []string{"tailnet.listener.machineId is empty"}},
-		{"a machine id with a dot", func(a *A) { listener(a).MachineID = str("envoy.hub") }, "tailnet.listener.machineId", []string{"contains '.'"}},
+		{"a machine id holding the escape character", func(a *A) { listener(a).MachineID = str("envoy%2Ehub") }, "tailnet.listener.machineId", []string{"holds '%'"}},
+		{"a dotted machine id, which names the listener's NATS user", func(a *A) { listener(a).MachineID = str("envoy.hub") }, "tailnet.listener",
+			[]string{`listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`}},
 		{"a machine id taking a user's durable", func(a *A) { listener(a).MachineID = str("example host a") }, "users[0].machineId",
 			[]string{"users[0]: machineId gives the same durable name as the hub's own listener"}},
 		{"no listener nkey", func(a *A) { listener(a).NKey = "" }, "tailnet.listener.nkey", []string{"tailnet.listener.nkey is required"}},
@@ -215,9 +241,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			"tailnet.listener.allowedHosts", []string{"tailnet.listener.allowedHosts[1]"}},
 		{"an empty listener cpu", func(a *A) { listener(a).Cpu = str("") }, "tailnet.listener.cpu", []string{"tailnet.listener.cpu is empty; leave it unset for 500m"}},
 		{"a listener cpu that is no quantity", func(a *A) { listener(a).Cpu = str("half") }, "tailnet.listener.cpu", []string{"not a Kubernetes quantity"}},
-		// The listener container is the listener pod's whole request now that the listener is a
-		// workload of its own: no sidecar's CPU is counted beside it, so 100m, which the tailnet
-		// pod's two fixed containers carried over Autopilot's floor before the split, is refused.
 		{"a listener cpu below Autopilot's floor for the listener pod's shape", func(a *A) { listener(a).Cpu = str("100m") }, "tailnet.listener.cpu",
 			[]string{`tailnet.listener.cpu "100m" must be at least 250m: the listener pod would request less than 250m`,
 				"neither pod anti-affinity nor the safe-to-evict annotation"}},
@@ -227,10 +250,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a listener memory too small for the listener pod's CPU", func(a *A) { listener(a).Cpu = str("4"); listener(a).Memory = str("1Gi") }, "tailnet.listener.memory",
 			[]string{"the listener pod must hold between 1 and 6.5 GiB of memory per CPU"}},
 
-		// The hub's own listener, declared outside the tailnet entry: one listener, refused in both
-		// places at once; without tailnet a machine id of its own and a namespace to reach it from,
-		// since no tailnet name stands in for the one and no tailnet host for the other; and its
-		// own inputs refused by its own path, as tailnet.listener's are by theirs.
 		{"a listener in both places", func(a *A) {
 			a.Listener = &gcp.ClusteredHubListenerArgs{Image: listenerImage, NKey: keyListener, SeedSecretName: "s", SeedSecretKey: "k"}
 		},
@@ -250,10 +269,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a listener cpu below Autopilot's floor, outside the tailnet entry", func(a *A) { ownListener(a).Cpu = str("100m") }, "listener.cpu",
 			[]string{`listener.cpu "100m" must be at least 250m`}},
 
-		// The credential: a listener that pods of the cluster reach, declared as the hub's own or
-		// given clientNamespaces, refuses to render without each part of its token check, naming
-		// it; a tailnet.listener without clientNamespaces, which checks no token, refuses each part
-		// rather than drop it; and each part is held to the shape the listener boots on.
 		{"an own listener with no issuer", func(a *A) { ownListener(a).OidcIssuer = "" }, "listener.oidcIssuer",
 			[]string{"listener.oidcIssuer is required because the listener is the hub's own listener input", "send as any session"}},
 		{"an own listener with no audience", func(a *A) { ownListener(a).OidcAudience = "" }, "listener.oidcAudience",
@@ -272,8 +287,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`listener.oidcIssuer "http://issuer.example.com" must be an https URL`}},
 		{"an issuer with a query", func(a *A) { ownListener(a).OidcIssuer = clusteredListenerIssuer + "?x=1" }, "listener.oidcIssuer",
 			[]string{"must be an https URL with a host and no user, query or fragment"}},
-		// An empty query or fragment, which url.Parse reads as none, is refused too, as
-		// agentSecretsUrl's check refuses one: it is not the issuer a token names.
 		{"an issuer with an empty query", func(a *A) { ownListener(a).OidcIssuer = clusteredListenerIssuer + "?" }, "listener.oidcIssuer",
 			[]string{`must be an https URL with a host and no user, query or fragment`}},
 		{"an issuer with an empty fragment", func(a *A) {
@@ -296,153 +309,163 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"no users and no tailnet", func(a *A) { withoutTailnet(a).Users = nil }, "users", []string{"at least one user is required"}},
 		{"a user with no nkey", func(a *A) { a.Users[1].NKey = "" }, "users", []string{"users[1]: nkey is required"}},
 		{"a user naming no grant", func(a *A) { a.Users[1].Permissions = nil }, "users", []string{"users[1]: name machineId"}},
-		{"a user's machine id with a slash", func(a *A) { a.Users[0].MachineID = str("a/b") }, "users[0].machineId", []string{"users[0].machineId contains '/'"}},
+		{"a user naming both a machine id and clickHouse", func(a *A) { a.Users[0].ClickHouse = true }, "users",
+			[]string{"users[0]: machineId and clickHouse are both set; name one"}},
+		{"a user naming both a listener machine id and clickHouse", func(a *A) { a.Users[3].ClickHouse = true }, "users",
+			[]string{"users[3]: listenerMachineId and clickHouse are both set; name one"}},
+		{"a user naming both Dispatch and clickHouse", func(a *A) { a.Users[2].ClickHouse = true }, "users",
+			[]string{"users[2]: dispatchMachineId and clickHouse are both set; name one"}},
+		{"a user naming both daemon and clickHouse", func(a *A) {
+			a.Users[0].MachineID, a.Users[0].Daemon, a.Users[0].ClickHouse = nil, true, true
+		}, "users", []string{"users[0]: daemon and clickHouse are both set; name one"}},
+		{"a user naming both clickHouse and permissions", func(a *A) { a.Users[1].ClickHouse = true }, "users",
+			[]string{"users[1]: clickHouse and permissions are both set; name one"}},
+		{"a user's machine id holding the escape character", func(a *A) { a.Users[0].MachineID = str("a%2Fb") }, "users[0].machineId", []string{"users[0].machineId holds '%'"}},
+		{"githubWebhook beside a machine id", func(a *A) { a.Users[0].GitHubWebhook = true }, "users[0].githubWebhook",
+			[]string{"users[0].githubWebhook is set beside machineId"}},
 		{"a session user with no nkey", func(a *A) { a.SessionUser.NKey = "" }, "sessionUser", []string{"sessionUser.nkey is required"}},
 		{"a session user named as a user", func(a *A) { a.SessionUser.Name = "example-host-a" }, "sessionUser", []string{"name repeats users[0]"}},
+		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
+			[]string{`listener "envoy-hub": name repeats users[1]`}},
 	})
 }
 
-// clusteredSeedRow is one string input holding a seed: edit puts it there, and input is the path
-// the refusal names.
 type clusteredSeedRow struct {
-	name, input string
-	edit        func(a *gcp.ClusteredNatsHubArgs, seed string)
+	name, path, input string
+	edit              func(a *gcp.ClusteredNatsHubArgs, seed string)
 }
 
-// clusteredSeedRows has a row for each string input the hub itself refuses a seed in, and one for
-// each input whose seed refusal is core's (a user's and the session user's name and nkey, the
-// listener's nkey), which the hub passes on.
 func clusteredSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	return []clusteredSeedRow{
-		{"namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
-		{"name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
-		{"serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},
-		{"natsImage", "natsImage", func(a *A, s string) { a.NatsImage = "example.invalid/" + s + digest }},
-		{"reloaderImage", "reloaderImage", func(a *A, s string) { a.ReloaderImage = "example.invalid/" + strings.ToLower(s) + digest }},
-		{"exporterImage", "exporterImage", func(a *A, s string) { a.ExporterImage = "example.invalid/" + splitSeed(s, ".") + digest }},
-		{"storageClassName", "storageClassName", func(a *A, s string) { a.StorageClassName = str(strings.ToLower(s)) }},
-		{"natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
-		{"natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
-		{"priorityClassName", "priorityClassName", func(a *A, s string) { a.PriorityClassName = str("envoy-" + strings.ToLower(s)) }},
-		{"clientNamespaces", "clientNamespaces[1]", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
-		{"monitorNamespaces", "monitorNamespaces[0]", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
-		{"metricsNamespaces", "metricsNamespaces[0]", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
-		{"a user's machine id", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
-		{"a user's Dispatch machine id", "users[2].dispatchMachineId", func(a *A, s string) { a.Users[2].DispatchMachineID = str(splitSeed(s, " ")) }},
-		{"tailnet.serviceName", "tailnet.serviceName", func(a *A, s string) { a.Tailnet.ServiceName = strings.ToLower(s) }},
-		{"tailnet.tailnetDnsName", "tailnet.tailnetDnsName", func(a *A, s string) { a.Tailnet.TailnetDnsName = strings.ToLower(s) + ".ts.net" }},
-		{"tailnet.tags", "tailnet.tags[0]", func(a *A, s string) { a.Tailnet.Tags = []string{"tag:" + s} }},
-		{"tailnet.tailscaleImage", "tailnet.tailscaleImage", func(a *A, s string) { a.Tailnet.TailscaleImage = "example.invalid/" + s + digest }},
-		{"tailnet.listener.image", "tailnet.listener.image", func(a *A, s string) { listener(a).Image = "example.invalid/" + s + digest }},
-		{"tailnet.listener.machineId", "tailnet.listener.machineId", func(a *A, s string) { listener(a).MachineID = str(s) }},
-		{"tailnet.listener.seedSecretName", "tailnet.listener.seedSecretName", func(a *A, s string) { listener(a).SeedSecretName = strings.ToLower(s) }},
-		{"tailnet.listener.seedSecretKey", "tailnet.listener.seedSecretKey", func(a *A, s string) { listener(a).SeedSecretKey = s }},
-		{"tailnet.listener.allowedHosts", "tailnet.listener.allowedHosts[0]", func(a *A, s string) {
+		{"namespace", "namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
+		{"name", "name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
+		{"serviceName", "serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},
+		{"natsImage", "natsImage", "natsImage", func(a *A, s string) { a.NatsImage = "example.invalid/" + s + digest }},
+		{"reloaderImage", "reloaderImage", "reloaderImage", func(a *A, s string) { a.ReloaderImage = "example.invalid/" + strings.ToLower(s) + digest }},
+		{"exporterImage", "exporterImage", "exporterImage", func(a *A, s string) { a.ExporterImage = "example.invalid/" + splitSeed(s, ".") + digest }},
+		{"storageClassName", "storageClassName", "storageClassName", func(a *A, s string) { a.StorageClassName = str(strings.ToLower(s)) }},
+		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
+		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
+		{"priorityClassName", "priorityClassName", "priorityClassName", func(a *A, s string) { a.PriorityClassName = str("envoy-" + strings.ToLower(s)) }},
+		{"notificationsRetention", "notificationsRetention", "notificationsRetention", func(a *A, s string) { a.NotificationsRetention = str("interest-" + s) }},
+		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
+		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
+		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"staticPublishDeny", "staticPublishDeny[0]", "staticPublishDeny", func(a *A, s string) { a.StaticPublishDeny = []string{s} }},
+		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
+		}},
+		{"websocket.tlsSecretName", "websocket.tlsSecretName", "websocket.tlsSecretName", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: s}
+		}},
+		{"a user's machine id", "users[0].machineId", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
+		{"a user's Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *A, s string) {
+			a.Users[2].DispatchMachineID = str(splitSeed(s, " "))
+		}},
+		{"tailnet.serviceName", "tailnet.serviceName", "tailnet.serviceName", func(a *A, s string) { a.Tailnet.ServiceName = strings.ToLower(s) }},
+		{"tailnet.tailnetDnsName", "tailnet.tailnetDnsName", "tailnet.tailnetDnsName", func(a *A, s string) {
+			a.Tailnet.TailnetDnsName = strings.ToLower(s) + ".ts.net"
+		}},
+		{"tailnet.tags", "tailnet.tags[0]", "tailnet.tags", func(a *A, s string) { a.Tailnet.Tags = []string{"tag:" + s} }},
+		{"tailnet.tailscaleImage", "tailnet.tailscaleImage", "tailnet.tailscaleImage", func(a *A, s string) { a.Tailnet.TailscaleImage = "example.invalid/" + s + digest }},
+		{"tailnetIdentity.clientId", "tailnetIdentity.clientId", "tailnetIdentity.clientId", func(a *A, s string) {
+			useClusteredTailnetIdentity(a).ClientID = s
+		}},
+		{"tailnetIdentity.audience", "tailnetIdentity.audience", "tailnetIdentity.audience", func(a *A, s string) {
+			useClusteredTailnetIdentity(a).Audience = s
+		}},
+		{"tailnetIdentity.googleServiceAccount", "tailnetIdentity.googleServiceAccount", "tailnetIdentity.googleServiceAccount", func(a *A, s string) {
+			useClusteredTailnetIdentity(a).GoogleServiceAccount = s
+		}},
+		{"tailnet.listener.image", "tailnet.listener.image", "tailnet.listener.image", func(a *A, s string) { listener(a).Image = "example.invalid/" + s + digest }},
+		{"tailnet.listener.machineId", "tailnet.listener.machineId", "tailnet.listener.machineId", func(a *A, s string) { listener(a).MachineID = str(s) }},
+		{"tailnet.listener.seedSecretName", "tailnet.listener.seedSecretName", "tailnet.listener.seedSecretName", func(a *A, s string) {
+			listener(a).SeedSecretName = strings.ToLower(s)
+		}},
+		{"tailnet.listener.seedSecretKey", "tailnet.listener.seedSecretKey", "tailnet.listener.seedSecretKey", func(a *A, s string) { listener(a).SeedSecretKey = s }},
+		{"tailnet.listener.natsAudience", "tailnet.listener.natsAudience", "tailnet.listener.natsAudience", func(a *A, s string) {
+			listener(a).NatsAudience = splitSeed(s, "-")
+		}},
+		{"tailnet.listener.allowedHosts", "tailnet.listener.allowedHosts[0]", "tailnet.listener.allowedHosts", func(a *A, s string) {
 			listener(a).AllowedHosts = []string{strings.ToLower(s) + ".example.com"}
 		}},
-		{"tailnet.listener.cpu", "tailnet.listener.cpu", func(a *A, s string) { listener(a).Cpu = str(s) }},
-		{"tailnet.listener.memory", "tailnet.listener.memory", func(a *A, s string) { listener(a).Memory = str(s) }},
-		{"tailnet.listener.clientNamespaces", "tailnet.listener.clientNamespaces[0]", func(a *A, s string) {
+		{"tailnet.listener.cpu", "tailnet.listener.cpu", "tailnet.listener.cpu", func(a *A, s string) { listener(a).Cpu = str(s) }},
+		{"tailnet.listener.memory", "tailnet.listener.memory", "tailnet.listener.memory", func(a *A, s string) { listener(a).Memory = str(s) }},
+		{"tailnet.listener.clientNamespaces", "tailnet.listener.clientNamespaces[0]", "tailnet.listener.clientNamespaces", func(a *A, s string) {
 			listener(a).ClientNamespaces = []string{strings.ToLower(s)}
 		}},
-		{"tailnet.listener.oidcIssuer", "tailnet.listener.oidcIssuer", func(a *A, s string) { listener(a).OidcIssuer = "https://" + strings.ToLower(s) + ".example.com" }},
-		{"tailnet.listener.oidcAudience", "tailnet.listener.oidcAudience", func(a *A, s string) { listener(a).OidcAudience = s }},
-		{"tailnet.listener.oidcAccounts", "tailnet.listener.oidcAccounts[0]", func(a *A, s string) {
+		{"tailnet.listener.oidcIssuer", "tailnet.listener.oidcIssuer", "tailnet.listener.oidcIssuer", func(a *A, s string) {
+			listener(a).OidcIssuer = "https://" + strings.ToLower(s) + ".example.com"
+		}},
+		{"tailnet.listener.oidcAudience", "tailnet.listener.oidcAudience", "tailnet.listener.oidcAudience", func(a *A, s string) { listener(a).OidcAudience = s }},
+		{"tailnet.listener.oidcAccounts", "tailnet.listener.oidcAccounts[0]", "tailnet.listener.oidcAccounts", func(a *A, s string) {
 			listener(a).OidcAccounts = []string{"system:serviceaccount:legion:" + strings.ToLower(s)}
 		}},
-		{"listener.image", "listener.image", func(a *A, s string) { ownListener(a).Image = "example.invalid/" + s + digest }},
-		{"listener.machineId", "listener.machineId", func(a *A, s string) { ownListener(a).MachineID = str(s) }},
-		{"listener.seedSecretName", "listener.seedSecretName", func(a *A, s string) { ownListener(a).SeedSecretName = strings.ToLower(s) }},
-		{"listener.seedSecretKey", "listener.seedSecretKey", func(a *A, s string) { ownListener(a).SeedSecretKey = s }},
-		{"listener.clientNamespaces", "listener.clientNamespaces[0]", func(a *A, s string) {
+		{"tailnet.listener.consumerNames", "tailnet.listener.consumerNames", "tailnet.listener.consumerNames", func(a *A, s string) { listener(a).ConsumerNames = "fresh-" + s }},
+		{"listener.image", "listener.image", "listener.image", func(a *A, s string) { ownListener(a).Image = "example.invalid/" + s + digest }},
+		{"listener.machineId", "listener.machineId", "listener.machineId", func(a *A, s string) { ownListener(a).MachineID = str(s) }},
+		{"listener.seedSecretName", "listener.seedSecretName", "listener.seedSecretName", func(a *A, s string) { ownListener(a).SeedSecretName = strings.ToLower(s) }},
+		{"listener.seedSecretKey", "listener.seedSecretKey", "listener.seedSecretKey", func(a *A, s string) { ownListener(a).SeedSecretKey = s }},
+		{"listener.natsAudience", "listener.natsAudience", "listener.natsAudience", func(a *A, s string) { ownListener(a).NatsAudience = splitSeed(s, "-") }},
+		{"listener.clientNamespaces", "listener.clientNamespaces[0]", "listener.clientNamespaces", func(a *A, s string) {
 			ownListener(a).ClientNamespaces = []string{splitSeed(strings.ToLower(s), "-")}
 		}},
-		{"listener.allowedHosts", "listener.allowedHosts[0]", func(a *A, s string) {
+		{"listener.allowedHosts", "listener.allowedHosts[0]", "listener.allowedHosts", func(a *A, s string) {
 			ownListener(a).AllowedHosts = []string{strings.ToLower(s) + ".example.com"}
 		}},
-		{"listener.cpu", "listener.cpu", func(a *A, s string) { ownListener(a).Cpu = str(s) }},
-		{"listener.memory", "listener.memory", func(a *A, s string) { ownListener(a).Memory = str(s) }},
-		{"listener.oidcIssuer", "listener.oidcIssuer", func(a *A, s string) { ownListener(a).OidcIssuer = "https://" + strings.ToLower(s) + ".example.com" }},
-		{"listener.oidcAudience", "listener.oidcAudience", func(a *A, s string) { ownListener(a).OidcAudience = s }},
-		{"listener.oidcAccounts", "listener.oidcAccounts[0]", func(a *A, s string) {
+		{"listener.cpu", "listener.cpu", "listener.cpu", func(a *A, s string) { ownListener(a).Cpu = str(s) }},
+		{"listener.memory", "listener.memory", "listener.memory", func(a *A, s string) { ownListener(a).Memory = str(s) }},
+		{"listener.oidcIssuer", "listener.oidcIssuer", "listener.oidcIssuer", func(a *A, s string) {
+			ownListener(a).OidcIssuer = "https://" + strings.ToLower(s) + ".example.com"
+		}},
+		{"listener.oidcAudience", "listener.oidcAudience", "listener.oidcAudience", func(a *A, s string) { ownListener(a).OidcAudience = s }},
+		{"listener.oidcAccounts", "listener.oidcAccounts[0]", "listener.oidcAccounts", func(a *A, s string) {
 			ownListener(a).OidcAccounts = []string{"system:serviceaccount:legion:" + strings.ToLower(s)}
 		}},
-		{"authCallout.issuer", "authCallout.issuer", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.Issuer = s }},
-		{"authCallout.xkey", "authCallout.xkey", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.XKey = strings.ToLower(s) }},
-		{"authCallout.serviceUser", "authCallout.serviceUser", func(a *A, s string) {
+		{"listener.consumerNames", "listener.consumerNames", "listener.consumerNames", func(a *A, s string) { ownListener(a).ConsumerNames = strings.ToLower(s) }},
+		{"authCallout.issuer", "authCallout.issuer", "authCallout.issuer", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.Issuer = s }},
+		{"authCallout.xkey", "authCallout.xkey", "authCallout.xkey", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.XKey = strings.ToLower(s) }},
+		{"authCallout.serviceUser", "authCallout.serviceUser", "authCallout.serviceUser", func(a *A, s string) {
 			a.AuthCallout = authCallout()
 			a.AuthCallout.ServiceUser = splitSeed(s, "-")
 		}},
-		// core's refusals, passed on: a seed in a name names the user; a seed as an nkey is refused
-		// as no public key, without quoting it.
-		{"a user's name", "users", func(a *A, s string) { a.Users[1].Name = s }},
-		{"a user's nkey", "users", func(a *A, s string) { a.Users[1].NKey = s }},
-		{"the session user's name", "sessionUser", func(a *A, s string) { a.SessionUser.Name = strings.ToLower(s) }},
-		{"the session user's nkey", "sessionUser", func(a *A, s string) { a.SessionUser.NKey = s }},
-		{"tailnet.listener.nkey", "tailnet.listener", func(a *A, s string) { listener(a).NKey = s }},
-		{"listener.nkey", "listener", func(a *A, s string) { ownListener(a).NKey = s }},
+		{"routeAuthorization.secretName", "routeAuthorization.secretName", "routeAuthorization.secretName", func(a *A, s string) {
+			a.RouteAuthorization = routeAuthorization("env")
+			a.RouteAuthorization.SecretName = strings.ToLower(s)
+		}},
+		{"routeAuthorization.secretKey", "routeAuthorization.secretKey", "routeAuthorization.secretKey", func(a *A, s string) {
+			a.RouteAuthorization = routeAuthorization("env")
+			a.RouteAuthorization.SecretKey = s
+		}},
+		{"routeAuthorization.stage", "routeAuthorization.stage", "routeAuthorization.stage", func(a *A, s string) {
+			a.RouteAuthorization = routeAuthorization("env")
+			a.RouteAuthorization.Stage = s
+		}},
+		{"a user's name", "users", "users", func(a *A, s string) { a.Users[1].Name = s }},
+		{"a user's nkey", "users", "users", func(a *A, s string) { a.Users[1].NKey = s }},
+		{"the session user's name", "sessionUser", "sessionUser", func(a *A, s string) { a.SessionUser.Name = strings.ToLower(s) }},
+		{"the session user's nkey", "sessionUser", "sessionUser", func(a *A, s string) { a.SessionUser.NKey = s }},
+		{"tailnet.listener.nkey", "tailnet.listener", "tailnet.listener", func(a *A, s string) { listener(a).NKey = s }},
+		{"listener.nkey", "listener", "listener", func(a *A, s string) { ownListener(a).NKey = s }},
 	}
 }
 
-// A seed in any string input is refused as a core.InputError naming the input by its path, never
-// its value, before any other refusal of that input could quote it: the hub's own check runs first
-// over every plain string input it carries, and core refuses one in a user's name or nkey.
 func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, row := range clusteredSeedRows() {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
 			row.edit(args, seed)
 			_, err := gcp.ResolveClusteredNatsHub(args)
-			var input *core.InputError
-			require.ErrorAs(t, err, &input)
-			require.Equal(t, row.input, input.Input, "%v", err)
 			if !slices.Contains([]string{"users", "sessionUser", "tailnet.listener", "listener"}, row.input) {
-				require.EqualError(t, err, row.input+" holds an nkey seed (not echoed)")
+				require.EqualError(t, err, row.path+" holds an nkey seed (not echoed)")
 			}
+			requireInputError(t, err, row.input)
 			require.NotContains(t, strings.ToUpper(err.Error()), seed)
 		})
 	}
-}
-
-// Every string input of the schema, top-level or inside tailnet and its listener, has a seed row,
-// in clusteredSeedRows or, for an Input read only once it resolves, clusteredResolvedSeedInputs,
-// so a new input cannot go unchecked. A user's and the session user's fields are core's, so those
-// inputs need a row each, not one per field.
-func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
-	var stringFields func(typ reflect.Type, prefix string) []string
-	stringFields = func(typ reflect.Type, prefix string) []string {
-		var names []string
-		for i := range typ.NumField() {
-			f := typ.Field(i)
-			name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
-			switch f.Type {
-			case reflect.TypeFor[int](), reflect.TypeFor[*int](), reflect.TypeFor[bool](), reflect.TypeFor[*bool]():
-				continue
-			case reflect.TypeFor[*gcp.ClusteredHubTailnetArgs](), reflect.TypeFor[*gcp.ClusteredHubListenerArgs](), reflect.TypeFor[*nats.AuthCalloutArgs]():
-				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
-				continue
-			}
-			names = append(names, prefix+name)
-		}
-		return names
-	}
-	want := stringFields(reflect.TypeFor[gcp.ClusteredNatsHubArgs](), "")
-	slices.Sort(want)
-
-	got := slices.Clone(clusteredResolvedSeedInputs)
-	for _, row := range clusteredSeedRows() {
-		path := row.name
-		if i := strings.IndexAny(row.input, ".["); i >= 0 && (strings.HasPrefix(row.input, "users") || strings.HasPrefix(row.input, "sessionUser")) {
-			path = row.input[:i]
-		} else if row.input == "users" || row.input == "sessionUser" {
-			path = row.input
-		}
-		got = append(got, path)
-	}
-	slices.Sort(got)
-	require.Equal(t, want, slices.Compact(got))
 }

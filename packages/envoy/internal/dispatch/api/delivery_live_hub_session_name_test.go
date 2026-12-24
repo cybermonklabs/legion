@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// sessionsHeardWhileReading is what the hub has recorded about the sessions that wrote while the
-// one held view's read is under way (deliveryView.heardSessions), which recheckHeardLocked
-// replays against the answer that read installs.
 func sessionsHeardWhileReading(t *testing.T, rig *hubRig) map[string]string {
 	t.Helper()
 	rig.hub.mu.Lock()
@@ -30,7 +27,6 @@ func sessionsHeardWhileReading(t *testing.T, rig *hubRig) map[string]string {
 	return heard
 }
 
-// hubSessionTitles is the session_titles map of a body a page holds.
 func hubSessionTitles(t *testing.T, body json.RawMessage) map[string]string {
 	t.Helper()
 	var read struct {
@@ -42,18 +38,10 @@ func hubSessionTitles(t *testing.T, body json.RawMessage) map[string]string {
 	return read.SessionTitles
 }
 
-// TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle: a session's name is the newest title
-// it stamped, so a later write carrying none is no change of name. The test drives three writes
-// of one session through the hub's intake -- one carrying the title "Release sender", one whose
-// actor carries no origin at all (what postDeliveryReply writes), and one whose origin carries an
-// empty title -- and the page still holds that name: the two writes that carry none mark no view
-// dirty, record nothing for the session while a read is under way, and leave the resolved read
-// (delivery.ResolveSessionTitles, which the GET this delta must land on makes) naming it. A
-// session that never stamped a title is held by its bare id throughout, which is the limit chosen
-// for INFRA-1368: nothing backfills a name for it.
 func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
+	t.Parallel()
 	var pause *notePause
-	rig := newHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
+	rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
 	seedHubSettings(t, rig.database)
 	createHubIssue(t, rig.handler, map[string]any{"title": "Hold the project"})
 
@@ -61,8 +49,6 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 		named    = "ses_release_sender"
 		nameless = "ses_never_titled"
 	)
-	// One population pull request per session, so the timeline names both: session_titles holds
-	// the first session of each window pull request.
 	for index, session := range []string{named, nameless} {
 		pr := hubPR(index+1, rig.clock.Now().Add(-2*time.Hour))
 		pr.Sessions = []string{session}
@@ -70,8 +56,8 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	}
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	held := conn.snapshot(t, 5*time.Second, "t").Body
-	rig.settle(t)
+	held := conn.snapshot(t, "t").Body
+	rig.settlePastQuiet(t)
 	if got := hubSessionTitles(t, held); got[named] != named || got[nameless] != nameless {
 		t.Fatalf("the snapshot's session_titles = %v, want both sessions by their bare ids", got)
 	}
@@ -82,28 +68,24 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	rig.waitForEvent(t, start, "the titled write on the hub's feed", func(note deliveryHubNote) bool {
 		return note.what == "event" && note.eventID == titled.ID
 	})
-	delta := conn.delta(t, 5*time.Second, "t")
+	rig.passQuiet(t)
+	delta := conn.delta(t, "t")
 	if got := liveMapValues(t, delta, "session_titles"); got[named] != "Release sender" {
 		t.Fatalf("the delta's session_titles = %v, want %s under the title it stamped", got, named)
 	}
 	held = applyLiveDelta(t, deliveryLiveTimeline, held, delta)
 
-	// The two writes that carry no title, with no read under way: neither is a change of name, so
-	// neither marks the view and the page is sent nothing.
 	start = rig.mark()
 	writeWithoutATitle(t, rig, named)
-	rig.waitNoRecompute(t, 2*viewQuiet)
+	rig.requireNothingSentPastQuiet(t, conn, "two session writes that carry no title")
 	if n := rig.count(start, recomputeBegin("")); n != 0 {
 		t.Fatalf("the writes carrying no title recomputed the view %d times, want none", n)
 	}
-	conn.none(t, time.Second, "two session writes that carry no title")
 
-	// The same two writes while the view's read is under way: the hub records nothing for the
-	// session, so the recheck that follows the read marks nothing either and the merge below is
-	// the one recompute.
 	start = rig.mark()
 	point := pause.at(noteIs("recompute read"))
 	upsertPR(t, rig.database, hubPR(3, rig.clock.Now().Add(-time.Hour)))
+	rig.passQuiet(t)
 	point.wait(t, "recompute read")
 	writeWithoutATitle(t, rig, named)
 	if heard := sessionsHeardWhileReading(t, rig); len(heard) != 0 {
@@ -111,7 +93,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	}
 	point.proceed()
 
-	again := conn.delta(t, 5*time.Second, "t")
+	again := conn.delta(t, "t")
 	if title, changed := liveMapValues(t, again, "session_titles")[named]; changed && title != "Release sender" {
 		t.Fatalf("the delta renames %s to %v, want the name it stamped kept", named, title)
 	}
@@ -119,15 +101,12 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	if got := hubSessionTitles(t, held); got[named] != "Release sender" || got[nameless] != nameless {
 		t.Fatalf("the page holds session_titles = %v, want %s named %q and %s by its bare id", got, named, "Release sender", nameless)
 	}
+	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 1 {
 		t.Fatalf("recomputes for the merge and the titleless writes during its read = %d, want 1", n)
 	}
 }
 
-// writeWithoutATitle writes two events of session that carry no title and waits for the hub to
-// apply both: one whose actor carries no origin at all, as a delivery reply's does
-// (postDeliveryReply), and one whose origin holds an empty title, which only a write building its
-// actor in SQL stores, since ActorOrigin's session_title is omitempty (recordSessionTitles).
 func writeWithoutATitle(t *testing.T, rig *hubRig, session string) {
 	t.Helper()
 	start := rig.mark()

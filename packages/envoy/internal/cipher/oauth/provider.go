@@ -1,14 +1,3 @@
-// Package oauth is the broker's OAuth 2.0 provider (authelia.com/provider/oauth2) for a machine
-// login: a device authorization grant (RFC 8628) whose tokens are DPoP-bound (RFC 9449) to the
-// machine's key, with rotating refresh tokens. A machine asks for a device code and the user code
-// a person types into Dispatch, Dispatch's approval calls ApproveDevice, and the machine polls the
-// token endpoint for its token pair, then refreshes it. Its storage is oauthstore.
-//
-// The same token endpoint runs the RFC 8693 token exchange: a pod, a continuous-integration
-// workflow run or a dev box session presents the identity its platform already gave it and is
-// answered a short-lived Dispatch access token, bound to its own key, saying which session is
-// writing, which person it acts for and which project it may write. Those tokens stay opaque, so
-// Dispatch reads one back through Introspect, the RFC 7662 answer.
 package oauth
 
 import (
@@ -29,128 +18,107 @@ import (
 
 	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/compose"
+	"authelia.com/provider/oauth2/handler/rfc9449"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// Config is what the provider is built with.
 type Config struct {
-	// Secret is the HMAC secret (oauthstore.Store.Secret) every code and token is signed with.
-	Secret []byte
-	// DeviceLifetime is how long a device code and its user code wait for a person's decision.
 	DeviceLifetime time.Duration
-	// RefreshLifetime is how long a refresh token lasts; each rotation issues one with a fresh
-	// lifetime, so a login lasts as long as it keeps refreshing within it.
+
 	RefreshLifetime time.Duration
-	// AccessLifetime is how long an issued access token lasts, a machine login's and an
-	// exchanged one's alike. A caller renews within it rather than holding one token for a whole
-	// run, so the setting is what lets a deployment trade how often a caller renews against how
-	// long a revoked credential's last token stays spendable.
+
 	AccessLifetime time.Duration
-	// VerificationURL is the page a person types the user code into. Empty is a broker that
-	// serves no device grant at all (BROKER_MACHINE_LOGIN_URL unset, which is allowed): New then
-	// composes none of the RFC 8628 factories, DeviceGrant answers false, the token endpoint
-	// answers unsupported_grant_type for a device code, and the broker mounts no device
-	// authorization route and names no device code in its metadata document.
+
+	IntrospectionNow func() time.Time
+
 	VerificationURL string
-	// ProofSkew is BROKER_PROOF_SKEW_SECONDS: a DPoP proof is accepted while the broker's clock is
-	// within this of its iat, as every other broker proof is (proof.Verifier.Skew), give or take
-	// the one second the library's proof lifespan adds after it.
-	ProofSkew time.Duration
-	// Exchange is what the RFC 8693 token exchange decides and verifies with: the listed
-	// identities, and the issuers whose tokens it accepts as a subject token.
-	Exchange ExchangeConfig
+	ProofSkew       time.Duration
+	Exchange        ExchangeConfig
+	Airlock         *AirlockSettings
+	Approve         *ApproveSettings
+	DispatchSignIn  bool
 }
 
-// Provider runs the machine login's device authorization and token endpoints, and the token
-// exchange that mints a Dispatch access token from a caller's platform identity.
 type Provider struct {
 	oauth    oauth2.Provider
 	store    *oauthstore.Store
 	strategy *codeStrategy
-	// exchange is Config.Exchange, which the exchange's own step decides by.
+
 	exchange ExchangeConfig
-	// deviceGrant is whether Config.VerificationURL named a page, so the RFC 8628 factories are
-	// composed: what the broker mounts its device authorization route on, and what its metadata
-	// document says.
-	deviceGrant bool
-	// grantTypes is every grant type composed below, subjectTokenTypes every token type the
-	// exchange registered as a subject token, and dpopAlgorithms every algorithm a DPoP proof
-	// may be signed with. All three are read where the provider is composed, so the metadata
-	// document cannot name a grant, a token type or an algorithm this provider does not serve.
+
+	airlock        *AirlockSettings
+	approve        *ApproveSettings
+	accessLifetime time.Duration
+
+	introspectionNow func() time.Time
+
+	verificationURL string
+
+	dispatchSignIn bool
+
 	grantTypes        []string
 	subjectTokenTypes []string
 	dpopAlgorithms    []string
-	// reservations are the session names the exchange's entries fix, each mapped to the
-	// principal it belongs to, which reserveSessions holds before this provider's first exchange.
-	reservations map[string]string
-	// reserved says reserveSessions has held them; reserving serializes the first exchanges
-	// while it does.
-	reserved  atomic.Bool
-	reserving sync.Mutex
+	reservations      map[string]string
+	holderProofs      *rfc9449.DefaultStrategy
+	holderNonce       bool
+	reserved          atomic.Bool
+	reserving         sync.Mutex
 }
 
-// DeviceGrant reports whether this provider serves the device authorization grant (RFC 8628),
-// which it does only when it was built with a verification URL. The broker mounts POST
-// /v1/oauth/device_authorization only when it does.
-func (p *Provider) DeviceGrant() bool { return p.deviceGrant }
+func (p *Provider) DeviceGrant() bool { return p.verificationURL != "" }
 
-// GrantTypes is every grant type this provider serves, as RFC 8414's grant_types_supported
-// lists them, read off the factories New composed.
+func (p *Provider) ServesDispatchSignIn() bool { return p.dispatchSignIn }
+
+func (p *Provider) DeviceScopes() []string {
+	switch {
+	case !p.DeviceGrant():
+		return nil
+	case p.dispatchSignIn:
+		return []string{oauthwire.Scope, oauthwire.ScopeDispatch}
+	}
+	return []string{oauthwire.Scope}
+}
+
+func (p *Provider) VerificationURL() string { return p.verificationURL }
+
 func (p *Provider) GrantTypes() []string { return slices.Clone(p.grantTypes) }
 
-// SubjectTokenTypes is every token type this provider's RFC 8693 exchange takes as a subject
-// token, sorted: the types it registered, less the machine's actor token type, which is an actor
-// token and no subject. An issuer the broker was not told about registers no type, so this is
-// what this deployment accepts rather than what the broker could accept.
 func (p *Provider) SubjectTokenTypes() []string { return slices.Clone(p.subjectTokenTypes) }
 
-// DPoPSigningAlgorithms is every asymmetric algorithm a DPoP proof presented to this provider
-// may be signed with (RFC 9449's dpop_signing_alg_values_supported), read from the composed
-// configuration, so a client told one of these is told what the proof check will actually take.
 func (p *Provider) DPoPSigningAlgorithms() []string { return slices.Clone(p.dpopAlgorithms) }
 
-// ErrLoginEnded is the TokenHooks.Before error (wrapped or not) that refuses a token request
-// invalid_grant: the machine login has ended, so its client stops using it. Any other Before error
-// is a 500 server_error, which a client retries.
+const dpopAlgorithm = "ES256"
+
 var ErrLoginEnded = errors.New("the machine login has ended")
 
-// ErrMachineKeyTaken is the ExchangeConfig.MachineCredentials error (wrapped or not) that
-// refuses a machine's exchange invalid_grant: another live machine login already holds the key
-// the request's DPoP proof presented, and a launcher credential's key is one credential's.
-// Any other error from it is a 500 server_error.
 var ErrMachineKeyTaken = errors.New("another live machine login holds this key")
 
-// ErrSignInRevoked and ErrSignInMachineChanged are the two ExchangeConfig.PersonSignIns errors
-// (wrapped or not) that refuse a person's trade invalid_grant: that person has revoked the
-// sign-in this box key belongs to, and the sign-in this box key belongs to was made on another
-// machine. Either way the box signs in again with a key of its own. Any other error from it is
-// a 500 server_error.
+var ErrMachineKeyBindsReadToken = errors.New("a live read token is bound to this key")
+
 var (
-	ErrSignInRevoked        = errors.New("the person has revoked this machine's sign-in")
-	ErrSignInMachineChanged = errors.New("this sign-in was made on another machine")
+	ErrSignInRevoked         = errors.New("the person has revoked this machine's sign-in")
+	ErrSignInMachineChanged  = errors.New("this sign-in was made on another machine")
+	ErrSignInSubjectChanged  = errors.New("this sign-in was made by another account")
+	ErrSignInSubjectReplaced = errors.New("another account holds this person's address now")
 )
 
-// TokenHooks are the broker's own steps around a token request the library has validated.
+var ErrApproveNeedsNewSignIn = errors.New("this sign-in never opened an approve request")
+
 type TokenHooks struct {
-	// Before runs before either grant issues anything, with the grant type and the login's session
-	// extra; ErrLoginEnded refuses the request invalid_grant, and any other error answers
-	// server_error.
 	Before func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error
-	// After runs once tokens are issued, with the grant type and the session extra; its map is
-	// merged into the token response.
-	After func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) (map[string]any, error)
+	After  func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) (map[string]any, error)
+	Trade  func(ctx context.Context, subjectToken map[string]any) error
 }
 
-// Refusal is an onRequest error the device authorization endpoint answers as
-// {"error": "invalid_request", "error_description": "<Code>: <Message>", "code": "<Code>"} with
-// Status, and with Retry-After when RetryAfter (seconds) is set. Any other onRequest error is a
-// 500 server_error.
 type Refusal struct {
 	Status     int
+	OAuthError string
 	Code       string
 	Message    string
 	RetryAfter int
@@ -158,26 +126,20 @@ type Refusal struct {
 
 func (r *Refusal) Error() string { return r.Code + ": " + r.Message }
 
-// New builds the provider on store: the device grant, the refresh grant, the RFC 8693 token
-// exchange, token revocation, introspection and DPoP, with every token bound to the key the
-// request's proof names. It is the exchange's wiring too, so it sets the decision the store's
-// GetSubjectForTokenExchange calls (Store.ExchangeSubject): the store holds no policy of its
-// own, and the grant is composed here whether or not any issuer is.
-//
-// The device grant is the one part a deployment may leave out: Config.VerificationURL is the
-// page a person types the user code into, and with no page there is nowhere to send them, so a
-// provider built without one composes none of the RFC 8628 factories. An empty URL is therefore
-// accepted; any other URL that does not parse is still refused, since a page nobody can reach is
-// worse than no page at all.
+func DispatchSignInOff() *Refusal {
+	return &Refusal{Status: http.StatusBadRequest, OAuthError: "invalid_scope", Code: "DISPATCH_SIGNIN_OFF",
+		Message: "this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off"}
+}
+
 func New(c Config, store *oauthstore.Store) (*Provider, error) {
-	if len(c.Secret) < 32 {
-		return nil, fmt.Errorf("oauth: the secret is %d bytes, want at least 32", len(c.Secret))
-	}
 	deviceGrant := c.VerificationURL != ""
 	if deviceGrant {
 		if _, err := url.ParseRequestURI(c.VerificationURL); err != nil {
 			return nil, fmt.Errorf("oauth: verification URL: %w", err)
 		}
+	}
+	if c.DispatchSignIn && !deviceGrant {
+		return nil, errors.New("oauth: a Dispatch sign-in is a device login, so a provider that serves one needs the device grant's verification URL")
 	}
 	if c.DeviceLifetime <= 0 || c.RefreshLifetime <= 0 || c.AccessLifetime <= 0 {
 		return nil, fmt.Errorf("oauth: the device lifetime (%v), refresh lifetime (%v) and access lifetime (%v) must all be positive", c.DeviceLifetime, c.RefreshLifetime, c.AccessLifetime)
@@ -185,60 +147,34 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	if c.ProofSkew <= 0 {
 		return nil, fmt.Errorf("oauth: the proof skew (%v) must be positive", c.ProofSkew)
 	}
+	if c.Exchange.Registry == nil {
+		registry, err := identity.NewRegistry(nil, nil)
+		if err != nil {
+			return nil, fmt.Errorf("oauth: the empty identity registry: %w", err)
+		}
+		c.Exchange.Registry = registry
+	}
 	if err := c.Exchange.validate(); err != nil {
 		return nil, err
 	}
-	// A deployment that has listed no identity gets the empty set rather than a nil one, so the
-	// exchange composes and refuses every caller by name instead of faulting on a map nobody
-	// built. Its sign-in domain is empty, which admits no person at all: a set nobody built
-	// lists no machine either, so there is no box a person could have signed in on.
-	if c.Exchange.Policy == nil {
-		policy, err := exchange.NewSet(nil, nil, nil, nil, "")
-		if err != nil {
-			return nil, fmt.Errorf("oauth: the empty exchange policy: %w", err)
-		}
-		c.Exchange.Policy = policy
-	}
 	cfg := &oauth2.Config{
-		GlobalSecret:                c.Secret,
 		RFC8628CodeLifespan:         c.DeviceLifetime,
 		RFC8628TokenPollingInterval: 5 * time.Second,
 		RFC8628UserVerificationURL:  c.VerificationURL,
 		AccessTokenLifespan:         c.AccessLifetime,
 		RefreshTokenLifespan:        c.RefreshLifetime,
 		RefreshTokenScopes:          []string{},
-		// A revocation ends the token it was handed and no other (handler/oauth2/revocation.go).
-		// The library's default is to end a request's refresh tokens as well as its access
-		// tokens, whichever kind was presented, and the broker's own RevokeRefreshToken ends more
-		// than tokens: it ends the launcher credential the refresh family names, as its answer to
-		// a reused refresh token (oauthstore.Store.Reused). Revoking one of a dev box session's
-		// access tokens would then end that machine's whole login, its sessions and its grants,
-		// recorded against the reuse actor, which is not what ending one token asks for. RFC 7009
-		// Section 2.1 makes revoking the refresh token beside an access token a MAY, so the
-		// narrow reading is the conformant one; presenting the refresh token itself still ends
-		// the family, which is what a caller asking for that presents.
 		RevokeRefreshTokensExplicit: true,
 		DPoPEnabled:                 true,
 		DPoPEnforce:                 true,
-		// The library accepts a proof from DPoPClockSkew before its iat until DPoPProofLifespan
-		// plus DPoPClockSkew after it; a lifespan of one second (zero is its 10 s default) keeps
-		// that window the broker's own.
-		DPoPClockSkew:             c.ProofSkew,
-		DPoPProofLifespan:         time.Second,
-		RFC8693TokenTypes:         c.Exchange.tokenTypes(),
-		DefaultRequestedTokenType: tokenTypeAccessToken,
+		DPoPClockSkew:               c.ProofSkew,
+		DPoPProofLifespan:           time.Second,
+		DPoPAllowedJWSAlgorithms:    []string{dpopAlgorithm},
+		RFC8693TokenTypes:           c.Exchange.tokenTypes(context.Background()),
+		DefaultRequestedTokenType:   tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
-	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(cfg)}
-	// The RFC 8628 factories are composed only for a broker that serves the device grant, each
-	// in the place the full list had it, so every other handler is composed in the order it was.
-	//
-	// The RFC 8693 factories run in the order compose/compose_rfc8693.go states: the grant
-	// handler first, so the 'act' claim is on the session before a token-type handler issues
-	// anything, and the actor-token validation last, so the token-type handlers have put an actor
-	// token on the session for it to read. The ID token type is left out: this provider issues no
-	// ID tokens, and that factory asserts the composed strategy to an issuing interface
-	// codeStrategy has no reason to answer.
+	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(&issuerConfig{cfg}), store: store}
 	var factories []compose.Factory
 	grantTypes := []string{string(oauth2.GrantTypeRefreshToken), string(oauth2.GrantTypeTokenExchange)}
 	if deviceGrant {
@@ -252,43 +188,42 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		factories = append(factories, compose.DPoPDeviceAuthorizeFactory)
 	}
 	factories = append(factories, compose.DPoPTokenFactory,
-		compose.RFC8693TokenExchangeGrantFactory, compose.RFC8693AccessTokenTypeFactory,
-		compose.RFC8693RefreshTokenTypeFactory, compose.RFC8693CustomJWTTypeFactory,
-		compose.RFC8693ActorTokenValidationFactory)
+		compose.RFC8693TokenExchangeGrantFactory, exchangeAccessTokenTypeFactory,
+		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
+		c.Exchange.registeredSessionTypeFactory, paneSessionTypeFactory, compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
-	for _, reservation := range c.Exchange.Policy.Reservations() {
+	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
 		reservations[reservation.Session] = reservation.Principal
 	}
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
-		deviceGrant: deviceGrant, grantTypes: grantTypes,
-		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes),
-		// Read from the configuration the provider was composed with rather than written down
-		// again here, so the document names what the proof check will take. The library's own
-		// configuration ignores the context this lookup takes.
-		dpopAlgorithms: cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
-		reservations:   reservations,
+		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
+		introspectionNow: c.IntrospectionNow,
+		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
+		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
+		dpopAlgorithms:    cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
+		reservations:      reservations,
+		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
+		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 	}
-	// A provider built with no store serves no request at all and is only ever inspected, as the
-	// broker's route wiring test inspects it, so there is nothing there to give the decision or the
-	// fixed names to.
 	if store != nil {
-		store.ExchangeSubject = p.decide
-		// The one derivation of the names the configuration fixes: the provider's fixed claim and
-		// ReserveSessions read reservations, and the store's BindSession reads the same map to
-		// refuse a pair any of those names, by an exchange's claim or an enrollment's.
+		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
+			return p.decide(ctx, request, subjectToken, oauthwire.Claims{})
+		}
+		store.ExchangeTypes(c.Exchange.Registry.TokenTypeNames())
 		store.Reserved = reservations
 	}
 	return p, nil
 }
 
-// DeviceAuthorize is the device authorization endpoint. It validates the request, mints and stores
-// the device code and user code, and hands onRequest the request's form and user code, all in one
-// transaction (onRequest's ctx carries it: oauthstore.TxFrom), which commits only when onRequest
-// succeeds. The answer omits verification_uri_complete: a person always types the code.
-func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, onRequest func(ctx context.Context, form url.Values, userCode string) error) {
-	ctx := r.Context()
+func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verificationURI string, onRequest func(ctx context.Context, form url.Values, userCode string) error) {
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeError(r.Context(), w, nil, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	request, err := p.oauth.NewRFC862DeviceAuthorizeRequest(ctx, r)
 	if err != nil {
 		p.writeError(ctx, w, nil, err)
@@ -325,24 +260,34 @@ func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, onReq
 	}
 	committed = true
 	body := resp.ToMap()
+	body["verification_uri"] = verificationURI
 	delete(body, "verification_uri_complete")
 	writeOAuthJSON(w, http.StatusOK, body)
 }
 
-// ApproveDevice records a person's decision on the device login userCode names (as typed:
-// NormalizeUserCode applies), in the transaction ctx carries when it carries one. An approval
-// grants the machine scope and gives the login's session extra, whose "operator" is its subject
-// and which every token the login is issued carries. A code no device login waits on (none was
-// issued, or its machine already holds its tokens) is oauth2.ErrNotFound; one already decided or
-// expired is oauth2.ErrInvalidGrant.
-func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, extra map[string]any) error {
-	code := NormalizeUserCode(userCode)
-	signature, err := p.strategy.RFC8628UserCodeSignature(ctx, code)
+func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, error) {
+	scope, ok := oauthwire.DeviceScope(strings.Join(request.GetRequestedScopes(), " "))
+	if !ok {
+		return "", fmt.Errorf("device authorization has neither exactly %q nor exactly %q", oauthwire.Scope, oauthwire.ScopeDispatch)
+	}
+	return scope, nil
+}
+
+func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, claims oauthwire.Claims) error {
+	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return err
 	}
-	// The library answers an unknown code as it answers a decided one (invalid_grant); this
-	// lookup tells the two apart.
+	code := NormalizeUserCode(userCode)
+	signatures, err := p.strategy.userCodeSignatures(ctx, code)
+	if err != nil {
+		return err
+	}
+	signature, err := p.store.MatchUserCodeSignature(ctx, signatures)
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, userCodeMatchKey{}, userCodeMatch{code: code, signature: signature})
 	if _, err := p.store.GetDeviceCodeSessionByUserCode(ctx, signature, nil); err != nil {
 		return err
 	}
@@ -356,15 +301,17 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 	if err != nil {
 		return err
 	}
+	scope, err := requestedDeviceScope(request)
+	if err != nil {
+		return err
+	}
 	status := oauth2.DeviceAuthorizeStatusDenied
 	if approved {
 		status = oauth2.DeviceAuthorizeStatusApproved
-		request.GrantScope(oauthwire.Scope)
+		request.GrantScope(scope)
 	}
 	request.SetStatus(status)
-	operator, _ := extra["operator"].(string)
-	session := &oauth2.DefaultSession{Subject: operator, Extra: extra}
-	// The decision's session replaces the stored one, so it keeps the stored codes' expiry.
+	session := &oauth2.DefaultSession{Subject: claims.Operator, Extra: claims.Extra()}
 	if stored, ok := request.GetSession().(*oauth2.DefaultSession); ok {
 		session.ExpiresAt = maps.Clone(stored.ExpiresAt)
 	}
@@ -372,23 +319,15 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 	return err
 }
 
-// Token is the token endpoint: the device code grant, the refresh grant and the RFC 8693 token
-// exchange, each with a DPoP proof from the key the grant is bound to. An exchange is answered by
-// exchange, which runs none of the hooks: they are the machine login's own steps, and an
-// exchanged token follows no login. Either login grant runs hooks.Before first (ErrLoginEnded
-// refuses it invalid_grant, any other error is server_error); every issued pair
-// runs hooks.After, whose fields the answer carries. The hooks and the issued tokens share one
-// transaction (their ctx carries it: oauthstore.TxFrom), committed only once the answer is built,
-// so a row Before locks stays locked until the new tokens are stored. Validating the request stays
-// outside it: a reused refresh token's family revocation commits on its own though the request is
-// refused.
 func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHooks) {
-	ctx := r.Context()
-	// Read before the library does, because the two kinds of request need different sessions and
-	// the exchange needs its whole request in one transaction; a body the library cannot parse
-	// is left for it to refuse in its own words.
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeError(r.Context(), w, nil, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	if err := r.ParseForm(); err == nil && r.PostForm.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) {
-		p.exchangeGrant(w, r)
+		p.exchangeGrant(w, r, hooks.Trade)
 		return
 	}
 	request, err := p.oauth.NewAccessRequest(ctx, r, &oauth2.DefaultSession{})
@@ -402,6 +341,16 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	if session, ok := request.GetSession().(*oauth2.DefaultSession); ok {
 		extra = session.Extra
 	}
+	var held error
+	if grant == oauth2.GrantTypeDeviceCode {
+		login, err := oauthwire.ReadClaims(extra)
+		var malformed *oauthwire.ClaimsError
+		if err != nil && !errors.As(err, &malformed) {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+		held = p.heldRefusal(ctx, login.Operator)
+	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -414,11 +363,20 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 		}
 	}()
 	if err := hooks.Before(txCtx, grant, extra); err != nil {
-		refusal := oauth2.ErrServerError
-		if errors.Is(err, ErrLoginEnded) {
-			refusal = oauth2.ErrInvalidGrant.WithHint("The machine login has ended.")
+		var refused *Refusal
+		if errors.As(err, &refused) {
+			WriteRefusal(w, refused)
+			return
 		}
-		p.writeError(ctx, w, request, refusal.WithWrap(err).WithDebugError(err))
+		if errors.Is(err, ErrLoginEnded) {
+			p.writeError(ctx, w, request, refusedGrant(causeMachineLoginEnded, oauth2.ErrInvalidGrant.WithHint("The machine login has ended.").WithWrap(err).WithDebugError(err)))
+			return
+		}
+		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+		return
+	}
+	if held != nil {
+		p.writeError(ctx, w, request, held)
 		return
 	}
 	resp, err := p.oauth.NewAccessResponse(txCtx, request)
@@ -442,25 +400,13 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
 }
 
-// Revoke is the RFC 7009 revocation endpoint: it ends one of the tokens this broker issued, an
-// exchanged access token included, which is the only way such a token stops being honoured
-// before its own expiry. From the moment this commits, introspection answers active false for
-// it.
-//
-// The library authenticates the client, looks the token up as a refresh token and then as an
-// access token, refuses a token issued to another client than the one named
-// (ErrUnauthorizedClient), and ends what it found. The whole of that runs in one transaction
-// (oauthstore.TxFrom carries it) because the store's RevokeRefreshToken writes only through the
-// transaction it is handed and fails outside one, and because a revocation that ended a family's
-// refresh tokens and then failed to end its access tokens would leave a token live that the
-// caller was told was gone.
-//
-// The answer is RFC 7009 Section 2.2's: 200 for a token this broker revoked and 200 for a token
-// it has never heard of, since the client can do nothing with the difference and the request's
-// purpose — that the token not work — holds either way. A token it cannot read for a storage
-// failure is the library's 500, not a false 200.
 func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, err := p.pinIssuer(r.Context())
+	if err != nil {
+		p.writeRevocationError(r.Context(), w, err)
+		return
+	}
+	r = r.WithContext(ctx)
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeRevocationError(ctx, w, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -484,64 +430,137 @@ func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
 	p.oauth.WriteRevocationResponse(ctx, w, nil)
 }
 
-// writeRevocationError answers err as RFC 7009's refusal, logging a server error's cause as
-// writeError does: the library's own answer carries no body for a 500, so the log is the only
-// record of what the broker failed at.
 func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWriter, err error) {
-	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
-		slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+	err = issuerRefusal(err)
+	refusal := oauth2.ErrorToRFC6749Error(err)
+	if refusal.CodeField >= http.StatusInternalServerError {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			answer.FromContext(ctx).NoteCallerEnded()
+		} else {
+			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		}
+	}
+	var unavailable *oauthstore.IssuerUnavailableError
+	if errors.As(err, &unavailable) && ctx.Err() == nil {
+		writeOAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": refusal.ErrorField, "error_description": refusal.DescriptionField})
+		return
 	}
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
 
-// RegisterPodSession records that the registrar registrar, the login account of the caller,
-// lets the pod podUID of the service account account exchange under the session name session,
-// bound to the key whose thumbprint is jkt when jkt is set, as the registrar's write of the given
-// generation, and answers the registration as it stands after this write, with whether the write
-// set it and the key it replaced (oauthstore.Store.RegisterPodSession): a write naming no key
-// keeps the one a live row of the registrar's names, a write of a lower generation than such a
-// row's changes nothing, and a name bound to another registrar, the one that first registered it
-// and holds it for good, is refused with an *oauthstore.PodSessionHeldError
-// (oauthstore.ErrPodSessionHeld) naming that registrar. It is what POST
-// /v1/oauth/exchange/pod-sessions does once it has verified the pod's own token, and the only way
-// a row the exchange's gate reads is written.
-//
-// The policy decides what may be registered, in the same words the exchange refuses a pod with
-// (exchange.Set.Registration): a token bound to no pod, an account no entry lists and an entry
-// that fixes a session are each refused, the last because the name such an entry's tokens carry
-// is the configuration's and its pods need no registration at all. A caller maps those sentinels
-// and the store's refusal of a held name onto its own refusals; anything else is the store's.
-func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
-	if err := p.exchange.Policy.Registration(account, podUID, session); err != nil {
+func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
+	pods := p.exchange.Registry.Pods()
+	if pods == nil {
+		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
+	}
+	if err := pods.Registration(verified.Account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	return p.store.RegisterPodSession(ctx, registrar, podUID, session, jkt, generation)
+	return p.store.RegisterPodSession(ctx, registrar, verified, podUID, session, jkt, generation)
 }
 
-// ReleasePodSessions marks released every live registration of each of the session names
-// sessions that the registrar registrar, the login account of the caller, wrote, and answers how
-// many of the registrar's live registrations of those names are released after the call
-// (oauthstore.Store.ReleasePodSessions). From its commit the exchange refuses a pod's trade under
-// each such registration, and each name stays bound to the registrar, as it is for good. It is
-// what POST /v1/oauth/exchange/pod-sessions/release does. The policy is not asked: a release
-// admits nothing, and a name no registration could have taken matches no row, so there is nothing
-// the configuration has to refuse.
 func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (int, error) {
 	return p.store.ReleasePodSessions(ctx, registrar, sessions)
 }
 
-// writeError answers err as the library's OAuth error JSON, logging a server error's cause.
+// writeError answers err as the library's OAuth error JSON, logging a server error's cause. A
+// request the store refused to keep (oauthstore.ErrUnstorableText, however the library wrapped it:
+// a control character in a form parameter or a DPoP proof's jti, or a proof's jti and target URI
+// too long) is the caller's, not the broker's: it is answered 400 invalid_request REQUEST_INVALID
+// and logs nothing. A server error of a request whose caller went away (context.Canceled) is that
+// leaving and no failure of the broker or its store: it is answered as the library answers it,
+// writes no line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a reread and a
+// held read are. One that passed the request bound (context.DeadlineExceeded) waited on a store
+// too slow to answer, which is a failure, and writes its line. An issuer ring error is answered
+// as issuerRefusal maps it, however the library wrapped it: 503 temporarily_unavailable for an
+// unreadable ring and 500 server_error for an issuance the generation fence refused. Every other
+// answer's hint is noted for its refusal line (answer.Recorder.NoteHint): the library answers
+// invalid_request to dozens of malformed or refused requests, a trade the exchange refuses on
+// policy among them, and only the hint says which. An invalid_grant also names its cause and whom
+// it refused on its refusal line (noteGrantRefusal).
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
-	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
+	err = issuerRefusal(err)
+	if errors.Is(err, oauthstore.ErrUnstorableText) {
+		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
+			Message: "the request holds a control character in a form parameter or a DPoP proof's jti, or the proof's jti and target URI are too long, which the broker does not store"})
+		return
+	}
+	refusal := oauth2.ErrorToRFC6749Error(err)
+	switch {
+	case refusal.CodeField < http.StatusInternalServerError:
+		answer.FromContext(ctx).NoteHint(strings.ReplaceAll(refusal.HintField, `"`, "'"))
+	case errors.Is(ctx.Err(), context.Canceled):
+		answer.FromContext(ctx).NoteCallerEnded()
+	default:
 		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+	}
+	if refusal.ErrorField == oauth2.ErrInvalidGrant.ErrorField {
+		noteGrantRefusal(ctx, request, err)
 	}
 	p.oauth.WriteAccessError(ctx, w, request, err)
 }
 
-// noteClient names, as the caller of the answer's record, the OAuth client the library
-// authenticated for request, when it authenticated one (answer.Recorder.NoteCaller). It is one of
-// the two clients this provider registers, never text the caller chose. The class stays public:
-// the token route takes no credential of the broker's, and neither client presents a secret.
+func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err error) {
+	note := answer.RefusalNote{Reason: libraryGrantRefusal}
+	var refused *grantRefusal
+	if errors.As(err, &refused) {
+		note.Reason = refused.cause
+	}
+	var held *oauthstore.SessionHeldError
+	if errors.As(err, &held) {
+		note.Holder = held.Holder
+	}
+	if request != nil {
+		if session := request.GetSession(); session != nil {
+			note.Subject = session.GetSubject()
+			if exchanged, ok := session.(*oauthstore.ExchangeSession); ok {
+				note.Session = exchanged.Decided.Session
+				if note.Session == "" {
+					claims, _ := exchanged.Claims()
+					note.Session = claims.Session
+				}
+			}
+		}
+		if note.Session == "" {
+			note.Session = request.GetRequestForm().Get(oauthwire.FormSession)
+		}
+	}
+	answer.FromContext(ctx).NoteRefusal(note)
+}
+
+const libraryGrantRefusal = "the OAuth library refused the grant"
+
+type grantRefusal struct {
+	cause   string
+	refusal *oauth2.RFC6749Error
+}
+
+func (g *grantRefusal) Error() string { return g.refusal.Error() }
+func (g *grantRefusal) Unwrap() error { return g.refusal }
+
+func refusedGrant(cause string, refusal *oauth2.RFC6749Error) error {
+	return &grantRefusal{cause: cause, refusal: refusal}
+}
+
+const (
+	causeSessionHeld          = "the session name belongs to another identity"
+	causeMachineLoginEnded    = "the machine login ended"
+	causeMachineKeyTaken      = "another live machine login holds the key of the proof"
+	causeKeyBindsReadToken    = "a live read token is bound to the key of the proof"
+	causeApproveNeedsSignIn   = "a sign-in made without approve cannot ask for approve"
+	causeSignInReplaced       = "another Google account now holds the address of the sign-in"
+	causeSignInRevoked        = "the sign-in of the machine was revoked"
+	causeSignInMachineChanged = "the sign-in was made on another machine"
+	causeSignInSubjectChanged = "the sign-in was made by another Google account"
+	causeNoCredentialHeld     = "the sign-in holds no launcher credential"
+	causeCredentialLapsed     = "the launcher credential of the sign-in lapsed"
+	causePodReleased          = "the registration of the pod for the session was released"
+	causeSessionNoDaemon      = "the session name is bound to no daemon"
+	causeSessionOtherDaemon   = "the session name belongs to another daemon"
+	causePodKeyBound          = "the registration of the pod for the session is bound to another key"
+	causePodNotRegistered     = "no registration lets the pod write under the session name"
+)
+
 func noteClient(ctx context.Context, request oauth2.AccessRequester) {
 	if request == nil || request.GetClient() == nil {
 		return
@@ -549,17 +568,17 @@ func noteClient(ctx context.Context, request oauth2.AccessRequester) {
 	answer.FromContext(ctx).NoteCaller(answer.CallerPublic, request.GetClient().GetID())
 }
 
-// WriteRefusal answers refusal as an OAuth error a client's OAuth library parses: invalid_request,
-// its description naming the broker's code, and that code again as the member code every other
-// refusal of the broker carries, which the answer's record reads.
 func WriteRefusal(w http.ResponseWriter, refusal *Refusal) {
 	if refusal.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter))
 	}
-	writeOAuthJSON(w, refusal.Status, map[string]string{"error": "invalid_request", "error_description": refusal.Error(), "code": refusal.Code})
+	oauthError := refusal.OAuthError
+	if oauthError == "" {
+		oauthError = "invalid_request"
+	}
+	writeOAuthJSON(w, refusal.Status, map[string]string{"error": oauthError, "error_description": refusal.Error(), "code": refusal.Code})
 }
 
-// writeOAuthJSON answers status with body and the no-store headers RFC 6749 and RFC 8628 require.
 func writeOAuthJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

@@ -16,16 +16,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// commentBlockLayout reads a comment's blocks as one line: its current blocks in body order, each
-// as <id>@<changed_revision>, then each removed block as -<id>@<changed_revision>, by id. It
-// returns the comment's revision too, and fails the test while the comment is still owed an
-// index: every write of this build indexes the comment it writes.
 func commentBlockLayout(t *testing.T, database *store.Store, commentID string) (string, int) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -66,7 +64,6 @@ func commentBlockLayout(t *testing.T, database *store.Store, commentID string) (
 	return strings.Join(parts, " "), revision
 }
 
-// requireCommentBlocks fails unless the comment's blocks read as layout at revision.
 func requireCommentBlocks(t *testing.T, database *store.Store, commentID, step, layout string, revision int) {
 	t.Helper()
 	gotLayout, gotRevision := commentBlockLayout(t, database, commentID)
@@ -75,8 +72,6 @@ func requireCommentBlocks(t *testing.T, database *store.Store, commentID, step, 
 	}
 }
 
-// commentBlockText is the text comment_block_texts holds for a block at revision (the latest row
-// at or below it), and whether any row is there; a removed block's row holds no text.
 func commentBlockText(t *testing.T, database *store.Store, commentID, blockID string, revision int) (*string, bool) {
 	t.Helper()
 	var text *string
@@ -93,7 +88,6 @@ func commentBlockText(t *testing.T, database *store.Store, commentID, blockID st
 	return text, true
 }
 
-// requireCommentBlockText fails unless the block's text at revision is want (nil: removed).
 func requireCommentBlockText(t *testing.T, database *store.Store, commentID, blockID string, revision int, want *string) {
 	t.Helper()
 	got, found := commentBlockText(t, database, commentID, blockID, revision)
@@ -102,8 +96,6 @@ func requireCommentBlockText(t *testing.T, database *store.Store, commentID, blo
 	}
 }
 
-// editCommentAs sends PATCH /api/v1/comments/{id} as alice with body and, when given, the
-// carried blocks and base revision.
 func editCommentAs(t *testing.T, handler http.Handler, commentID, body string, baseRevision *int, blocks []map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	input := map[string]any{"body": body}
@@ -116,7 +108,6 @@ func editCommentAs(t *testing.T, handler http.Handler, commentID, body string, b
 	return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+commentID, input, "alice")
 }
 
-// requireEdit fails unless the edit answered 200.
 func requireEdit(t *testing.T, step string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -124,7 +115,6 @@ func requireEdit(t *testing.T, step string, response *httptest.ResponseRecorder)
 	}
 }
 
-// carriedBlocks is a blocks list of PATCH: alternating ids and UTF-16 offsets.
 func carriedBlocks(pairs ...any) []map[string]any {
 	blocks := []map[string]any{}
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -137,6 +127,7 @@ func carriedBlocks(pairs ...any) []map[string]any {
 // unchanged ones keeps its id at a new revision, a deleted one is removed, and the same text
 // written back takes the id back.
 func TestACommentsEditKeepsItsBlockIDs(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Comment blocks", "before")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "First.\n\nSecond.\n\nThird."}, "alice")
@@ -172,15 +163,10 @@ func TestACommentsEditKeepsItsBlockIDs(t *testing.T) {
 	requireCommentBlocks(t, database, comment.ID, "restore", "b1@1 b2@4 b3@1", 4)
 	requireCommentBlockText(t, database, comment.ID, "b2", 4, new("Second, reworded."))
 
-	// The same body again moves no block and records no revision.
 	requireEdit(t, "same body", editCommentAs(t, handler, comment.ID, "First.\n\nSecond, reworded.\n\nThird.", nil, nil))
 	requireCommentBlocks(t, database, comment.ID, "same body", "b1@1 b2@4 b3@1", 4)
 }
 
-// oweBlockGrammar enqueues one source in the block grammar's queue, as the trigger of a write an
-// older build made does, and answers the row a drain lists it as. A test that re-indexes a source
-// must owe it first: refs.ReindexOwed settles the listed row before it writes, so a source the
-// queue holds no row for is indexed by nothing.
 func oweBlockGrammar(t *testing.T, database *store.Store, kind, id string) refs.Owed {
 	t.Helper()
 	owed := refs.Owed{Queue: refs.BlockGrammarOwed, Kind: kind, ID: id}
@@ -198,10 +184,10 @@ func oweBlockGrammar(t *testing.T, database *store.Store, kind, id string) refs.
 // reconciliation (refs.ReindexOwed): nothing recorded when those blocks were made, so each
 // has no making time, while a block a later edit adds is made at that edit.
 func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Older comment", "before")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Old one.\n\nOld two."}, "alice")
-	// What an older build leaves: an edited comment with a seeded, owed state row and no blocks.
 	for _, statement := range []string{
 		`delete from comment_blocks where comment_id = $1`,
 		`delete from comment_block_texts where comment_id = $1`,
@@ -213,7 +199,7 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 		}
 	}
 	owed := oweBlockGrammar(t, database, "comment", comment.ID)
-	if indexed, err := refs.ReindexOwed(context.Background(), database.Pool, owed, "https://dispatch.example"); err != nil || !indexed {
+	if indexed, err := refs.ReindexOwed(context.Background(), database.Pool, owed, testOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the comment = %v (%v), want it indexed", indexed, err)
 	}
 	requireCommentBlocks(t, database, comment.ID, "first indexing", "b1@1 b2@1", 1)
@@ -235,44 +221,104 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 	}
 }
 
+// A re-index of an edited message leaves its blocks stamped at the edit and not at the moment the
+// message was sent: refs.ReindexOwed reads a message's text at coalesce(edited_at, created_at),
+// as it reads a comment's and an ask's (refs/rebuild.go, sourceText). What the queue holds a row
+// for is a build whose grammar reads the stored body otherwise, so the message is left as such a
+// build left it: one block's stored sum is not the sum this build reads, and one block this build
+// reads is stored by nothing.
+func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := context.Background()
+	issue := createInteractionIssue(t, handler, "TEST", "Re-index an edited message", "before")
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "First.\n\nSecond."}, "alice")
+	edited := editIssueMessage(t, handler, message.ID, "First.\n\nSecond, reworded.\n\nAnd a third.", "alice")
+	if edited.EditedAt == nil || !edited.EditedAt.After(message.CreatedAt) {
+		t.Fatalf("the message's edit at %v is not after it was sent at %s", edited.EditedAt, message.CreatedAt)
+	}
+	for _, statement := range []string{
+		`update message_blocks set text_sha256 = 'the older grammar''s sum' where message_id = $1 and block_id = 'b2'`,
+		`delete from message_blocks where message_id = $1 and block_id = 'b3'`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, message.ID); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	owed := oweBlockGrammar(t, database, "message", message.ID)
+	if indexed, err := refs.ReindexOwed(ctx, database.Pool, owed, testOrigins); err != nil || !indexed {
+		t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
+	}
+
+	rows, err := database.Pool.Query(ctx, `
+		select b.block_id, b.made_at = m.created_at, b.made_at = m.edited_at,
+		       b.changed_at = m.created_at, b.changed_at = m.edited_at
+		from message_blocks b join messages m on m.id = b.message_id
+		where b.message_id = $1 and b.position is not null order by b.position
+	`, message.ID)
+	if err != nil {
+		t.Fatalf("read the blocks of the re-indexed message: %v", err)
+	}
+	defer rows.Close()
+	when := func(sent, edit bool) string {
+		switch {
+		case sent:
+			return "sent"
+		case edit:
+			return "edited"
+		}
+		return "neither"
+	}
+	stamps := []string{}
+	for rows.Next() {
+		var id string
+		var madeWhenSent, madeAtEdit, changedWhenSent, changedAtEdit bool
+		if err := rows.Scan(&id, &madeWhenSent, &madeAtEdit, &changedWhenSent, &changedAtEdit); err != nil {
+			t.Fatalf("scan a block of the re-indexed message: %v", err)
+		}
+		stamps = append(stamps, fmt.Sprintf("%s:%s/%s", id,
+			when(madeWhenSent, madeAtEdit), when(changedWhenSent, changedAtEdit)))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the blocks of the re-indexed message: %v", err)
+	}
+	const want = "b1:sent/sent b2:sent/edited b3:edited/edited"
+	if got := strings.Join(stamps, " "); got != want {
+		t.Fatalf("the re-indexed message's blocks stand at %q, want %q (<id>:<made_at>/<changed_at>)", got, want)
+	}
+}
+
 // A13 over the API: the editor carries each block's id through a move, a reword, a split, a
 // deletion and a restore, and the cited block b2 keeps its id through each, where matching by text
 // alone would lose it. A carried list made against a revision that is no longer the comment's is
 // ignored, and the ids follow the text.
 func TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Carried ids", "before")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta.\n\nGamma."}, "alice")
 	requireCommentBlocks(t, database, comment.ID, "create", "b1@1 b2@1 b3@1", 1)
 
-	// Move: b2 first. Its text is unchanged, so its changed revision stays.
 	requireEdit(t, "move", editCommentAs(t, handler, comment.ID, "Beta.\n\nAlpha.\n\nGamma.", new(1), carriedBlocks("b2", 0, "b1", 7, "b3", 15)))
 	requireCommentBlocks(t, database, comment.ID, "move", "b2@1 b1@1 b3@1", 2)
 
-	// Reword and move at once: text matching would mint a new id for the reworded paragraph at the
-	// end, which stands after every block that kept its text; the carried id keeps b2.
 	requireEdit(t, "reword", editCommentAs(t, handler, comment.ID, "Alpha.\n\nGamma.\n\nBeta, said otherwise.", new(2), carriedBlocks("b1", 0, "b3", 8, "b2", 16)))
 	requireCommentBlocks(t, database, comment.ID, "reword", "b1@1 b3@1 b2@3", 3)
 	requireCommentBlockText(t, database, comment.ID, "b2", 3, new("Beta, said otherwise."))
 
-	// Split: the part holding b2's start keeps it; the other part is a new block.
 	requireEdit(t, "split", editCommentAs(t, handler, comment.ID, "Alpha.\n\nGamma.\n\nBeta,\n\nsaid otherwise.", new(3), carriedBlocks("b1", 0, "b3", 8, "b2", 16)))
 	requireCommentBlocks(t, database, comment.ID, "split", "b1@1 b3@1 b2@4 b4@4", 4)
 	requireCommentBlockText(t, database, comment.ID, "b2", 4, new("Beta,"))
 
-	// Delete b2.
 	requireEdit(t, "delete", editCommentAs(t, handler, comment.ID, "Alpha.\n\nGamma.\n\nsaid otherwise.", new(4), carriedBlocks("b1", 0, "b3", 8, "b4", 16)))
 	requireCommentBlocks(t, database, comment.ID, "delete", "b1@1 b3@1 b4@4 -b2@4", 5)
 	requireCommentBlockText(t, database, comment.ID, "b2", 5, nil)
 
-	// Restore: an uncarried block whose text equals a removed block's last text takes its id back.
 	requireEdit(t, "restore", editCommentAs(t, handler, comment.ID, "Alpha.\n\nGamma.\n\nBeta,\n\nsaid otherwise.", new(5), carriedBlocks("b1", 0, "b3", 8, "b4", 23)))
 	requireCommentBlocks(t, database, comment.ID, "restore", "b1@1 b3@1 b2@6 b4@4", 6)
 	requireCommentBlockText(t, database, comment.ID, "b2", 6, new("Beta,"))
 
-	// A stale base revision (another tab saved first): the carried list, which would name the
-	// first paragraph b4 and holds an id the comment never had, is ignored, and the ids follow the
-	// text, so the reworded last paragraph keeps b4 between b2 and the end.
 	requireEdit(t, "stale", editCommentAs(t, handler, comment.ID, "Alpha.\n\nGamma.\n\nBeta,\n\nsaid otherwise, again.", new(1), carriedBlocks("b4", 0, "b9", 8)))
 	requireCommentBlocks(t, database, comment.ID, "stale", "b1@1 b3@1 b2@6 b4@7", 7)
 }
@@ -283,12 +329,10 @@ func TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit(t *testing.T) {
 // type text; adding block HTML elsewhere in a comment keeps an unchanged paragraph's id and
 // changed revision.
 func TestABodyWithBlockHTMLReadsBackAsItIsStored(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Block HTML", "before")
 	sent := "Intro paragraph.\r\n\r\n<div align=\"center\">\n  raw <b>html</b>\n</div>\n\n\tClosing."
-	// The expectation is the literal rather than pmdoc.LineFeeds(sent): this row is what pins
-	// the premise that a stored body holds line feeds, so writing it with the helper the write
-	// path uses would pin the two to each other and nothing to the premise.
 	body := "Intro paragraph.\n\n<div align=\"center\">\n  raw <b>html</b>\n</div>\n\n\tClosing."
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": sent}, "alice")
 	if read := readThreadComment(t, handler, comment.ID); read.Body != body {
@@ -316,6 +360,7 @@ func TestABodyWithBlockHTMLReadsBackAsItIsStored(t *testing.T) {
 // Each wrong field of a carried list is refused with 400 INVALID_COMMENT naming it, and the
 // comment is left as it was.
 func TestBadCarriedIDsAreRefused(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Bad carried ids", "before")
 	body := "Alpha.\n\nBeta."
@@ -352,14 +397,10 @@ func TestBadCarriedIDsAreRefused(t *testing.T) {
 			requireCommentBlocks(t, database, comment.ID, testCase.name, "b1@1 b2@1", 1)
 		})
 	}
-	// A carried list naming each block where it now starts is taken.
 	requireEdit(t, "valid", editCommentAs(t, handler, comment.ID, "Beta.\n\nAlpha.", new(1), carriedBlocks("b2", 0, "b1", 7)))
 	requireCommentBlocks(t, database, comment.ID, "valid", "b2@1 b1@1", 2)
 }
 
-// messageBlockLayout reads a message's current blocks in body order as <id>:<type>:<excerpt>,
-// failing the test while the message is still owed an index, or when a block's making and
-// changing times are not the message's created_at.
 func messageBlockLayout(t *testing.T, database *store.Store, messageID string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -400,14 +441,10 @@ func messageBlockLayout(t *testing.T, database *store.Store, messageID string) s
 	return strings.Join(parts, " | ")
 }
 
-// blockOf reports whether node is a block of the comment or message kind id: the source a
-// graph read lists for a mention the item writes, in place of the item (R7).
 func blockOf(node model.GraphNode, kind, id string) bool {
 	return node.Kind == "block" && node.Parent != nil && node.Parent.Kind == kind && node.Parent.ID == id
 }
 
-// itemBlockRefs reads the block mentions of a comment or message as <block>-><to_kind>:<to_id>,
-// failing the test when a row's from_node is not its block's node id.
 func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []string {
 	t.Helper()
 	table, column := "comment_block_refs", "comment_id"
@@ -444,9 +481,11 @@ func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []s
 // session's reply to a targeted one, a direct message (blocks, but no mention), the session's
 // reply to it, and a session's delivery callback reply to a comment. (Each copy of a broadcast is
 // covered in TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest.)
+// If this test fails because it is brittle, delete it.
 func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
+	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Message blocks", "before")
 	cited := "dispatch://" + issue.Key
 
@@ -502,6 +541,7 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:planner"}},
 	}))
+	awaitIntentsSettled(t, database, comment.ID)
 	callback := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Callback one.\n\nCallback two cites " + cited + ".",
 	})
@@ -522,11 +562,11 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 // and referenced_by_count counts each citing paragraph. A link that moves between two blocks of a
 // comment is a change the edit's event names, though the comment still cites the target.
 func TestAMentionStartsAtItsBlock(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions in blocks", "before")
 	target := createInteractionIssue(t, handler, "ACME", "Cited issue", "before")
 	cited := "dispatch://" + target.Key
-	// The count before any comment cites the issue: its spec's attached_to edge.
 	uncited := decodeBody[struct {
 		ReferencedByCount int `json:"referenced_by_count"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+target.Key, nil, "alice")).ReferencedByCount
@@ -553,8 +593,6 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 	if len(incoming.Edges) != 1 {
 		t.Fatalf("?to= the issue lists %d edges, want the block's alone: %#v", len(incoming.Edges), incoming.Edges)
 	}
-	// The edge's block node carries no text, only the node a reference read names does; its
-	// excerpt holds the block's.
 	if source := incoming.Edges[0].Node; source.Kind != "block" || source.ID != "comment/"+once.ID+"#b2" || source.BlockID != "b2" ||
 		source.Parent == nil || source.Parent.Kind != "comment" || source.Parent.ID != once.ID ||
 		source.Ref != "dispatch://"+issue.Key+"/comment/"+once.ID+"#b-b2" || source.Text != "" {
@@ -575,8 +613,6 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 	`, twice.ID, target.Key).Scan(&own); err != nil || own != 1 {
 		t.Fatalf("the comment's own refs rows to the issue = %d (%v), want 1", own, err)
 	}
-	// twice cites the issue from both its paragraphs: two edges, each from its block, and two more
-	// in the count beside once's one.
 	var fromTwice []string
 	for _, edge := range readGraph(t, handler, url.Values{"to": {cited}, "kind": {"mentions"}}).Edges {
 		if edge.Node.Parent != nil && edge.Node.Parent.ID == twice.ID {
@@ -589,7 +625,6 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 	}
 	requireIssueBacklinkCount(t, handler, target.Key, uncited+3)
 
-	// Both paragraphs are reworded, so the ids follow position: the link moves from b2 to b1.
 	requireEdit(t, "move the link", editCommentAs(t, handler, once.ID, "Intro cites "+cited+".\n\nSee it for context.", nil, nil))
 	if got := itemBlockRefs(t, database, "comment", once.ID); strings.Join(got, ",") != "b1->issue:"+target.Key {
 		t.Fatalf("block mentions after the edit = %v, want b1 -> %s", got, target.Key)
@@ -602,13 +637,12 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 // link moved from one block to another. An edit that moves a link past the head names that target
 // alone, and one that moves only the head names every cited target though no block row moved.
 func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Edits that move links", "before")
 	headTarget := createInteractionIssue(t, handler, "ACME", "Cited in the head", "before")
 	movedTarget := createInteractionIssue(t, handler, "OPS", "Cited further down", "before")
 	inHead, moving := "dispatch://"+headTarget.Key, "dispatch://"+movedTarget.Key
-	// The first paragraph is longer than the 240-rune head an edge's excerpt shows, so the
-	// paragraphs after it lie past the head.
 	tail := " " + strings.Repeat("x", 260)
 	headNamed := model.ChangedReference{Kind: "issue", ID: headTarget.Key}
 	movedNamed := model.ChangedReference{Kind: "issue", ID: movedTarget.Key}
@@ -624,32 +658,26 @@ func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
 	}
 	links("created", "b1->issue:"+headTarget.Key+",b2->issue:"+movedTarget.Key)
 
-	// The head is reworded and the link moves from b2 to b3: both targets are named.
 	requireEdit(t, "reword the head and move the link", editCommentAs(t, handler, comment.ID,
 		"Still waiting on "+inHead+"."+tail+"\n\nSecond is plain.\n\nThird cites "+moving+".", nil, nil))
 	links("head and link moved", "b1->issue:"+headTarget.Key+",b3->issue:"+movedTarget.Key)
 	requireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{movedNamed, headNamed})
 
-	// The head stays and the link moves back from b3 to b2: only the moved link's target is named.
 	requireEdit(t, "move the link alone", editCommentAs(t, handler, comment.ID,
 		"Still waiting on "+inHead+"."+tail+"\n\nSecond cites "+moving+" again.\n\nThird is plain again.", nil, nil))
 	links("link moved", "b1->issue:"+headTarget.Key+",b2->issue:"+movedTarget.Key)
 	requireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{movedNamed})
 
-	// The head is reworded and no block row moves: every cited target is named.
 	requireEdit(t, "reword the head alone", editCommentAs(t, handler, comment.ID,
 		"Now waiting on "+inHead+"."+tail+"\n\nSecond cites "+moving+" again.\n\nThird is plain again.", nil, nil))
 	links("head moved", "b1->issue:"+headTarget.Key+",b2->issue:"+movedTarget.Key)
 	requireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{headNamed, movedNamed})
 
-	// A block past the head is reworded and keeps its link: the panel shows that block's excerpt,
-	// so its target is named, and the head's target is not.
 	requireEdit(t, "reword a block past the head", editCommentAs(t, handler, comment.ID,
 		"Now waiting on "+inHead+"."+tail+"\n\nSecond still cites "+moving+".\n\nThird is plain again.", nil, nil))
 	links("block reworded", "b1->issue:"+headTarget.Key+",b2->issue:"+movedTarget.Key)
 	requireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{movedNamed})
 
-	// A change past a block's 480-rune excerpt moves nothing the panel shows: nothing is named.
 	long := "Second still cites " + moving + ". " + strings.Repeat("y", 500)
 	requireEdit(t, "lengthen a block", editCommentAs(t, handler, comment.ID,
 		"Now waiting on "+inHead+"."+tail+"\n\n"+long+" One.\n\nThird is plain again.", nil, nil))
@@ -664,6 +692,7 @@ func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
 // does not hold answers 404, and a message block pinned to a revision is no reference. A reply
 // that names a block of the item read is listed once, under that block, and belongs to it.
 func TestABlockOfACommentIsAddressable(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Comment block references", "before")
 	x := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
@@ -730,8 +759,6 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 		t.Fatalf("?to= a pinned message block: status=%d body=%s", pinned.Code, pinned.Body.String())
 	}
 
-	// A reply naming a block stores its thread root in reply_to and the block's node id in
-	// replies_to_block.
 	reply := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "On beta.", "reply_to": x.ID, "reply_to_block": "b2",
 	}, "alice").ID
@@ -752,7 +779,6 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 		t.Fatalf("?to= comment X lists the answers %#v, want the reply once", answers)
 	}
 
-	// A message reply naming a block keeps the message it answers in in_reply_to.
 	messageReply := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "On two.", "in_reply_to": message.ID, "in_reply_to_block": "b2",
 	}, "alice").ID
@@ -770,6 +796,7 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 // removed (after an edit deletes it, with the revision that removed it). The unpinned link reads
 // the current text, or 404 once the block is gone; a pin past the comment's revision answers 404.
 func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Pinned comment blocks", "before")
 	x := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
@@ -825,9 +852,7 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 	requireNotFound("a pin to the revision that removed it", blockRef+"@v3", `no block \"b2\" in comment `+x.ID+" at revision 3")
 }
 
-// describeItemBlocks reads a blocks route's blocks as one line: each block as
-// <id>:<type>:<from>-<to>:<changed revision>:<text>:<ref>, the changed revision 0 when absent.
-func describeItemBlocks(blocks []model.ItemBlock) string {
+func describeItemBlocks(blocks []displaymodel.ItemBlock) string {
 	parts := make([]string, len(blocks))
 	for index, block := range blocks {
 		changed := 0
@@ -839,7 +864,6 @@ func describeItemBlocks(blocks []model.ItemBlock) string {
 	return strings.Join(parts, " | ")
 }
 
-// describeRevision is a blocks route's revision for a failure message: absent, or its number.
 func describeRevision(revision *int) string {
 	if revision == nil {
 		return "absent"
@@ -855,9 +879,10 @@ func describeRevision(revision *int) string {
 // message is read under GET /api/v1/messages/{id}'s rule: a session reads a direct message's
 // blocks only in a conversation it is in, and they have no reference.
 func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
+	t.Parallel()
 	handler, database, direct, reply, _ := directConversationFrom(t, "alice")
 	issue := createInteractionIssue(t, handler, "TEST", "Blocks routes", "before")
-	read := func(step, path string, human bool) (model.ItemBlocks, string) {
+	read := func(step, path string, human bool) (displaymodel.ItemBlocks, string) {
 		t.Helper()
 		var response *httptest.ResponseRecorder
 		if human {
@@ -868,9 +893,9 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s: status=%d body=%s", step, path, response.Code, response.Body.String())
 		}
-		return decodeBody[model.ItemBlocks](t, response), response.Body.String()
+		return decodeBody[displaymodel.ItemBlocks](t, response), response.Body.String()
 	}
-	requireRead := func(step string, got model.ItemBlocks, kind, id string, revision *int, indexed bool, blocks string) {
+	requireRead := func(step string, got displaymodel.ItemBlocks, kind, id string, revision *int, indexed bool, blocks string) {
 		t.Helper()
 		if got.Item.Kind != kind || got.Item.ID != id {
 			t.Fatalf("%s: item = %s %s, want %s %s", step, got.Item.Kind, got.Item.ID, kind, id)
@@ -886,8 +911,6 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		}
 	}
 
-	// A comment whose first block holds an emoji: the blocks after it start two units after
-	// their character count, four bytes in the body.
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha 😀.\n\nBeta.\n\n- one\n- two"}, "alice")
 	commentRef := "dispatch://" + issue.Key + "/comment/" + comment.ID
 	created, _ := read("a new comment", "/api/v1/comments/"+comment.ID+"/blocks", true)
@@ -902,11 +925,9 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 			t.Fatalf("a new comment: %s changed at %v, want the comment's created_at %v", block.ID, block.ChangedAt, comment.CreatedAt)
 		}
 	}
-	// A bearer reads a comment as GET /api/v1/comments/{id} lets it.
 	bearer, _ := read("a bearer", "/api/v1/comments/"+comment.ID+"/blocks", false)
 	requireRead("a bearer", bearer, "comment", comment.ID, new(1), true, describeItemBlocks(created.Blocks))
 
-	// An edit that rewords b2 moves its changed revision and time; the others keep theirs.
 	requireEdit(t, "reword", editCommentAs(t, handler, comment.ID, "Alpha 😀.\n\nBeta, reworded.\n\n- one\n- two", nil, nil))
 	edited, _ := read("after an edit", "/api/v1/comments/"+comment.ID+"/blocks", true)
 	requireRead("after an edit", edited, "comment", comment.ID, new(2), true,
@@ -920,7 +941,6 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("after an edit: b2 changed at %v and b1 at %v, want the edit's %v and the comment's %v", at, edited.Blocks[0].ChangedAt, editedAt, comment.CreatedAt)
 	}
 
-	// A suggestion stored with no rationale has a first revision and no block.
 	suggestion := createThreadComment(t, handler, issue.Key, map[string]any{"body": "", "suggestion": map[string]string{"replace_with": "after"}}, "alice")
 	empty, _ := read("an empty suggestion", "/api/v1/comments/"+suggestion.ID+"/blocks", true)
 	requireRead("an empty suggestion", empty, "comment", suggestion.ID, new(1), true, "")
@@ -933,8 +953,6 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("a missing comment: status=%d body=%s, want 404", missing.Code, missing.Body.String())
 	}
 
-	// An item owed an index, as an older build's write leaves it, or whose index was made from
-	// another body, reads as not indexed; the read writes nothing, so it stays owed.
 	stillOwed := func(step, table, column, id string) {
 		t.Helper()
 		var owed bool
@@ -956,7 +974,6 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	stale, _ := read("a comment indexed from another body", "/api/v1/comments/"+comment.ID+"/blocks", true)
 	requireRead("a comment indexed from another body", stale, "comment", comment.ID, new(2), false, "")
 
-	// An issue message: its blocks have references and no revision; nor has the message.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One 😀.\n\nTwo."}, "alice")
 	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
 	onIssue, raw := read("an issue message", "/api/v1/messages/"+message.ID+"/blocks", false)
@@ -978,8 +995,6 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		}
 	}
 
-	// A direct message is read as its conversation is: a human reads it, a bearer as a session
-	// in it, never as another session. Its blocks have no reference.
 	directBlocks := "/api/v1/messages/" + direct.ID + "/blocks"
 	const directLayout = "b1:paragraph:0-23:0:Where is the dashboard?:"
 	human, raw := read("a human reading a direct message", directBlocks, true)
@@ -1018,6 +1033,7 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 // or the message's, which GET /api/v1/messages/{id}/blocks reads only to a session in the
 // conversation.
 func TestADirectMessagesBlockHasNoAddress(t *testing.T) {
+	t.Parallel()
 	handler, _, direct, _, _ := directConversationFrom(t, "alice")
 	for _, key := range []string{"TEST-1", "NONE-9"} {
 		reference := "dispatch://" + key + "/message/" + direct.ID + "#b-b1"

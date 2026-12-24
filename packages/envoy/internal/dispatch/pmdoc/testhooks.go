@@ -4,30 +4,135 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sync/atomic"
 )
 
+// createStaged is whether this process creates the elements its manifest stages for the next
+// version (CreateStagedForTest). It is apart from the manifest, so the store's installer, which
+// installs the manifest again at each wake, leaves it as it is.
+var createStaged atomic.Bool
+
+// CreateStagedForTest makes this process create each element its manifest reads but stages for
+// the next version, until restore is called: refuseUncreatable refuses none. It changes what a
+// write may create and nothing a reader is told (SchemaCreatable, the editor's offer). Dispatch's
+// test setting DISPATCH_TEST_CREATE_STAGED calls it, and only beside DISPATCH_TEST_HOOKS=1, so a
+// test process can write what the next release creates. restore may be called more than once.
+func CreateStagedForTest() (restore func()) {
+	previous := createStaged.Swap(true)
+	return func() { createStaged.Store(previous) }
+}
+
 // UseManifestForTest makes manifest, a schema manifest in blocks.json's format, the one this
-// package reads and writes by, in place of the embedded one, until restore is called. A test uses
-// it to act as a build whose manifest declares an element the embedded one does not, or numbers it
-// differently. GET /api/v1/schema/blocks keeps serving the embedded file (SchemaJSON). The
-// package's readers do not lock the manifest, so no other goroutine may use the package while it
-// is replaced or restored.
+// package reads and writes by, in place of the installed one, until restore is called. A test
+// uses it to act as a build whose manifest declares an element the embedded one does not, or
+// numbers it differently. GET /api/v1/schema/blocks keeps serving what it served before
+// (SchemaJSON), the embedded file unless something installed another. The manifest is one
+// atomic value, so a swap races no reader, but an operation that reads it twice may read both
+// manifests: a test installs it before it starts what reads it.
 func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	compiled, err := compileManifest(manifest)
 	if err != nil {
 		return nil, err
 	}
-	previous := active
+	previous := active.Load()
+	compiled.json = previous.json
 	compiled.install()
 	return previous.install, nil
 }
 
-// SetBlockSchemaForTest makes value the block schema, as if the server had been built with it:
-// every reader of this package, SchemaVersion, LinkKinds and the bytes SchemaJSON serves. It
-// refuses value when it is not a valid manifest, and changes nothing then. restore puts back the
-// manifest in use before. Tests reach it through pmdoctest.UseBlockSchema, which says when a test
-// may call it. It differs from UseManifestForTest in taking the manifest as a value rather than
-// as bytes, and in swapping the bytes SchemaJSON serves with it.
+// ManifestAsOfForTest is the manifest SchemaJSON serves, as the build of another release reads it,
+// in blocks.json's format: its version set to version, and every element it reads only from a
+// later one dropped. SchemaJSON serves the embedded file, or what the store's installer
+// (Install) or SetBlockSchemaForTest installed; UseManifestForTest leaves it as it was, so a
+// manifest a test swapped in that way is not what this reads. An element whose since is at most
+// version stays as it is, creatable_since above version included: that is an element that build
+// already read and did not create. A version above this build's keeps every element, as the next
+// release's build declares them. A test installs it with UseManifestForTest to act as that build.
+// It lives here, beside the other test hooks, and not in pmdoctest, because this package's own
+// tests call it too, and they cannot import pmdoctest, which imports this package: Go refuses that
+// import cycle in a test.
+func ManifestAsOfForTest(version int) ([]byte, error) {
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		return nil, fmt.Errorf("decode the manifest SchemaJSON serves: %w", err)
+	}
+	later := func(since int) bool { return since > version }
+	value.Version = version
+	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaElement) bool { return later(node.Since) })
+	value.Marks = slices.DeleteFunc(value.Marks, func(mark BlockSchemaElement) bool { return later(mark.Since) })
+	value.Types = slices.DeleteFunc(value.Types, func(typ BlockTypeSchema) bool { return later(typ.Since) })
+	for index := range value.Types {
+		typ := &value.Types[index]
+		typ.Attributes = slices.DeleteFunc(typ.Attributes, func(attr BlockAttribute) bool { return later(attr.Since) })
+		for attrIndex := range typ.Attributes {
+			attr := &typ.Attributes[attrIndex]
+			attr.Choices = slices.DeleteFunc(slices.Clone(attr.Choices), func(choice string) bool {
+				return later(attr.ChoiceVersions[choice].Since)
+			})
+			attr.ChoiceVersions = maps.Clone(attr.ChoiceVersions)
+			maps.DeleteFunc(attr.ChoiceVersions, func(choice string, _ BlockElementVersions) bool {
+				return !slices.Contains(attr.Choices, choice)
+			})
+		}
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encode the manifest as of version %d: %w", version, err)
+	}
+	return encoded, nil
+}
+
+// WaitingCopySchemaForTest is the manifest SchemaJSON serves with a type named name, a copy of the
+// one type the installed manifest makes wait on a person (WaitingTypes: ask, in the shipped one),
+// waiting on a person in its place and a parent of reading where the manifest declares reading,
+// and the copied type waiting on nobody. A code path that finds the blocks that wait on a person by
+// a type name it holds, rather than through the installed manifest (WaitingTypes,
+// TypeWaitsOnPerson), finds the wrong block under it. After UseManifestForTest the two manifests
+// differ, since SchemaJSON still serves the one before it, and a waiting type the served manifest
+// does not declare is an error. It takes the waiting type from WaitingTypes and writes
+// WaitsOnPerson without reading it, so compileManifest stays the one place that reads the
+// property. It lives here, and not in pmdoctest, for the reason ManifestAsOfForTest does.
+func WaitingCopySchemaForTest(name string) (BlockSchema, error) {
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		return BlockSchema{}, fmt.Errorf("decode the manifest SchemaJSON serves: %w", err)
+	}
+	waiting := WaitingTypes()
+	if len(waiting) != 1 {
+		return BlockSchema{}, fmt.Errorf("the installed manifest makes %d types wait on a person, want exactly one", len(waiting))
+	}
+	at := slices.IndexFunc(value.Types, func(typ BlockTypeSchema) bool { return typ.Name == waiting[0] })
+	if at < 0 {
+		return BlockSchema{}, fmt.Errorf("the manifest SchemaJSON serves declares no type %q, which the installed manifest makes wait on a person", waiting[0])
+	}
+	copied := value.Types[at]
+	copied.Name, copied.WaitsOnPerson = name, true
+	value.Types[at].WaitsOnPerson = false
+	for index := range value.Types {
+		if value.Types[index].Name == readingType {
+			value.Types[index].Parents = append(value.Types[index].Parents, name)
+		}
+	}
+	value.Types = append(value.Types, copied)
+	return value, nil
+}
+
+// BothWaitingSchemaForTest is WaitingCopySchemaForTest(name) with the copied type waiting on a
+// person too, so the installed manifest's waiting type and its copy name both wait, in that order:
+// a reader of the waiting types that reads only the first or only the last of them misses one.
+func BothWaitingSchemaForTest(name string) (BlockSchema, error) {
+	waiting := WaitingTypes()
+	value, err := WaitingCopySchemaForTest(name)
+	if err != nil {
+		return BlockSchema{}, err
+	}
+	at := slices.IndexFunc(value.Types, func(typ BlockTypeSchema) bool { return typ.Name == waiting[0] })
+	value.Types[at].WaitsOnPerson = true
+	return value, nil
+}
+
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -37,13 +142,9 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("test block schema: %w", err)
 	}
-	previous, previousJSON := active, blockSchemaJSON
+	previous := active.Load()
 	compiled.install()
-	blockSchemaJSON = encoded
-	return func() {
-		previous.install()
-		blockSchemaJSON = previousJSON
-	}, nil
+	return previous.install, nil
 }
 
 // UseStagedBlockForTest makes the embedded manifest, its version raised by one and one more typed

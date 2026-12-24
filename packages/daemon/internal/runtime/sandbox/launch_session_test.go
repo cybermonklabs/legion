@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,29 +11,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// exchangeKeyed is a rig option for a deployment that names
-// runtime.kubernetes.agent_secrets.exchange_audience: the only one whose daemon registers a
-// role's session, and so the only one whose runtime names a Claude Code launch's session.
 func exchangeKeyed() rigOption {
 	return withOptions(func(o *Options) {
 		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	})
 }
 
-// launchSessions is the runtime's record of named launch sessions, by claim, as it stands now.
 func launchSessions(r *Runtime) map[claim.Token]launchedSession {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return maps.Clone(r.sessions)
 }
 
-// TestAClaudeLaunchNamesItsSessionToTheDaemon: under a deployment with exchange_audience set, the
-// runtime chose a Claude Code launch's session before the role started (claudeInputs), and it
-// answers that session for the incarnation the launch started as — the very id the role's start
-// command names — so the daemon can register it for the pod at the shim's hello
-// (runtime.LaunchSessionNamer). It answers nothing for an Oh My Pi launch, whose agent mints its
-// own id, and nothing for any incarnation but the launch's own.
 func TestAClaudeLaunchNamesItsSessionToTheDaemon(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, exchangeKeyed())
 	loc := g.spawn(claudeWorkerSpec(t))
 	started := startEnv(lastStart(t, g, workerToken))[claudelaunch.SessionVariable]
@@ -49,17 +41,14 @@ func TestAClaudeLaunchNamesItsSessionToTheDaemon(t *testing.T) {
 	}
 
 	omp := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
-	if session, named := g.r.LaunchSession(omp); named {
-		t.Errorf("LaunchSession of an Oh My Pi launch = %q, want none: its agent mints its id", session)
+	ompStart := lastStart(t, g, otherToken)
+	if session, named := g.r.LaunchSession(omp); !named || session == started || !slices.Equal(sessionWords(ompStart.Argv), []string{"--session-id", session}) {
+		t.Errorf("LaunchSession of an Oh My Pi launch whose pod trades = %q, %t; want the id its start's %q names", session, named, sessionWords(ompStart.Argv))
 	}
 }
 
-// TestTheLaunchSessionRecordFollowsTheKeyAndTheProcess: the runtime keeps a Claude Code launch's
-// session only for a deployment whose daemon registers it — one with exchange_audience set — and
-// only while that launch's process is the claim's: a deployment without the key records nothing
-// however many Claude launches it makes, and with the key the record goes when the process is let
-// go, by a suspension or by the claim's release, as the watch's record of the process goes.
 func TestTheLaunchSessionRecordFollowsTheKeyAndTheProcess(t *testing.T) {
+	t.Parallel()
 	t.Run("without the key", func(t *testing.T) {
 		g := newRig(t, nil)
 		loc := g.spawn(claudeWorkerSpec(t))

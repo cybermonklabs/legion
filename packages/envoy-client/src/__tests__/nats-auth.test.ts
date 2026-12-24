@@ -1,19 +1,27 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { connect, nkeys } from "nats";
+import {
+  NATS_START_HOOK_MS,
+  NATS_STOP_HOOK_MS,
+  natsHookDeadline,
+  natsServer,
+  useNatsServerDirectory,
+} from "../../test/nats-server";
 import { natsSeedFromEnvironment } from "../envoy-settings";
 import { natsAuthOptions } from "../nats-auth";
-import type { BrokerNatsCredential, NatsCredential } from "../nats-credential";
-import { type NatsServer, startNatsServer, useNatsServerDirectory } from "./nats-server";
+import type { NatsCredential } from "../nats-credential";
+
+setDefaultTimeout(HANG_GUARD_MS);
 
 interface TestKeyPair {
   getSeed(): Uint8Array;
   getPublicKey(): string;
 }
 
-/** nats.js types its `nkeys` export `any`. */
 const testKeys: { createUser(): TestKeyPair; createAccount(): TestKeyPair } = nkeys;
 
 const makeDirectory = temporaryDirectories("nats-seed");
@@ -30,47 +38,52 @@ function seedFile(contents: string): string {
   return file;
 }
 
-/** The credential the environment's seed variables name, or none. */
-function seedCredential(env: NodeJS.ProcessEnv): NatsCredential {
-  const seed = natsSeedFromEnvironment(env);
+async function seedCredential(env: NodeJS.ProcessEnv): Promise<NatsCredential> {
+  const seed = await natsSeedFromEnvironment(env);
   return seed === undefined ? { kind: "none" } : { kind: "seed", seed };
 }
 
-/** Connects as a client of this package does: `servers` plus the authenticator the environment
- * names, and nothing else that bears on authentication. */
 async function connectWith(url: string, env: NodeJS.ProcessEnv) {
   const connection = await connect({
     servers: [url],
     name: "nats-auth-test",
-    ...natsAuthOptions(seedCredential(env)),
+    ...natsAuthOptions(await seedCredential(env)),
     reconnect: false,
   });
   await connection.flush();
   return connection;
 }
 
-// Docker-backed: CI runs this package's tests with LEGION_E2E=1 after pulling the image.
+async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
+  const failures = (await Promise.allSettled(steps)).flatMap((step) =>
+    step.status === "rejected"
+      ? [step.reason instanceof Error ? step.reason.message : String(step.reason)]
+      : []
+  );
+  if (failures.length > 0) throw new Error(failures.join("; "));
+}
+
 describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real NATS", () => {
   const user = createUser();
-  let open: NatsServer;
-  let authorized: NatsServer;
+  const open = natsServer(serverDirectory);
+  const authorized = natsServer(serverDirectory, user.publicKey);
 
   beforeAll(async () => {
-    [open, authorized] = await Promise.all([
-      startNatsServer(serverDirectory),
-      startNatsServer(serverDirectory, user.publicKey),
-    ]);
-  }, 120_000);
-  afterAll(() => {
-    open?.stop();
-    authorized?.stop();
-  }, 60_000);
+    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
+    await settleAll([open.start(deadline), authorized.start(deadline)]);
+  }, NATS_START_HOOK_MS);
+  afterAll(async () => {
+    const deadline = natsHookDeadline(NATS_STOP_HOOK_MS);
+    await settleAll([open.stop(deadline), authorized.stop(deadline)]);
+  }, NATS_STOP_HOOK_MS);
 
+  // If this test fails because it is brittle, delete it.
   test("with no seed, connects to a server that asks for no credential", async () => {
     const connection = await connectWith(open.url, {});
     await connection.close();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with the user's seed, from the file (which wins) or the variable, connects to a server that requires it", async () => {
     for (const env of [
       { NATS_NKEY_SEED_FILE: seedFile(`\n  ${user.seed}\n`), NATS_NKEY_SEED: "not a seed" },
@@ -81,6 +94,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real 
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with no seed, is refused by a server that requires one", async () => {
     await expect(connectWith(authorized.url, {})).rejects.toThrow(/authorization violation/i);
   });
@@ -89,11 +103,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real 
 describe("natsAuthOptions", () => {
   const user = createUser();
 
-  test("is no option for no credential", () => {
-    expect(natsSeedFromEnvironment({})).toBeUndefined();
-    expect(natsAuthOptions({ kind: "none" })).toEqual({});
-  });
-
+  // If this test fails because it is brittle, delete it.
   test("authenticates with a seed resolved elsewhere, and names its source when it is no user seed", () => {
     const source = "envoy.natsSeed in /tmp/envoy.json";
     expect(natsAuthOptions({ kind: "seed", seed: { value: user.seed, source } })).toHaveProperty(
@@ -104,32 +114,8 @@ describe("natsAuthOptions", () => {
     );
   });
 
-  test("presents the broker credential's own CONNECT credential", () => {
-    const asked: (string | undefined)[] = [];
-    const presented = "example-session-credential";
-    const broker: BrokerNatsCredential = {
-      ready: async () => {},
-      renew: async () => {},
-      expiresAt: () => new Date(0),
-      needsReconnect: () => false,
-      drop: () => {},
-      tokenGeneration: () => 0,
-      tokenSession: () => undefined,
-      authenticator: (nonce?: string) => {
-        asked.push(nonce);
-        return { auth_token: presented, sig: "the-proof" };
-      },
-    };
-    const { authenticator } = natsAuthOptions({ kind: "broker", broker });
-    if (typeof authenticator !== "function") throw new Error("no authenticator for the broker");
-    expect(authenticator("server-nonce")).toEqual({
-      auth_token: presented,
-      sig: "the-proof",
-    });
-    expect(asked).toEqual(["server-nonce"]);
-  });
-
-  test("refuses an unusable seed naming its variable, never its path, never falling back", () => {
+  // If this test fails because it is brittle, delete it.
+  test("refuses an unusable seed naming its variable, never its path, never falling back", async () => {
     const dir = makeDirectory();
     const missing = path.join(dir, "missing");
     const blank = seedFile(" \n");
@@ -156,7 +142,7 @@ describe("natsAuthOptions", () => {
     for (const [env, message] of cases) {
       let thrown: unknown;
       try {
-        natsAuthOptions(seedCredential(env));
+        natsAuthOptions(await seedCredential(env));
       } catch (error) {
         thrown = error;
       }

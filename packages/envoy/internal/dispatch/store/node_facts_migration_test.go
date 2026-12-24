@@ -7,15 +7,11 @@ import (
 	"testing"
 )
 
-// beforeNodeFacts is the last migration before the node facts: 0130_comments_written_version
-// through 0134_asks_written_version_backfill apply after it. writtenVersionTriggers is the last of
-// the two triggers (0130, 0131) that the backfills (0133, 0134) run after.
 const (
 	beforeNodeFacts        = 129
 	writtenVersionTriggers = 131
 )
 
-// writtenVersion reads the written_version of a comment or an ask: nil when null.
 func writtenVersion(t *testing.T, store *Store, table, id string) *int {
 	t.Helper()
 	var version *int
@@ -41,8 +37,6 @@ func versionText(version *int) string {
 	return strconv.Itoa(*version)
 }
 
-// seedNodeFactsDocuments seeds project CORE, issue CORE-1 with its spec, and a project document,
-// returning the spec's id and the document's.
 func seedNodeFactsDocuments(t *testing.T, store *Store) (spec, doc string) {
 	t.Helper()
 	seedBlockIndexIssue(t, store)
@@ -57,19 +51,10 @@ func seedNodeFactsDocuments(t *testing.T, store *Store) (spec, doc string) {
 	return spec, doc
 }
 
-// Every build's insert records the version an unanchored document comment or ask was written at,
-// the earlier build's included, whose statements name no written_version: an unanchored comment
-// and an unanchored ask on a project document at version 2 record 2, as does an approval request
-// naming version 2 of an issue's spec, which the issue owns. An anchored comment or ask, a block
-// ask, an issue's comment and an issue's question record null, and an insert naming a version
-// keeps it. Once the document reaches version 3, a new unanchored comment records 3 and the
-// first still holds 2.
 func TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	spec, doc := seedNodeFactsDocuments(t, store)
 	if _, err := store.Pool.Exec(ctx, `
@@ -133,16 +118,10 @@ func TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts(t *testing.T) {
 	assertWrittenVersion(t, store, "the first ask after version 3", "asks", ask, new(2))
 }
 
-// The backfills fill the rows stored before the triggers. A project document holds version 1 at
-// T1 and version 2 at T2: an unanchored comment and question written between them hold 1, and a
-// comment written before T1 keeps null. An approval request whose ask.opened event named version
-// 1 holds 1, though its row's approval.version has since moved to 2. A comment the trigger
-// recorded before the backfill ran keeps the version it recorded, and an issue's comment keeps
-// null.
 func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, beforeNodeFacts)
+	store := openMigratedTestStore(t, beforeNodeFacts)
 	_, doc := seedNodeFactsDocuments(t, store)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, created_at) values
@@ -184,9 +163,7 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 		t.Fatalf("seed the approval request's events: %v", err)
 	}
 
-	// A comment written once the triggers exist, before the backfill runs, is recorded by its
-	// trigger at the document's latest version, which the backfill's reading by time would not give.
-	migrateThrough(t, store, writtenVersionTriggers)
+	migrateAbove(t, store, beforeNodeFacts, writtenVersionTriggers)
 	raced := insertReturningID(t, store, `
 		insert into comments (artifact_id, author, body, created_at)
 		values ($1, '{"kind":"user","id":"alice"}', 'Written during the roll.', '2026-10-01T11:00:00Z')
@@ -205,12 +182,10 @@ func TestTheWrittenVersionBackfillFillsOlderRows(t *testing.T) {
 	assertWrittenVersion(t, store, "an issue's comment", "comments", issueComment, nil)
 }
 
-// Every component stored before component_facts has a row, with made_at, changed_at and digest
-// null: when it was made or last changed was never recorded.
 func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, beforeNodeFacts)
+	store := openMigratedTestStore(t, beforeNodeFacts)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core'), ('OPS', 'Operations');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)

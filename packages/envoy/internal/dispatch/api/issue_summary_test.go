@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// summaryRead is a summary route's answer as both callers read it: a person by cookie and an
-// agent by bearer, the two kinds of caller the full reads admit.
 func summaryRead(t *testing.T, handler http.Handler, path string) map[string]*httptest.ResponseRecorder {
 	t.Helper()
 	return map[string]*httptest.ResponseRecorder{
@@ -20,7 +18,6 @@ func summaryRead(t *testing.T, handler http.Handler, path string) map[string]*ht
 	}
 }
 
-// uploadedArtifact is an upload route's answer.
 type uploadedArtifact struct {
 	Artifact model.Artifact `json:"artifact"`
 	Version  model.Version  `json:"version"`
@@ -35,8 +32,6 @@ func uploadImage(t *testing.T, handler http.Handler, issueKey, name, pixels stri
 	return decodeBody[uploadedArtifact](t, response)
 }
 
-// uploadDocument uploads a document to the owner, naming the token of the version it replaces
-// where the owner already holds that name, as every replacement does.
 func uploadDocument(t *testing.T, handler http.Handler, owner, name, content string) uploadedArtifact {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
@@ -49,11 +44,8 @@ func uploadDocument(t *testing.T, handler http.Handler, owner, name, content str
 	return decodeBody[uploadedArtifact](t, response)
 }
 
-// The issue summary is what a reference to an issue or to one of its documents shows: the issue's
-// key, project, title and status, and every artifact it has, in the order the full read lists them,
-// each with its greatest version - a picture's and a document's with several versions too - and
-// whether it is the issue's spec, which a reference to a block of the spec names.
 func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createInteractionIssue(t, handler, "TEST", "Summarised", "A spec")
 	uploadImage(t, handler, issue.Key, "diagram.png", "first pixels")
@@ -117,7 +109,6 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 		if len(primary) != 1 || primary[0] == notes.Artifact.Slug || primary[0] == image.Artifact.Slug {
 			t.Fatalf("%s summary marks %v primary, want the spec alone", caller, primary)
 		}
-		// The summary carries no versions, approvals, children or asks: only what a reference shows.
 		for _, absent := range []string{`"versions"`, `"approval"`, `"children"`, `"open_asks"`, `"route_status"`} {
 			if strings.Contains(response.Body.String(), absent) {
 				t.Fatalf("%s summary carries %s: %s", caller, absent, response.Body.String())
@@ -132,9 +123,8 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 	}
 }
 
-// A project document's summary resolves its reference as the project document read does - by
-// slug, else by unambiguous filename - and answers its project, name, kind and latest version.
 func TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	owner := "/api/v1/projects/CORE"

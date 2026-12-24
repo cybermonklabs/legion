@@ -8,12 +8,8 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 )
 
-// PodAt is the project's running pod that holds an address, which is how the daemon's state route
-// knows which pod's plugin asked (api's Options.CallerPod). Every address a pod holds counts, its
-// IPv6 one and the IPv4-mapped form of its IPv4 one included; a pod that has run to its end is
-// passed over, since its address may be a new pod's already; a pod of another project is not in
-// this runtime's watch at all.
 func TestPodAtIsTheRunningPodOfTheProjectThatHoldsTheAddress(t *testing.T) {
+	t.Parallel()
 	project := map[string]string{labelProject: testProject}
 	g := newRig(t, []k8sruntime.Object{
 		podObject("legion-legion-legion-208", "uid-running", "", project, corev1.PodStatus{
@@ -36,9 +32,9 @@ func TestPodAtIsTheRunningPodOfTheProjectThatHoldsTheAddress(t *testing.T) {
 		{addr: "10.1.24.8"},
 		{addr: "192.0.2.1"},
 	} {
-		uid, ok := g.r.PodAt(netip.MustParseAddr(tc.addr))
-		if uid != tc.uid || ok != (tc.uid != "") {
-			t.Errorf("PodAt(%s) = %q, %v; want %q, %v", tc.addr, uid, ok, tc.uid, tc.uid != "")
+		pod, ok := g.r.PodAt(netip.MustParseAddr(tc.addr))
+		if pod.UID != tc.uid || ok != (tc.uid != "") {
+			t.Errorf("PodAt(%s) = %q, %v; want %q, %v", tc.addr, pod.UID, ok, tc.uid, tc.uid != "")
 		}
 	}
 }

@@ -1,44 +1,31 @@
-// read_only_token_test.go holds Dispatch to its read list: a read-only token — one the secrets
-// broker minted from a read entry, the scope read alone beside the project scope none, a service
-// and no person — reaches the routes readScopeRoutes names and nothing else. Every other row of
-// the table and GET /ws/live answer it 403 READ_ONLY_TOKEN before the route's handler, before the
-// sign-in check and before its Idempotency-Key is read (refuseReadOnlyToken), register refuses a
-// list that names anything but a GET row it mounts, and the route the list names writes nothing
-// for such a caller but its proof's replay row and the caches Dispatch rebuilds.
-//
-// A token that names a service and no person is already refused every write, SIGN_IN_REQUIRED or
-// OAUTH_SCOPE_REQUIRED, so each refusal here is read by its code: a bare 403 would prove nothing.
+// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go). GET /ws/doc/{room}
 package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// readOnlyProbePath is routeProbePath with every wildcard it leaves filled too - a test hook's
-// {point} - so every row of the table with its test hooks in is reached at a path its own
-// pattern matches rather than at a literal brace.
 func readOnlyProbePath(pattern string) string {
 	path := routeProbePath(pattern)
 	for _, name := range patternWildcards(pattern) {
@@ -48,164 +35,300 @@ func readOnlyProbePath(pattern string) string {
 	return path
 }
 
-// readOnlyProbeKey is the Idempotency-Key every probe below carries: a well-formed one, so a row
-// that reached its keyed layer would claim it rather than refuse it.
 const readOnlyProbeKey = "read-only-probe"
 
-// presentingProbe is the request a caller sends route when it walks the table: the probe path and
-// body (readOnlyProbePath, routeProbeBody), a valid Idempotency-Key, and token under the DPoP
-// scheme with a fresh proof for that method and target.
-func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token string) *http.Request {
+func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, method, path string, body any) *http.Request {
 	t.Helper()
-	request := c.presenting(t, route.Method, readOnlyProbePath(route.Pattern), token, json.RawMessage(routeProbeBody(route)))
+	if token.personal {
+		return brokerRequest(t, method, path, body, "Bearer "+token.token, "")
+	}
+	return caller.presenting(t, method, path, token.token, body)
+}
+
+func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
+	t.Helper()
+	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), routeProbePayload(route))
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
 
-// notTheReadOnlyRefusal says how response differs from the read-only gate's refusal, and is empty
-// when it is that refusal: 403 with the code READ_ONLY_TOKEN and no WWW-Authenticate challenge,
-// since no scope makes the route the token's to call.
-func notTheReadOnlyRefusal(response *httptest.ResponseRecorder) string {
+var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
+
+func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
 	var refusal refusalAnswer
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	return refusal
+}
+
+func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) string {
+	refusal := gateRefusalOf(response)
 	switch {
-	case response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchReadOnlyToken:
+	case response.Code != http.StatusForbidden || refusal.Code != code:
 		return "answered " + http.StatusText(response.Code) + " " + strings.TrimSpace(response.Body.String())
 	case response.Header().Get("WWW-Authenticate") != "":
 		return "carries the challenge " + response.Header().Get("WWW-Authenticate")
+	case code == contracts.DispatchAsOfTokenNotServed && !strings.Contains(refusal.Error, cut):
+		return fmt.Sprintf("refused with the message %q, which does not name the cut %s", refusal.Error, cut)
 	}
 	return ""
 }
 
-// readOnlyTable is the table register mounts with its test hooks in: every row a read-only token
-// could be sent to on a server that serves the hooks, which is the most rows any server mounts.
 func readOnlyTable() []apiRoute {
 	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 }
 
-// TestEveryRowTheReadListDoesNotNameRefusesAReadOnlyTokenBeforeItsHandler builds every row's own
-// chain as register does (routeHandler) with the row's handler replaced by a recorder, and sends
-// each a read-only token with a body and a valid Idempotency-Key. Every row the list does not name
-// answers 403 READ_ONLY_TOKEN and never runs its handler; the row the list names runs it once.
-// GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the socket
-// replaced. A row is counted once its assertions have run, and the count is held to the rows the
-// registered server mounts (its route index, one entry a row), so a walk that skipped a row, or
-// walked none, fails.
-func TestEveryRowTheReadListDoesNotNameRefusesAReadOnlyTokenBeforeItsHandler(t *testing.T) {
-	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
-	caller := newBrokerCaller(t)
-	const token = "a-read-only-token-walking-every-chain"
-	rig.broker.Says(token, readOnlyToken(caller.jkt))
-
-	table := readOnlyTable()
-	replays := rig.served.keyedReplays()
-	walked, listed := 0, 0
-	for _, route := range table {
-		name := route.Method + " " + route.Pattern
-		ran := 0
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
-			ran++
-			w.WriteHeader(http.StatusNoContent)
-		}
-		response := httptest.NewRecorder()
-		rig.served.routeHandler(route, replays[name]).ServeHTTP(response, caller.presentingProbe(t, route, token))
-		if route.ReadScope {
-			listed++
-			if ran != 1 || response.Code != http.StatusNoContent {
-				t.Errorf("%s is on the read list, and its handler ran %d times (status=%d body=%s), want once",
-					name, ran, response.Code, response.Body.String())
-			}
-		} else {
-			if ran != 0 {
-				t.Errorf("%s ran its handler %d times for a read-only token, want none", name, ran)
-			}
-			if why := notTheReadOnlyRefusal(response); why != "" {
-				t.Errorf("%s %s, want 403 %s", name, why, contracts.DispatchReadOnlyToken)
-			}
-		}
-		walked++
-	}
-
-	socketOpened := 0
-	live := rig.served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { socketOpened++ })
-	response := httptest.NewRecorder()
-	live.ServeHTTP(response, caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil))
-	if socketOpened != 0 {
-		t.Errorf("GET %s opened the socket %d times for a read-only token, want none", liveSocketPattern, socketOpened)
-	}
-	if why := notTheReadOnlyRefusal(response); why != "" {
-		t.Errorf("GET %s %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
-	}
-
-	if mounted := len(rig.served.routeIndex); walked == 0 || walked != mounted {
-		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
-	}
-	if listed != len(readScopeRoutes) {
-		t.Fatalf("%d rows carry the read list's mark, want the list's %d (%v)", listed, len(readScopeRoutes), readScopeRoutes)
-	}
-	t.Logf("walked %d rows of the table (test hooks in) and GET %s: %d listed, %d refused, every refusal %s",
-		walked, liveSocketPattern, listed, walked-listed+1, contracts.DispatchReadOnlyToken)
+type readOnlyWalkToken struct {
+	name       string
+	token      string
+	cut        string
+	credential *model.Credential
+	personal   bool
 }
 
-// readListAnswers is what each route of the read list answers the mounted walk below at its probe
-// path, which names a project with no architecture source and an issue Dispatch does not hold: its
-// handler's own answer, which a request the gate refused could not carry. A route added to the
-// list adds its answer here.
-var readListAnswers = map[string]struct {
-	status int
-	code   string
+func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller) []readOnlyWalkToken {
+	t.Helper()
+	answers := map[string]ciphertoken.Introspection{"the read entry's token": readOnlyToken(caller.jkt)}
+	for kind, answer := range ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix()) {
+		answers["the token narrowed from a "+kind] = answer
+	}
+	var tokens []readOnlyWalkToken
+	cuts := 0
+	for index, name := range slices.Sorted(maps.Keys(answers)) {
+		token := fmt.Sprintf("a-read-only-token-walking-the-table-%d", index)
+		rig.broker.Says(token, answers[name])
+		actor, _, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		if err != nil || actor.Credential == nil || !actor.Credential.ReadOnly {
+			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a read-only credential", name, actor, err)
+		}
+		cut := answers[name].AsOf
+		var want time.Time
+		if cut != "" {
+			parsed, err := time.Parse(time.RFC3339Nano, cut)
+			if err != nil {
+				t.Fatalf("%s: the broker answered the cut %q, which is no RFC 3339 time: %v", name, cut, err)
+			}
+			want = parsed
+		}
+		if !actor.Credential.Cut.Equal(want) {
+			t.Fatalf("%s: the broker answered the cut %q and the credential carries %v", name, cut, actor.Credential.Cut)
+		}
+		if cut != "" {
+			cuts++
+		}
+		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, credential: actor.Credential})
+	}
+	if cuts == 0 {
+		t.Fatal("no token the walk sends carries a cut, and one must")
+	}
+	return append(tokens, readOnlyPersonalTokens(t, rig)...)
+}
+
+var readOnlyPersonalTokenSets = []struct {
+	name           string
+	scopes, whoami []string
 }{
-	"GET /api/v1/projects/{key}/architecture": {http.StatusNotFound, "SOURCE_NOT_FOUND"},
-	"GET /api/v1/issues/{key}/steps":          {http.StatusNotFound, "NOT_FOUND"},
-	"GET /api/v1/projects/{key}/plans":        {http.StatusNotFound, "PROJECT_NOT_FOUND"},
+	{"the read-only personal token holding read", []string{model.ScopeRead}, []string{model.ScopeRead}},
+	{"the read-only personal token holding read and person", []string{model.ScopeRead, model.ScopePerson}, []string{model.ScopePerson, model.ScopeRead}},
 }
 
-// TestTheMountedServerServesAReadOnlyTokenOnTheReadListAlone walks the server register mounted,
-// test hooks in, with a read-only token: every row the list does not name and GET /ws/live answer
-// 403 READ_ONLY_TOKEN; GET /ws/doc/{room}, which reads no broker token at all, answers 401; and
-// each listed route answers its handler's own refusal of its probe path (readListAnswers).
-// A row is counted once its assertions have run, and the count is held to the rows the
-// registered server mounts, as the walk above is.
-func TestTheMountedServerServesAReadOnlyTokenOnTheReadListAlone(t *testing.T) {
+func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkToken {
+	t.Helper()
+	tokens := make([]readOnlyWalkToken, 0, len(readOnlyPersonalTokenSets))
+	for _, set := range readOnlyPersonalTokenSets {
+		minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": set.name, "scopes": set.scopes})
+		if minted.Code != http.StatusCreated {
+			t.Fatalf("mint %s: status=%d body=%s", set.name, minted.Code, minted.Body.String())
+		}
+		token := decodeBody[agentTokenResponse](t, minted).Token
+		actor, _, err := rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
+		if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly || !credential.Cut.IsZero() ||
+			slices.Contains(credential.Scopes, model.ScopeRead) ||
+			credential.Holds(model.ScopePerson) != slices.Contains(set.scopes, model.ScopePerson) {
+			t.Fatalf("%s: Dispatch's credential is %+v (%v), want a read-only one with no cut, holding person exactly where the token does and never read",
+				set.name, credential, err)
+		}
+		tokens = append(tokens, readOnlyWalkToken{name: set.name, token: token, credential: actor.Credential, personal: true})
+	}
+	return tokens
+}
+
+func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
+	if !route.CallerIntrospection {
+		if route.Method != http.MethodGet {
+			return contracts.DispatchReadOnlyToken
+		}
+		name := route.Method + " " + route.Pattern
+		read := declaredClass(route)
+		switch {
+		case read.Writes != readWritesNothing:
+			return contracts.DispatchReadOnlyToken
+		case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row &&
+			name != asOfMemberReadsRow && name != asOfMemberReadsV2Row:
+			return contracts.DispatchAsOfTokenNotServed
+		case read.RefuseReadOnly:
+			return contracts.DispatchReadOnlyToken
+		}
+	}
+	for _, scope := range route.OAuthScopes {
+		if !token.credential.Holds(scope) {
+			return readWalkScopeCode
+		}
+	}
+	probe := &v2Request{}
+	for _, rule := range route.Authorities {
+		if !rule.holdsFor(probe) {
+			continue
+		}
+		for _, scope := range rule.Scopes {
+			if !token.credential.Holds(scope) {
+				return readWalkScopeCode
+			}
+		}
+	}
+	return ""
+}
+
+func declaredClass(route apiRoute) readEntry {
+	if route.columns {
+		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
+	}
+	name := route.Method + " " + route.Pattern
+	for _, declaration := range routeRegistry {
+		if declaration.Method+" "+declaration.Pattern == name ||
+			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
+			return declaration.Read
+		}
+	}
+	return readEntry{}
+}
+
+var declaredRowReads = sync.OnceValue(func() map[string]readEntry {
+	reads := map[string]readEntry{}
+	for _, row := range (&server{}).routeRows() {
+		reads[row.Method+" "+row.Pattern] = row.Read
+	}
+	return reads
+})
+
+func liveSocketAnswer(token readOnlyWalkToken) string {
+	if token.cut != "" {
+		return contracts.DispatchAsOfTokenNotServed
+	}
+	return contracts.DispatchReadOnlyToken
+}
+
+type readOnlyTally struct {
+	walked, readOnly, cut, scopes, served int
+}
+
+func (tally *readOnlyTally) count(want string) {
+	tally.walked++
+	switch want {
+	case contracts.DispatchReadOnlyToken:
+		tally.readOnly++
+	case contracts.DispatchAsOfTokenNotServed:
+		tally.cut++
+	case readWalkScopeCode:
+		tally.scopes++
+	default:
+		tally.served++
+	}
+}
+
+func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
 	caller := newBrokerCaller(t)
-	const token = "a-read-only-token-walking-the-mounted-server"
-	rig.broker.Says(token, readOnlyToken(caller.jkt))
-
+	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
-	walked := 0
-	for _, route := range table {
-		name := route.Method + " " + route.Pattern
-		response := rig.serve(caller.presentingProbe(t, route, token))
-		if !route.ReadScope {
-			if why := notTheReadOnlyRefusal(response); why != "" {
-				t.Errorf("%s %s, want 403 %s", name, why, contracts.DispatchReadOnlyToken)
+
+	for _, token := range tokens {
+		var tally readOnlyTally
+		for _, route := range table {
+			name := route.Method + " " + route.Pattern
+			ran := 0
+			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+				ran++
+				w.WriteHeader(http.StatusNoContent)
 			}
-		} else if want, known := readListAnswers[name]; !known {
-			t.Errorf("%s is on the read list and readListAnswers says nothing of what it answers", name)
-		} else if refusal := decodeBody[refusalAnswer](t, response); response.Code != want.status || refusal.Code != want.code {
-			t.Errorf("%s answered %d %s, want its handler's %d %s", name, response.Code, response.Body.String(), want.status, want.code)
+			response := httptest.NewRecorder()
+			rig.served.routeHandler(route).ServeHTTP(response, token.probe(t, caller, route))
+			want := readOnlyAnswer(route, token)
+			switch want {
+			case "":
+				if ran != 1 || response.Code != http.StatusNoContent {
+					t.Errorf("%s: %s is a read, and its handler ran %d times (status=%d body=%s), want once",
+						token.name, name, ran, response.Code, response.Body.String())
+				}
+			case readWalkScopeCode:
+				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
+						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
+				}
+			default:
+				if ran != 0 {
+					t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
+				}
+				if why := notTheGatesRefusal(response, want, token.cut); why != "" {
+					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
+				}
+			}
+			tally.count(want)
 		}
-		walked++
-	}
 
-	live := rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil))
-	if why := notTheReadOnlyRefusal(live); why != "" {
-		t.Errorf("GET %s %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
-	}
-	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-	if document := rig.serve(caller.presenting(t, http.MethodGet, room, token, nil)); document.Code != http.StatusUnauthorized {
-		t.Errorf("GET %s answered %d %s, want 401: the document socket takes a cookie alone", room, document.Code, document.Body.String())
-	}
+		socketOpened := 0
+		live := rig.served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { socketOpened++ })
+		response := httptest.NewRecorder()
+		live.ServeHTTP(response, token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil))
+		if socketOpened != 0 {
+			t.Errorf("%s: GET %s opened the socket %d times, want none", token.name, liveSocketPattern, socketOpened)
+		}
+		liveWant := liveSocketAnswer(token)
+		if why := notTheGatesRefusal(response, liveWant, token.cut); why != "" {
+			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
+		}
 
-	if mounted := len(rig.served.routeIndex); walked == 0 || walked != mounted {
-		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
+		if tally.walked == 0 {
+			t.Fatalf("%s: walked no row", token.name)
+		}
 	}
-	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room}", walked, liveSocketPattern)
 }
 
-// registerRefusal is the refusal Register panics with on the table as it stands, and empty when
-// it mounts the table.
+func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	opened := 0
+	live := rig.served.liveSocketHandler(func(w http.ResponseWriter, _ *http.Request) {
+		opened++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	for _, token := range readOnlyPersonalTokens(t, rig) {
+		response := httptest.NewRecorder()
+		live.ServeHTTP(response, token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil))
+		if opened != 0 {
+			t.Fatalf("%s: GET %s opened the socket %d times, want none", token.name, liveSocketPattern, opened)
+		}
+		if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
+			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+		}
+		if why := notTheGatesRefusal(rig.serve(token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil)), contracts.DispatchReadOnlyToken, ""); why != "" {
+			t.Errorf("%s: GET %s on the mounted server %s, want 403 %s", token.name, liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+		}
+	}
+
+	minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "a writer", "scopes": []string{model.ScopePerson}})
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint a personal token that writes: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	response := httptest.NewRecorder()
+	live.ServeHTTP(response, brokerRequest(t, http.MethodGet, liveSocketPattern, nil, "Bearer "+decodeBody[agentTokenResponse](t, minted).Token, ""))
+	if opened != 1 {
+		t.Fatalf("GET %s under a personal token that writes opened the socket %d times (status=%d body=%s), want once: the chain admits a token that writes",
+			liveSocketPattern, opened, response.Code, response.Body.String())
+	}
+}
+
 func registerRefusal(t *testing.T) (refusal string) {
 	t.Helper()
 	defer func() {
@@ -220,70 +343,77 @@ func registerRefusal(t *testing.T) (refusal string) {
 	return ""
 }
 
-// TestRegisterRefusesAReadOnlyListOfNoMountedGETRow: a read list naming a write would open that
-// write to a token minted only to read, and one naming no row reads as though it opened a route
-// that is not there, so Register refuses either and names the route. It replaces the package's
-// list for its length, so it is not parallel.
-func TestRegisterRefusesAReadOnlyListOfNoMountedGETRow(t *testing.T) {
-	kept := readScopeRoutes
-	t.Cleanup(func() { readScopeRoutes = kept })
+func withRouteRegistry(t *testing.T, routes []routeDecl) {
+	t.Helper()
+	kept := routeRegistry
+	routeRegistry = routes
+	testcleanup.Add(t, func() { routeRegistry = kept })
+}
+
+type routeChange struct {
+	route  string
+	change func(*routeDecl)
+}
+
+func plantedRefusal(t *testing.T, changes ...routeChange) string {
+	t.Helper()
+	planted := slices.Clone(routeRegistry)
+	for _, change := range changes {
+		index := slices.IndexFunc(planted, func(route routeDecl) bool { return route.Method+" "+route.Pattern == change.route })
+		if index < 0 {
+			t.Fatalf("no route declares %s", change.route)
+		}
+		change.change(&planted[index])
+	}
+	withRouteRegistry(t, planted)
+	return registerRefusal(t)
+}
+
+//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (withRouteRegistry).
+func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	if refusal := registerRefusal(t); refusal != "" {
-		t.Fatalf("api.Register refused the read list as it stands: %s", refusal)
+		t.Fatalf("api.Register refused the read classes as they stand: %s", refusal)
 	}
-	for why, name := range map[string]string{
-		"a POST row":    "POST /api/v1/issues/{key}/comments",
-		"no row at all": "GET /api/v1/projects/{key}/architecture/no-such-route",
-	} {
-		t.Run(why, func(t *testing.T) {
-			readScopeRoutes = []string{name}
-			refusal := registerRefusal(t)
-			if !strings.Contains(refusal, "read list") || !strings.Contains(refusal, name) {
-				t.Fatalf("api.Register with %s on the read list refused %q, want a refusal of the read list naming it", name, refusal)
-			}
-		})
+	const (
+		unclassed = asOfCallerRow
+		unknown   = "GET /api/v1/limits"
+		unnoted   = "GET /api/v1/going/requests/{id}/stream"
+		write     = "POST /api/v1/issues/{key}/comments"
+	)
+	changes := []struct {
+		why string
+		routeChange
+	}{
+		{"a GET route stating no class", routeChange{unclassed, func(route *routeDecl) { route.Read = readEntry{} }}},
+		{"a class that is no class", routeChange{unknown, func(route *routeDecl) { route.Read.Writes = readWrites(99) }}},
+		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *routeDecl) { route.Read.WriteNote = "" }}},
+		{"a write stating a class", routeChange{write, func(route *routeDecl) { route.Read = readEntry{Writes: readWritesNothing} }}},
 	}
-}
-
-// TestTheReadOnlyListCheckNamesEveryRowThatIsNoMountedGET: the check register runs on the read
-// list names, sorted, each name that is no row of the table and each row that is a write, and
-// passes a GET row whether the deployment serves it or only a server with its test hooks in does.
-func TestTheReadOnlyListCheckNamesEveryRowThatIsNoMountedGET(t *testing.T) {
-	if refused := readRoutesNotMountedAsGET(readScopeRoutes); len(refused) != 0 {
-		t.Fatalf("the read list as it stands is refused: %v", refused)
+	refused := func(t *testing.T, refusal, route string) {
+		t.Helper()
+		if !strings.Contains(refusal, "read class") || !strings.Contains(refusal, route+":") {
+			t.Fatalf("api.Register refused %q, want a refusal of the read class naming %s", refusal, route)
+		}
 	}
-	got := readRoutesNotMountedAsGET([]string{
-		"GET /api/v1/projects/{key}/architecture",
-		"GET /api/v1/artifacts/_test/rooms",
-		"POST /api/v1/issues/{key}/comments",
-		"DELETE /api/v1/settings/repo-projects/{owner}/{repo}",
-		"PUT /api/v1/me/asks/{id}/snooze",
-		"GET /api/v1/projects/{key}/architecture/no-such-route",
-		"get /api/v1/projects/{key}/architecture",
+	all := make([]routeChange, 0, len(changes))
+	for _, change := range changes {
+		all = append(all, change.routeChange)
+		t.Run(change.why, func(t *testing.T) { refused(t, plantedRefusal(t, change.routeChange), change.route) })
+	}
+	t.Run("all four at once", func(t *testing.T) {
+		refusal := plantedRefusal(t, all...)
+		for _, change := range all {
+			refused(t, refusal, change.route)
+		}
 	})
-	want := []string{
-		"DELETE /api/v1/settings/repo-projects/{owner}/{repo}",
-		"GET /api/v1/projects/{key}/architecture/no-such-route",
-		"POST /api/v1/issues/{key}/comments",
-		"PUT /api/v1/me/asks/{id}/snooze",
-		"get /api/v1/projects/{key}/architecture",
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("readRoutesNotMountedAsGET named %q, want %q", got, want)
-	}
 }
 
-// TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey: a read-only POST to a keyed write is refused
-// READ_ONLY_TOKEN under a well-formed Idempotency-Key and claims no key, and under a malformed one
-// is still refused READ_ONLY_TOKEN rather than the key layer's 400, so the key layer never read
-// the header. A named-project token's POST under the same key then runs its write. That second
-// write is no proof on its own - a key belongs to its caller (requestKeyLogin), so the named
-// token's key would be free whatever the first request did - which is why the key table is read
-// as well.
 func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
-	const readOnly, named = "a-read-only-token-that-tries-to-write", "a-named-token-that-writes"
-	rig.broker.Says(readOnly, readOnlyToken(caller.jkt))
+	const named = "a-named-token-that-writes"
+	tokens := readOnlyWalkTokens(t, rig, caller)
 	rig.broker.Says(named, liveNamedToken(caller.jkt))
 	own := seedProject(t, rig, brokerTestProject, "Broker")
 	if held := countRequestKeys(t, rig.database); held != 0 {
@@ -292,28 +422,30 @@ func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 
 	path := "/api/v1/issues/" + own.issue + "/comments"
 	const key, body = "read-only-comment-press-1", "Written under the key a read-only token was refused under."
-	post := func(token, key string) *httptest.ResponseRecorder {
+	comment := map[string]any{"body": body}
+	post := func(request *http.Request, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := caller.presenting(t, http.MethodPost, path, token, map[string]any{"body": body})
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return rig.serve(request)
 	}
 
-	if why := notTheReadOnlyRefusal(post(readOnly, key)); why != "" {
-		t.Fatalf("a read-only comment under a key %s, want 403 %s", why, contracts.DispatchReadOnlyToken)
-	}
-	if held := countRequestKeys(t, rig.database); held != 0 {
-		t.Fatalf("the refused request left %d request keys, want none", held)
-	}
-	if why := notTheReadOnlyRefusal(post(readOnly, "not a key")); why != "" {
-		t.Fatalf("a read-only comment under a malformed key %s, want 403 %s and not the key layer's %s",
-			why, contracts.DispatchReadOnlyToken, contracts.IdempotencyKeyInvalid)
-	}
-	if held := countRequestKeys(t, rig.database); held != 0 {
-		t.Fatalf("the refused request left %d request keys, want none", held)
+	for _, token := range tokens {
+		if why := notTheGatesRefusal(post(token.presenting(t, caller, http.MethodPost, path, comment), key), contracts.DispatchReadOnlyToken, token.cut); why != "" {
+			t.Fatalf("%s: a comment under a key %s, want 403 %s", token.name, why, contracts.DispatchReadOnlyToken)
+		}
+		if held := countRequestKeys(t, rig.database); held != 0 {
+			t.Fatalf("%s: the refused request left %d request keys, want none", token.name, held)
+		}
+		if why := notTheGatesRefusal(post(token.presenting(t, caller, http.MethodPost, path, comment), "not a key"), contracts.DispatchReadOnlyToken, token.cut); why != "" {
+			t.Fatalf("%s: a comment under a malformed key %s, want 403 %s and not the key layer's %s",
+				token.name, why, contracts.DispatchReadOnlyToken, contracts.IdempotencyKeyInvalid)
+		}
+		if held := countRequestKeys(t, rig.database); held != 0 {
+			t.Fatalf("%s: the refused request left %d request keys, want none", token.name, held)
+		}
 	}
 
-	written := post(named, key)
+	written := post(caller.presenting(t, http.MethodPost, path, named, comment), key)
 	if written.Code != http.StatusCreated {
 		t.Fatalf("the named token's comment under the same key: status=%d body=%s, want 201", written.Code, written.Body.String())
 	}
@@ -328,14 +460,92 @@ func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 	if held := countRequestKeys(t, rig.database); held != 1 {
 		t.Fatalf("the named token's write left %d request keys, want its own one: the key layer ran for it", held)
 	}
+	t.Logf("%d read-only tokens were refused a keyed comment under a sound key and a malformed one, and claimed no key", len(tokens))
 }
 
-// markedStatements is sentStatements (comment_window_tick_test.go) with a copy recorded too, as
-// the insert it is: the SQL of every statement a traced pool runs on a context the test marked
-// (countedRead, issue_read_batch_test.go), each statement of a batch on its own. That is the one
-// request the test sends and the work it detaches from that request's context, and nothing the
-// server does on a context of its own. The two calls below are pgx.CopyFromTracer's, which
-// sentStatements does not answer: without them a copy would be a write no tracer call names.
+var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)
+
+func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
+	t.Parallel()
+	marked := &markedStatements{}
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: marked, identityCacheOff: true})
+
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "TEST", "name": "Test project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "TEST", "title": "An issue an unresolved bearer reads",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "revoked"}, "alice")
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint agent token: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	revoked := decodeBody[agentTokenResponse](t, minted)
+	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revoked.ID, nil, "alice"); response.Code != http.StatusNoContent {
+		t.Fatalf("revoke agent token: status=%d body=%s", response.Code, response.Body.String())
+	}
+	revokedReader := mintPersonalToken(t, handler, "alice", "revoked-reader", []string{model.ScopeRead, model.ScopePerson})
+	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
+		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
+	}
+	unknown, _ := newAgentToken()
+
+	rows := []struct {
+		method, path string
+		body         string
+		public       bool
+	}{
+		{http.MethodGet, "/api/v1", "", true},
+		{http.MethodGet, "/api/v1/schema/blocks", "", true},
+		{http.MethodGet, "/api/v2/openapi", "", true},
+		{http.MethodGet, "/api/v1/limits", "", false},
+		{http.MethodGet, "/api/v1/issues/" + issue, "", false},
+		{http.MethodPost, "/api/v1/issues", `{"project":"TEST","title":"Never created"}`, false},
+	}
+	bearers := []struct {
+		name, token, code string
+	}{
+		{"an unknown dsp_ bearer", unknown, "UNAUTHORIZED"},
+		{"a revoked dsp_ bearer", revoked.Token, "TOKEN_REVOKED"},
+		{"a revoked read-only dsp_ bearer", revokedReader.Token, "TOKEN_REVOKED"},
+	}
+	for _, bearer := range bearers {
+		for _, row := range rows {
+			marked.take()
+			request := httptest.NewRequestWithContext(context.WithValue(t.Context(), countedRead{}, true),
+				row.method, row.path, strings.NewReader(row.body))
+			request.Header.Set("Authorization", "Bearer "+bearer.token)
+			if row.body != "" {
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(contracts.IdempotencyKeyHeader, "an-unresolved-bearer-creates-nothing")
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			name := bearer.name + " on " + row.method + " " + row.path
+			if row.public {
+				if response.Code != http.StatusOK {
+					t.Errorf("%s: status=%d body=%s, want 200: the row takes no credential", name, response.Code, response.Body.String())
+				}
+			} else if refusal := gateRefusalOf(response); response.Code != http.StatusUnauthorized || refusal.Code != bearer.code {
+				t.Errorf("%s: status=%d body=%s, want 401 %s", name, response.Code, response.Body.String(), bearer.code)
+			}
+			for _, statement := range marked.take() {
+				if writes, readable := writesOf(statement); len(writes) > 0 || !readable {
+					t.Errorf("%s: the request wrote %v: %s", name, writes, statement)
+				}
+			}
+		}
+	}
+}
+
 type markedStatements struct{ sentStatements }
 
 func (m *markedStatements) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
@@ -346,26 +556,50 @@ func (m *markedStatements) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, 
 func (m *markedStatements) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
 var (
-	// tableWrite is one insert, update or delete and the table it writes.
-	tableWrite = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from)\s+"?([a-z_][a-z0-9_."]*)`)
-	// writeWord is every word that makes a statement a write, so a write tableWrite cannot read
-	// shows as a word left over.
-	writeWord = regexp.MustCompile(`(?i)\b(insert|update|delete)\b`)
-	// upsertUpdate is an insert's own conflict clause, whose table is the insert's.
+	tableWrite   = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from|merge\s+into)\s+"?([a-z_][a-z0-9_."]*)`)
+	writeWord    = regexp.MustCompile(`(?i)\b(insert|update|delete|merge)\b`)
 	upsertUpdate = regexp.MustCompile(`(?i)\bdo\s+update\b`)
-	// sourcesRead is the architecture's first read, of the project's architecture sources.
-	sourcesRead = regexp.MustCompile(`(?i)\bfrom\s+architecture_sources\b`)
-	// stepsRead is the steps read's one read, of the tuples that make each run part of its issue.
-	stepsRead = regexp.MustCompile(`(?i)\bfrom\s+workflow_tuples\b`)
-	// plansRead is the plans read's one read of the project's finished issues, joined through
-	// their tuples to their runs and plans.
-	plansRead = regexp.MustCompile(`(?is)\bfrom\s+issues\s+i\b.*\bworkflow_tuples\b`)
+	mergeInto    = regexp.MustCompile(`(?i)\bmerge\s+into\b`)
+	mergeAction  = regexp.MustCompile(`(?i)\bthen\s+(update|insert|delete)\b`)
+	updateWord   = regexp.MustCompile(`(?i)\bupdate\b`)
 )
 
-// writesOf answers each write statement makes, as "<verb> <table>", and false when it holds a
-// write word no table can be read for: such a statement fails the test rather than passing it.
+var writesOfStatements sync.Map
+
+type statementWrites struct {
+	writes   []string
+	readable bool
+}
+
 func writesOf(statement string) ([]string, bool) {
-	read := upsertUpdate.ReplaceAllString(statement, "do upsert")
+	known, ok := writesOfStatements.Load(statement)
+	if !ok {
+		writes, readable := readWritesOf(statement)
+		known, _ = writesOfStatements.LoadOrStore(statement, statementWrites{writes: writes, readable: readable})
+	}
+	answer := known.(statementWrites)
+	return slices.Clone(answer.writes), answer.readable
+}
+
+func readWritesOf(statement string) ([]string, bool) {
+	read := pgmigrate.WithoutComments(statement)
+	read = upsertUpdate.ReplaceAllString(read, "do upsert")
+	if mergeInto.MatchString(read) {
+		read = mergeAction.ReplaceAllString(read, "then merge_action")
+	}
+	var unverbed strings.Builder
+	last := 0
+	for _, at := range updateWord.FindAllStringIndex(read, -1) {
+		unverbed.WriteString(read[last:at[0]])
+		if updateNoWrite(read, at) {
+			unverbed.WriteString("update_word")
+		} else {
+			unverbed.WriteString(read[at[0]:at[1]])
+		}
+		last = at[1]
+	}
+	unverbed.WriteString(read[last:])
+	read = unverbed.String()
 	matches := tableWrite.FindAllStringSubmatch(read, -1)
 	writes := make([]string, 0, len(matches))
 	for _, match := range matches {
@@ -379,190 +613,24 @@ func writesOf(statement string) ([]string, bool) {
 	return writes, len(writeWord.FindAllString(read, -1)) == len(matches)
 }
 
-// readOnlyTreeFiles is the model the test below imports: two components whose prose no other test
-// of this process writes, made unique to the run by nonce. pmdoc's display cache is the process's
-// and a tree it holds is neither asked of the table nor stored, so prose another read had shown
-// would leave the read below nothing to store.
-func readOnlyTreeFiles(nonce string) map[string]string {
-	return map[string]string{
-		"reader.md": "---\ntitle: Reader\n---\nThe component a **read-only token** reads, run " + nonce + ".\n",
-		"ledger.md": "---\ntitle: Ledger\nparent: reader\n---\nWhat the reader keeps, in prose of run " + nonce + " alone.\n",
+func updateNoWrite(read string, at []int) bool {
+	before := strings.TrimRight(read[:at[0]], " \t\r\n")
+	after := strings.TrimLeft(read[at[1]:], " \t\r\n")
+	previous := strings.ToLower(before[strings.LastIndexFunc(before, func(r rune) bool { return !isSQLWordRune(r) })+1:])
+	if previous == "for" || previous == "key" {
+		return true
 	}
+	afterColumn := strings.HasSuffix(before, ".") || strings.HasSuffix(before, ",") || strings.HasSuffix(before, "(") || previous == "select"
+	next := strings.ToLower(after)
+	beforeColumnEnd := after == "" || strings.HasPrefix(after, ",") || strings.HasPrefix(after, ")") || strings.HasPrefix(after, "::") ||
+		startsWithSQLWord(next, "from") || startsWithSQLWord(next, "as")
+	return afterColumn && beforeColumnEnd
 }
 
-// TestTheReadOnlyListedRouteWritesOnlyItsProofAndCaches sends each route the read list names, with
-// a read-only token, and reads every statement the request ran - its handler's and the work it
-// detaches - through a tracer on the one pool the server and the verifier's replay store share.
-// The architecture is read with Dispatch-Trees: 1, a cold display cache and a stale route_roster,
-// the steps of an issue the daemon wrote a run of, and the plans of the project once that issue is
-// done. Every insert, update and delete is to dpop_proofs, text_trees or route_roster: the proof's
-// replay row and the two caches Dispatch rebuilds from what it holds. The positive controls are
-// each proof's insert, a tree's insert, the read of architecture_sources, the read of
-// workflow_tuples and the read of the project's finished issues, so a tracer that saw nothing
-// cannot pass.
-func TestTheReadOnlyListedRouteWritesOnlyItsProofAndCaches(t *testing.T) {
-	database := storetest.Open(t)
-	marked := &markedStatements{}
-	traced := storetest.TracedStore(t, database, marked)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	const project, repo = "RDR", "reader/arch"
-	fake := &fakeGitHubApp{
-		installations: map[string]string{repo: "read"},
-		repos:         map[string]*fakeArchitectureRepo{repo: {commit: shaOne, files: readOnlyTreeFiles(rand.Text())}},
-	}
-	github := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
-	rig := newBrokerTokenRigOn(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: github,
-		store:         traced,
-	})
-	caller := newBrokerCaller(t)
-	const token = "a-read-only-token-reading-the-architecture"
-	rig.broker.Says(token, readOnlyToken(caller.jkt))
-
-	createTestProject(t, rig.handler, project)
-	putSource(t, rig.handler, project, repo, "main")
-	if synced := syncSource(t, rig.handler, project, repo); synced.LastError != nil {
-		t.Fatalf("sync rejected the model: %s", *synced.LastError)
-	}
-
-	// The import stored every component's tree (architecture's storeComponentTrees); those rows
-	// go, so the read finds the table as cold as the cache and stores what it read.
-	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select prose from components where project_key = $1`, project)
-	if err != nil {
-		t.Fatalf("read the components' prose: %v", err)
-	}
-	proses, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the components' prose: %v", err)
-	}
-	if len(proses) != len(fake.repos[repo].files) {
-		t.Fatalf("the import holds %d components, want the model's %d", len(proses), len(fake.repos[repo].files))
-	}
-	sums := make([][]byte, len(proses))
-	for index, prose := range proses {
-		sum := pmdoc.TextSum(prose)
-		sums[index] = sum[:]
-	}
-	storedTrees := func() int {
-		t.Helper()
-		var count int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from text_trees where sum = any($1)`, sums).Scan(&count); err != nil {
-			t.Fatalf("count the prose's trees: %v", err)
-		}
-		return count
-	}
-	if stored := storedTrees(); stored != len(sums) {
-		t.Fatalf("the import stored %d of the prose's %d trees, want every one", stored, len(sums))
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from text_trees where sum = any($1)`, sums); err != nil {
-		t.Fatalf("delete the prose's trees: %v", err)
-	}
-	// A roster an hour past its expiry, which any read of the roster would refresh.
-	if _, err := database.Pool.Exec(ctx, `
-		insert into route_roster (answered, sessions, sent_at, expires_at)
-		values (true, '[]'::jsonb, now() - interval '2 hours', now() - interval '1 hour')
-		on conflict (id) do update
-		set answered = excluded.answered, sessions = excluded.sessions,
-		    sent_at = excluded.sent_at, expires_at = excluded.expires_at`); err != nil {
-		t.Fatalf("make the route roster stale: %v", err)
-	}
-
-	request := caller.presenting(t, http.MethodGet, "/api/v1/projects/"+project+"/architecture", token, nil)
-	request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
-	request.Header.Set(displayTreesHeader, "1")
-	response := rig.serve(request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("the read-only token's read of the architecture: status=%d body=%s, want 200", response.Code, response.Body.String())
-	}
-	answer := decodeBody[architectureTreeRead](t, response)
-	for _, component := range answer.Components {
-		if len(component.ProseTree) == 0 {
-			t.Fatalf("component %s came back with no prose tree: %s", component.ID, response.Body.String())
-		}
-	}
-
-	// The trees are stored beside the request, on a goroutine of the server's background work, so
-	// the statements are read once the rows it stores are back.
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return storedTrees() == len(sums) }) {
-		t.Fatalf("the read stored %d of the prose's %d trees within 10s, want every one", storedTrees(), len(sums))
-	}
-
-	statements := marked.take()
-	if !requireOnlyProofAndCaches(t, statements, sourcesRead) {
-		t.Errorf("the tracer saw no insert into text_trees among %d statements: it did not see the trees the read stored", len(statements))
-	}
-
-	// The steps of an issue: the daemon writes one run, over its own credential and outside the
-	// counted read, and the read-only token reads it back.
-	issue := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "A run to read"})
-	if issue.Code != http.StatusCreated {
-		t.Fatalf("create an issue in %s: status=%d body=%s", project, issue.Code, issue.Body.String())
-	}
-	issueKey := decodeBody[struct {
-		Key string `json:"key"`
-	}](t, issue).Key
-	putStepOK(t, rig.handler, issueKey, "6f1d2c3b-4a59-4e7d-8c6b-5a4f3e2d1c0b", implementerStart(daemonSessionOf(project)))
-	marked.take()
-	request = caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issueKey+"/steps", token, nil)
-	request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
-	response = rig.serve(request)
-	if read := decodeBody[model.IssueSteps](t, response); response.Code != http.StatusOK || len(read.Tasks) != 1 {
-		t.Fatalf("the read-only token's read of the steps of %s: status=%d body=%s, want 200 and its one task", issueKey, response.Code, response.Body.String())
-	}
-	requireOnlyProofAndCaches(t, marked.take(), stepsRead)
-
-	// The plans of the project, once the issue is done: the person closes it and the daemon
-	// writes its plan, outside the counted read, and the read-only token lists it.
-	if closed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+issueKey, map[string]any{"status": "done"}); closed.Code != http.StatusOK {
-		t.Fatalf("close %s: status=%d body=%s", issueKey, closed.Code, closed.Body.String())
-	}
-	putPlanRecordOK(t, rig.handler, issueKey, "0c4b2f7e-3d1a-4b8c-9e6f-1a2b3c4d5e6f", defaultPlanBody(daemonSessionOf(project), 1))
-	marked.take()
-	request = caller.presenting(t, http.MethodGet, "/api/v1/projects/"+project+"/plans", token, nil)
-	request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
-	response = rig.serve(request)
-	if read := decodeBody[model.ProjectPlans](t, response); response.Code != http.StatusOK || len(read.Issues) != 1 || read.Issues[0].Plan == nil {
-		t.Fatalf("the read-only token's read of the plans of %s: status=%d body=%s, want 200 and %s with its plan", project, response.Code, response.Body.String(), issueKey)
-	}
-	requireOnlyProofAndCaches(t, marked.take(), plansRead)
+func isSQLWordRune(r rune) bool {
+	return r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
 }
 
-// requireOnlyProofAndCaches fails unless every write of statements is to the proof's replay row or
-// a cache Dispatch rebuilds, the proof's insert among them, and handlerRead, the handler's own
-// read, is among them too. It answers whether a tree was stored.
-func requireOnlyProofAndCaches(t *testing.T, statements []string, handlerRead *regexp.Regexp) bool {
-	t.Helper()
-	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true}
-	var proofInserted, treeInserted, readByHandler bool
-	var written []string
-	for _, statement := range statements {
-		writes, readable := writesOf(statement)
-		if !readable {
-			t.Errorf("the request ran a write this test cannot read a table for: %s", statement)
-		}
-		for _, write := range writes {
-			written = append(written, write)
-			verb, table, _ := strings.Cut(write, " ")
-			if !allowed[table] {
-				t.Errorf("the request wrote %s, which is neither its proof's replay row nor a cache Dispatch rebuilds: %s", table, statement)
-			}
-			proofInserted = proofInserted || (verb == "insert" && table == "dpop_proofs")
-			treeInserted = treeInserted || (verb == "insert" && table == "text_trees")
-		}
-		readByHandler = readByHandler || handlerRead.MatchString(statement)
-	}
-	if !proofInserted {
-		t.Errorf("the tracer saw no insert into dpop_proofs among %d statements: it did not see the request's proof spent", len(statements))
-	}
-	if !readByHandler {
-		t.Errorf("the tracer saw no statement matching %s among %d statements: it did not see the handler's reads", handlerRead, len(statements))
-	}
-	t.Logf("the request ran %d statements, whose writes were %v", len(statements), written)
-	return treeInserted
+func startsWithSQLWord(s, word string) bool {
+	return strings.HasPrefix(s, word) && (len(s) == len(word) || !isSQLWordRune(rune(s[len(word)])))
 }

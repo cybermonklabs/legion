@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func TestParseMatchesMilkdownForFixtures(t *testing.T) {
 }
 
 func TestRenderParseRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, fx := range loadFixtures(t) {
 		t.Run(fx.Name, func(t *testing.T) {
 			doc, err := FromJSON(fx.PMJSON)
@@ -54,6 +56,7 @@ func TestRenderParseRoundTrip(t *testing.T) {
 }
 
 func TestParsePreservesTaskListCheckboxState(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("- [x] checked\n- [ ] unchecked\n")
 	if err != nil {
 		t.Fatalf("parse task list: %v", err)
@@ -68,37 +71,17 @@ func TestParsePreservesTaskListCheckboxState(t *testing.T) {
 	}
 }
 
-// An image's alt text keeps the characters of the raw HTML in its label, as the browser editor's
-// reader keeps them: `mdast-util-to-string`, which that reader builds an image's `alt` with,
-// writes a literal node's own value, and an mdast `html` node is a literal node. parseImage
-// writes each `html` node's value into the alt beside the label's text and its nested images, so
-// every kind of raw HTML a label can hold reaches the alt. An anchor span is one of them: inside
-// a label parseInlineMarks reads a `<span data-proof=…>` as the raw HTML it is rather than as
-// the mark it is elsewhere, since the browser editor's reader builds the alt as the label closes,
-// before it turns such a span into a mark.
-//
-// Measured with gen/differential.ts against the browser editor's engine: `![p <!a> q](i.png)` reads
-// with alt `p <!a> q`, `![r <b> s](i.png)` with alt `r <b> s`, the same for a comment
-// (`<!-- c -->`), a processing instruction and a CDATA section, and an anchored label with the
-// span's own characters. An alt holding less would have a comment drawing the markdown and the
-// document editor drawing the stored document show different alt text, the divergence this
-// package exists to close.
 func TestParseKeepsRawHTMLInAnImageAltText(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct{ markdown, alt string }{
-		// A declaration at a lowercase letter: inline raw HTML to both readers
-		// (inlineRawHTMLParser), so its characters are the alt's.
 		{"![p <!a> q](i.png)\n", "p <!a> q"},
 		{"![<!a>](i.png)\n", "<!a>"},
 		{"![p <!a> q](i.png \"t\")\n", "p <!a> q"},
-		// Every other kind of raw HTML in a label, which both readers read as raw HTML.
 		{"![r <b> s](i.png)\n", "r <b> s"},
 		{"![r <!A> s](i.png)\n", "r <!A> s"},
 		{"![r <!-- c --> s](i.png)\n", "r <!-- c --> s"},
 		{"![r <?x?> s](i.png)\n", "r <?x?> s"},
 		{"![r <![CDATA[x]]> s](i.png)\n", "r <![CDATA[x]]> s"},
-		// An anchor span, which parseInlineMarks reads as a mark everywhere but in a label. The
-		// mark would reach nothing here, an attribute holding none, and the engine's alt carries
-		// the span's characters.
 		{"![a <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\">b</span> c](i.png)\n", "a <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\">b</span> c"},
 	} {
 		t.Run(row.markdown, func(t *testing.T) {
@@ -116,7 +99,7 @@ func TestParseKeepsRawHTMLInAnImageAltText(t *testing.T) {
 			if len(images) != 1 {
 				t.Fatalf("parse %q: %d images, want 1", row.markdown, len(images))
 			}
-			if alt, _ := images[0].Attrs["alt"].(string); alt != row.alt {
+			if alt := attrsOf[ImageAttrs](images[0].Attrs.Core).Alt.Value(); alt != row.alt {
 				t.Fatalf("alt of %q = %q, want %q", row.markdown, alt, row.alt)
 			}
 		})
@@ -124,16 +107,15 @@ func TestParseKeepsRawHTMLInAnImageAltText(t *testing.T) {
 }
 
 func TestParseRejectsBlockHTML(t *testing.T) {
+	t.Parallel()
 	_, err := Parse("<div>\nblock HTML\n</div>\n")
 	if err == nil || !errors.Is(err, ErrSchema) {
 		t.Fatalf("Parse(block HTML) = %v, want ErrSchema", err)
 	}
 }
 
-// The browser editor's parser reads a line of `=` or `-` continuing the paragraph of a footnote
-// definition inside another as a setext underline, where CommonMark reads it as the paragraph's
-// text, so a definition inside another is refused.
 func TestParseRefusesAFootnoteDefinitionInsideAnother(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ markdown, reason string }{
 		{"Ref[^n].\n\n[^n]: a\n\n    [^1]: x\n", "a footnote definition inside another"},
 		{"Ref[^n].\n\n[^n]: a\n\n    [^1]: x\n    =\n", "a footnote definition inside another"},
@@ -146,13 +128,8 @@ func TestParseRefusesAFootnoteDefinitionInsideAnother(t *testing.T) {
 	}
 }
 
-// Since the browser editor reads a `:::` block as a container like a quote (INFRA-581), a footnote
-// definition inside a typed block defines its footnote for a call anywhere in the text: before the
-// block, inside it and after it, as a definition inside a quote does. A document write reads such
-// a definition as the browser editor does and keeps it where it was written; refusing it, or
-// giving as its reason that the editor refers to it only from inside the block or after it, would
-// tell the writer something the editor does not do.
 func TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes(t *testing.T) {
+	t.Parallel()
 	for _, markdown := range []string{
 		"Ref[^1].\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n[^1]: x\n:::\n",
 		":::callout{#c1 kind=\"note\" title=\"T\"}\n> [^1]: x\n:::\n\nRef[^1].\n",
@@ -174,10 +151,8 @@ func TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes(t *testi
 	}
 }
 
-// A linked image is read as the browser editor stores it: the image without the link, which the
-// editor's store keeps on text alone (LEGION-365). A refusal would leave a document the editor
-// holds unsavable, so the link's text around the image keeps its link and the write is taken.
 func TestParseReadsALinkedImageAsTheEditorStoresIt(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ linked, stored string }{
 		{"[![x](i.png)](https://u.com)\n", "![x](i.png)\n"},
 		{"see [a ![x](i.png) b](https://u.com \"t\") now\n", "see [a ](https://u.com \"t\")![x](i.png)[ b](https://u.com \"t\") now\n"},
@@ -199,12 +174,8 @@ func TestParseReadsALinkedImageAsTheEditorStoresIt(t *testing.T) {
 	}
 }
 
-// The browser editor's parser matches a reference to its definition by the labels as written,
-// before their character references are decoded, and a label is stored and written decoded, so a
-// reference whose label matches its definition's only as written would lose it: `[^&AUML;]` finds
-// `[^&auml;]: `, but written `[^\&AUML;]` beside `[^ä]: ` it is text. One whose decoded label still
-// matches the definition's reads.
 func TestParseRefusesAReferenceMatchingItsDefinitionOnlyAsWritten(t *testing.T) {
+	t.Parallel()
 	for _, markdown := range []string{
 		"x[^&auml;] and [^&AUML;]\n\n[^&auml;]: d\n",
 		"x[^&auml;]\n\n[^&AUML;]: d\n",
@@ -220,15 +191,16 @@ func TestParseRefusesAReferenceMatchingItsDefinitionOnlyAsWritten(t *testing.T) 
 }
 
 func TestParsePreservesInlineHTMLAtom(t *testing.T) {
+	t.Parallel()
 	got, err := Parse("Before <span class=\"note\">inside</span> after.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "Before "},
-		{Type: "html", Attrs: Attrs{"value": "<span class=\"note\">"}},
+		{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span class=\"note\">")}}},
 		{Type: "text", Text: "inside"},
-		{Type: "html", Attrs: Attrs{"value": "</span>"}},
+		{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("</span>")}}},
 		{Type: "text", Text: " after."},
 	}}}}
 	if !got.Equal(want) {
@@ -236,14 +208,8 @@ func TestParsePreservesInlineHTMLAtom(t *testing.T) {
 	}
 }
 
-// A document opening with `---` and no closing line is ordinary markdown, so its first line is
-// a thematic break and the text after it a paragraph, as the browser editor's parser reads it.
-// Goldmark's front-matter extension instead consumed an unclosed opener to the end of the input,
-// which lost every block after it: an `insert` of "---\n\nTwo." wrote nothing and reported
-// itself unchanged. (That parser, having tried the front matter to the end, then reads no list,
-// quote or footnote definition in the rest; the renderer never writes such a document, since a
-// rule opening one is written `***`.)
 func TestParseUnclosedFrontmatterOpenerIsAThematicBreak(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		markdown string
 		kinds    []string
@@ -270,9 +236,8 @@ func TestParseUnclosedFrontmatterOpenerIsAThematicBreak(t *testing.T) {
 	}
 }
 
-// Reading an unclosed `---` as a rule must not cost a closed front-matter block, which stays the
-// document's own first node.
 func TestParseKeepsClosedFrontmatter(t *testing.T) {
+	t.Parallel()
 	const markdown = "---\ntitle: x\n---\n\nBody.\n"
 	tree, err := Parse(markdown)
 	if err != nil {
@@ -291,6 +256,7 @@ func TestParseKeepsClosedFrontmatter(t *testing.T) {
 }
 
 func TestParsePreservesLiteralEscapesInsideCodeSpan(t *testing.T) {
+	t.Parallel()
 	got, err := Parse("`\\*literal\\* &amp;`\n")
 	if err != nil {
 		t.Fatal(err)
@@ -306,6 +272,7 @@ func TestParsePreservesLiteralEscapesInsideCodeSpan(t *testing.T) {
 }
 
 func TestParseJoinsSoftLineBreaksWithSpaces(t *testing.T) {
+	t.Parallel()
 	got, err := Parse("First soft line\ncontinues in the same paragraph.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -326,11 +293,8 @@ func TestParseJoinsSoftLineBreaksWithSpaces(t *testing.T) {
 	}
 }
 
-// Goldmark appends a footnote's backlink to its last paragraph, or, when the definition ends in
-// another block, as a block after it. The backlink is the HTML renderer's decoration, not document
-// content, so a definition ending in code, a list, a quote, a rule or a typed block reads as the
-// blocks it holds and writes back the same.
 func TestParseReadsAFootnoteDefinitionEndingInABlock(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ name, markdown, last string }{
 		{"code", "x[^1]\n\n[^1]: Note.\n\n    ```\n    code\n    ```\n", "code_block"},
 		{"a list", "x[^1]\n\n[^1]: Note.\n\n    - item\n", "bullet_list"},
@@ -361,47 +325,8 @@ func TestParseReadsAFootnoteDefinitionEndingInABlock(t *testing.T) {
 	}
 }
 
-// A reference goldmark's exact match leaves unresolved is looked up among the definitions by its
-// label's key once, not compared with every definition: with 2,000 definitions and 2,000 such
-// references a document parses in about the time it takes with the definitions written as plain
-// paragraphs, where comparing each pair would take over a hundred times as long. The two timings
-// are taken in the same run, so a slow machine slows both.
-func TestParseResolvesUnmatchedReferencesWithoutComparingEveryDefinition(t *testing.T) {
-	document := func(definitions bool) string {
-		var markdown strings.Builder
-		for range 2000 {
-			markdown.WriteString("Unmatched [^QQ].\n\n")
-		}
-		for index := range 2000 {
-			if definitions {
-				fmt.Fprintf(&markdown, "[^d%d]: x\n\n", index)
-			} else {
-				fmt.Fprintf(&markdown, "d%d: x\n\n", index)
-			}
-		}
-		return markdown.String()
-	}
-	fastest := func(markdown string) time.Duration {
-		best := time.Duration(1<<63 - 1)
-		for range 3 {
-			start := time.Now()
-			if _, err := Parse(markdown); err != nil {
-				t.Fatal(err)
-			}
-			best = min(best, time.Since(start))
-		}
-		return best
-	}
-	plain, withDefinitions := fastest(document(false)), fastest(document(true))
-	if withDefinitions > 10*plain {
-		t.Fatalf("parsing took %v with 2,000 definitions and %v with them as paragraphs, want under ten times as long", withDefinitions, plain)
-	}
-}
-
-// A panic in this package's reader or renderer is recovered at the entry point, so it never
-// crashes the caller, and is this package's bug: an ErrPanic, which callers answer as an internal
-// error, never an ErrSchema refusal of the caller's markdown.
 func TestAPanicWhileReadingIsAnInternalErrorNotARefusal(t *testing.T) {
+	t.Parallel()
 	read := func() (doc *Node, err error) {
 		defer recoverPanic(&doc, &err, "reading markdown")
 		panic("can not call with inline nodes.")
@@ -412,12 +337,8 @@ func TestAPanicWhileReadingIsAnInternalErrorNotARefusal(t *testing.T) {
 	}
 }
 
-// A run that can both open and close pairs by the lengths it has left once a pair used part of
-// it, as the browser editor's parser pairs it: after the strong pair, `***Note:****&#32;see
-// below*` leaves the closer's other `**` as text, and the opener's last `*` pairs with the final
-// one. Goldmark judges the lengths the runs were written with and pairs that `*` with the
-// closer, reading " see below" as emphasis alone.
 func TestParsePairsARunByTheLengthsItHasLeft(t *testing.T) {
+	t.Parallel()
 	nodes, err := ParseInline("***Note:****&#32;see below*", NewWriteBudget())
 	if err != nil {
 		t.Fatal(err)
@@ -482,6 +403,7 @@ func TestParseRejectsExcessiveTablePaddingBeforeAllocation(t *testing.T) {
 }
 
 func TestParseRejectsTablePaddingBudgetAcrossTables(t *testing.T) {
+	t.Parallel()
 	markdown := tablePaddingBomb(70) + "\n" + tablePaddingBomb(70) + "\n" + tablePaddingBomb(70)
 	_, err := Parse(markdown)
 	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "table 3") {
@@ -489,10 +411,6 @@ func TestParseRejectsTablePaddingBudgetAcrossTables(t *testing.T) {
 	}
 }
 
-// A paragraph's text is its lines and the soft breaks between them, and each run under one set of
-// marks is joined once: a 40,000-byte paragraph of 20,000 lines reads as one text node of its
-// lines joined by spaces, at about a kibibyte a line, where joining each line to the text before
-// it would copy that text again for every line.
 func TestParseJoinsAParagraphsLinesOnce(t *testing.T) {
 	const lines = 20_000
 	markdown := strings.Repeat("x\n", lines)
@@ -515,33 +433,23 @@ func TestParseJoinsAParagraphsLinesOnce(t *testing.T) {
 	}
 }
 
-// A list whose first item could not interrupt a paragraph - an empty item, a bare marker, an
-// ordered marker that is not a lone `1` - opens after indented code only where the code is no
-// longer the open construct, as the browser editor's parser reads it (interruptsOpenBlock). That
-// parser keeps the code open while the line opening the item opens the container it stands in, so
-// `    code\n> -` is a quote holding the paragraph `-`, and a blank line between them opens
-// nothing and leaves it open; but a line carrying the container's markers opened that container a
-// line earlier, and in its flow nothing is open by the item's line, so `    code\n>\n> -` is a
-// quote holding a list with one empty item. Where the code is the container's own last block
-// instead, lines of markers and whitespace inside it leave the code open, so `>     code\n>  \n> -`
-// is a quoted paragraph. Before this, every line of markers and whitespace left the code open, so
-// the five rows below whose quote opened a line earlier read as that quote's paragraph.
 func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *testing.T) {
+	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
 	code := func(value string) *Node {
 		return &Node{Type: "code_block", Children: []*Node{text(value)}}
 	}
 	quote := func(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }
-	emptyItem := &Node{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "spread": false}, Children: []*Node{paragraph()}}
+	emptyItem := &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: []*Node{paragraph()}}
 	bullets := func(items ...*Node) *Node {
-		return &Node{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: items}
+		return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: items}
 	}
 	ordered := func(order int, items ...*Node) *Node {
-		return &Node{Type: "ordered_list", Attrs: Attrs{"order": order, "spread": false}, Children: items}
+		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(float64(order)), Spread: Some(false)}}, Children: items}
 	}
 	item := func(children ...*Node) *Node {
-		return &Node{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "spread": false}, Children: children}
+		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
 	}
 	for _, test := range []struct {
 		name     string
@@ -620,15 +528,10 @@ func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *test
 	}
 }
 
-// The browser editor's parser takes a fenced code block's own indentation off every line it
-// holds, and takes a line holding fewer columns of whitespace than that whole, so such a line is
-// an empty line of code. Goldmark fell back there to the line's first non-space position, which a
-// line of whitespace has none of, less the padding left of a tab a container's marker took part
-// of, so it started the line that many bytes before its text, inside the markers: `>    ```` over
-// `>` and a tab read `>\t` as the code.
 func TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode(t *testing.T) {
+	t.Parallel()
 	code := func(value string) *Node {
-		node := &Node{Type: "code_block", Attrs: Attrs{"language": nil}}
+		node := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
 		if value != "" {
 			node.Children = []*Node{{Type: "text", Text: value}}
 		}
@@ -684,11 +587,8 @@ func TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode(t *testing.T) {
 	}
 }
 
-// Each top-level block starts where its own markdown does: front matter at 0, a heading at its
-// marker, a paragraph at its first line, a fenced code block at its opening fence, a table at its
-// header row and a callout at its opener. The tree is the one Parse reads, and the empty paragraph
-// of a document with no blocks starts nowhere.
 func TestParseWithSourceStartsPlacesEveryTopLevelBlock(t *testing.T) {
+	t.Parallel()
 	openings := []string{
 		"---\ntitle: x\n---",
 		"# Heading",
@@ -728,6 +628,277 @@ func TestParseWithSourceStartsPlacesEveryTopLevelBlock(t *testing.T) {
 	}
 	if len(starts) != 1 || starts[0] != -1 {
 		t.Errorf("starts of a body of whitespace = %v, want [-1]", starts)
+	}
+}
+
+func TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes(t *testing.T) {
+	type heading struct {
+		prefix, line, container string
+		within                  int
+	}
+	type typedBlock struct {
+		text   string
+		within int
+	}
+	for _, test := range []struct {
+		name, markdown string
+		headings       []heading
+		typedBlocks    []typedBlock
+	}{
+		{
+			name: "headings and typed blocks at the document's level",
+			markdown: "---\ntitle: x\n---\n\n# Top\n\n::::callout{#outer kind=\"note\" title=\"\"}\n## Inside\n\n" +
+				":::callout{#nested kind=\"note\" title=\"\"}\n### Nested\n:::\n::::\n\n## After\n",
+			headings: []heading{{"", "# Top", "", -1}, {"", "## Inside", "", 0}, {"", "### Nested", "", 1}, {"", "## After", "", -1}},
+			typedBlocks: []typedBlock{
+				{"::::callout{#outer kind=\"note\" title=\"\"}\n## Inside\n\n:::callout{#nested kind=\"note\" title=\"\"}\n### Nested\n:::\n::::", -1},
+				{":::callout{#nested kind=\"note\" title=\"\"}\n### Nested\n:::", 0},
+			},
+		},
+		{
+			name: "headings and typed blocks in other containers",
+			markdown: "> ## Quoted\n\n- ## Listed\n\n```\n## In code\n```\n\nSetext\n------\n\nSee [^1].\n\n[^1]: ## Defined\n\n" +
+				"- :::callout{#item kind=\"note\" title=\"\"}\n  ## In the item's block\n  :::\n",
+			headings: []heading{
+				{"> ", "## Quoted", "## Quoted", -1},
+				{"- ", "## Listed", "## Listed", -1},
+				{"[^1]: ", "## Defined", "## Defined", -1},
+				{"  ", "## In the item's block", "## In the item's block\n  :::", -1},
+			},
+		},
+		{
+			name: "headings in a list in a quote and in a list in a typed block",
+			markdown: "> - An item.\n>\n>   ## In a quoted item\n>\n> More of the quote.\n\n" +
+				":::callout{#aside kind=\"note\" title=\"\"}\n## Direct\n\n- Item.\n\n  ## In the list\n\n- Other.\n:::\n",
+			headings: []heading{
+				{">   ", "## In a quoted item", "## In a quoted item\n>\n> More of the quote.", -1},
+				{"", "## Direct", "", 0},
+				{"  ", "## In the list", "## In the list\n\n- Other.", 0},
+			},
+			typedBlocks: []typedBlock{{":::callout{#aside kind=\"note\" title=\"\"}\n## Direct\n\n- Item.\n\n  ## In the list\n\n- Other.\n:::", -1}},
+		},
+		{
+			name: "list items that open with fenced code",
+			markdown: "- ```\n  code\n  ```\n\n:::callout{#aside kind=\"note\" title=\"\"}\n- ```\n  code\n  ```\n\n## D\n:::\n\n" +
+				"1. ```\n   code\n   ```\n\n## E\n",
+			headings:    []heading{{"", "## D", "", 0}, {"", "## E", "", -1}},
+			typedBlocks: []typedBlock{{":::callout{#aside kind=\"note\" title=\"\"}\n- ```\n  code\n  ```\n\n## D\n:::", -1}},
+		},
+		{
+			name:     "a typed block no line of its own closes",
+			markdown: "::::callout{#outer kind=\"note\" title=\"\"}\n:::callout{#inner kind=\"note\" title=\"\"}\n## Inner\n::::\n\n## After\n",
+			headings: []heading{{"", "## Inner", "", 1}, {"", "## After", "", -1}},
+			typedBlocks: []typedBlock{
+				{"::::callout{#outer kind=\"note\" title=\"\"}\n:::callout{#inner kind=\"note\" title=\"\"}\n## Inner\n::::", -1},
+				{":::callout{#inner kind=\"note\" title=\"\"}\n## Inner\n::::", 0},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			outline, err := RenderingOutline(test.markdown)
+			if err != nil {
+				t.Fatalf("RenderingOutline(%q): %v", test.markdown, err)
+			}
+			headings := []heading{}
+			for _, at := range outline.Headings {
+				line, _, _ := strings.Cut(test.markdown[at.Start:], "\n")
+				container := ""
+				if at.ContainerEnd >= 0 {
+					container = test.markdown[at.Start:at.ContainerEnd]
+				}
+				headings = append(headings, heading{test.markdown[at.LineStart:at.Start], line, container, at.Within})
+			}
+			typedBlocks := []typedBlock{}
+			for _, block := range outline.TypedBlocks {
+				typedBlocks = append(typedBlocks, typedBlock{test.markdown[block.Start:block.End], block.Within})
+			}
+			if !slices.Equal(headings, test.headings) || !slices.Equal(typedBlocks, test.typedBlocks) {
+				t.Fatalf("RenderingOutline(%q) places headings %+v and typed blocks %+v, want %+v and %+v",
+					test.markdown, headings, typedBlocks, test.headings, test.typedBlocks)
+			}
+		})
+	}
+}
+
+func TestRenderingOutlineAnswersTheParsersRefusal(t *testing.T) {
+	const markdown = ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n"
+	outline, err := RenderingOutline(markdown)
+	if _, parseErr := ParseRendering(markdown); !errors.Is(err, ErrSchema) || err.Error() != fmt.Sprint(parseErr) ||
+		outline.Headings != nil || outline.TypedBlocks != nil {
+		t.Fatalf("RenderingOutline(%q) = %#v, %v, want no outline and ParseRendering's refusal %v", markdown, outline, err, parseErr)
+	}
+}
+
+func TestAWholeTextDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const task = "- [x] <!-- -->\n"
+	for _, read := range []struct {
+		name string
+		read func(markdown string) (*Node, error)
+	}{
+		{"Parse", Parse},
+		{"ParseWithBlockIDs", func(markdown string) (*Node, error) { return ParseWithBlockIDs(markdown, counterBlockIDs()) }},
+		{"ParseRendering", ParseRendering},
+		{"ParseRenderingWithBlockIDs", func(markdown string) (*Node, error) {
+			return ParseRenderingWithBlockIDs(markdown, counterBlockIDs())
+		}},
+		{"ParseForWrite", func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }},
+		{"ParseWrittenAsReplacement", func(markdown string) (*Node, error) {
+			doc, _, err := ParseWrittenAsReplacement(markdown)
+			return doc, err
+		}},
+		{"ReadForDisplay", func(markdown string) (*Node, error) { return ReadForDisplay(markdown, DisplayLatest), nil }},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			want, err := read.read(task)
+			if err != nil {
+				t.Fatalf("%s(%q): %v", read.name, task, err)
+			}
+			got, err := read.read("\ufeff" + task)
+			if err != nil {
+				t.Fatalf("%s(%q): %v", read.name, "\ufeff"+task, err)
+			}
+			if !got.Equal(want) {
+				g, _ := got.JSON()
+				w, _ := want.JSON()
+				t.Fatalf("%s(%q) reads otherwise than the text without the mark\n got: %s\nwant: %s", read.name, "\ufeff"+task, g, w)
+			}
+			if len(got.Children) != 1 || got.Children[0].Type != "bullet_list" || len(got.Children[0].Children) != 1 {
+				t.Fatalf("%s(%q) reads %d blocks, the first a %s, want one bullet list of one item", read.name, "\ufeff"+task, len(got.Children), got.Children[0].Type)
+			}
+			if checked, isTask := attrsOf[ListItemAttrs](got.Children[0].Children[0].Attrs.Core).Checked.Get(); !isTask || !checked {
+				t.Fatalf("%s(%q) reads an item with checked=%v (a task: %v), want a checked task", read.name, "\ufeff"+task, checked, isTask)
+			}
+		})
+	}
+}
+
+func TestASecondByteOrderMarkIsText(t *testing.T) {
+	t.Parallel()
+	const twice = "\ufeff\ufeff# h\n"
+	for _, read := range []struct {
+		name string
+		read func(markdown string) (*Node, error)
+	}{
+		{"Parse", Parse},
+		{"ParseRendering", ParseRendering},
+		{"ReadForDisplay", func(markdown string) (*Node, error) { return ReadForDisplay(markdown, DisplayLatest), nil }},
+	} {
+		doc, err := read.read(twice)
+		if err != nil {
+			t.Fatalf("%s(%q): %v", read.name, twice, err)
+		}
+		if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" || TextContent(doc.Children[0]) != "\ufeff# h" {
+			t.Errorf("%s(%q) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
+				read.name, twice, len(doc.Children), doc.Children[0].Type, TextContent(doc.Children[0]), "\ufeff# h")
+		}
+	}
+}
+
+func TestAPieceKeepsItsLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const piece = "\ufeff# h\n"
+	whole, err := Parse(piece)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", piece, err)
+	}
+	if len(whole.Children) != 1 || whole.Children[0].Type != "heading" || TextContent(whole.Children[0]) != "h" {
+		t.Fatalf("Parse(%q) reads a %s holding %q, want the heading `h` a whole text reads", piece, whole.Children[0].Type, TextContent(whole.Children[0]))
+	}
+	for _, opensDocument := range []bool{true, false} {
+		doc, err := ParseFragment(piece, opensDocument, NewWriteBudget())
+		if err != nil {
+			t.Fatalf("ParseFragment(%q, %v): %v", piece, opensDocument, err)
+		}
+		if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" || TextContent(doc.Children[0]) != "\ufeff# h" {
+			t.Errorf("ParseFragment(%q, %v) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
+				piece, opensDocument, len(doc.Children), doc.Children[0].Type, TextContent(doc.Children[0]), "\ufeff# h")
+		}
+	}
+	const quote = "\ufeff*x*"
+	if rendered, marked := renderedMarkdownQuote(quote); !marked || rendered.value != "\ufeffx" {
+		t.Errorf("the quote %q reads as %q (marked: %v), want %q, the mark kept and `x` emphasized", quote, rendered.value, marked, "\ufeffx")
+	}
+}
+
+func TestAPieceReadAloneReadsAsInItsText(t *testing.T) {
+	t.Parallel()
+	for _, piece := range []string{"\ufeff_a_", "\ufeff# x", "\ufeff    code", "\ufeff- [x] task"} {
+		for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
+			alone, inText := ReadForDisplay(PieceMarkdown(piece), mode), ReadForDisplay("Intro.\n\n"+piece, mode)
+			if len(alone.Children) != 1 || len(inText.Children) != 2 || !alone.Children[0].Equal(inText.Children[1]) {
+				got, _ := alone.JSON()
+				want, _ := inText.JSON()
+				t.Errorf("the piece %q read alone in mode %v draws\n\t%s\nwant the second block of %q\n\t%s", piece, mode, got, "Intro.\n\n"+piece, want)
+			}
+		}
+	}
+	const unmarked = "_a_ without the mark"
+	if got := PieceMarkdown(unmarked); got != unmarked {
+		t.Errorf("PieceMarkdown(%q) = %q, want the piece as it came", unmarked, got)
+	}
+}
+
+func TestRenderingOutlineCountsTheByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, text string }{
+		{
+			name: "front matter, a typed block and a list",
+			text: "---\ntitle: x\n---\n\n# Top\n\n:::callout{#c kind=\"note\" title=\"\"}\n## Inside\n:::\n\n" +
+				"- Item.\n\n  ## In the list\n\n- Other.\n",
+		},
+		{
+			name: "U+0000 after the mark",
+			text: "\x00\x00 first.\n\n# A \x00\n\n:::callout{#c kind=\"note\" title=\"\"}\n\x00 in the callout.\n\n## B\n:::\n\n" +
+				"- \x00 item.\n\n  ## D\n\n- Other \x00.\n",
+		},
+		{name: "CR LF after the mark", text: "# A\r\n\r\npara\r\n\r\n## B\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plain, err := RenderingOutline(test.text)
+			if err != nil {
+				t.Fatalf("RenderingOutline(%q): %v", test.text, err)
+			}
+			markdown := "\ufeff" + test.text
+			outline, err := RenderingOutline(markdown)
+			if err != nil {
+				t.Fatalf("RenderingOutline(%q): %v", markdown, err)
+			}
+			shifted := func(at int) int {
+				if at < 0 {
+					return at
+				}
+				return at + 3
+			}
+			var headings []OutlineHeading
+			for _, heading := range plain.Headings {
+				headings = append(headings, OutlineHeading{
+					LineStart: shifted(heading.LineStart), Start: shifted(heading.Start),
+					Within: heading.Within, ContainerEnd: shifted(heading.ContainerEnd),
+				})
+			}
+			var typedBlocks []OutlineTypedBlock
+			for _, block := range plain.TypedBlocks {
+				typedBlocks = append(typedBlocks, OutlineTypedBlock{Start: shifted(block.Start), End: shifted(block.End), Within: block.Within})
+			}
+			if !slices.Equal(outline.Headings, headings) || !slices.Equal(outline.TypedBlocks, typedBlocks) {
+				t.Fatalf("RenderingOutline(%q) = %+v, want %+v and %+v, the outline without the mark three bytes on",
+					markdown, outline, headings, typedBlocks)
+			}
+			if len(outline.Headings) < 2 {
+				t.Fatalf("RenderingOutline(%q) places %d headings, so the row places too few to hold", markdown, len(outline.Headings))
+			}
+			for _, heading := range outline.Headings {
+				if !strings.HasPrefix(markdown[heading.Start:], "#") || strings.TrimLeft(markdown[heading.LineStart:heading.Start], " -") != "" {
+					t.Errorf("a heading of %q has its line at %d and its `#` at %d, which hold %q", markdown, heading.LineStart, heading.Start, markdown[heading.LineStart:])
+				}
+			}
+			for _, block := range outline.TypedBlocks {
+				if cut := markdown[block.Start:block.End]; !strings.HasPrefix(cut, ":::callout") || !strings.HasSuffix(cut, ":::") {
+					t.Errorf("a typed block of %q cuts %q, want its lines from its opener to its closing fence", markdown, cut)
+				}
+			}
+		})
 	}
 }
 

@@ -5,20 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A keep whose first send went unanswered and whose resend the stream refused as in process may
-// have stored its copy (storeKeptRoleCopy's ownSend), so the 503 a kept role-route send answers says
-// maybe_stored however the keep then ends: at the end of its window with the stream still answering
-// "in process", or with the next send refused by a full stream. The control is a keep whose every
-// send is answered as the first was, which ends with the unacknowledged error last.
 func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.T) {
+	t.Parallel()
 	unanswered := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))
 	for _, row := range []struct {
 		name  string
@@ -29,19 +29,52 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 		{"the next send refused by a full stream", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cfg := listenerDeliveryHandlerConfig{now: time.Now}
-			calls := 0
-			publish := func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
-				calls++
-				if calls == 1 {
+			t.Parallel()
+			clk := clocktest.New(time.Now())
+			cfg := listenerDeliveryHandlerConfig{now: time.Now, clock: clk}
+			var calls atomic.Int64
+			publish := func(ctx context.Context, subject string, item contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+				if calls.Add(1) == 1 {
 					return bus.StoredAck{}, unanswered
 				}
 				return bus.StoredAck{}, row.later
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			ctx, cancel := clk.WithTimeout(testwait.Context(t), 300*time.Millisecond)
 			defer cancel()
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"own-send", "own-send-00")
-			_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish)
+			ended := make(chan error, 1)
+			go func() {
+				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish, bus.Keep{})
+				ended <- err
+			}()
+			type keepStep struct {
+				paused, ended bool
+				err           error
+				sends         int64
+			}
+			var err error
+			for sends := int64(1); ; sends++ {
+				at := clk.Now().Add(inProcessPause)
+				step := testwait.Until(t, fmt.Sprintf("the keep to end, or to arm its pause of %s after send %d", inProcessPause, sends), func() (keepStep, bool) {
+					if made := calls.Load(); made > sends {
+						return keepStep{sends: made}, true
+					}
+					select {
+					case err := <-ended:
+						return keepStep{ended: true, err: err}, true
+					default:
+					}
+					return keepStep{paused: true}, calls.Load() == sends && slices.Contains(clk.Armed(), at)
+				})
+				if step.ended {
+					err = step.err
+					break
+				}
+				if !step.paused {
+					t.Fatalf("the keep made send %d with no pause of %s armed on its clock after send %d (armed: %v): after a refusal as in process it sent again at once", step.sends, inProcessPause, sends, clk.Armed())
+				}
+				clk.Advance(inProcessPause)
+			}
 			if err == nil {
 				t.Fatal("the keep stored the copy; want it to fail")
 			}
@@ -52,7 +85,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				t.Fatalf("decode the answer %q: %v", recorder.Body.String(), err)
 			}
 			if body.Code != listenerwire.CodeMaybeStored {
-				t.Fatalf("after %d sends the keep is answered %d with code %q (%s); want %q", calls, status, body.Code, body.Error, listenerwire.CodeMaybeStored)
+				t.Fatalf("after %d sends the keep is answered %d with code %q (%s); want %q", calls.Load(), status, body.Code, body.Error, listenerwire.CodeMaybeStored)
 			}
 		})
 	}

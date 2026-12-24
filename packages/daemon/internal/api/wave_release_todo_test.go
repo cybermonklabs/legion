@@ -23,31 +23,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child Dispatch already shows todo when an architect above it releases it — set todo before its
-// tree was live, by a person or another session, so no todo event of it ever reached the live tree
-// — is recorded under the tree and started by the release, as a child the release moves into todo
-// is by that move's event. Dispatch makes no event for a status an issue already has, so before,
-// the release answered the child released and nothing recorded or started it: read_record found
-// no record, and park_child and rerun_child answered ISSUE_NOT_FOUND (LEGION-627). The architect's
-// retry of the same wave changes nothing more.
 func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	statuses := &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, admit.New(records, engine, 8, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))}, Dispatch: statuses,
-	}).Handler
+	})
 	root, child := "LEGION-208", "LEGION-209"
 	approved := 1
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)}); err != nil {
 			return err
 		}
@@ -82,17 +78,12 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 	if again := recordedChild(t, h, child); again == nil || again.Generation != 1 || again.Phase != phase.Planning {
 		t.Fatalf("the child after the architect's retry = %#v, want its one run unchanged", again)
 	}
-	if recorder := h.request(http.MethodPost, "/legion/v1/children/park", map[string]any{"grantId": architect.grant(t), "issue": child}, nil); recorder.Code != http.StatusOK {
-		t.Fatalf("park_child of the released child = %d: %s", recorder.Code, recorder.Body)
-	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": child}, nil),
+		http.StatusConflict, "CHILD_RUNNING")
 }
 
-// A todo child whose repository cannot be read before it is recorded (the daemon's preparation
-// reads Dispatch's issue detail, the repository's Apps and its default branch from GitHub) is not
-// released: the answer names the read that failed, whatever answered it, and records nothing, so
-// the architect's retry of release_children records it. A child held back for a read of the
-// repository mapping (intake.RetryLater) is answered the release's backoff, naming the wait.
 func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, code, want string
 		status           int
@@ -101,14 +92,14 @@ func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 		{"a read that failed", "REPOSITORY_READ_FAILED",
 			"could not read the repository of LEGION-209: read the repository Dispatch resolves for LEGION-209: Dispatch is down; retry release_children",
 			http.StatusBadGateway, errors.New("read the repository Dispatch resolves for LEGION-209: Dispatch is down")},
-		{"a child held for a read of the mapping", "CHILD_RELEASE_BACKOFF",
-			"LEGION-209: LEGION-209 resolves to zeta/tools, which the repository mapping did not serve when last read; retry after 1s",
-			http.StatusConflict, &intake.RetryLater{After: time.Second, Err: errors.New("LEGION-209 resolves to zeta/tools, which the repository mapping did not serve when last read")}},
+		{"a child held for GitHub's rate limit", "CHILD_RELEASE_BACKOFF",
+			"LEGION-209: prepare LEGION-209 on zeta/tools: GitHub's rate limit refused the read of its default branch; retry after 1s",
+			http.StatusConflict, &intake.RetryLater{After: time.Second, Err: errors.New("prepare LEGION-209 on zeta/tools: GitHub's rate limit refused the read of its default branch")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 			statuses := &statusRecorder{}
 			h.handler = NewServer("127.0.0.1", 8437, Options{
 				Steps:      config.DesignGateRootIssues.Steps(),
@@ -121,7 +112,7 @@ func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 			}).Handler
 			root, child := "LEGION-208", "LEGION-209"
 			h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-			if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 			}); err != nil {
 				t.Fatalf("seed the live tree: %v", err)
@@ -141,9 +132,6 @@ func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	}
 }
 
-// unreadRepositories serves every repository testRepositories serves, and zeta/tools at main
-// unless unread is set, while it answers zeta/tools as the daemon does a repository whose GitHub
-// App installation read failed: left out for now (workflow.Resolution.Unread).
 type unreadRepositories struct{ unread *atomic.Bool }
 
 func (r unreadRepositories) ResolveRepository(resolved string) (workflow.Resolution, error) {
@@ -156,11 +144,6 @@ func (r unreadRepositories) ResolveRepository(resolved string) (workflow.Resolut
 	return workflow.Resolution{Repo: resolved, DefaultBranch: "main", GitHubRepo: resolved}, nil
 }
 
-// unreadRelease is a harness whose release_children runs over a live tree LEGION-208 on
-// acme/widgets, with zeta/tools left out while unread is set, and every child it leaves to a
-// recovery (Options.AwaitRecovery) in awaited. While refuse is set the recovery refuses every
-// wait, as the daemon does once its recovery has stopped holding the repository unread between
-// the route's read of RepositoryUnread and its call of AwaitRecovery.
 type unreadRelease struct {
 	h        *harness
 	records  record.Store
@@ -178,7 +161,7 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 	t.Helper()
 	u := &unreadRelease{h: newHarness(t), records: record.NewStore(), statuses: &statusRecorder{}, unread: &atomic.Bool{}}
 	u.unread.Store(true)
-	u.engine = workflow.New(u.records, workflow.Config{Project: testProject, Repositories: unreadRepositories{u.unread}, Steps: config.DesignGateOff.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	u.engine = workflow.New(u.records, workflow.Config{Project: testProject, Repositories: unreadRepositories{u.unread}, Steps: config.DesignGateOff.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	u.h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateOff.Steps(),
 		Supervisor: u.h.supervisor, BootTokens: u.h.tokens, Project: testProject, OperatorToken: testOperatorToken,
@@ -194,7 +177,7 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 		},
 	}).Handler
 	u.h.recordIssue(record.Issue{Key: unreadRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: unreadRoot, Project: testProject, Title: unreadRoot, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	if err := u.h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return u.records.PutSlot(context.Background(), tx, record.Slot{Issue: unreadRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
@@ -209,8 +192,6 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 	return u
 }
 
-// release releases wave and answers the release's answer, failing unless it is 200 with every
-// child of wave released and none held on a link.
 func (u *unreadRelease) release(t *testing.T, wave ...string) {
 	t.Helper()
 	recorder := u.h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": u.grant(), "issues": wave}, nil)
@@ -226,11 +207,10 @@ func (u *unreadRelease) release(t *testing.T, wave ...string) {
 	}
 }
 
-// notices is the reason of every notice queued to the root's architect.
 func (u *unreadRelease) notices(t *testing.T) []string {
 	t.Helper()
 	var reasons []string
-	if err := u.h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(context.Background(), `select payload::text from outbox where issue = $1 and kind = 'notice' order by id`, unreadRoot)
 		if err != nil {
 			return err
@@ -253,7 +233,7 @@ func (u *unreadRelease) notices(t *testing.T) []string {
 func (u *unreadRelease) retryRow(t *testing.T, key string) bool {
 	t.Helper()
 	var row *record.ReleaseRetry
-	if err := u.h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		row, err = u.records.ReleaseRetry(context.Background(), tx, key)
 		return err
@@ -267,17 +247,8 @@ func on(key, repo, status string, parent string, seq int64) dispatch.Issue {
 	return dispatch.Issue{Key: key, ResolvedRepo: repo, Title: key, Status: status, Parent: &parent, LastSeq: seq}
 }
 
-// While a repository's GitHub App installation read fails, release_children never ends a wave on a
-// child it leaves unrecorded for it: the wave goes on, and each such child is answered by what the
-// daemon's recovery of the repository will do. P (backlog, zeta) holds C (todo, zeta), and C holds
-// G (backlog, acme); Q (backlog, acme) holds D (todo, acme). Released together while zeta is
-// unread, Q is written and recorded and D recorded under it, after C in the wave's order; C is
-// left to the recovery and its architect told at once that P must be released first, since the
-// recovery records no child under a backlog parent; G, under C, is not written, and its architect
-// told to release it again once C is recorded. Neither has a release-retry record: they are no
-// unrecorded parent that has not reached the daemon. Before, C's answer, REPOSITORY_READ_FAILED,
-// ended the wave: D was never recorded and nothing told the architect when zeta was answered.
 func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
+	t.Parallel()
 	const p, c, q, d, g = "LEGION-220", "LEGION-221", "LEGION-222", "LEGION-223", "LEGION-224"
 	u := newUnreadRelease(t,
 		on(p, "zeta/tools", "backlog", unreadRoot, 1), on(c, "zeta/tools", "todo", p, 2),
@@ -297,7 +268,7 @@ func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
 			t.Fatalf("%s has a release-retry record, want none", key)
 		}
 	}
-	if want := []statusWrite{{issue: q, status: "todo"}}; !slices.Equal(u.statuses.writes, want) {
+	if want := []statusWrite{{issue: q, status: "todo", seq: 3}}; !slices.Equal(u.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want only %s's: %s waits for %s", u.statuses.writes, q, g, c)
 	}
 	if want := []string{"zeta/tools " + unreadRoot + " " + c, "zeta/tools " + unreadRoot + " " + g}; !slices.Equal(u.awaited, want) {
@@ -311,13 +282,8 @@ func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
 	}
 }
 
-// A todo child on an unread repository under a parent that Dispatch shows todo on a served
-// repository, but that the daemon has not recorded yet (its own event not applied: a consumer
-// behind), is answered released with no notice and left to the recovery: the parent's event
-// records the parent, and the recovery then records the child. Before, the architect was told at
-// once that the recovery would not record the child and to release the parent first, which was
-// false.
 func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-230", "LEGION-231"
 	u := newUnreadRelease(t, on(parent, "acme/widgets", "todo", unreadRoot, 2), on(child, "zeta/tools", "todo", parent, 3))
 	u.release(t, child)
@@ -330,7 +296,6 @@ func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *test
 	if recordedChild(t, u.h, child) != nil || u.retryRow(t, child) {
 		t.Fatalf("%s has a record or a release-retry record while zeta/tools is unread, want neither", child)
 	}
-	// The parent's own event arrives; then GitHub answers and the recovery applies the child.
 	if _, err := intake.ApplyFact(context.Background(), u.h.store.Pool(), "dispatch", "event-"+parent, intake.ObservedIssue(u.statuses.issues[parent]), u.engine); err != nil {
 		t.Fatal(err)
 	}
@@ -345,20 +310,10 @@ func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *test
 	}
 }
 
-// A todo child left for a repository the daemon stops holding unread between this route's read of
-// it and the wait is not answered released: the daemon refuses the wait (Options.AwaitRecovery
-// answers false), so no recovery would ever read the child or tell its architect, and the route
-// schedules the child-release retry instead, as for a child on no unread repository. The retry is
-// what picks the child up: its release-retry record stands, the answer tells the architect to
-// retry, and the retry records the child once its parent is. No child-release-stalled notice is
-// written, since its reason would say the repository is left out. Before, the child was answered
-// released on the strength of a wait the daemon no longer read, and nothing ever came back for it.
 func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// issues is what Dispatch shows: the child, and its parent where that is not the
-		// recorded root; recorded is whether the retry records the child once the daemon reads
-		// zeta/tools, which it does only under a recorded parent.
+		name     string
 		issues   []dispatch.Issue
 		recorded bool
 	}{
@@ -390,7 +345,6 @@ func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t 
 			if !tc.recorded {
 				return
 			}
-			// The daemon reads zeta/tools now, and the architect's retry records the child.
 			u.unread.Store(false)
 			u.refuse.Store(false)
 			u.release(t, child)
@@ -401,14 +355,8 @@ func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t 
 	}
 }
 
-// A todo child left for an unread repository is answered released, with no notice, when the
-// recovery will record it: under the recorded root, or under a chain of todo issues up to it.
-// Under a parent the recovery will not record (one in
-// backlog on a served repository), it is answered released too, with a notice naming the parent to
-// release first: the parent is unrecorded for a reason of its own, not for GitHub, so the message
-// says so. Once GitHub answers and the parent is recorded, the architect's release records the
-// child.
 func TestWaveReleaseAnswersAChildOnAnUnreadRepositoryByWhatItsRecoveryWillDo(t *testing.T) {
+	t.Parallel()
 	const child, middle, grandchild, held, orphan = "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212", "LEGION-213"
 	u := newUnreadRelease(t,
 		on(child, "zeta/tools", "todo", unreadRoot, 7),
@@ -430,8 +378,6 @@ func TestWaveReleaseAnswersAChildOnAnUnreadRepositoryByWhatItsRecoveryWillDo(t *
 		}
 	}
 
-	// GitHub answers: the recovery records the parent, as its listing does; the release records the
-	// grandchild.
 	u.unread.Store(false)
 	if _, err := intake.ApplyFact(context.Background(), u.h.store.Pool(), "daemon", "recovery-"+middle, intake.ObservedIssue(u.statuses.issues[middle]), u.engine); err != nil {
 		t.Fatal(err)
@@ -448,7 +394,7 @@ func TestWaveReleaseAnswersAChildOnAnUnreadRepositoryByWhatItsRecoveryWillDo(t *
 func recordedChild(t *testing.T, h *harness, key string) *record.Issue {
 	t.Helper()
 	var got *record.Issue
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		got, err = record.NewStore().Issue(context.Background(), tx, key)
 		return err
@@ -458,19 +404,14 @@ func recordedChild(t *testing.T, h *harness, key string) *record.Issue {
 	return got
 }
 
-// A todo child whose parent the same wave releases out of triage is recorded in that one request,
-// in whichever order the wave names the two: the release records the parent from its own todo write
-// first, and the workflow, which records a child only under a recorded parent, then records the
-// child under it. Before, the parent was recorded only once its write's todo event came back
-// through the Dispatch consumer, so the release answered CHILD_NOT_RECORDED and the child waited for
-// the architect's retry after that event.
 func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
+	t.Parallel()
 	root, parent, child := "LEGION-208", "LEGION-209", "LEGION-210"
 	for _, wave := range [][]string{{parent, child}, {child, parent}} {
 		t.Run(strings.Join(wave, ","), func(t *testing.T) {
 			h := newHarness(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 			statuses := &statusRecorder{}
 			h.handler = NewServer("127.0.0.1", 8437, Options{
 				Steps:      config.DesignGateRootIssues.Steps(),
@@ -479,7 +420,7 @@ func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 				Handlers: []intake.Handler{engine, admit.New(records, engine, 8, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))}, Dispatch: statuses,
 			}).Handler
 			h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-			if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 			}); err != nil {
 				t.Fatalf("seed the live tree: %v", err)
@@ -502,20 +443,18 @@ func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 			if got := recordedChild(t, h, child); got == nil || got.Tree != root || got.LastDispatchSeq != 5 {
 				t.Fatalf("the child after the release = %#v, want it recorded in %s's tree at Dispatch's sequence 5", got, root)
 			}
-			if want := []statusWrite{{issue: parent, status: "todo"}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
+			if want := []statusWrite{{issue: parent, status: "todo", seq: 2}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
 				t.Fatalf("Dispatch writes = %#v, want only the parent's release", statuses.writes)
 			}
 		})
 	}
 }
 
-// A child whose parent still has not reached the daemon does not make an architect retry forever.
-// After the bounded backoff attempts, release_children answers CHILD_RELEASE_STALLED and queues one
-// notice to the architect that released it.
 func TestWaveReleaseBoundsAnUnrecordedChildRetryAndNotifiesTheArchitect(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	statuses := &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -525,7 +464,7 @@ func TestWaveReleaseBoundsAnUnrecordedChildRetryAndNotifiesTheArchitect(t *testi
 	}).Handler
 	root, parent, child := "LEGION-208", "LEGION-209", "LEGION-210"
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, put := range []error{
 			records.PutSlot(context.Background(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}),
 			records.PutReleaseRetry(context.Background(), tx, record.ReleaseRetry{Issue: child, Sequence: 5, Attempts: maxChildReleaseAttempts - 1, NextAt: time.Now().Add(-time.Second)}),
@@ -546,7 +485,7 @@ func TestWaveReleaseBoundsAnUnrecordedChildRetryAndNotifiesTheArchitect(t *testi
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{child}}, nil), http.StatusConflict, "CHILD_RELEASE_STALLED")
 	var notices int
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'child-release-stalled'`, root).Scan(&notices)
 	}); err != nil {
 		t.Fatalf("read the stalled notice: %v", err)

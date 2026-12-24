@@ -1,18 +1,23 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
-import { card, kbdHint, textMutedOnSurface } from "../../theme/classes";
+import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { useFootInset } from "../../hooks/useFootInset";
+import { card, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
 import { usePendingChord } from "./keymap";
 
-/** Shows a half-typed chord (`g …`) so the pending key is visible until it completes or times out. */
 export function ChordIndicator(): ReactNode {
   const pending = usePendingChord();
+  const indicatorRef = useRef<HTMLOutputElement>(null);
+  useFootInset(indicatorRef, pending !== "", "chord");
+  useFloatEdges(indicatorRef, pending !== "");
   if (pending === "") {
     return null;
   }
   return (
     <output
-      className={`fixed right-4 bottom-32 z-40 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg xl:bottom-16 ${card} ${textMutedOnSurface}`}
+      className={`fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-40 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
       data-testid="chord-indicator"
+      ref={indicatorRef}
     >
       <kbd className={`rounded px-1.5 py-0.5 font-mono text-xs font-medium ${kbdHint}`}>
         {pending}

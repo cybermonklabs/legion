@@ -1,39 +1,56 @@
-// Package reviewround writes the two sentences that end each task a reviewer is given: the
-// commit the reviewer's newest recorded deciding review read, and the entry of its round. Two
-// places write them, and both through Sentences: the workflow, onto each task of the reviewer it
-// queues (workflow's namingTheReviewRound), and the claim's send of a task that no such queue
-// named, a task the release before this one queued or an operator wrote (supervise's
-// Delivery.message), which names neither.
 package reviewround
 
-import "strconv"
+import "strings"
 
-// CommitLabel labels the commit a reviewer's task names (record.PhaseRow.ReviewedHead). The
-// reviewer's prompt and the merge gate of skill://legion-worker name it to the reviewer, which a
-// test ties to it, and the tests of the packages that read a reviewer's task name it by this
-// constant rather than type it again.
 const CommitLabel = "Last reviewed commit"
 
-// EntryLabel labels the entry of the round a reviewer's task names (record.PhaseRow.Entry). The
-// reviewer writes that number into the Legion footer of each review it submits for the task
-// (intake.PullRequestReview.LegionEntry), and only a review that names the entry that stands moves
-// the commit the reviewer read (workflow's reviewedCommitStays).
-const EntryLabel = "Review entry"
+const LaunchHeadLabel = "Recorded review head"
 
-// none is what each sentence names where there is no value for it: no commit, or no entry. A
-// commit is 40 hexadecimal characters and an entry a number, so neither is ever this word.
+const anotherAgentLabel = "Commit another agent's review read"
+
+func AnotherAgentsSentence(commit string) string {
+	if commit == "" {
+		return ""
+	}
+	return " " + anotherAgentLabel + ": " + commit + "."
+}
+
 const none = "none"
 
-// Sentences is the two sentences that end a reviewer's task, in this order:
-// " Last reviewed commit: <commit>." and " Review entry: <entry>.", each naming `none` where
-// commit is "" or entry is not above 0. It is the one place either sentence is written.
-func Sentences(commit string, entry int64) string {
+func RoundSentence(commit string) string {
 	if commit == "" {
 		commit = none
 	}
-	named := none
-	if entry > 0 {
-		named = strconv.FormatInt(entry, 10)
-	}
-	return " " + CommitLabel + ": " + commit + ". " + EntryLabel + ": " + named + "."
+	return CommitSentence(commit)
 }
+
+func CommitSentence(commit string) string {
+	return " " + CommitLabel + ": " + commit + "."
+}
+
+func Split(task string) (body, sentence string, named bool) {
+	label := " " + CommitLabel + ": "
+	at := strings.LastIndex(task, label)
+	if at < 0 {
+		return task, "", false
+	}
+	commit, last := strings.CutSuffix(task[at+len(label):], ".")
+	if !last || commit != none && !IsHead(commit) {
+		return task, "", false
+	}
+	return task[:at], task[at:], true
+}
+
+func IsHead(commit string) bool {
+	if len(commit) != 40 {
+		return false
+	}
+	for _, c := range []byte(commit) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"

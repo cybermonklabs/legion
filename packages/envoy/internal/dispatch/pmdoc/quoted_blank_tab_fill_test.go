@@ -2,17 +2,8 @@ package pmdoc
 
 import "testing"
 
-// A typed block no fence closes, in a list item of a quote, whose last lines hold the quote's
-// marker, a space and a tab: whether the browser editor's parser spreads the inner list turns on
-// where that tab's column lands, so it answers tight for two blank-looking lines with the item's
-// content four spaces in and spread for the same two lines with the content two spaces in. This
-// reader must answer what that parser answers for each; it may not answer one thing for the family.
-//
-// Every expectation is measured against that parser (packages/proof-editor's createHeadlessProof
-// with schema/blocks.json). Before this pull request this reader answered tight for the first two
-// and so stores the third as a document the browser draws otherwise; a reader that answers spread
-// for the first stores one the browser draws otherwise in its place (#2507).
 func TestATabFillInsideAQuotedItemFollowsTheBrowser(t *testing.T) {
+	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}"
 	for _, test := range []struct {
 		name     string
@@ -49,7 +40,7 @@ func TestATabFillInsideAQuotedItemFollowsTheBrowser(t *testing.T) {
 			if list == nil {
 				t.Fatalf("ParseForWrite(%q) holds no list inside its typed block", test.markdown)
 			}
-			if spread, _ := list.Attrs["spread"].(bool); spread != test.spread {
+			if spread := listSpread(list).Value(); spread != test.spread {
 				t.Errorf("ParseForWrite(%q) reads the typed block's list spread=%t, want %t, as the browser editor's parser reads it",
 					test.markdown, spread, test.spread)
 			}

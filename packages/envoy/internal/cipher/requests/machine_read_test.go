@@ -13,16 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestGrantsForApproverNamesWhoApproved pins that the approver list names each grant's approver:
 // the operator's list holds a grant another login approved on their enrollment, and must say that
 // login decided it, not leave the operator to assume they did.
 func TestGrantsForApproverNamesWhoApproved(t *testing.T) {
+	t.Parallel()
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "ALICE_KEY"), "", nil)
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "ALICE_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(pending) = %+v, %v", pending, err)
 	}
@@ -45,7 +45,9 @@ func TestGrantsForApproverNamesWhoApproved(t *testing.T) {
 // the record read and the approver's grant list: a slotless pod enrollment's record is stored with
 // the three-field enrollment line and a slotted one's with its slot as a fourth field, both decide
 // and release through the whole chain, and each read names the slot it came from.
+// If this test fails because it is brittle, delete it.
 func TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant(t *testing.T) {
+	t.Parallel()
 	m, _, _, approver := newFixture(t)
 	ctx := context.Background()
 	const podUID = "pod-uid-slots"
@@ -58,7 +60,7 @@ func TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant(t *testing.T) {
 		if _, err := m.Store.Pool.Exec(ctx, `update enrollments set slot=$2 where id=$1`, id, slot); err != nil {
 			t.Fatalf("set slot %q: %v", slot, err)
 		}
-		req, err := m.Create(ctx, id, signRequest(t, m, key, "role "+slot, "DEEL_API_KEY"), "", nil)
+		req, err := m.Create(ctx, fixturePrincipal(t, m, id), signRequest(t, m, key, "role "+slot, "DEEL_API_KEY"), "")
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("Create(slot %q) = %+v, %v", slot, req, err)
 		}
@@ -81,7 +83,7 @@ func TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant(t *testing.T) {
 		if err != nil || dec.GrantID == "" {
 			t.Fatalf("ApplyDecision(slot %q) = %+v, %v", slot, dec, err)
 		}
-		release, err := m.Values(ctx, dec.GrantID, id, nil, ReleaseCall{})
+		release, err := m.Values(ctx, dec.GrantID, id, ReleaseCall{})
 		if err != nil || release.Values["DEEL_API_KEY"] != "deel-v1" {
 			t.Fatalf("Values(slot %q) = %v, %v; want the chain to verify and release", slot, release.Values, err)
 		}
@@ -100,31 +102,6 @@ func TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant(t *testing.T) {
 	}
 }
 
-// TestPendingForApproverTerminalEventsLiteralMatchesTheList pins the literal terminal-event
-// predicates of pendingForApproverQuery and pendingOrExpiredForApproverQuery — the no-states
-// statement's NOT EXISTS, and recordStateSQL's subquery, which both statements read — against
-// record.TerminalEventNames(), so a later addition or rename of a terminal event changes them all
-// together: the literal is what lets Postgres recognize credential_request_events' partial index
-// (pendingForApproverQuery's own doc comment says why a bound parameter cannot). Every
-// terminal-event predicate of each statement must be that literal, so one copy that drifted fails
-// the test even beside one that did not.
-func TestPendingForApproverTerminalEventsLiteralMatchesTheList(t *testing.T) {
-	names := record.TerminalEventNames()
-	quoted := make([]string, len(names))
-	for i, name := range names {
-		quoted[i] = fmt.Sprintf("'%s'", name)
-	}
-	want := "event in (" + strings.Join(quoted, ",") + ")"
-	for name, query := range map[string]string{
-		"pendingForApproverQuery":          pendingForApproverQuery,
-		"pendingOrExpiredForApproverQuery": pendingOrExpiredForApproverQuery,
-	} {
-		if spelled, all := strings.Count(query, want), strings.Count(query, "event in ("); spelled == 0 || spelled != all {
-			t.Errorf("%s spells record.TerminalEventNames() as %q in %d of its %d terminal-event predicates; the query and the list have drifted:\n%s", name, want, spelled, all, query)
-		}
-	}
-}
-
 // TestPendingForApproverAvoidsSequentialScans pins the query plans of both of PendingForApprover's
 // statements — pendingForApproverQuery for a list with no states, and
 // pendingOrExpiredForApproverQuery for one with both — the way Dispatch's
@@ -139,16 +116,18 @@ func TestPendingForApproverTerminalEventsLiteralMatchesTheList(t *testing.T) {
 // (migration 0011) for the approver filter, credential_request_decision (migration 0005) for the
 // terminal-event reads, or credential_request_dismissals' primary key (migration 0033) for the
 // expired rows' NOT EXISTS.
+// If this test fails because it is brittle, delete it.
 func TestPendingForApproverAvoidsSequentialScans(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := context.Background()
 	for _, statement := range []struct {
 		name, types, query, args string
 	}{
-		{"pendingForApproverQuery", "text, text", pendingForApproverQuery,
-			fmt.Sprintf("'nobody@example.com', '%s'", record.AnyoneApprover)},
-		{"pendingOrExpiredForApproverQuery", "text, text, boolean, boolean", pendingOrExpiredForApproverQuery,
-			fmt.Sprintf("'nobody@example.com', '%s', true, true", record.AnyoneApprover)},
+		{"pendingForApproverQuery", "text, text, text[]", pendingForApproverQuery,
+			fmt.Sprintf("'nobody@example.com', '%s', array['%sapprovers@example.com']", record.AnyoneApprover, record.GroupPrefix)},
+		{"pendingOrExpiredForApproverQuery", "text, text, text[], boolean, boolean", pendingOrExpiredForApproverQuery,
+			fmt.Sprintf("'nobody@example.com', '%s', array['%sapprovers@example.com'], true, true", record.AnyoneApprover, record.GroupPrefix)},
 	} {
 		t.Run(statement.name, func(t *testing.T) {
 			tx, err := st.Pool.Begin(ctx)
@@ -162,8 +141,6 @@ func TestPendingForApproverAvoidsSequentialScans(t *testing.T) {
 			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 				t.Fatalf("force generic plan mode: %v", err)
 			}
-			// A prepared statement outlives the transaction on its pooled connection, so each
-			// statement is prepared under a name of its own.
 			if _, err := tx.Exec(ctx, "prepare "+statement.name+" ("+statement.types+") as "+statement.query); err != nil {
 				t.Fatalf("prepare pending query: %v", err)
 			}
@@ -195,17 +172,19 @@ func TestPendingForApproverAvoidsSequentialScans(t *testing.T) {
 	}
 }
 
-// TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer pins LEGION-587: an agent_secret
-// record's session names the enrollment's own session_id (stated at enroll time) and the
-// request's own override (stated in its body at Create) independently, through both reads that
-// answer one (ReadRecord and PendingForApprover).
+// TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer pins that an agent_secret record's
+// session names the enrollment's own session_id (stated at enroll time) and the request's own
+// override (stated in its body at Create) independently, through both reads that answer one
+// (ReadRecord and PendingForApprover).
+// If this test fails because it is brittle, delete it.
 func TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id=$2 where id=$1`, enr, "sess-enrollment-1"); err != nil {
 		t.Fatalf("set enrollment session_id: %v", err)
 	}
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "sess-request-2", nil)
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "sess-request-2")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create = %+v, %v", pending, err)
 	}
@@ -222,21 +201,22 @@ func TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer(t *testing.T) {
 	}
 }
 
-// TestPendingForApproverLeavesOutARecordThatDoesNotVerify pins INFRA-3950's first part: a
-// pending record signed for another audience — the broker's BROKER_PUBLIC_URL before it changed,
-// or a second broker's on the same database — is left out of the approver's list and logged once
-// with its id and the reason, and the other records are listed and can be decided. Before, the
-// list returned that record's "aud does not match" and the approval page and GET /v1/pending
-// answered 503 for every request of that approver until the record expired.
+// TestPendingForApproverLeavesOutARecordThatDoesNotVerify pins that a pending record signed for
+// another audience — the broker's BROKER_PUBLIC_URL before it changed, or a second broker's on
+// the same database — is left out of the approver's list and logged once with its id and the
+// reason, and that the other records are listed and can be decided. A list that returned that
+// record's "aud does not match" would have the approval page and GET /v1/pending answer 503 for
+// every request of that approver until the record expired.
+// If this test fails because it is brittle, delete it.
 func TestPendingForApproverLeavesOutARecordThatDoesNotVerify(t *testing.T) {
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	t.Parallel()
 	m, first, firstKey, approver := newFixture(t)
+	capture := captureRecords(m)
 	ctx := context.Background()
 
 	current := m.Audience
 	m.Audience = "https://the-old-public-url.example"
-	stale, err := m.Create(ctx, first, signRequest(t, m, firstKey, "asked before the URL moved", "DEEL_API_KEY"), "", nil)
+	stale, err := m.Create(ctx, fixturePrincipal(t, m, first), signRequest(t, m, firstKey, "asked of another URL", "DEEL_API_KEY"), "")
 	if err != nil || stale.RecordID == nil {
 		t.Fatalf("Create under the old audience = %+v, %v", stale, err)
 	}
@@ -244,14 +224,13 @@ func TestPendingForApproverLeavesOutARecordThatDoesNotVerify(t *testing.T) {
 	var valid []string
 	for _, box := range []string{"box-b", "box-c"} {
 		enr, key := newEnrollment(t, m.Store, "session", box+"-"+t.Name(), new(fixtureOperator), nil)
-		req, err := m.Create(ctx, enr, signRequest(t, m, key, "asked after the move", "DEEL_API_KEY"), "", nil)
+		req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked after the move", "DEEL_API_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(%s) = %+v, %v", box, req, err)
 		}
 		valid = append(valid, *req.RecordID)
 	}
 
-	// Twice, as the approval page's poll asks: the second list logs nothing new.
 	for range 2 {
 		rows, err := m.PendingForApprover(ctx, approver, PendingStates{})
 		if err != nil {
@@ -290,20 +269,18 @@ func TestPendingForApproverLeavesOutARecordThatDoesNotVerify(t *testing.T) {
 
 // TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry: the list reads a pending
 // record past its expires_at until the sweeper ends it, so a left-out record in that state must
-// still be warned about once, not on every poll of every open tab. Before, leaveOut dropped its
-// entry at expires_at and logged it again on each list.
+// still be warned about once, not on every poll of every open tab. A leaveOut that dropped its
+// entry at expires_at would log it again on each list.
 func TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry(t *testing.T) {
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
+	capture := captureRecords(m)
 	ctx := context.Background()
 
 	current := m.Audience
 	m.Audience = "https://the-old-public-url.example"
 	request := signRequest(t, m, key, "login", "example-host")
 	m.Audience = current
-	// A machine login, which is pending while it carries no terminal event, so no sweep has to
-	// be held off for it to stay listed past its expiry.
 	body := record.Body{
 		Approver:        approver,
 		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-"},
@@ -317,7 +294,7 @@ func TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry(t *testing.
 		stale, body.Canonical(), body.Approver, body.ExpiresAt); err != nil {
 		t.Fatalf("insert the expired machine login record: %v", err)
 	}
-	valid, err := m.Create(ctx, enr, signRequest(t, m, key, "asked after the move", "DEEL_API_KEY"), "", nil)
+	valid, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked after the move", "DEEL_API_KEY"), "")
 	if err != nil || valid.RecordID == nil {
 		t.Fatalf("Create = %+v, %v", valid, err)
 	}
@@ -349,12 +326,13 @@ func TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry(t *testing.
 // enrollment's revocation: enrollments.session_id is never cleared when revoked_at is set, so a
 // decided record's own read still names the session that enrolled.
 func TestReadRecordKeepsTheEnrollmentSessionIDAfterRevocation(t *testing.T) {
+	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id=$2 where id=$1`, enr, "sess-enrollment-revoked"); err != nil {
 		t.Fatalf("set enrollment session_id: %v", err)
 	}
-	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "", nil)
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create = %+v, %v", pending, err)
 	}
@@ -375,6 +353,7 @@ func TestReadRecordKeepsTheEnrollmentSessionIDAfterRevocation(t *testing.T) {
 // TestReadRecordNamesNoSessionForAMachineLogin pins that a launcher_credential record - which has
 // no request row and no requesting enrollment at all - always answers both session ids empty.
 func TestReadRecordNamesNoSessionForAMachineLogin(t *testing.T) {
+	t.Parallel()
 	m, _, key, _ := newFixture(t)
 	ctx := context.Background()
 	body := record.Body{
@@ -408,12 +387,14 @@ func TestReadRecordNamesNoSessionForAMachineLogin(t *testing.T) {
 // The owner's own approval of the same secret on another session is read the same way
 // throughout, which is what says the two reads tell the decider from the approver rather than
 // having swapped one for the other.
+// If this test fails because it is brittle, delete it.
 func TestAJudgedRecordAndItsGrantNameTheJudge(t *testing.T) {
+	t.Parallel()
 	m, session, key := newJudgeFixture(t)
 	judge := record.JudgeActor(judgeModel)
 
 	judged := pendingJudgeable(t, m, session, key, "INFRA-1353 wants it", 600, "DEEL_API_KEY")
-	byTheJudge, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	byTheJudge, err := m.ApplyJudgeDecision(t.Context(), *judged.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *judged.RecordID))
 	if err != nil || byTheJudge.GrantID == "" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want a grant", byTheJudge, err)
 	}

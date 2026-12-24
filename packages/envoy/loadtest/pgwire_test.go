@@ -7,13 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
-// The wire bytes in these tests are written with pgproto3's encoders, in the message order pgx
-// v5 sends: a pipeline (pgconn.Pipeline: Parse/Bind/Describe/Execute per statement, one Sync), a
-// batch in the statement-cache mode (one round trip that prepares every new statement with
-// Parse/Describe and a Sync, then one that runs them with Bind/Describe/Execute and a Sync), and a
-// simple Query. Each stream is fed to the parser in chunks of 1 to 7 bytes, so every frame and
-// the startup cross chunk boundaries.
-
 type encoder interface {
 	Encode(dst []byte) ([]byte, error)
 }
@@ -30,7 +23,6 @@ func wire(t *testing.T, messages ...encoder) []byte {
 	return b
 }
 
-// feed hands data to parse in chunks of 1 to 7 bytes, all at at.
 func feed(parse func([]byte, time.Time), data []byte, at time.Time) {
 	for i, size := 0, 1; i < len(data); size = size%7 + 1 {
 		end := min(i+size, len(data))
@@ -39,8 +31,6 @@ func feed(parse func([]byte, time.Time), data []byte, at time.Time) {
 	}
 }
 
-// startedConn is a connection whose client asked for TLS, was refused, and started up; the
-// server's answer to the startup has arrived.
 func startedConn(t *testing.T) (*wireCounters, *wireConn) {
 	t.Helper()
 	counters := &wireCounters{}
@@ -55,8 +45,6 @@ func startedConn(t *testing.T) (*wireCounters, *wireConn) {
 	return counters, c
 }
 
-// statement is one statement of a pipeline as pgconn sends it: the unnamed statement parsed,
-// bound and run.
 func statement(sql string) []encoder {
 	return []encoder{
 		&pgproto3.Parse{Query: sql}, &pgproto3.Bind{Parameters: [][]byte{[]byte("p")}},
@@ -85,13 +73,12 @@ func TestProxyCountsAPipelineAsOneRoomRoundTrip(t *testing.T) {
 	msgs = append(msgs, statement(`insert into doc_updates (artifact_id, version, update, content_changed) values ($1, $2, $3, $4)`)...)
 	msgs = append(msgs, statement(`select pg_notify('dispatch_doc_changed', $1)`)...)
 	msgs = append(msgs, &pgproto3.Sync{})
-	feed(c.frontend, wire(t, msgs...), time.Now())
+	feed(c.frontend, wire(t, msgs...), time.Unix(0, 0))
 	checkCounts(t, c, 1, 1)
 }
 
 func TestProxyCountsABatchAsItsTwoRoundTrips(t *testing.T) {
 	_, c := startedConn(t)
-	// pgx prepares the batch's new statements in one round trip, then runs them in another.
 	feed(c.frontend, wire(t,
 		&pgproto3.Parse{Name: "stmtcache_1", Query: `select count(*) from issues where project = $1`}, &pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_1"},
 		&pgproto3.Parse{Name: "stmtcache_2", Query: `update issues set rank = $2 where key = $1`}, &pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_2"},
@@ -99,15 +86,15 @@ func TestProxyCountsABatchAsItsTwoRoundTrips(t *testing.T) {
 		&pgproto3.Bind{PreparedStatement: "stmtcache_1"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{},
 		&pgproto3.Bind{PreparedStatement: "stmtcache_2"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{},
 		&pgproto3.Sync{},
-	), time.Now())
+	), time.Unix(0, 0))
 	checkCounts(t, c, 2, 0)
 }
 
 func TestProxyCountsASimpleQueryAsOneRoundTrip(t *testing.T) {
 	_, c := startedConn(t)
-	feed(c.frontend, wire(t, &pgproto3.Query{String: "begin; select 1; commit"}), time.Now())
+	feed(c.frontend, wire(t, &pgproto3.Query{String: "begin; select 1; commit"}), time.Unix(0, 0))
 	checkCounts(t, c, 1, 0)
-	feed(c.frontend, wire(t, &pgproto3.Query{String: "DELETE FROM doc_checkpoints WHERE artifact_id = 'x'"}), time.Now())
+	feed(c.frontend, wire(t, &pgproto3.Query{String: "DELETE FROM doc_checkpoints WHERE artifact_id = 'x'"}), time.Unix(0, 0))
 	checkCounts(t, c, 2, 1)
 }
 
@@ -118,12 +105,11 @@ func TestProxyClassifiesANamedStatementReusedByName(t *testing.T) {
 		&pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_doc"}, &pgproto3.Sync{},
 		&pgproto3.Parse{Name: "stmtcache_issue", Query: `select key from issues where id = $1`},
 		&pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_issue"}, &pgproto3.Sync{},
-	), time.Now())
+	), time.Unix(0, 0))
 	checkCounts(t, c, 2, 1)
-	// Later round trips name the statements only: the room one counts as room work by its name.
-	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_doc"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Now())
+	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_doc"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Unix(0, 0))
 	checkCounts(t, c, 3, 2)
-	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_issue"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Now())
+	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_issue"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Unix(0, 0))
 	checkCounts(t, c, 4, 2)
 }
 
@@ -136,13 +122,13 @@ func TestProxyCountsTheDocumentAdvisoryLockAsRoomWork(t *testing.T) {
 		{`select pg_advisory_lock(hashtext($1))`, true},
 		{`select pg_try_advisory_lock(hashtext($1))`, true},
 		{`SELECT pg_advisory_unlock(hashtext($1))`, true},
-		{`select pg_advisory_xact_lock($1)`, false}, // the events commit-order lock
+		{`select pg_advisory_xact_lock($1)`, false},
 		{`select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, false},
-		{`select pg_advisory_xact_lock(hashtext('dispatch-repo-project'), hashtext($1))`, false},
+		{`select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))`, false},
 	} {
 		counters, c := startedConn(t)
 		msgs := append(statement(tc.sql), &pgproto3.Sync{})
-		feed(c.frontend, wire(t, msgs...), time.Now())
+		feed(c.frontend, wire(t, msgs...), time.Unix(0, 0))
 		want := int64(0)
 		if tc.room {
 			want = 1
@@ -161,11 +147,8 @@ func TestProxyTimesAVersionInsertFromSyncToReadyForQuery(t *testing.T) {
 		&pgproto3.Sync{})
 	answer := wire(t, &pgproto3.ParseComplete{}, &pgproto3.BindComplete{}, &pgproto3.NoData{},
 		&pgproto3.CommandComplete{CommandTag: []byte("INSERT 0 1")}, &pgproto3.ReadyForQuery{TxStatus: 'I'})
-	// The server's goroutine may parse the answer before the client's parses the Sync: the two
-	// are paired by position either way.
 	feed(c.backend, answer, answered)
 	feed(c.frontend, wire(t, msgs...), sent)
-	// A round trip that inserts nothing is not timed: a query, or the insert's own prepare.
 	feed(c.frontend, wire(t, &pgproto3.Query{String: "select 1"}), sent)
 	feed(c.backend, wire(t, &pgproto3.RowDescription{}, &pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")}, &pgproto3.ReadyForQuery{TxStatus: 'I'}), answered)
 	feed(c.frontend, wire(t, &pgproto3.Parse{Name: "stmtcache_v", Query: `INSERT INTO artifact_versions (artifact_id) values ($1)`},
@@ -183,12 +166,10 @@ func TestProxyTimesAVersionInsertFromSyncToReadyForQuery(t *testing.T) {
 
 func TestProxyCountsAFlushThatAwaitsAnswers(t *testing.T) {
 	counters, c := startedConn(t)
-	// A Flush after messages that are answered is a round trip; a Flush with none is not; the
-	// Sync after is one more.
 	feed(c.frontend, wire(t,
 		&pgproto3.Parse{Query: `select version from doc_updates where artifact_id = $1`}, &pgproto3.Describe{ObjectType: 'S'}, &pgproto3.Flush{},
 		&pgproto3.Flush{}, &pgproto3.Sync{},
-	), time.Now())
+	), time.Unix(0, 0))
 	checkCounts(t, c, 2, 1)
 	if s := counters.snapshot(); s.FlushRoundTrips != 1 {
 		t.Fatalf("flush round trips = %d, want 1", s.FlushRoundTrips)
@@ -199,8 +180,8 @@ func TestProxyFollowsLargeFrames(t *testing.T) {
 	_, c := startedConn(t)
 	big := make([]byte, 200_000)
 	feed(c.frontend, wire(t, &pgproto3.Parse{Query: `insert into doc_updates values ($1)`},
-		&pgproto3.Bind{Parameters: [][]byte{big}}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Now())
-	feed(c.backend, wire(t, &pgproto3.DataRow{Values: [][]byte{big}}, &pgproto3.ReadyForQuery{TxStatus: 'I'}), time.Now())
+		&pgproto3.Bind{Parameters: [][]byte{big}}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Unix(0, 0))
+	feed(c.backend, wire(t, &pgproto3.DataRow{Values: [][]byte{big}}, &pgproto3.ReadyForQuery{TxStatus: 'I'}), time.Unix(0, 0))
 	checkCounts(t, c, 1, 1)
 	if len(c.front.frames.buf) != 0 || len(c.back.frames.buf) != 0 {
 		t.Fatalf("the parser holds %d and %d bytes after whole frames", len(c.front.frames.buf), len(c.back.frames.buf))
@@ -210,8 +191,8 @@ func TestProxyFollowsLargeFrames(t *testing.T) {
 func TestProxyGivesUpAnEncryptedConnection(t *testing.T) {
 	counters := &wireCounters{}
 	c := newWireConn(counters)
-	feed(c.frontend, wire(t, &pgproto3.SSLRequest{}), time.Now())
-	feed(c.backend, []byte{'S', 0x16, 0x03}, time.Now())
+	feed(c.frontend, wire(t, &pgproto3.SSLRequest{}), time.Unix(0, 0))
+	feed(c.backend, []byte{'S', 0x16, 0x03}, time.Unix(0, 0))
 	if !c.lost.Load() || counters.snapshot().UnparsedConnections != 1 {
 		t.Fatal("an accepted SSLRequest did not give the connection up")
 	}

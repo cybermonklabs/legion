@@ -7,18 +7,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// backstopFile is minimalFile with the key under test, written so each case names only its own
-// roles.
 func backstopFile(t *testing.T, body string) string {
 	t.Helper()
 	return writeConfigFile(t, minimalFile+"controller: daemon\n"+body)
 }
 
-// A file that names no bound runs every role on twice its own bound, which is what the approved
-// spec's Design says: the daemon's backstop bound is twice the role's, so the worker acts first
-// wherever it can act at all. The implementer and the reviewer wait four hours inside one call,
-// so theirs is eight; every other role's and the controller's is two. The floor each of them
-// must clear is the role's whole ladder, which is a different number and a shorter one.
 func TestTheStallBackstopDefaultsToTwiceTheRolesOwnBound(t *testing.T) {
 	cfg, err := Load(backstopFile(t, ""), noEnv)
 	if err != nil {
@@ -47,9 +40,6 @@ func TestTheStallBackstopDefaultsToTwiceTheRolesOwnBound(t *testing.T) {
 	}
 }
 
-// A role the key names runs on the bound it names, in hours and decimal hours alike, and every
-// role it leaves out keeps twice its own bound. The controller is a role the key may name,
-// as it is one `role_config_files` may name.
 func TestTheStallBackstopTakesAPerRoleBound(t *testing.T) {
 	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours:\n  implementer: 6\n  controller: 1.5\n"), noEnv)
 	if err != nil {
@@ -66,9 +56,7 @@ func TestTheStallBackstopTakesAPerRoleBound(t *testing.T) {
 	}
 }
 
-// 0 is the backstop off for that role, and it is the one value below the role's ladder the file
-// may set: no sweep acts on a role whose bound is 0, so nothing of the ladder is in its way.
-func TestAZeroStallBackstopSwitchesTheRoleOff(t *testing.T) {
+func TestAZeroStallBackstopSwitchesTheBackstopOffForThatRole(t *testing.T) {
 	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours: {tester: 0, implementer: 0}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -83,9 +71,6 @@ func TestAZeroStallBackstopSwitchesTheRoleOff(t *testing.T) {
 	}
 }
 
-// A bound below the role's whole ladder is refused with the arithmetic in the message, because
-// the daemon would end a turn the plugin it backs up is still recovering. The ladder's own length
-// passes: that is the first bound at which nothing of the plugin's is left to run.
 func TestAStallBackstopBelowTheLadderIsRefusedWithItsArithmetic(t *testing.T) {
 	_, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4}\n"), noEnv)
 	want := "worker_stall_backstop_hours.implementer (4h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
@@ -103,11 +88,6 @@ func TestAStallBackstopBelowTheLadderIsRefusedWithItsArithmetic(t *testing.T) {
 	}
 }
 
-// The floor covers a call the worker judges by its own declared deadline, not only one it judges
-// by the role's bound: the host clamps a declared deadline to an hour (R6), so a working call
-// can legitimately run that hour and the grace over it before the worker's own ladder takes its
-// first step. A deployment that shortens the bound below the hour has shortened nothing of that,
-// and the floor it leaves is still the hour's.
 func TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline(t *testing.T) {
 	env := envMap(map[string]string{"LEGION_STALL_CALL_BOUND_MS": "1800000"})
 	floor := StallDeclaredDeadlineCap + StallCallGrace + 2*StallStep
@@ -126,21 +106,12 @@ func TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline(t *testing.T) {
 		if got := cfg.StallLadderFor(role); got != floor {
 			t.Errorf("StallLadderFor(%s) = %s, want the hour the host clamps a declared deadline to, %s", role, got, floor)
 		}
-		// Twice a half-hour bound is below that floor, so the default every role the file leaves
-		// out runs on is the floor itself: a default below it would end a turn the file is
-		// refused for ending.
 		if got := cfg.StallBackstopFor(role); got != floor {
 			t.Errorf("StallBackstopFor(%s) = %s, want the floor %s: twice this bound is below it", role, got, floor)
 		}
 	}
 }
 
-// LEGION_STALL_CALL_BOUND_MS of 0 is the worker's call watch switched off, not a bound of zero:
-// no call is judged overdue and no step of the recovery ladder runs, so there is no ladder for
-// the daemon's bound to stay above and nothing of the worker's to finish first. Both the
-// backstop's default and its floor are reckoned from the role's own default bound, exactly as
-// though the deployment had set no bound at all — otherwise a deployment that asked the worker
-// to stop acting would have asked the daemon to end healthy turns nine minutes in.
 func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.T) {
 	env := envMap(map[string]string{"LEGION_STALL_CALL_BOUND_MS": "0"})
 	cfg, err := Load(backstopFile(t, ""), env)
@@ -161,8 +132,6 @@ func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.
 		}
 	}
 
-	// The floor is the role's own too, so a file that would have been refused with the watch on
-	// is refused with it off.
 	_, err = Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4}\n"), env)
 	want := "worker_stall_backstop_hours.implementer (4h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
 	if err == nil || err.Error() != want {
@@ -170,10 +139,6 @@ func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.
 	}
 }
 
-// The floor is the ladder the worker will actually run, so it reads the deployment's own
-// LEGION_STALL_* numbers where it sets them: one LEGION_STALL_CALL_BOUND_MS is every role's, as
-// the daemon copies one name from its own environment to every session, so a bound that clears
-// the default ladder can still be below the deployment's own.
 func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 	env := envMap(map[string]string{
 		"LEGION_STALL_CALL_BOUND_MS":  "21600000",
@@ -187,9 +152,6 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 		t.Fatalf("Load = %v, want %q", err, want)
 	}
 
-	// The same numbers move the default every role the file leaves out runs on, the
-	// implementer's included: the variable replaces the role's own default for every role alike,
-	// and the default is twice it.
 	cfg, err := Load(backstopFile(t, ""), env)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -203,8 +165,6 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 		}
 	}
 
-	// A value the worker's own plugin would refuse — not a whole number of milliseconds, or
-	// below zero — is the default there and here, since the default is what that worker runs on.
 	bad := envMap(map[string]string{"LEGION_STALL_CALL_BOUND_MS": "soon", "LEGION_STALL_STEP_MS": "-1"})
 	cfg, err = Load(backstopFile(t, ""), bad)
 	if err != nil {
@@ -215,27 +175,43 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 	}
 }
 
-// One LEGION_STALL_*_MS is read from the set of strings the plugin's own reader takes it from
-// and no other (`packages/pi-shared/src/stall-limits.ts`, integerSetting): the daemon's floor
-// must be computed from the bound the worker is actually running on, and a reader of another
-// grammar reads another bound. Every expectation below is what `Number.isInteger(Number(raw))
-// && Number(raw) >= 0` answers for that string.
+func TestTheStallBackstopRefusalNamesANumberOfATokensRunByItsKeyOrVariable(t *testing.T) {
+	const tail = "): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
+	for _, tc := range []struct {
+		name, body, want string
+		env              map[string]string
+	}{
+		{name: "a bound of many places", body: "worker_stall_backstop_hours: {implementer: 1.0123456789}\n",
+			want: "worker_stall_backstop_hours.implementer is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
+		{name: "a grace of many digits", body: "worker_stall_backstop_hours: {implementer: 6}\n", env: map[string]string{"LEGION_STALL_CALL_GRACE_MS": "36000000000"},
+			want: "worker_stall_backstop_hours.implementer (6h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + LEGION_STALL_CALL_GRACE_MS + 2 × 2m0s = their sum, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
+		{name: "a call bound of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "36000000000"},
+			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (LEGION_STALL_CALL_BOUND_MS + 5m0s + 2 × 2m0s = their sum, where the first number is the LEGION_STALL_CALL_BOUND_MS bound a call no deadline judges runs on" + tail},
+		{name: "a step of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_STEP_MS": "36000000000"},
+			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (1h0m0s + 5m0s + 2 × LEGION_STALL_STEP_MS = their sum, where the first number is the 1h0m0s bound a call no deadline judges runs on" + tail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(backstopFile(t, tc.body), envMap(tc.env))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Load = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestStallMillisecondsReadsThePluginsOwnSetOfStrings(t *testing.T) {
 	const none = -1
 	for _, tc := range []struct {
 		raw  string
-		want time.Duration // none where the plugin's default stands
+		want time.Duration
 	}{
 		{"5", 5 * time.Millisecond},
 		{"0", 0},
 		{"007", 7 * time.Millisecond},
 		{"1800000", 30 * time.Minute},
-		// The three strings the two grammars divide on: strconv.Atoi refuses each, and the
-		// plugin takes each.
 		{" 5 ", 5 * time.Millisecond},
 		{"0x10", 16 * time.Millisecond},
 		{"1.44e7", 4 * time.Hour},
-		// The rest of what Number reads.
 		{"0X10", 16 * time.Millisecond},
 		{"0o17", 15 * time.Millisecond},
 		{"0b101", 5 * time.Millisecond},
@@ -250,8 +226,6 @@ func TestStallMillisecondsReadsThePluginsOwnSetOfStrings(t *testing.T) {
 		{"\n7\t", 7 * time.Millisecond},
 		{"\u00a05\u00a0", 5 * time.Millisecond},
 		{"\v5", 5 * time.Millisecond},
-		// What Number answers NaN for, or no whole number of 0 or more: each is the plugin's
-		// default, and so this reader's.
 		{"", none},
 		{"   ", none},
 		{".5", none},
@@ -269,13 +243,7 @@ func TestStallMillisecondsReadsThePluginsOwnSetOfStrings(t *testing.T) {
 		{"0x", none},
 		{"0xzz", none},
 		{"1n", none},
-		// The one string the two read differently, and the reason: the daemon cannot hold a
-		// number of milliseconds a time.Duration has no room for.
 		{"1e21", none},
-		// The same line drawn through a based literal, which is read as a 64-bit integer
-		// before it is a number at all: the largest a Duration holds (maxStallMilliseconds,
-		// 0x8637bd05af6) is taken, the next one up and the largest literal ParseUint reads
-		// at all leave the plugin's default standing.
 		{"0x8637bd05af6", time.Duration(maxStallMilliseconds) * time.Millisecond},
 		{"0x8637bd05af7", none},
 		{"0xFFFFFFFFFFFFFFFF", none},
@@ -295,7 +263,6 @@ func TestStallMillisecondsReadsThePluginsOwnSetOfStrings(t *testing.T) {
 	}
 }
 
-// What the key refuses before anything else is read.
 func TestStallBackstopRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"not a mapping", "worker_stall_backstop_hours: 6\n",
@@ -320,24 +287,6 @@ func TestStallBackstopRefusals(t *testing.T) {
 	}
 }
 
-// The reader takes a LEGION_STALL_CALL_BOUND_MS of up to maxStallMilliseconds, which it
-// documents as the largest number of milliseconds a time.Duration holds, so every value it
-// takes must carry through the two sums this package computes from it. Before 68c0726e it did
-// not: the ladder adds the grace and two step gaps to a bound already at the Duration's own
-// ceiling, and StallBackstopFor doubles that bound, so both wrapped.
-//
-// The wrap inverts the two things this key exists for. A negative ladder is a floor every named
-// bound clears, so the refusal that stops a daemon ending a turn its worker's plugin is still
-// recovering accepts any bound at all; and a negative default is a bound every claim's recorded
-// last step is already past, so the sweep would end the turn of every claim in one, at once,
-// for ever. Measured at 9714c8241407: with the bound at the reader's own maximum the ladder is
-// -2562047h38m16.855551616s and the default backstop is -1.551616ms, and
-// `worker_stall_backstop_hours: {implementer: 0.5}` loads with `Config OK` (INFRA-1274, the
-// tester's round at 9714c8241407).
-//
-// Whatever the remedy — a saturating sum, or a reader bound that leaves the ladder room — the
-// property is the same: a bound the reader takes never yields a ladder or a default below the
-// ones the shipped numbers give.
 func TestEveryBoundTheReaderTakesLeavesAPositiveLadderAndDefault(t *testing.T) {
 	for _, raw := range []string{"9223372036854", "0x8637bd05af6", "4611686018428"} {
 		t.Run(raw, func(t *testing.T) {
@@ -358,7 +307,6 @@ func TestEveryBoundTheReaderTakesLeavesAPositiveLadderAndDefault(t *testing.T) {
 						role, backstop, ladder)
 				}
 			}
-			// And the floor still refuses what it exists to refuse.
 			if _, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 0.5}\n"), env); err == nil {
 				t.Error("a half-hour backstop bound loaded, want the floor's refusal")
 			}

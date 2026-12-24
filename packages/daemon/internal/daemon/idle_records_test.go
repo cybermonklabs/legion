@@ -3,14 +3,18 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// podReleaseRecords is every release, resume and hold the rig's project has recorded.
 func (r *idleRig) records(t *testing.T) store.PodReleaseRecords {
 	t.Helper()
 	records, err := r.st.PodReleaseRecords(context.Background(), "legion", time.Time{})
@@ -20,15 +24,12 @@ func (r *idleRig) records(t *testing.T) store.PodReleaseRecords {
 	return records
 }
 
-// INFRA-945 R6: a completed release is recorded with the run it released, the roles whose claims
-// it suspended and the size of the bundle it saved, so a deployment can count what release did
-// without reading the daemon's log.
-func TestAReleaseRecordsItsRolesAndTheBundleItSaved(t *testing.T) {
+func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
+	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	// Nothing is recorded until the release completes: the bundle is the teardown's to save.
 	if records := rig.records(t); len(records.Releases) != 0 {
 		t.Fatalf("releases recorded before the teardown = %+v, want none", records.Releases)
 	}
@@ -45,9 +46,8 @@ func TestAReleaseRecordsItsRolesAndTheBundleItSaved(t *testing.T) {
 	if len(recorded.Roles) != 1 || recorded.Roles[0] != "implementer" {
 		t.Errorf("release roles = %v, want the one role whose claim it suspended", recorded.Roles)
 	}
-	// The rig's launcher answers a four-byte bundle, which is what the release saved.
-	if recorded.BundleBytes != 4 {
-		t.Errorf("release bundle = %d bytes, want the 4 the rig's launcher answered", recorded.BundleBytes)
+	if recorded.BundleBytes != 0 {
+		t.Errorf("release bundle = %d bytes, want none: no release saves a bundle", recorded.BundleBytes)
 	}
 	if recorded.At.IsZero() {
 		t.Error("the release was recorded with no time")
@@ -57,11 +57,8 @@ func TestAReleaseRecordsItsRolesAndTheBundleItSaved(t *testing.T) {
 	}
 }
 
-// A release records the roles its own stops suspended and no others. A pod can hold a claim an
-// earlier release left `released` and no wake has brought back, and counting that claim here
-// would charge this release with a role it never touched — and charge a reader of the records
-// for the hours that role's pod was gone twice over.
 func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
+	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.releasedArchitect(t)
@@ -78,16 +75,12 @@ func TestAReleaseRecordsNoRoleAnEarlierReleaseSuspended(t *testing.T) {
 	}
 }
 
-// A pod the rule read as idle and still did not release is a hold, recorded with the rule's own
-// name for the reason and the detail that word leaves out. A pod that is simply not idle yet is
-// not: the idle rule reports a hold for every working pod on every tick, and recording those
-// would drown the ones that mean something.
 func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("quiet and held", func(t *testing.T) {
 		rig := newIdleRig(t)
-		// The session reported background work of its own: the pod is quiet, and the rule keeps it.
 		if _, err := rig.pool.Exec(ctx, `update claims set activity_background = true, activity_kinds = 'async-job'
 			where issue = $1`, rig.issue.Key); err != nil {
 			t.Fatalf("report background work: %v", err)
@@ -112,8 +105,6 @@ func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 			t.Errorf("releases = %+v, want none", records.Releases)
 		}
 
-		// A pod held again for the same reason is the same streak with another pass counted, not
-		// another row: a pod can be held for days, and the tick runs every minute.
 		rig.w.releaseIdlePod(ctx, rig.issue.Key)
 		records = rig.records(t)
 		if len(records.Holds) != 1 || records.Holds[0].Passes != 2 {
@@ -140,12 +131,11 @@ func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 	})
 }
 
-// A release the teardown could not finish keeps the pod, and the reason it read is recorded as a
-// hold in the same vocabulary the tick uses.
 func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
+	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	rig.rt.bundleErr = errors.New("the launcher is gone")
+	rig.rt.FailWorkspaceWork(rig.issue.Key, errors.New("the launcher is gone"))
 
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
 	rig.drain(t)
@@ -154,7 +144,68 @@ func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 	if len(records.Releases) != 0 {
 		t.Fatalf("releases = %+v, want none: the release did not finish", records.Releases)
 	}
-	if len(records.Holds) != 1 || records.Holds[0].Reason != workflow.IdleHoldBundleSave.String() {
-		t.Fatalf("holds = %+v, want the one %s", records.Holds, workflow.IdleHoldBundleSave)
+	if len(records.Holds) != 1 || records.Holds[0].Reason != workflow.IdleHoldWorkspaceUnread.String() {
+		t.Fatalf("holds = %+v, want the one %s", records.Holds, workflow.IdleHoldWorkspaceUnread)
+	}
+}
+
+func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRig(t)
+	rig.publishWorkerEvents()
+	rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
+	rig.drain(t)
+	published, queued := rig.releaseEvents(t)
+	if len(queued) != 0 {
+		t.Fatalf("release events still queued after the drain = %+v, want none: each is published", queued)
+	}
+	rig.wantOneReleaseEvent(t, published)
+}
+
+func (r *idleRig) publishWorkerEvents() {
+	r.w.stateRun = stateTestRun
+	r.rt.ScriptIssuePod(r.issue.Key, releasedPodUID)
+	r.st.PublishWorkerEvents(r.w.queueWorkerEvent)
+}
+
+func (r *idleRig) releaseEvents(t *testing.T) (published, queued []workerevent.Event) {
+	t.Helper()
+	releases := func(payload any) []workerevent.Event {
+		event, _ := payload.(record.WorkerEvent)
+		return slices.DeleteFunc(slices.Clone(event.Events), func(item workerevent.Event) bool {
+			return item.Kind != workerevent.Release
+		})
+	}
+	for _, publish := range r.runner.notices.(*outboxPublisher).publishes() {
+		published = append(published, releases(publish.payload)...)
+	}
+	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where kind = $1 order by id`,
+		string(record.OutboxKindWorkerEvent))
+	if err != nil {
+		t.Fatalf("read the queued worker events: %v", err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var held record.OutboxRow
+		err := row.Scan(&held.ID, &held.Kind, &held.Issue, &held.Payload)
+		return held, err
+	})
+	if err != nil {
+		t.Fatalf("read the queued worker events: %v", err)
+	}
+	for _, row := range held {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			t.Fatalf("decode the queued worker event %d: %v", row.ID, err)
+		}
+		queued = append(queued, releases(payload)...)
+	}
+	return published, queued
+}
+
+func (r *idleRig) wantOneReleaseEvent(t *testing.T, releases []workerevent.Event) {
+	t.Helper()
+	if len(releases) != 1 || releases[0].Issue != r.issue.Key || releases[0].Role != "implementer" ||
+		releases[0].Session != "ses-implementer" || releases[0].Pod != releasedPodUID {
+		t.Fatalf("release events = %+v, want the released pod and its implementer session once", releases)
 	}
 }

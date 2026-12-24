@@ -11,7 +11,10 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,21 +24,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sourceToken is the read-only token the tests' Source mints, and the bearer the fake GitHub
-// requires of every read.
 const sourceToken = "ghs_leak_check_read"
 
-// checkRepository is the repository these tests' Source reads the check from, a stand-in for the
-// one a deployment names (Setting.Repository): every cause sentence names it.
 var checkRepository = ghrepo.MustParse("example-org/deployment")
 
-// tarballRoute is the path GitHub serves the check's repository's tarball under, a tag after it.
 var tarballRoute = "/repos/" + checkRepository.String() + "/tarball/"
 
-// checkGitHub is a fake GitHub serving the tarball route of the check's repository, with a count
-// of the reads made at each tag. answer serves a read at tag; any other route fails the test.
 type checkGitHub struct {
 	url string
 
@@ -60,14 +59,12 @@ func serveCheck(t *testing.T, answer func(w http.ResponseWriter, r *http.Request
 	return fake
 }
 
-// readsOf is how many reads the fake was asked at tag.
 func (f *checkGitHub) readsOf(tag string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.reads[tag]
 }
 
-// total is a fake's whole read count, every tag together.
 func (f *checkGitHub) total() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -78,7 +75,6 @@ func (f *checkGitHub) total() int {
 	return total
 }
 
-// sourceOver is a Source reading checkRepository at url, whose every mint is counted in mints.
 func sourceOver(url string, mints *atomic.Int32) *Source {
 	return &Source{Repository: checkRepository, API: url, Token: func(context.Context) (string, error) {
 		mints.Add(1)
@@ -86,18 +82,88 @@ func sourceOver(url string, mints *atomic.Int32) *Source {
 	}}
 }
 
-// answerCheck answers every read with a tarball of a check that runs, its launcher marked with
-// the tag read, so two tags serve two bodies.
 func answerCheck(t *testing.T) func(w http.ResponseWriter, r *http.Request, tag string) {
 	return func(w http.ResponseWriter, _ *http.Request, tag string) {
 		_, _ = w.Write(wholeCheck(t, marked(tag)))
 	}
 }
 
-// Launchers that ask at once share one read: eight goroutines released together from a barrier
-// are served one body from one request. A second ask at that tag reads nothing, an ask at a
-// second tag reads that tag once, and a fresh Source — a daemon that restarted — reads again.
+func TestSourceUsesTagManifest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		tag        string
+		config     bool
+		wantConfig bool
+	}{
+		{"leak-check-v68", true, false},
+		{"leak-check-v69", true, true},
+		{"leak-check-v70", true, true},
+		{"leak-check-v69", false, true},
+	} {
+		t.Run(fmt.Sprintf("%s/config=%t", tc.tag, tc.config), func(t *testing.T) {
+			files := theCheck(answersItsHelp)
+			if tc.config {
+				files["gitleaks.toml"] = leakguardtest.Member{Body: "title = 'test'\n", Mode: 0o644}
+			}
+			raw := leakguardtest.GitHubTarball(t, files)
+			fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) { _, _ = w.Write(raw) })
+			var mints atomic.Int32
+			got, err := sourceOver(fake.url, &mints).Get(bound(t), tc.tag)
+			if tc.wantConfig && !tc.config {
+				if err == nil || !strings.Contains(err.Error(), "gitleaks.toml") {
+					t.Fatalf("Source.Get without gitleaks.toml: %v, want a missing config error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if _, err := unpackServed(got.Body, dir); err != nil {
+				t.Fatal(err)
+			}
+			names := []string{"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt"}
+			if tc.wantConfig {
+				names = append(names, "gitleaks.toml")
+			}
+			want := sha256sumLineDigest(t, dir, names)
+			if got.ManifestSHA256 != want {
+				t.Fatalf("Source.Get manifest = %s, want %s for %v", got.ManifestSHA256, want, names)
+			}
+			if err := os.WriteFile(filepath.Join(dir, tagFile), []byte(tc.tag+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := []string{TagVariable + "=" + tc.tag, CheckerVar + "=" + want}
+			check, err := Installed(env, dir)
+			if err != nil {
+				t.Fatalf("Installed: %v", err)
+			}
+			g := New(Options{Check: check, Env: env, PrivateCopyBase: t.TempDir()})
+			run, err := g.sharedCheck("verify the copied scanner config")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(run.remove)
+			config, err := os.ReadFile(filepath.Join(run.dir, "gitleaks.toml"))
+			if tc.wantConfig {
+				if err != nil || string(config) != files["gitleaks.toml"].Body {
+					t.Fatalf("private config = %q, %v; want the verified config", config, err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "gitleaks.toml"), []byte("changed\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Installed(env, dir); err == nil {
+					t.Fatal("Installed accepted an altered config")
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("private config for old tag = %q, %v; want no config", config, err)
+			}
+		})
+	}
+}
+
 func TestOneReadServesEveryLauncherThatAsksForATag(t *testing.T) {
+	t.Parallel()
 	fake := serveCheck(t, answerCheck(t))
 	var mints atomic.Int32
 	source := sourceOver(fake.url, &mints)
@@ -163,9 +229,8 @@ func TestOneReadServesEveryLauncherThatAsksForATag(t *testing.T) {
 	}
 }
 
-// The body the source serves is the leak-check directory alone, the paths its own with no
-// repository prefix, and the digest its frames declare is the body's SHA-256.
 func TestTheServedBodyIsTheDirectoryAloneWithItsDigest(t *testing.T) {
+	t.Parallel()
 	files := theCheck(answersItsHelp)
 	raw := leakguardtest.GitHubTarball(t, files)
 	fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) { _, _ = w.Write(raw) })
@@ -178,7 +243,7 @@ func TestTheServedBodyIsTheDirectoryAloneWithItsDigest(t *testing.T) {
 	if got.Tag != theTag || got.Frames[0].SHA256 != hex.EncodeToString(sum[:]) {
 		t.Fatalf("served frames declaring %s at %s, want %s at the body's SHA-256 %x", got.Frames[0].SHA256, got.Tag, theTag, sum)
 	}
-	manifest, err := Manifest(func(name string) ([]byte, error) {
+	manifest, err := Manifest(theTag, func(name string) ([]byte, error) {
 		member, found := files[name]
 		if !found {
 			return nil, fs.ErrNotExist
@@ -204,17 +269,16 @@ func TestTheServedBodyIsTheDirectoryAloneWithItsDigest(t *testing.T) {
 	}
 }
 
-// A tag not of the published shape is refused before anything is minted or asked of GitHub: it
-// would otherwise become a path of a GitHub API endpoint.
 func TestABadTagIsRefusedBeforeAnyMintOrRequest(t *testing.T) {
+	t.Parallel()
 	fake := serveCheck(t, func(w http.ResponseWriter, r *http.Request, _ string) { githubtest.Unexpected(t, w, r) })
 	var mints atomic.Int32
 	source := sourceOver(fake.url, &mints)
 	for _, tag := range []string{"", "v15", "leak-check-v0", "leak-check-v015", "leak-check-v15/../../../user", "leak-check-v15\n", "LEAK-CHECK-V15"} {
 		_, err := source.Get(bound(t), tag)
 		want := RefusalPrefix + fmt.Sprintf("the pod asked for the tag %q, which is not of the published shape leak-check-v<n>", tag)
-		if err == nil || err.Error() != want {
-			t.Errorf("the tag %q = %v, want %q", tag, err, want)
+		if err == nil || err.Error() != want || TransientRead(err) {
+			t.Errorf("the tag %q = %v, want %q, no TransientRead", tag, err, want)
 		}
 	}
 	if minted := mints.Load(); minted != 0 || fake.total() != 0 {
@@ -222,9 +286,8 @@ func TestABadTagIsRefusedBeforeAnyMintOrRequest(t *testing.T) {
 	}
 }
 
-// GitHub refusing the read is refused with its status and the first line of its answer, and a
-// refused read is not kept: the next ask reads again.
 func TestARefusedReadIsRefusedWithGitHubsAnswerAndNotKept(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -266,11 +329,8 @@ func TestARefusedReadIsRefusedWithGitHubsAnswerAndNotKept(t *testing.T) {
 	}
 }
 
-// A refusal of GitHub's longer than refusalBodyBytes whose bound falls inside a URL's user name,
-// before its "@", is refused with a cause that holds no part of that user name: the read knows its
-// bound cut the body and drops the run it stopped inside before the URL rule reads it. A cut made
-// first leaves the user name's start where the rule reads it as the URL's host.
 func TestARefusalCutInsideAURLsUserNameIsRefusedWithNoPartOfIt(t *testing.T) {
+	t.Parallel()
 	cutAt := "https://" + plantedToken[:8]
 	answer := strings.Repeat(" ", refusalBodyBytes-len(cutAt)) + "https://" + plantedToken + "@codeload.example/legacy.tar.gz"
 	if !strings.HasSuffix(answer[:refusalBodyBytes], cutAt) {
@@ -291,9 +351,8 @@ func TestARefusalCutInsideAURLsUserNameIsRefusedWithNoPartOfIt(t *testing.T) {
 	}
 }
 
-// A 401 is GitHub no longer taking the token the read was made with: the read calls Forget once,
-// so the next mint is a new token, and the read is not kept. Any other refusal forgets nothing.
 func TestAReadAnswered401ForgetsTheTokenAndIsNotKept(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -340,9 +399,8 @@ func TestAReadAnswered401ForgetsTheTokenAndIsNotKept(t *testing.T) {
 	}
 }
 
-// A tarball with no leak-check directory, and one whose directory holds no file, are each
-// refused naming the tarball and the tag, and neither is kept: the next ask reads again.
 func TestATarballWithoutTheCheckIsRefusedAndNotKept(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		raw  func(t *testing.T) []byte
@@ -387,20 +445,20 @@ func TestATarballWithoutTheCheckIsRefusedAndNotKept(t *testing.T) {
 	}
 }
 
-// A mint that fails is refused with the sentence the token function wrote, asks GitHub nothing,
-// and is not kept.
 func TestAFailedMintIsRefusedWithItsSentenceAndNotKept(t *testing.T) {
+	t.Parallel()
 	fake := serveCheck(t, answerCheck(t))
 	var mints atomic.Int32
 	const sentence = "the daemon could not mint its read-only token for example-org/deployment: the App has no installation on example-org"
+	mintFailure := errors.New(sentence)
 	source := &Source{Repository: checkRepository, API: fake.url, Token: func(context.Context) (string, error) {
 		if mints.Add(1) == 1 {
-			return "", errors.New(sentence)
+			return "", mintFailure
 		}
 		return sourceToken, nil
 	}}
-	if _, err := source.Get(bound(t), theTag); err == nil || err.Error() != RefusalPrefix+sentence {
-		t.Fatalf("a failed mint = %v, want %q", err, RefusalPrefix+sentence)
+	if _, err := source.Get(bound(t), theTag); err == nil || err.Error() != RefusalPrefix+sentence || !errors.Is(err, mintFailure) || TransientRead(err) {
+		t.Fatalf("a failed mint = %v, want %q wrapping the mint's own error", err, RefusalPrefix+sentence)
 	}
 	if fake.total() != 0 {
 		t.Fatalf("a failed mint made %d reads, want none", fake.total())
@@ -413,8 +471,8 @@ func TestAFailedMintIsRefusedWithItsSentenceAndNotKept(t *testing.T) {
 	}
 }
 
-// A read GitHub never answers ends at the read's bound, with a sentence naming the bound.
 func TestAReadThatDoesNotAnswerEndsAtItsBound(t *testing.T) {
+	t.Parallel()
 	fake := serveCheck(t, func(_ http.ResponseWriter, r *http.Request, _ string) { <-r.Context().Done() })
 	var mints atomic.Int32
 	source := sourceOver(fake.url, &mints)
@@ -426,9 +484,112 @@ func TestAReadThatDoesNotAnswerEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// A caller that stops waiting is refused alone: the read it started goes on, and another caller
-// waiting on it is served the body, from that one read.
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
+
+func TestOnlyGitHubsTroubleIsATransientRead(t *testing.T) {
+	t.Parallel()
+	answered := func(status int) func(t *testing.T) (*Source, context.Context) {
+		return func(t *testing.T) (*Source, context.Context) {
+			fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `{"message":"%s"}`+"\n", http.StatusText(status))
+			})
+			var mints atomic.Int32
+			return sourceOver(fake.url, &mints), bound(t)
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		source    func(t *testing.T) (*Source, context.Context)
+		tag       string
+		transient bool
+	}{
+		{"HTTP 500", answered(http.StatusInternalServerError), theTag, true},
+		{"HTTP 502", answered(http.StatusBadGateway), theTag, true},
+		{"HTTP 503", answered(http.StatusServiceUnavailable), theTag, true},
+		{"HTTP 429", answered(http.StatusTooManyRequests), theTag, true},
+		{"the transport fails", func(t *testing.T) (*Source, context.Context) {
+			var mints atomic.Int32
+			source := sourceOver("https://api.invalid", &mints)
+			source.Client = &http.Client{Transport: failingTransport{err: errors.New("connection reset by peer")}}
+			return source, bound(t)
+		}, theTag, true},
+		{"the read's bound passes", func(t *testing.T) (*Source, context.Context) {
+			fake := serveCheck(t, func(_ http.ResponseWriter, r *http.Request, _ string) { <-r.Context().Done() })
+			var mints atomic.Int32
+			source := sourceOver(fake.url, &mints)
+			source.ReadBound = 50 * time.Millisecond
+			return source, bound(t)
+		}, theTag, true},
+		{"HTTP 404, a tag the repository does not hold", answered(http.StatusNotFound), theTag, false},
+		{"HTTP 401 to a Source that forgets the token", func(t *testing.T) (*Source, context.Context) {
+			source, ctx := answered(http.StatusUnauthorized)(t)
+			source.Forget = func() {}
+			return source, ctx
+		}, theTag, true},
+		{"HTTP 401 to a Source that cannot forget its token", answered(http.StatusUnauthorized), theTag, false},
+		{"HTTP 403 that is no rate limit", answered(http.StatusForbidden), theTag, false},
+		{"HTTP 403 carrying GitHub's rate limit", func(t *testing.T) (*Source, context.Context) {
+			fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprintln(w, `{"message":"API rate limit exceeded"}`)
+			})
+			var mints atomic.Int32
+			return sourceOver(fake.url, &mints), bound(t)
+		}, theTag, true},
+		{"a tarball whose body stops arriving", func(t *testing.T) (*Source, context.Context) {
+			whole := wholeCheck(t, marked(theTag))
+			fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+				w.Header().Set("Content-Length", strconv.Itoa(len(whole)))
+				_, _ = w.Write(whole[:len(whole)/2])
+			})
+			var mints atomic.Int32
+			return sourceOver(fake.url, &mints), bound(t)
+		}, theTag, true},
+		{"a tarball with no leak-check directory", func(t *testing.T) (*Source, context.Context) {
+			raw := leakguardtest.Tarball(t, map[string]leakguardtest.Member{
+				leakguardtest.TarballPrefix + "README.md": {Body: "the rest of the repository\n", Mode: 0o644},
+			})
+			fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, _ string) { _, _ = w.Write(raw) })
+			var mints atomic.Int32
+			return sourceOver(fake.url, &mints), bound(t)
+		}, theTag, false},
+		{"a failed mint", func(t *testing.T) (*Source, context.Context) {
+			return &Source{Repository: checkRepository, API: "https://api.invalid", Token: func(context.Context) (string, error) {
+				return "", errors.New("the daemon could not mint its read-only token for " + checkRepository.String())
+			}}, bound(t)
+		}, theTag, false},
+		{"a tag not of the published shape", answered(http.StatusBadGateway), "leak-check-v015", false},
+		{"a caller that stopped waiting", func(t *testing.T) (*Source, context.Context) {
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			source := &Source{Repository: checkRepository, API: "https://api.invalid", Token: func(context.Context) (string, error) {
+				<-release
+				return "", errors.New("the mint the caller stopped waiting on")
+			}}
+			ctx, cancel := context.WithCancel(bound(t))
+			cancel()
+			return source, ctx
+		}, theTag, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, ctx := tc.source(t)
+			_, err := source.Get(ctx, tc.tag)
+			if err == nil || !strings.HasPrefix(err.Error(), RefusalPrefix) {
+				t.Fatalf("the read = %v, want a refusal in its cause sentence", err)
+			}
+			if got := TransientRead(err); got != tc.transient {
+				t.Fatalf("the refusal %q is a TransientRead %v, want %v", err, got, tc.transient)
+			}
+		})
+	}
+}
+
 func TestACallerThatGivesUpDoesNotEndTheReadOthersWaitOn(t *testing.T) {
+	t.Parallel()
 	arrived, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	fake := serveCheck(t, func(w http.ResponseWriter, r *http.Request, tag string) {
@@ -449,7 +610,7 @@ func TestACallerThatGivesUpDoesNotEndTheReadOthersWaitOn(t *testing.T) {
 		_, err := source.Get(gaveUp, theTag)
 		first <- err
 	}()
-	<-arrived
+	testwait.Receive(t, "the first read to reach the fake", arrived)
 	type answer struct {
 		served Served
 		err    error
@@ -475,9 +636,8 @@ func TestACallerThatGivesUpDoesNotEndTheReadOthersWaitOn(t *testing.T) {
 	}
 }
 
-// GitHub answers the tarball route with a redirect to its download host. The read asks with the
-// token and GitHub's headers, follows the redirect, and hands the download host no token.
 func TestTheReadFollowsGitHubsRedirectAndHandsTheDownloadHostNoToken(t *testing.T) {
+	t.Parallel()
 	const downloads = "codeload.leak-check.test"
 	raw := leakguardtest.GitHubTarball(t, theCheck(answersItsHelp))
 	var downloadAuth atomic.Value
@@ -527,37 +687,17 @@ func TestTheReadFollowsGitHubsRedirectAndHandsTheDownloadHostNoToken(t *testing.
 	}
 }
 
-// closedAddress is an address on 127.0.0.1 that nothing listens on: a port the test held and let
-// go, so a dial there is refused.
-func closedAddress(t *testing.T) string {
-	t.Helper()
-	held, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("hold a port: %v", err)
-	}
-	address := held.Addr().String()
-	if err := held.Close(); err != nil {
-		t.Fatalf("let the port go: %v", err)
-	}
-	return address
-}
-
-// GitHub answers a tarball read with a redirect to its download host, whose URL carries a token
-// of its own in its query, and a redirect can name a userinfo too. A read whose redirect leads to
-// a port nothing listens on fails, and Go's client writes the URL it last asked into that error:
-// its query whole, and its user name (it masks only a password). The read is refused with a cause
-// that names the failure and the URL's host and path, and holds no part of the credential.
 func TestAReadRedirectedWithAURLCredentialIsRefusedWithACauseThatHoldsNoneOfIt(t *testing.T) {
-	dead := closedAddress(t)
-	const download = "/theorem-labs/agent-infra/legacy.tar.gz/refs/tags/" + theTag
+	t.Parallel()
+	dead := testport.Refused(t)
+	const download = "/example-org/deployment/legacy.tar.gz/refs/tags/" + theTag
 	for _, tc := range []struct {
-		name, redirect string
-		// transport is what Go's client writes of the credential into the read's own error.
-		transport string
+		name, redirect       string
+		transport, authority string
 	}{
-		{"a token in the redirect's query", "http://" + dead + download + "?token=" + plantedToken, "?token=" + plantedToken},
-		{"a token as the redirect's user name", "http://" + plantedToken + "@" + dead + download, plantedToken + "@"},
-		{"a token as the redirect's password", "http://" + plantedUserinfo + "@" + dead + download, "user:***@"},
+		{"a token in the redirect's query", "http://" + dead + download + "?token=" + plantedToken, "?token=" + plantedToken, dead},
+		{"a token as the redirect's user name", "http://" + plantedToken + "@" + dead + download, plantedToken + "@", redact.URLWithCredentials},
+		{"a token as the redirect's password", "http://" + plantedUserinfo + "@" + dead + download, "user:***@", redact.URLWithCredentials},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := githubtest.Server(t, githubtest.Spec{Token: sourceToken, Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -567,8 +707,6 @@ func TestAReadRedirectedWithAURLCredentialIsRefusedWithACauseThatHoldsNoneOfIt(t
 				}
 				http.Redirect(w, r, tc.redirect, http.StatusFound)
 			}})
-			// The control: the same read made with the client the Source uses fails with an error
-			// that holds the credential.
 			request, err := http.NewRequestWithContext(bound(t), http.MethodGet, api+tarballRoute+theTag, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -589,7 +727,7 @@ func TestAReadRedirectedWithAURLCredentialIsRefusedWithACauseThatHoldsNoneOfIt(t
 				t.Fatalf("the read through the redirect to %s was served, want it refused", dead)
 			}
 			cause := err.Error()
-			if want := RefusalPrefix + "the daemon could not read " + checkRepository.String() + " at " + theTag + `: Get "http://` + dead + download + `": `; !strings.HasPrefix(cause, want) {
+			if want := RefusalPrefix + "the daemon could not read " + checkRepository.String() + " at " + theTag + `: Get "http://` + tc.authority + download + `": `; !strings.HasPrefix(cause, want) {
 				t.Errorf("the cause is %q, want it to begin %q: the URL's host and path, and nothing of its credential", cause, want)
 			}
 			if part := partOf(cause, plantedToken); part != "" {

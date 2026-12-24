@@ -11,34 +11,13 @@ import (
 	"time"
 )
 
-// The list the deleter's cover is built from, held to what this package's cases plant and to what
-// the deleter is told: the bait the swap case plants under every path a role's own namespace
-// replaces (volumedelete_test.go), and the command line the deleter reads its cover from.
-
-// replacedBait is one path a role's own mount namespace replaces, with what the swap case plants
-// under it and what a reader is told when the bait is gone.
 type replacedBait struct {
-	what  string
-	dir   string
-	files []string
-	// within is the directory under dir that the swap case's link names, where it does not name
-	// dir itself: the deleter's /proc is a procfs of its own, whose links (/proc/1/root,
-	// /proc/1/cwd) name the deleter's own root, and this kernel follows a link the recursion
-	// re-opens (volumedir.go), so a removal let into the procfs would go on through them into all
-	// the deleter sees, /legion with it. A directory only the container's tree holds is reached
-	// through a cover that shows that tree, and is nothing in a procfs.
+	what   string
+	dir    string
+	files  []string
 	within string
 }
 
-// roleReplacedBait is every path a role's own mount namespace replaces, written out with its
-// bait. It is written out here rather than taken from the list the code holds
-// (RoleCover.replaced): a path dropped from that list is a bait the swap case still plants and
-// the deleter no longer covers, which that case goes red by name for, and a path added to that
-// list with no bait here is TestTheCoverNamesEveryPathARolesNamespaceReplaces gone red by name.
-//
-// The image's own paths are under system, which a case points at a tree of its own
-// (useRoleSystemRoot), since nothing can plant a file in the machine's /proc or /dev/pts and
-// nothing of this package may plant one in the machine's /tmp.
 func roleReplacedBait(cover RoleCover, system string) []replacedBait {
 	return []replacedBait{
 		{"the fixed root's gh mount point, where the role's own bundle is bound", filepath.Join(cover.FixedRoot, RoleGHDir), []string{"hosts.yml"}, ""},
@@ -68,12 +47,8 @@ func roleReplacedBait(cover RoleCover, system string) []replacedBait {
 	}
 }
 
-// swapTarget is the path the swap case's link names for this bait: the covered path itself, or
-// the directory under it where the link cannot name the path (within).
 func (b replacedBait) swapTarget() string { return filepath.Join(b.dir, b.within) }
 
-// plantReplacedBait plants one bait under every path of that list and answers them by what each
-// path is, so a case that reads them back names the cover that let a deletion through.
 func plantReplacedBait(t *testing.T, cover RoleCover, system string, at time.Time) map[string][]baitFile {
 	t.Helper()
 	planted := map[string][]baitFile{}
@@ -83,16 +58,18 @@ func plantReplacedBait(t *testing.T, cover RoleCover, system string, at time.Tim
 	return planted
 }
 
-// Every path a role's own mount namespace replaces, written out, against the one list the code
-// holds (RoleCover.replaced): the swap case plants a bait under each of these, so a path dropped
-// from that list is this case naming the path that left and that case naming the bait that went,
-// and a path added to it is this case naming the path that arrived with no bait planted under
-// it. The cover is the pod's own, written out as the worker image lays it out, with the
-// launcher's own construction of it read back beside it (roleCoverFor).
 func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
+	t.Parallel()
 	cover := podCover()
-	if built := roleCoverFor(cover.RolesDir); built != cover {
+	if built := roleCoverFor(cover.RolesDir, false); built != cover {
 		t.Errorf("the launcher builds the cover %+v for an issue pod, want the layout of the worker image, %+v", built, cover)
+	}
+	virtual := roleCoverFor(cover.RolesDir, true)
+	if want := (RoleCover{RolesDir: cover.RolesDir, Home: cover.Home, HomeMounts: cover.HomeMounts, FixedRoot: cover.FixedRoot, AdminDir: vwsAdminDir}); virtual != want {
+		t.Errorf("the launcher builds the cover %+v for a virtual-mode pod, want %+v", virtual, want)
+	}
+	if listed := virtual.replaced(); len(listed) != len(cover.replaced())+1 || listed[len(listed)-2].path != vwsAdminDir || listed[len(listed)-2].kind != roleAdmin {
+		t.Errorf("a virtual-mode pod's cover replaces %v, want the issue pod's paths with %s, covered as vwsd's admin directory, before /proc", pathsReplaced(listed), vwsAdminDir)
 	}
 	want := roleReplacedBait(cover, "/")
 	replaced := cover.replaced()
@@ -108,8 +85,6 @@ func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
 	}
 }
 
-// podCover is the cover of a pod whose roles container is laid out as the worker image is,
-// written out (layout.go).
 func podCover() RoleCover {
 	return RoleCover{
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
@@ -117,7 +92,6 @@ func podCover() RoleCover {
 	}
 }
 
-// pathsReplaced is the path of each replacement, in the order the list holds them.
 func pathsReplaced(replaced []roleReplacement) []string {
 	paths := make([]string, 0, len(replaced))
 	for _, one := range replaced {
@@ -126,7 +100,6 @@ func pathsReplaced(replaced []roleReplacement) []string {
 	return paths
 }
 
-// baitPaths is the directory each bait of this file is planted under.
 func baitPaths(bait []replacedBait) []string {
 	paths := make([]string, 0, len(bait))
 	for _, one := range bait {
@@ -135,19 +108,10 @@ func baitPaths(bait []replacedBait) []string {
 	return paths
 }
 
-// Every directory of the cover reaches the deleter on its command line, read back with
-// RoleCoverFlags, the registration `legion launcher volume-trim-delete` makes and role-init makes
-// too, on the standard library's flag.FlagSet: that command reads its flags with cobra, and the
-// case that runs this command line through the command itself is cmd/legion's
-// TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads. The swap case drives the
-// covers end to end through this test binary re-entered, which carries them in its environment
-// since a test binary is not `legion` (useContainedDeleter), so this is what holds the argv of
-// the real command to the whole of the cover: a directory of RoleCover the trimmer does not pass
-// is a directory the pod's child never covers, and the flags read back as a cover other than the
-// one the trimmer was given.
 func TestTheDeletersCommandLineNamesEveryDirectoryItCovers(t *testing.T) {
+	t.Parallel()
 	cover := podCover()
-	argv, _, err := trimDeleteLaunch(cover)
+	argv, _, err := trimDeleteLaunch(cover, false)
 	if err != nil {
 		t.Fatal(err)
 	}

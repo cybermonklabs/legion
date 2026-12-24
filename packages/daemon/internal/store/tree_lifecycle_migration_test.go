@@ -9,13 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A database that admitted trees before the lifecycle barrier existed keeps them runnable: the
-// migration opens epoch one for each workflow root (under the normalized project token its claims
-// use, not the issue row's Dispatch key) and for each operator tree no workflow issue backs, and
-// binds the existing claims to it. Without that, the first relaunch of a live claim would be
-// refused as unbound and its next start as having no lifecycle. The project controller's claim
-// (0032, on no tree) opens no lifecycle and binds none, and its launch is never refused for it.
 func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 32)
@@ -55,7 +50,7 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 	}
 	for _, token := range []string{"legion-legion-legion-209-implementer", "legion-legion-legion-300-architect"} {
 		c := supervise.Claim{Token: claim.Token(token)}
-		loaded, err := store.Claims(ctx)
+		loaded, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +73,7 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 	if lifecycles != 0 {
 		t.Fatalf("the migration opened %d lifecycles for tree '', the controller's claim's; want none", lifecycles)
 	}
-	loaded, err := store.Claims(ctx)
+	loaded, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}

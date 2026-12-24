@@ -15,12 +15,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// childConfig is the Config a test hands a fresh process of this test binary (TestMain), whose
-// Token result it prints as JSON: the TLS roots and proxy settings crypto/x509 and net/http read
-// from the environment are loaded once per process, so only a fresh process proves what a pod's
-// command reads.
 const childConfig = "MODELTOKEN_TEST_CHILD_CONFIG"
 
 type childResult struct{ Token, Err string }
@@ -43,17 +41,31 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
-// tokenInFreshProcess runs Token for cfg in a new process of this test binary with env added.
+func tokenChildCopy(t *testing.T) string {
+	t.Helper()
+	if err := tokenChildCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	return os.Args[0]
+}
+
+func tokenChildCopyRefusal() error {
+	if os.Getenv(childConfig) != "" {
+		return fmt.Errorf("this process has %s set, so a test started it as the child, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", childConfig)
+	}
+	return nil
+}
+
 func tokenInFreshProcess(t *testing.T, cfg Config, env ...string) childResult {
 	t.Helper()
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(os.Args[0])
+	child := exec.CommandContext(testwait.Context(t), tokenChildCopy(t))
 	child.Env = append(append(os.Environ(), env...), childConfig+"="+string(encoded))
 	out, err := child.Output()
 	if err != nil {
@@ -66,9 +78,6 @@ func tokenInFreshProcess(t *testing.T, cfg Config, env ...string) childResult {
 	return result
 }
 
-// fakeCognito answers the two calls of Cognito's custom authentication: InitiateAuth with
-// CUSTOM_AUTH, then RespondToAuthChallenge with the pod's service-account token as the answer.
-// accessToken, when set, is the access token every sign-in returns in place of access-<n>.
 type fakeCognito struct {
 	t               *testing.T
 	mu              sync.Mutex
@@ -156,8 +165,6 @@ func testConfig(t *testing.T, endpoint string) Config {
 	}
 }
 
-// The fake checks that the custom challenge's ANSWER is the pod's service-account token; Token
-// returns the access token alone, never the refresh or ID token Cognito also returns.
 func TestTokenAnswersTheChallengeWithThePodsTokenAndReturnsOnlyTheAccessToken(t *testing.T) {
 	server := httptest.NewServer(&fakeCognito{t: t})
 	defer server.Close()
@@ -167,8 +174,33 @@ func TestTokenAnswersTheChallengeWithThePodsTokenAndReturnsOnlyTheAccessToken(t 
 	}
 }
 
-// Oh My Pi re-runs the command only after a 401, so every run must sign in afresh rather than hand
-// back a token a gateway just refused.
+func TestTokenNamesNoPartOfTheEndpointsPassword(t *testing.T) {
+	passwordAt := "op:madeuphead0123" + "@"
+	for name, tc := range map[string]struct{ endpoint, secret string }{
+		"an ASCII tail":            {"https://" + passwordAt + "madeuptail0123.invalid", "madeuptail"},
+		"a tail that is not ASCII": {"https://" + passwordAt + "madeuptail0123\u00f6rd.invalid", "madeuptail"},
+		"a tail ending in digits":  {"https://" + passwordAt + "madeuptail0123.invalid:98765432", "98765432"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			token, err := Token(ctx, testConfig(t, tc.endpoint))
+			if err == nil || token != "" {
+				t.Fatalf("Token = %q, %v; want no token and the failed dial", token, err)
+			}
+			lower := strings.ToLower(err.Error())
+			if !strings.HasPrefix(err.Error(), "Cognito InitiateAuth: ") {
+				t.Errorf("Token = %v, want the failed call named", err)
+			}
+			for _, part := range []string{tc.secret, "madeuphead", "xn--"} {
+				if strings.Contains(lower, part) {
+					t.Errorf("Token = %v, which holds %q of the endpoint's password", err, part)
+				}
+			}
+		})
+	}
+}
+
 func TestTokenSignsInOnEveryRun(t *testing.T) {
 	server := httptest.NewServer(&fakeCognito{t: t})
 	defer server.Close()
@@ -191,8 +223,6 @@ func TestTokenRefusesAFailedSignInWithoutAToken(t *testing.T) {
 	}
 }
 
-// Error codes and challenge names belong to the endpoint, so they must not echo the pod token into
-// the error a caller receives.
 func TestTokenHidesEndpointControlledErrorCodeAndChallengeName(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -221,8 +251,6 @@ func TestTokenHidesEndpointControlledErrorCodeAndChallengeName(t *testing.T) {
 	}
 }
 
-// A configured service-account token pointer is authoritative: a blank file is a configuration
-// error naming that flag, before the command contacts Cognito.
 func TestTokenRefusesAnEmptyServiceAccountTokenFile(t *testing.T) {
 	cognito := &fakeCognito{t: t}
 	server := httptest.NewServer(cognito)
@@ -242,8 +270,6 @@ func TestTokenRefusesAnEmptyServiceAccountTokenFile(t *testing.T) {
 	}
 }
 
-// Oh My Pi trims the command's whole output and sends it as a header: an access token that is
-// blank or spans lines is refused rather than printed.
 func TestTokenRefusesAnAccessTokenThatIsNotOneLine(t *testing.T) {
 	for name, accessToken := range map[string]string{
 		"whitespace only": "   ",
@@ -260,8 +286,6 @@ func TestTokenRefusesAnAccessTokenThatIsNotOneLine(t *testing.T) {
 	}
 }
 
-// An endpoint response longer than maxResponseBytes is refused before it fills the pod's memory,
-// whether the excess bytes are part of the JSON answer or trailing padding after a valid answer.
 func TestTokenRefusesAResponseLongerThanTheCap(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -286,7 +310,6 @@ func TestTokenRefusesAResponseLongerThanTheCap(t *testing.T) {
 	}
 }
 
-// A 302 is an endpoint answer, never a second destination for the sign-in.
 func TestTokenFollowsNoRedirect(t *testing.T) {
 	var elsewhere atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
@@ -309,8 +332,6 @@ func TestTokenFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// A certificate named by SSL_CERT_FILE or SSL_CERT_DIR, which a workspace's .env can set, is not a
-// root the sign-in trusts.
 func TestTokenTrustsNoTLSRootFromTheEnvironment(t *testing.T) {
 	cognito := &fakeCognito{t: t}
 	server := httptest.NewTLSServer(cognito)
@@ -335,14 +356,11 @@ func TestTokenTrustsNoTLSRootFromTheEnvironment(t *testing.T) {
 	}
 }
 
-// HTTPS_PROXY and HTTP_PROXY, which a workspace's .env can set, never carry the sign-in.
 func TestTokenTakesNoProxyFromTheEnvironment(t *testing.T) {
 	var proxied atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { proxied.Add(1) }))
 	defer proxy.Close()
 
-	// 192.0.2.1 is TEST-NET-1: unreachable directly, and not a loopback address, which net/http's
-	// environment proxy would skip.
 	result := tokenInFreshProcess(t, testConfig(t, "https://192.0.2.1"), "HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL)
 	if result.Token != "" || result.Err == "" {
 		t.Fatalf("Token = %q, %q; want the sign-in to fail on an unreachable endpoint", result.Token, result.Err)

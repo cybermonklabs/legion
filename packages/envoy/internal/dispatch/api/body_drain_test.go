@@ -11,46 +11,45 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sendWholeBodyThenRead posts body to target over a connection of its own, sending all of it
-// before it reads a byte of the answer, as WebKit and Firefox send an upload: an answer the server
-// writes while body is still unread, and closes the connection after, never reaches such a client.
 func sendWholeBodyThenRead(t *testing.T, address, target string, header http.Header, body []byte) (*http.Response, []byte) {
 	t.Helper()
 	return sendPartOfBody(t, address, target, header, len(body), body).answer()
 }
 
-// heldBackBody is a POST over a connection of its own whose head and the first part of whose body
-// are sent, the rest held back until the test sends it: a body still arriving over a slow link, or
-// one that has stopped.
 type heldBackBody struct {
 	t          *testing.T
 	connection net.Conn
 	reader     *bufio.Reader
+	sent       int
 }
 
-// sendPartOfBody posts a body of size bytes to target, sending its head and first, and none of
-// the rest. The connection gives up on the server after 30 s.
 func sendPartOfBody(t *testing.T, address, target string, header http.Header, size int, first []byte) *heldBackBody {
 	t.Helper()
 	connection, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatalf("dial %s: %v", address, err)
 	}
-	t.Cleanup(func() { connection.Close() })
-	if err := connection.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	testcleanup.Add(t, func() { connection.Close() })
+	bound, _ := testwait.Context(t).Deadline()
+	if err := connection.SetDeadline(bound); err != nil {
 		t.Fatal(err)
 	}
 	var head bytes.Buffer
@@ -65,10 +64,9 @@ func sendPartOfBody(t *testing.T, address, target string, header http.Header, si
 	if _, err := connection.Write(first); err != nil {
 		t.Fatalf("send %d bytes of the %d-byte body before reading the answer: %v", len(first), size, err)
 	}
-	return &heldBackBody{t: t, connection: connection, reader: bufio.NewReader(connection)}
+	return &heldBackBody{t: t, connection: connection, reader: bufio.NewReader(connection), sent: head.Len() + len(first)}
 }
 
-// finish sends the rest of the body and reads the answer.
 func (b *heldBackBody) finish(rest []byte) (*http.Response, []byte) {
 	b.t.Helper()
 	if _, err := b.connection.Write(rest); err != nil {
@@ -77,7 +75,6 @@ func (b *heldBackBody) finish(rest []byte) (*http.Response, []byte) {
 	return b.answer()
 }
 
-// answer reads the first answer the server writes, an interim 1xx included.
 func (b *heldBackBody) answer() (*http.Response, []byte) {
 	b.t.Helper()
 	response, err := http.ReadResponse(b.reader, nil)
@@ -92,18 +89,169 @@ func (b *heldBackBody) answer() (*http.Response, []byte) {
 	return response, answer
 }
 
-// closedByServer reports whether the server closed the connection within wait of the call: the
-// next read meets the connection's end.
-func (b *heldBackBody) closedByServer(wait time.Duration) bool {
+func (b *heldBackBody) closedByServer() bool {
 	b.t.Helper()
-	if err := b.connection.SetReadDeadline(time.Now().Add(wait)); err != nil {
+	bound, _ := testwait.Context(b.t).Deadline()
+	if err := b.connection.SetReadDeadline(bound); err != nil {
 		b.t.Fatal(err)
 	}
 	_, err := b.reader.ReadByte()
 	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
-// refusalCode is the code of a JSON refusal's body, or "" for any other body.
+type deadlineListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns map[string]*deadlineConn
+}
+
+func (l *deadlineListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	recorded := &deadlineConn{Conn: conn}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conns == nil {
+		l.conns = map[string]*deadlineConn{}
+	}
+	l.conns[conn.RemoteAddr().String()] = recorded
+	return recorded, nil
+}
+
+func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
+	t.Helper()
+	return testwait.Until(t, "the server to accept the connection from "+local.String(), func() (*deadlineConn, bool) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		conn, accepted := l.conns[local.String()]
+		return conn, accepted
+	})
+}
+
+var netHTTPAbort = time.Unix(1, 0)
+
+type deadlineConn struct {
+	net.Conn
+	mu            sync.Mutex
+	deadline      time.Time
+	ended         []time.Time
+	read, written int
+	reading       bool
+	reached       bool
+}
+
+func (c *deadlineConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	c.reading = true
+	c.mu.Unlock()
+	n, err := c.Conn.Read(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reading = false
+	c.read += n
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		c.ended = append(c.ended, c.deadline)
+	}
+	return n, err
+}
+
+func (c *deadlineConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	c.written += len(p)
+	c.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+func (c *deadlineConn) SetReadDeadline(at time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deadline = at
+	return c.Conn.SetReadDeadline(c.onSocketLocked())
+}
+
+func (c *deadlineConn) SetDeadline(at time.Time) error {
+	if err := c.SetReadDeadline(at); err != nil {
+		return err
+	}
+	return c.Conn.SetWriteDeadline(at)
+}
+
+// CloseWrite half-closes the socket, as net/http does a connection it closes after answering a
+// request whose body it left unread (closeWriteAndWait, before its pause of rstAvoidanceDelay):
+// the client reads the connection's end at once. A connection without CloseWrite is closed only
+// after that pause, 500 ms of wall clock.
+func (c *deadlineConn) CloseWrite() error {
+	return c.Conn.(*net.TCPConn).CloseWrite()
+}
+
+func (c *deadlineConn) onSocketLocked() time.Time {
+	switch {
+	case c.deadline.IsZero() || c.deadline.Equal(netHTTPAbort):
+		return c.deadline
+	case c.reached:
+		return netHTTPAbort
+	default:
+		return time.Time{}
+	}
+}
+
+func (c *deadlineConn) reach() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reached = true
+	_ = c.Conn.SetReadDeadline(c.onSocketLocked())
+}
+
+func (c *deadlineConn) awaitWaitingAt(t *testing.T, want time.Time, sent int) {
+	t.Helper()
+	testwait.Until(t, "the server to wait for the stalled body under the read deadline "+deadlineStamp(want), func() (string, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.written > 0 {
+			t.Fatalf("the server began its answer (%d bytes) before the test reached the drain's deadline %s, having read %d of the %d bytes the client sent",
+				c.written, deadlineStamp(want), c.read, sent)
+		}
+		waiting := c.reading && c.read >= sent
+		if waiting && !c.deadline.IsZero() && !c.deadline.Equal(want) {
+			t.Fatalf("the server waits for the stalled body under the read deadline %s, want the drain's %s",
+				deadlineStamp(c.deadline), deadlineStamp(want))
+		}
+		return fmt.Sprintf("the server read %d of the %d bytes sent, a read of its own waiting: %t, read deadline %s",
+			c.read, sent, c.reading, deadlineStamp(c.deadline)), waiting && c.deadline.Equal(want)
+	})
+}
+
+func (c *deadlineConn) judge(want time.Time) string {
+	c.mu.Lock()
+	ended := slices.Clone(c.ended)
+	c.mu.Unlock()
+	drained := 0
+	for _, at := range ended {
+		switch {
+		case at.IsZero() || at.Equal(netHTTPAbort):
+		case at.Equal(want):
+			drained++
+		default:
+			return fmt.Sprintf("a read ended under the deadline %s, which the drain did not set (it set %s)",
+				deadlineStamp(at), deadlineStamp(want))
+		}
+	}
+	if drained == 0 {
+		return fmt.Sprintf("no read ended under the drain's deadline %s: %d reads ended at a deadline",
+			deadlineStamp(want), len(ended))
+	}
+	return ""
+}
+
+func deadlineStamp(at time.Time) string {
+	if at.IsZero() {
+		return "none"
+	}
+	return at.UTC().Format(time.RFC3339Nano)
+}
+
 func refusalCode(body []byte) string {
 	var refusal struct {
 		Code string `json:"code"`
@@ -112,7 +260,6 @@ func refusalCode(body []byte) string {
 	return refusal.Code
 }
 
-// createClosedIssue creates an issue in the project createArtifactIssue made, and closes it.
 func createClosedIssue(t *testing.T, handler http.Handler) model.Issue {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Closed"}, "alice")
@@ -133,32 +280,23 @@ func createClosedIssue(t *testing.T, handler http.Handler) model.Issue {
 // upload sent again, its file the same and its boundary its own, since a repeat is judged by its
 // body once it has arrived (TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived).
 func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *testing.T) {
+	t.Parallel()
 	held := &heldFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{})}
 	handler, _, _ := newTestServer(t, testServerOptions{files: held})
 	release, releaseOnce := heldUntilReleased(t)
 	held.release = release
 	served := httptest.NewServer(handler)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	running := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 
-	// The first upload under the key runs in this process and stops at the file store, so the key
-	// stays in flight while the repeats below arrive.
 	file := bytes.Repeat([]byte("a"), 24<<20)
 	first := make(chan sentUpload, 1)
 	go func() { first <- sendUpload(t, handler, running.Key, "running-upload", file) }()
-	select {
-	case <-held.reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first upload never reached the file store")
-	}
-	t.Cleanup(func() {
+	testwait.Receive(t, "the first upload to reach the file store", held.reached)
+	testcleanup.Add(t, func() {
 		releaseOnce()
-		select {
-		case <-first:
-		case <-time.After(10 * time.Second):
-			t.Error("the first upload never answered once released")
-		}
+		testwait.Receive(t, "the first upload to answer once released", first)
 	})
 
 	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "big.bin"}, "big.bin",
@@ -198,7 +336,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 			assertAnswer(t, response.StatusCode, answer)
 		})
 		t.Run(early.name+", to net/http's client", func(t *testing.T) {
-			request, err := http.NewRequest(http.MethodPost, served.URL+target, bytes.NewReader(upload))
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, served.URL+target, bytes.NewReader(upload))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -217,7 +355,6 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	}
 }
 
-// endlessBody is a request body of n bytes that holds none of them in memory.
 func endlessBody(n int64) *countingBody {
 	return &countingBody{Reader: io.LimitReader(repeatedByte('a'), n)}
 }
@@ -240,11 +377,10 @@ func (b repeatedByte) Read(p []byte) (int, error) {
 // judged. A client that asked to be told to continue before sending its body is answered with none
 // of it read.
 func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	open := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	// A first upload under the key that is still running: a row in flight, inside its lease, held
-	// for the request the repeat inside the limit sends again.
 	const uploadPattern = "/api/v1/issues/{key}/artifacts"
 	repeated := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+open.Key+"/artifacts", endlessBody(keyedBodyMax))
 	repeated.Header.Set("Content-Type", "multipart/form-data; boundary=x")
@@ -343,8 +479,6 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	}
 }
 
-// holdKeyInFlight leaves login's key held by a first request to path that is still running: a row
-// in flight, inside its lease, judged by digest.
 func holdKeyInFlight(t *testing.T, database *store.Store, login, key, path, digest string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -355,9 +489,6 @@ func holdKeyInFlight(t *testing.T, database *store.Store, login, key, path, dige
 	}
 }
 
-// heldFirstRun is a key's first run in TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived: it
-// says it is running, waits for its release, and answers 201, or 503 when it fails. A later run of
-// the key answers at once.
 type heldFirstRun struct {
 	running chan struct{}
 	release chan struct{}
@@ -365,7 +496,6 @@ type heldFirstRun struct {
 	once    sync.Once
 }
 
-// keyedAnswered is what a client read back from a keyed write.
 type keyedAnswered struct {
 	status int
 	body   string
@@ -381,6 +511,7 @@ type keyedAnswered struct {
 // to ask again, 409 KEY_IN_FLIGHT, since the repeat's body was read and not kept: that ask runs the
 // request.
 func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		key         string
@@ -423,7 +554,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			close(first.running)
 			<-first.release
 			if first.fails {
-				writeError(w, "BROKEN", http.StatusServiceUnavailable, "the first run failed")
+				WriteJSON(w, http.StatusServiceUnavailable, errorBody{Code: "BROKEN", Error: "the first run failed"})
 				return
 			}
 		}
@@ -432,47 +563,35 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 	found := make(chan struct{}, 1)
 	rig.server.repeatFoundInFlight = func() { found <- struct{}{} }
 	server := httptest.NewServer(rig.handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	const path = "/test/a/writes"
 
 	for _, judged := range cases {
 		t.Run(judged.name, func(t *testing.T) {
 			first := firsts[judged.key]
 			release := sync.OnceFunc(func() { close(first.release) })
-			t.Cleanup(release)
+			testcleanup.Add(t, release)
 			firstAnswer := make(chan keyedAnswered, 1)
+			ctx := testwait.Context(t)
 			go func() {
-				status, body, _, err := keyedPost(server, path, `{"n":1}`, judged.key, 30*time.Second)
+				status, body, _, err := keyedPostContext(ctx, server, path, `{"n":1}`, judged.key)
 				firstAnswer <- keyedAnswered{status: status, body: body, err: err}
 			}()
-			select {
-			case <-first.running:
-			case <-time.After(10 * time.Second):
-				t.Fatal("the first request never ran")
-			}
+			testwait.Receive(t, "the first request to run", first.running)
 			header := http.Header{}
 			header.Set("Content-Type", "application/json")
 			header.Set("X-Dispatch-User", "alice")
 			header.Set(contracts.IdempotencyKeyHeader, judged.key)
 			repeat := sendPartOfBody(t, server.Listener.Addr().String(), path, header, len(judged.repeat), []byte(judged.repeat[:5]))
-			select {
-			case <-found:
-			case <-time.After(10 * time.Second):
-				t.Fatal("the repeat never found its key in flight")
-			}
+			testwait.Receive(t, "the repeat to find its key in flight", found)
 			finishFirst := func() keyedAnswered {
 				t.Helper()
 				release()
-				select {
-				case answered := <-firstAnswer:
-					if answered.err != nil {
-						t.Fatalf("the first request: %v", answered.err)
-					}
-					return answered
-				case <-time.After(10 * time.Second):
-					t.Fatal("the first request never answered once released")
+				answered := testwait.Receive(t, "the first request to answer once released", firstAnswer)
+				if answered.err != nil {
+					t.Fatalf("the first request: %v", answered.err)
 				}
-				return keyedAnswered{}
+				return answered
 			}
 			var firstGot keyedAnswered
 			if judged.finishFirst {
@@ -501,7 +620,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 				if firstGot.status != http.StatusServiceUnavailable {
 					t.Fatalf("the first request answered %d %s, want its 503", firstGot.status, firstGot.body)
 				}
-				status, again, header, err := keyedPost(server, path, judged.repeat, judged.key, 10*time.Second)
+				status, again, header, err := keyedPostContext(ctx, server, path, judged.repeat, judged.key)
 				if err != nil || status != http.StatusCreated || header.Get(contracts.IdempotencyReplayedHeader) != "" {
 					t.Fatalf("the ask after the 409: %d %s replayed=%q (%v), want the request run",
 						status, again, header.Get(contracts.IdempotencyReplayedHeader), err)
@@ -525,12 +644,28 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 // answer withheld too, where the body ran past the limit. So a 100 KB body that stalls is closed as
 // soon as its answer is out, and a body that stalls just past the limit is answered 413 within the
 // deadline and closed after it, as a 4 MiB body, of which net/http reads nothing more, always was.
+//
+// The drain's bound is judged by value, not by how long the answer took. The drain's clock is a
+// fake that stands at start, so a drain sets its read deadline bodyDrainLimit past start, and the
+// connection keeps that deadline off its socket until the test reaches it (deadlineConn). Before
+// the test does, a read of the server's must wait on the socket under exactly that deadline, with
+// every byte the client sent read and none of the answer written (awaitWaitingAt): an answer that
+// did not wait for the drain's deadline, a drain that chose another bound or read another clock,
+// and a deadline replaced after the drain set it each fail however loaded the machine is, and a
+// right drain passes however long the machine took. Reached, the deadline goes on the socket as
+// one already passed and the waiting read ends at once; every read that ended at a deadline must
+// have ended under the drain's (judge). Since the socket reads with no deadline until then, a row
+// that sends a megabyte past the JSON limit is answered 413 however slowly the drain reads it.
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
-	const drainLimit = time.Second
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{files: filestest.NewMemory()})
-	served.drainReadLimit = drainLimit
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	t.Parallel()
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	drainDeadline := start.Add(bodyDrainLimit)
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), bodyDrainClock: clocktest.New(start)})
+	server := httptest.NewUnstartedServer(handler)
+	listener := &deadlineListener{Listener: server.Listener}
+	server.Listener = listener
+	server.Start()
+	testcleanup.Add(t, server.Close)
 	open := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
@@ -586,24 +721,22 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 			if stalled.login != "" {
 				header.Set(contracts.DispatchLoginHeader, stalled.login)
 			}
-			started := time.Now()
 			body := sendPartOfBody(t, server.Listener.Addr().String(), stalled.target, header, stalled.size, stalled.sent)
+			conn := listener.of(t, body.connection.LocalAddr())
+			conn.awaitWaitingAt(t, drainDeadline, body.sent)
+			conn.reach()
 			response, answer := body.answer()
-			elapsed := time.Since(started)
 			if response.StatusCode != stalled.status || refusalCode(answer) != stalled.code {
 				t.Fatalf("status=%d body=%s, want %d %s", response.StatusCode, answer, stalled.status, stalled.code)
-			}
-			if elapsed > 10*time.Second {
-				t.Fatalf("answered %v after the body stalled, want once the drain's second was up", elapsed)
-			}
-			if stalled.status == http.StatusConflict && elapsed < drainLimit {
-				t.Fatalf("answered %v after the body stalled, want once the drain's second was up", elapsed)
 			}
 			if !response.Close {
 				t.Fatal("the answer to a stalled body did not say Connection: close")
 			}
-			if !body.closedByServer(drainLimit) {
-				t.Fatalf("the connection was still open %v after the answer to a stalled %d-byte body", drainLimit, stalled.size)
+			if !body.closedByServer() {
+				t.Fatalf("the connection stayed open after the answer to a stalled %d-byte body", stalled.size)
+			}
+			if wrong := conn.judge(drainDeadline); wrong != "" {
+				t.Fatalf("the stalled %d-byte body's drain: %s", stalled.size, wrong)
 			}
 		})
 	}
@@ -616,9 +749,10 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 // found in flight at once rather than reading it to judge its digest. A read would have net/http
 // send 100 Continue and wait for the whole body before the refusal went out.
 func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	open := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
@@ -658,7 +792,7 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 			if response.StatusCode != http.StatusConflict || refusalCode(answer) != early.code {
 				t.Fatalf("status=%d body=%s, want 409 %s", response.StatusCode, answer, early.code)
 			}
-			if !response.Close || !body.closedByServer(5*time.Second) {
+			if !response.Close || !body.closedByServer() {
 				t.Fatalf("the refusal left open a connection whose body was never sent (Connection: %q)", response.Header.Get("Connection"))
 			}
 		})

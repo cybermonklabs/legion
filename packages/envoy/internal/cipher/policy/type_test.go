@@ -6,13 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // TestTypeTagWinsAndOldTagLogsOnce: type wins over the old kind tag, an empty type wins too, and
 // an invalid type does not fall back; a secret read through the old tag alone writes
 // LegacyTypeTagMessage once across two loads and two rereads. The ids logged are forgotten
 // first and after, so the count is this run's whatever ran before it in the process (-count=2).
+// If this test fails because it is brittle, delete it.
 func TestTypeTagWinsAndOldTagLogsOnce(t *testing.T) {
 	policy.ForgetLegacyTypeTagLines()
 	t.Cleanup(policy.ForgetLegacyTypeTagLines)
@@ -35,7 +36,7 @@ func TestTypeTagWinsAndOldTagLogsOnce(t *testing.T) {
 			for key, value := range row.tags {
 				secret.Tags[key] = value
 			}
-			loader := policytest.Loader(secrets.NewLocal(secret))
+			loader := policytest.Loader(memory.New(secret))
 			for range 2 {
 				set, err := loader.Load(t.Context())
 				if err != nil {

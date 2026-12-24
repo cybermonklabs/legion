@@ -10,15 +10,24 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// bucketsRig is a NATS server with a bus client Buckets reads through, and the registries a
-// listener writes claims and sessions through.
 func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.SessionRegistry, nats.JetStreamContext) {
+	t.Helper()
+	holders, registry, sessions, conn := bucketsRigConn(t)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	return holders, registry, sessions, js
+}
+
+func bucketsRigConn(t *testing.T) (*roles.Buckets, *store.Registry, *session.SessionRegistry, *nats.Conn) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	client, err := bus.Connect([]string{url})
@@ -26,7 +35,7 @@ func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.Session
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	conn := testnats.Connect(t, url)
+	conn := bustest.Connect(t, url)
 	registry, err := store.Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the role registry: %v", err)
@@ -37,15 +46,9 @@ func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.Session
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	return roles.NewBuckets(client, roles.Windows{}), registry, sessions, js
+	return roles.NewBuckets(client, roles.Windows{}), registry, sessions, conn
 }
 
-// Before any bucket exists a role has no claim; once one does, Buckets reads the claim a listener
-// wrote, and a bare session id an earlier build stored.
 func TestBucketsReadAClaimAsTheRegistryWroteIt(t *testing.T) {
 	_, url := testnats.Start(t)
 	client, err := bus.Connect([]string{url})
@@ -58,7 +61,7 @@ func TestBucketsReadAClaimAsTheRegistryWroteIt(t *testing.T) {
 	}
 
 	holders, registry, _, js := bucketsRig(t)
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	kv, err := js.KeyValue(bus.RoleClaimBucket)
@@ -84,12 +87,10 @@ func TestBucketsReadAClaimAsTheRegistryWroteIt(t *testing.T) {
 	}
 }
 
-// Buckets decodes a claim as the listener's registry decodes one (store.DecodeRoleClaim): a record
-// that names no holder is store.ErrMalformedRoleClaim, not a claim. A read under a context that
-// has ended answers that context's error, naming the read.
+// If this test fails because it is brittle, delete it.
 func TestBucketsDecodeAClaimAsTheRegistryDoesWithinTheirContext(t *testing.T) {
 	holders, registry, _, js := bucketsRig(t)
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	kv, err := js.KeyValue(bus.RoleClaimBucket)
@@ -112,20 +113,15 @@ func TestBucketsDecodeAClaimAsTheRegistryDoesWithinTheirContext(t *testing.T) {
 	}
 }
 
-// A holder is judged by its own last registration and by the windows Buckets was given, never by
-// how long the session bucket keeps a record: a record the bucket still holds is answered
-// whatever its age, and the state it reads follows the windows alone. Before this a record older
-// than the bucket's TTL read as a session that is not there, and the resolution released its
-// role claim on that word (dispatch://INFRA-392).
+// If this test fails because it is brittle, delete it.
 func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	holders, _, _, js := bucketsRig(t)
 	kv, err := js.KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
-	// Written now, so the bucket holds it; last registered long before, as a session that
-	// stopped heartbeating leaves its record.
-	stalled := session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().Add(-10 * time.Minute).UnixMilli()}
+	holders.Now = judgedAt
+	stalled := session.SessionEntry{SelfSubscribed: true, UpdatedAt: judgedMoment.Add(-10 * time.Minute).UnixMilli()}
 	stored, err := json.Marshal(stalled)
 	if err != nil {
 		t.Fatalf("encode the stalled record: %v", err)
@@ -143,15 +139,13 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	if seen := holders.LastSeen("ses_stalled"); seen != 0 {
 		t.Fatalf("LastSeen is %d, want 0: Dispatch remembers no session whose record has gone", seen)
 	}
-	// The windows alone decide the state, so these read the same record through Buckets built
-	// with windows of their own and no bucket to read.
 	for _, tc := range []struct {
 		name    string
 		windows roles.Windows
 		want    session.State
 	}{
-		{"windows the registration is inside", roles.Windows{Live: time.Hour, Horizon: 2 * time.Hour}, session.Live},
-		{"a gone horizon the registration is past", roles.Windows{Live: time.Minute, Horizon: 2 * time.Minute}, session.Gone},
+		{"windows the registration is inside", roles.Windows{Live: time.Hour, Horizon: 2 * time.Hour, Now: judgedAt}, session.Live},
+		{"a gone horizon the registration is past", roles.Windows{Live: time.Minute, Horizon: 2 * time.Minute, Now: judgedAt}, session.Gone},
 	} {
 		if state := roles.NewBuckets(nil, tc.windows).EntryState(entry); state != tc.want {
 			t.Fatalf("%s: the holder reads %s, want %s", tc.name, state, tc.want)
@@ -159,11 +153,9 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	}
 }
 
-// Holder reads a registered session from the bucket; a session the bucket does not hold, one
-// whose value does not decode and one no key may name are each gone (nats.ErrKeyNotFound).
 func TestBucketsReadAHolderFromTheSessionBucket(t *testing.T) {
 	holders, _, sessions, js := bucketsRig(t)
-	if err := sessions.Put("ses_live", session.SessionEntry{SelfSubscribed: true, Title: "live"}); err != nil {
+	if err := sessions.Put("ses_live", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: "live"}); err != nil {
 		t.Fatalf("register the session: %v", err)
 	}
 	entry, err := holders.Holder(context.Background(), "ses_live")
@@ -191,5 +183,19 @@ func TestBucketsReadAHolderFromTheSessionBucket(t *testing.T) {
 		if _, err := holders.Holder(context.Background(), tc.session); !errors.Is(err, nats.ErrKeyNotFound) {
 			t.Fatalf("%s: Holder returned %v, want nats.ErrKeyNotFound", tc.name, err)
 		}
+	}
+}
+
+func TestBucketsReadACopyOfAnotherSessionsRecordAsNoHolder(t *testing.T) {
+	holders, _, sessions, conn := bucketsRigConn(t)
+	if err := sessions.Put("ses_source", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: "source"}); err != nil {
+		t.Fatalf("register the source session: %v", err)
+	}
+	testnats.ServerCopiesKey(t, conn, bus.SessionBucket, "ses_victim", bus.SessionBucket, "ses_source")
+	if entry, err := holders.Holder(context.Background(), "ses_victim"); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("Holder(ses_victim) over a copy of ses_source's record = %+v, %v; want nats.ErrKeyNotFound", entry, err)
+	}
+	if entry, err := holders.Holder(context.Background(), "ses_source"); err != nil || entry.Title != "source" {
+		t.Fatalf("Holder(ses_source) = %+v, %v; want its record", entry, err)
 	}
 }

@@ -1,44 +1,46 @@
-import { baseUrl, createAsk, createComment, createMessage, getAsk } from "./api";
+/** @stack real opens the spec's live editor and its margin thread */
+import {
+  baseUrl,
+  createAsk,
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  getAsk,
+} from "./api";
 import { openSpec } from "./editor";
+import { seedFakeGithub } from "./fake-github-helpers";
 import {
   ANCHOR,
   conversationTurn,
+  expandedComment,
+  expectIssueReference,
   openMarginThread,
+  PERSON_LOGIN,
+  PERSON_REFERENCE,
   questionText,
+  RENDERED_BODY,
   type ReferenceWorld,
   referenceAgent,
   seedReferenceWorld,
 } from "./reference-surfaces";
+import { settledState } from "./settled";
+import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The cards under a reply whose whole text is references: one card per reference, reading as
- * its target's title over two lines of what that target says, in the margin, in the Inbox
- * thread and in a Conversation message alike — the three surfaces the one card predicate is
- * mounted on (`features/refs/Unfurl.tsx`). A reply that writes anything beside its reference
- * shows none, since the reference already reads as the title inline.
- */
-
-// Each row seeds the shared world, writes three replies to each of three surfaces and reads
-// three pages.
 test.setTimeout(180_000);
 
-/** One form a reference-only reply takes, what its card reads as, and where it leads. */
 interface Form {
   readonly name: string;
   reference(world: ReferenceWorld): string;
   title(world: ReferenceWorld): string;
   href(world: ReferenceWorld): string;
-  /** For a target that does not exist, the API path whose 404 says so: until that read answers
-   *  every card shows what was written, so the cards are read once it has. */
   readonly missing?: string;
 }
 
 const missingIssue = `${baseUrl}/issues/CORE-999999`;
 
-// A card reads as its target's own title, which for an issue is its words alone: the key stands
-// beside a reference drawn inline, never on the card, whose own line already names the issue.
 const FORMS: readonly Form[] = [
   {
     href: (world) => `/issues/${world.target.key}`,
@@ -71,7 +73,6 @@ const FORMS: readonly Form[] = [
       `dispatch://${world.host.key}/comment/${world.items.comment.id.slice(0, 8)}`,
     title: () => "The rollout waits on the cache.",
   },
-  // A card whose target is missing shows the address as it was written.
   {
     href: () => "/issues/CORE-999999",
     missing: "/api/v1/issues/CORE-999999/summary",
@@ -81,14 +82,11 @@ const FORMS: readonly Form[] = [
   },
 ];
 
-/** A card a reply must show: the title it reads as and where it leads. */
 interface Card {
   readonly title: string;
   readonly href: string;
 }
 
-/** Checks that `reply` shows exactly `cards`, in order, each reading as its title and leading
- *  to its target. */
 async function expectCards(reply: Locator, cards: readonly Card[]): Promise<void> {
   const links = reply.getByRole("region", { name: "References" }).getByRole("link");
   await expect(links).toHaveCount(cards.length);
@@ -98,17 +96,14 @@ async function expectCards(reply: Locator, cards: readonly Card[]): Promise<void
   }
 }
 
-/** Where `seedReplies` wrote its replies: a margin thread on the host's spec, an open ask in
- *  alice's Inbox, and the host's Conversation messages. */
 interface Replies {
   readonly root: string;
   readonly ask: string;
+  readonly comments: readonly string[];
   readonly messages: readonly string[];
   readonly count: number;
 }
 
-/** Writes each of `bodies`, in order, as a reply in a margin thread on the host's spec, as a
- *  reply in an open ask's thread, and as a Conversation message. */
 async function seedReplies(world: ReferenceWorld, bodies: readonly string[]): Promise<Replies> {
   const root = await createComment(
     world.host.key,
@@ -128,18 +123,17 @@ async function seedReplies(world: ReferenceWorld, bodies: readonly string[]): Pr
     await createComment(world.host.key, { ask_id: ask.id, body }, referenceAgent);
   }
   expect(((await getAsk(ask.id)).replies ?? []).map((reply) => reply.body)).toEqual([...bodies]);
+  const comments: string[] = [];
+  for (const body of bodies) {
+    comments.push((await createComment(world.host.key, { body }, referenceAgent)).id);
+  }
   const messages: string[] = [];
   for (const body of bodies) {
     messages.push((await createMessage(world.host.key, { body }, referenceAgent)).id);
   }
-  return { ask: ask.id, count: bodies.length, messages, root: root.id };
+  return { ask: ask.id, comments, count: bodies.length, messages, root: root.id };
 }
 
-/**
- * Opens each surface `seedReplies` wrote to in turn — the margin thread, the Inbox thread and
- * the Conversation — and hands `check` that surface's replies in the order they were written.
- * `settled`, started before each surface is opened, is awaited before its replies are.
- */
 async function readReplies(
   page: Page,
   project: string,
@@ -159,21 +153,32 @@ async function readReplies(
   await page.goto("/");
   const inbox = page.getByTestId(`ask-${replies.ask}`).getByTestId(`thread-${replies.ask}`);
   const inboxReplies = inbox.locator("li");
+  const fold = inbox.getByRole("button", { name: /^Show \d+ earlier repl/u });
+  const shown = await settledState("the Inbox's ask thread", [
+    ["folded", fold],
+    ["whole", inboxReplies.nth(replies.count - 1)],
+  ]);
+  if (shown === "folded") {
+    await fold.click();
+  }
   await expect(inboxReplies).toHaveCount(replies.count);
   await answered;
-  // Drawn order is written order on both threads now: which way a thread reads is the reader's
-  // own setting (`features/threads/thread-order.ts`), oldest first until they say otherwise, so
-  // the Inbox's ask thread is indexed exactly as the margin thread above it is.
   await check(Array.from({ length: replies.count }, (_, index) => inboxReplies.nth(index)));
 
   answered = settled();
   await page.goto(`/issues/${world.host.key}/conversation`);
   await answered;
+  const comments: Locator[] = [];
+  for (const id of replies.comments) {
+    comments.push(await expandedComment(page, id));
+  }
+  await check(comments);
   await check(replies.messages.map((id) => conversationTurn(page, "message", id)));
 }
 
 for (const form of FORMS) {
-  test(`a reply that is only ${form.name} shows its card in the margin, the Inbox thread and a Conversation message; one with text beside it shows none`, async ({
+  // SLOW(>=2s): seeds the shared world, writes two replies to each of four surfaces and reads
+  test(`a reply that is only ${form.name} shows its card in the margin, the Inbox thread, a Conversation comment and a Conversation message; one with text beside it shows none`, async ({
     browser,
   }, testInfo) => {
     const world = await seedReferenceWorld();
@@ -197,19 +202,13 @@ for (const form of FORMS) {
           if (only === undefined || beside === undefined) {
             throw new Error("two replies");
           }
-          // The card is read first, so everything its reference needed has been read by the
-          // time the reply beside it is asked to show none.
           await expectCards(only, [card]);
           await expect(beside).toContainText("Beside the reference");
           await expect(beside.getByRole("region", { name: "References" })).toHaveCount(0);
         },
         missing === undefined
           ? undefined
-          : () =>
-              page.waitForResponse(
-                (response) =>
-                  new URL(response.url()).pathname === missing && response.status() === 404
-              )
+          : () => readAnswered(page, (read) => read.pathname === missing, 404)
       );
     } finally {
       await context.close();
@@ -217,8 +216,8 @@ for (const form of FORMS) {
   });
 }
 
-// @pr: The reference-card family's one row on the lane: a reply of two addresses shows a card for each, in all three surfaces.
-test("a reply made only of a bare key and a dispatch:// address shows a card for each in the margin, the Inbox thread and a Conversation message @pr", async ({
+// SLOW(>=2s): seeds the shared world, writes five replies to each of four surfaces and reads
+test("a reply made only of two issues and an ask draws each inline and no card, and a reply of one of them its card, in the margin, the Inbox thread, a Conversation comment and a Conversation message", async ({
   browser,
 }, testInfo) => {
   const world = await seedReferenceWorld();
@@ -226,33 +225,129 @@ test("a reply made only of a bare key and a dispatch:// address shows a card for
   if (question === undefined) {
     throw new Error("setup: the host's spec declares no q2");
   }
+  const ask = `dispatch://${world.host.key}/ask/${question.id}`;
+  const asker = (await getAsk(question.id)).ask.author;
+  const citation = `${world.host.key} · question by ${asker.origin?.session_title ?? asker.id}`;
+  const other = `dispatch://${world.other.key}`;
+  const several = `${world.target.key} ${other} ${ask}`;
   const replies = await seedReplies(world, [
-    `${world.target.key} dispatch://${world.host.key}/ask/${question.id}`,
+    several,
+    `Beside them: ${several} today.`,
+    world.target.key,
+    other,
+    ask,
   ]);
-  const cards = [
-    { href: `/issues/${world.target.key}`, title: world.target.title },
-    { href: `/issues/${world.host.key}/asks/${question.id}`, title: question.question },
-  ];
 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await readReplies(page, testInfo.project.name, world, replies, async ([reply]) => {
-      if (reply === undefined) {
-        throw new Error("one reply");
+    await readReplies(page, testInfo.project.name, world, replies, async (drawn) => {
+      const [all, beside, target, otherIssue, asked] = drawn;
+      if (
+        all === undefined ||
+        beside === undefined ||
+        target === undefined ||
+        otherIssue === undefined ||
+        asked === undefined
+      ) {
+        throw new Error("five replies");
       }
-      await expectCards(reply, cards);
+      await expectCards(target, [
+        { href: `/issues/${world.target.key}`, title: world.target.title },
+      ]);
+      await expectCards(otherIssue, [
+        { href: `/issues/${world.other.key}`, title: world.other.title },
+      ]);
+      await expectCards(asked, [
+        { href: `/issues/${world.host.key}/asks/${question.id}`, title: question.question },
+      ]);
+      for (const reply of [all, beside]) {
+        await expect(reply.getByRole("region", { name: "References" })).toHaveCount(0);
+        const body = reply.locator(RENDERED_BODY).first();
+        await expectIssueReference(
+          body.locator(`a[data-dispatch-ref="dispatch://${world.target.key}"]`),
+          world.target
+        );
+        await expectIssueReference(body.locator(`a[data-dispatch-ref="${other}"]`), world.other);
+        await expect(body.locator(`a[data-dispatch-ref="${ask}"]`)).toHaveText(citation);
+      }
     });
   } finally {
     await context.close();
   }
 });
 
-test("a reference to a message reads as the message's text, inline and on its card", async ({
+const PULL_REQUEST = "https://github.com/acme-labs/widgets/pull/7";
+
+// SLOW(>=2s): seeds the shared world, writes two replies to each of four surfaces and reads
+test("a reply that is only a GitHub pull request shows its card, and one that is only a person shows none, in the margin, the Inbox thread, a Conversation comment and a Conversation message", async ({
+  browser,
+}, testInfo) => {
+  const world = await seedReferenceWorld();
+  const replies = await seedReplies(world, [PULL_REQUEST, PERSON_REFERENCE]);
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await readReplies(page, testInfo.project.name, world, replies, async ([pull, person]) => {
+      if (pull === undefined || person === undefined) {
+        throw new Error("two replies");
+      }
+      await expectCards(pull, [{ href: PULL_REQUEST, title: PULL_REQUEST }]);
+      await expect(person).toContainText(PERSON_LOGIN);
+      await expect(person).not.toContainText(PERSON_REFERENCE);
+      await expect(person.getByRole("link", { name: PERSON_LOGIN })).toHaveCount(0);
+      await expect(person.getByRole("region", { name: "References" })).toHaveCount(0);
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+const SLASHED_PULL_REQUEST = "https://github.com/o/r/pull/7/";
+const SLASHED_PULL_TITLE = "Read the address past its last slash";
+const SLASHED_PULL_BODY = "The card reads the pull request through the issues read.";
+
+// SLOW(>=2s): A load of the Conversation, and the card's GitHub read through Dispatch's proxy.
+test("a Conversation message that is only a GitHub pull request's address ending in a slash shows that pull request's card, as GitHub answers it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Slashed pull request" });
+  await seedFakeGithub({
+    "o/r": {
+      contents: "read",
+      installation_id: 707,
+      pulls: {
+        "7": {
+          body: SLASHED_PULL_BODY,
+          head_sha: "7".repeat(40),
+          state: "open",
+          title: SLASHED_PULL_TITLE,
+        },
+      },
+    },
+  });
+  const message = await createMessage(issue.key, { body: SLASHED_PULL_REQUEST }, referenceAgent);
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const turn = conversationTurn(page, "message", message.id);
+    await expectCards(turn, [{ href: SLASHED_PULL_REQUEST, title: SLASHED_PULL_TITLE }]);
+    const card = turn.getByRole("region", { name: "References" }).getByRole("link");
+    await expect(card).toContainText(SLASHED_PULL_BODY);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a reference to a message reads as its citation inline, and as its text on its card", async ({
   browser,
 }) => {
   const world = await seedReferenceWorld();
-  const { address, title } = world.targets.Message;
+  const { address, name, title } = world.targets.Message;
   const comment = await createComment(
     world.host.key,
     { body: `Status: ${address} as planned.` },
@@ -267,7 +362,7 @@ test("a reference to a message reads as the message's text, inline and on its ca
     const inline = conversationTurn(page, "comment", comment.id).locator(
       `a[data-dispatch-ref="${address}"]`
     );
-    await expect(inline).toHaveText(title);
+    await expect(inline).toHaveText(name);
 
     const card = conversationTurn(page, "message", only.id)
       .getByRole("region", { name: "References" })

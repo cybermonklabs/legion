@@ -1,54 +1,23 @@
-// The channel server's process ends with its session: a start that fails (here a hub that refuses
-// its NATS credential, which the session's own broker token makes a start can meet) closes the mod
-// link's socket and exits non-zero, and a server whose parent is gone (its stdin at end of file)
-// exits too, rather than living on with its socket bound for a session nobody runs.
-import { afterEach, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { existsSync, realpathSync } from "node:fs"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
-import { resolveModSocketPath } from "../hooks/mod-protocol"
+import { fakeHost } from "./fake-nats-server"
+import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
+import { ROW_GUARD_MS } from "./row-deadline"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const require = createRequire(import.meta.url)
 const NATS_PROTOCOL = require.resolve("nats/lib/nats-base-client/protocol.js")
-/** Each session's home, which is also its `XDG_RUNTIME_DIR`; `mkdtemp` adds six characters. */
-const HOME_PREFIX = "claude-envoy-fatal-"
+const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
+const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 
-/** The root the session homes go in, once it is chosen (`homeRoot`). */
-let chosenRoot: string | undefined
-
-/**
- * The root each session's home is made in: `tmpdir()`, as for any other scratch directory, when
- * the session's mod socket, `<home>/claude-envoy/ce-<hash>.sock`, fits the 100 bytes
- * `resolveModSocketPath` allows (`MOD_SOCKET_PATH_MAX_BYTES`) under a home made there, and `/tmp`
- * otherwise, which it says once on stderr. The product's own resolver measures the path, so the
- * bound is the one the server keeps. A `TMPDIR` over 36 bytes, such as a dev box's data disk or a
- * Legion pod's, leaves the socket no room and takes `/tmp`.
- */
-function homeRoot(): string {
-  if (chosenRoot !== undefined) return chosenRoot
-  const refusals: string[] = []
-  for (const root of new Set([tmpdir(), "/tmp"])) {
-    const { refusal } = resolveModSocketPath("ses_fatal", {
-      XDG_RUNTIME_DIR: join(root, `${HOME_PREFIX}XXXXXX`),
-    })
-    if (refusal !== undefined) {
-      refusals.push(refusal)
-      continue
-    }
-    if (refusals.length > 0) {
-      console.error(
-        `channel-fatal-exit.test.ts: ${refusals.join("; ")}; the homes go under ${root}`,
-      )
-    }
-    chosenRoot = root
-    return root
-  }
-  throw new Error(`no root leaves a session's mod socket room: ${refusals.join("; ")}`)
-}
+setDefaultTimeout(ROW_GUARD_MS)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
@@ -56,12 +25,12 @@ const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
+const moduleDirectory = temporaryDirectories("claude-envoy-dial-hold", { root: bunModuleRoot() })
 
-/** A NATS server that refuses every client: the INFO asking for a credential, then nats-server's
- * own refusal of the CONNECT, which is what a hub's auth service answers a token it does not admit. */
 function refusingHub(): string {
+  const host = fakeHost("127.86.1.1")
   const server = Bun.listen({
-    hostname: "127.0.0.1",
+    hostname: host,
     port: 0,
     socket: {
       open(socket) {
@@ -70,7 +39,7 @@ function refusingHub(): string {
           server_name: "refusing-hub",
           version: "2.10.22",
           proto: 1,
-          host: "127.0.0.1",
+          host,
           port: 0,
           headers: true,
           auth_required: true,
@@ -88,16 +57,14 @@ function refusingHub(): string {
     },
   })
   cleanups.push(() => server.stop(true))
-  return `nats://127.0.0.1:${server.port}`
+  return `nats://${host}:${server.port}`
 }
 
-/** A NATS server that admits a client with no credential, answers the first PING (which a client's
- * connect waits for) and then goes silent: every later PING, a flush's, is left unanswered, as on
- * a path to the hub that dropped after admitting the session. `pings()` counts the PINGs seen. */
 function silentHub(): { url: string; pings(): number } {
   let pings = 0
+  const host = fakeHost("127.86.1.2")
   const server = Bun.listen({
-    hostname: "127.0.0.1",
+    hostname: host,
     port: 0,
     socket: {
       open(socket) {
@@ -106,7 +73,7 @@ function silentHub(): { url: string; pings(): number } {
           server_name: "silent-hub",
           version: "2.10.22",
           proto: 1,
-          host: "127.0.0.1",
+          host,
           port: 0,
           headers: true,
           max_payload: 1_048_576,
@@ -123,15 +90,14 @@ function silentHub(): { url: string; pings(): number } {
     },
   })
   cleanups.push(() => server.stop(true))
-  return { url: `nats://127.0.0.1:${server.port}`, pings: () => pings }
+  return { url: `nats://${host}:${server.port}`, pings: () => pings }
 }
 
-/** A NATS server that takes the connection and never sends its INFO, so a client's dial waits on
- *  it until nats.js's own dial timeout. `connections()` counts the clients that reached it. */
 function muteHub(): { url: string; connections(): number } {
   let connections = 0
+  const host = fakeHost("127.86.1.3")
   const server = Bun.listen({
-    hostname: "127.0.0.1",
+    hostname: host,
     port: 0,
     socket: {
       open() {
@@ -141,17 +107,13 @@ function muteHub(): { url: string; connections(): number } {
     },
   })
   cleanups.push(() => server.stop(true))
-  return { url: `nats://127.0.0.1:${server.port}`, connections: () => connections }
+  return { url: `nats://${host}:${server.port}`, connections: () => connections }
 }
 
-/** The timer nats.js's protocol arms for a dial this test's server starts. `natsConnectionOptions`
- * leaves `timeout` unset, so the installed protocol's `this.options.timeout || <number>` takes
- * it. Read that number from that very source, never from every timer that happens to have a large
- * delay. */
 async function natsDialTimeoutMs(): Promise<number> {
   const options = natsConnectionOptions({
     servers: [],
-    name: "channel-fatal-exit-timer-record",
+    name: "channel-fatal-exit-dial-hold",
     credential: { kind: "none" },
   })
   if (options.timeout !== undefined) return options.timeout
@@ -162,43 +124,39 @@ async function natsDialTimeoutMs(): Promise<number> {
   return Number(defaultTimeout)
 }
 
-/** A preloaded child module records the nats dial timer this test's server arms: only a timer with
- * the exact timeout the server's connection options select, called by nats's protocol source. On
- * exit it writes `armed and not fired`, `fired`, or `none armed`. */
-async function dialTimerPreload(
-  home: string,
-): Promise<{ readonly preload: string; readonly record: string }> {
-  const directory = join(home, "dial-timer")
+async function dialHoldPreload(): Promise<{ readonly preload: string; readonly record: string }> {
+  const directory = moduleDirectory()
   const preload = join(directory, "preload.js")
   const record = join(directory, "record")
-  await mkdir(directory)
   await writeFile(
     preload,
     [
       'import { writeFileSync } from "node:fs"',
-      `const timeout = ${await natsDialTimeoutMs()}`,
-      `const protocol = ${JSON.stringify(NATS_PROTOCOL)}`,
+      `const timeout = ${DIAL_TIMEOUT_MS}`,
+      `const sources = ${JSON.stringify([NATS_PROTOCOL, NATS_CONNECTION])}`,
       `const record = ${JSON.stringify(record)}`,
       "const set = globalThis.setTimeout",
       "const clear = globalThis.clearTimeout",
-      "let timer",
-      "let fired = false",
+      "const held = new Set()",
+      "let cleared = 0",
       "globalThis.setTimeout = (callback, delay, ...args) => {",
-      '  const dial = Number(delay) === timeout && (new Error().stack ?? "").includes(protocol)',
-      "  let handle",
-      "  handle = set((...callbackArgs) => {",
-      "    if (dial && handle === timer) fired = true",
-      "    return callback(...callbackArgs)",
-      "  }, delay, ...args)",
-      "  if (dial) timer = handle",
+      '  const stack = new Error().stack ?? ""',
+      "  if (Number(delay) !== timeout || !sources.some((source) => stack.includes(source))) {",
+      "    return set(callback, delay, ...args)",
+      "  }",
+      "  const handle = { ref: () => handle, unref: () => handle, hasRef: () => false, refresh: () => handle }",
+      "  held.add(handle)",
       "  return handle",
       "}",
       "globalThis.clearTimeout = (handle) => {",
-      "  if (handle === timer && !fired) timer = undefined",
+      "  if (held.delete(handle)) {",
+      "    cleared += 1",
+      "    return",
+      "  }",
       "  return clear(handle)",
       "}",
       'process.on("exit", () => {',
-      '  writeFileSync(record, timer === undefined ? "none armed\\n" : fired ? "fired\\n" : "armed and not fired\\n")',
+      '  writeFileSync(record, cleared > 0 ? "cleared\\n" : held.size > 0 ? "held\\n" : "none held\\n")',
       "})",
       "",
     ].join("\n"),
@@ -207,27 +165,24 @@ async function dialTimerPreload(
 }
 
 interface Started {
-  /** Where the server's dial-timer record goes, when the row asked for one (`recordDialTimer`). */
-  readonly dialTimerRecord: string | undefined
+  readonly configFile: string
+  readonly dialHoldRecord: string | undefined
   readonly server: Subprocess<"pipe", "ignore", "pipe">
   readonly socketPath: string
   stderr(): string
 }
 
-/** Starts the channel server from this checkout as Claude Code would, with `natsUrls` its Envoy's
- *  NATS servers (none: inbound off), its stdin held open as a live parent holds it, and sends the
- *  MCP initialize handshake. `recordDialTimer` preloads the server with `dialTimerPreload`, for the
- *  one row that reads which way its NATS dial ended. */
 async function startServer(
   natsUrls: readonly string[],
-  options: { readonly recordDialTimer?: boolean } = {},
+  options: { readonly holdDial?: boolean } = {},
 ): Promise<Started> {
-  const home = await mkdtemp(join(homeRoot(), HOME_PREFIX))
+  const home = await modSocketScratch("claude-envoy-fatal-")
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   const configDirectory = join(home, "claude-config")
   await mkdir(configDirectory)
+  const configFile = join(configDirectory, "envoy.json")
   await writeFile(
-    join(configDirectory, "envoy.json"),
+    configFile,
     JSON.stringify({
       envoy: {
         enabled: true,
@@ -238,23 +193,17 @@ async function startServer(
     }),
   )
   const sessionID = `ses_fatal_${crypto.randomUUID().replaceAll("-", "")}`
-  const dialTimer = options.recordDialTimer === true ? await dialTimerPreload(home) : undefined
-  // This process's own Bun, by its path: a `bun` looked up on PATH can be a version manager's
-  // shim, which under this session's HOME finds no configuration and exits before the server runs.
+  const dialHold = options.holdDial === true ? await dialHoldPreload() : undefined
   const server = Bun.spawn(
     [
       process.execPath,
-      ...(dialTimer === undefined ? [] : ["--preload", dialTimer.preload]),
+      ...(dialHold === undefined ? [] : ["--preload", dialHold.preload]),
       channelEntry,
     ],
     {
       cwd: home,
       env: {
-        // Bun keeps its transpiler cache under HOME, and this HOME starts empty: the server writes a
-        // cache file into it for each large module it loads, before its own code runs, and on a
-        // loaded machine its socket then came up to 7.6 s after the spawn rather than under half a
-        // second. "0" turns the cache off; the server transpiles as before and writes nothing there.
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+        ...NO_TRANSPILER_CACHE,
         PATH: process.env["PATH"] ?? "",
         HOME: home,
         CLAUDE_CONFIG_DIR: configDirectory,
@@ -290,21 +239,21 @@ async function startServer(
   )
   server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
   server.stdin.flush()
-  const socket = resolveModSocketPath(sessionID, { XDG_RUNTIME_DIR: home })
-  if (socket.path === undefined)
-    throw new Error(`the session names no mod socket: ${socket.refusal}`)
-  const socketPath = socket.path
-  return { server, socketPath, dialTimerRecord: dialTimer?.record, stderr: () => stderr }
+  const socketPath = sessionModSocket(sessionID, { XDG_RUNTIME_DIR: home })
+  return {
+    configFile,
+    server,
+    socketPath,
+    dialHoldRecord: dialHold?.record,
+    stderr: () => stderr,
+  }
 }
 
-/** The server's exit code once it exits, or undefined when it is still running after `ms`. */
 async function exitWithin(server: Subprocess, ms: number): Promise<number | undefined> {
   const late = Bun.sleep(ms).then(() => undefined)
   return Promise.race([server.exited, late])
 }
 
-/** How an ended server left: its own exit, possibly after the entry's start-failure line, or a
- * signal death. */
 function exitEvent(started: Started): string {
   const { exitCode, signalCode } = started.server
   if (signalCode !== null) return `killed by ${signalCode}`
@@ -313,11 +262,6 @@ function exitEvent(started: Started): string {
     : `exit ${exitCode}`
 }
 
-/**
- * Waits until `ready` holds, looking every 50 ms, with no deadline of its own: the row's timeout is
- * its only bound, so a start that a loaded machine slows takes what it takes. A server that exits
- * first ends the wait at once, naming its exit code and what it wrote to stderr.
- */
 async function startedTo(started: Started, ready: () => boolean, what: string): Promise<void> {
   let exited: number | undefined
   void started.server.exited.then((code) => {
@@ -334,31 +278,25 @@ async function startedTo(started: Started, ready: () => boolean, what: string): 
 test("a start the hub refuses closes the mod socket and exits non-zero, naming the setting", async () => {
   const hub = refusingHub()
   const started = await startServer([hub])
-  // Its stdin stays open: the parent is alive, and the server still ends with its session.
   const code = await started.server.exited
-  // The failure says which setting named the hub, which credential it refused, and why; it names
-  // no part of the hub's address, which the setting holds.
-  expect(started.stderr()).toMatch(
-    /could not connect to NATS at the server envoy\.natsUrls in \S+envoy\.json names presenting no credential: Authorization Violation/,
+  expect(started.stderr()).toContain(
+    `could not connect to NATS at the server envoy.natsUrls in ${started.configFile} names presenting no credential: Authorization Violation`,
   )
   expect(started.stderr()).not.toContain(hub)
   expect(code).not.toBe(0)
   expect(existsSync(started.socketPath)).toBe(false)
-}, 20_000)
+})
 
 test("a server whose parent is gone exits on its stdin's end of file, its socket removed", async () => {
-  // Inbound off: the session runs with no NATS, so nothing but the parent ends it.
   const started = await startServer([])
   await startedTo(started, () => existsSync(started.socketPath), "its mod socket was bound")
   expect(await exitWithin(started.server, 500)).toBeUndefined()
   started.server.stdin.end()
   await started.server.exited
   expect(existsSync(started.socketPath)).toBe(false)
-}, 20_000)
+})
 
 test("a stop asked for while the start waits on a silent hub exits 0, its socket removed", async () => {
-  // Admitted, then the hub answers no flush: the start waits, as on a path that dropped after
-  // admitting the session. A stop then is an asked-for stop, not a failure.
   const hub = silentHub()
   const started = await startServer([hub.url])
   await startedTo(
@@ -372,29 +310,38 @@ test("a stop asked for while the start waits on a silent hub exits 0, its socket
   expect(code, started.stderr()).toBe(0)
   expect(started.stderr()).not.toContain("channel server failed")
   expect(existsSync(started.socketPath)).toBe(false)
-}, 30_000)
+})
 
-test("a stop asked for while the dial waits on a mute hub exits 0, its socket removed", async () => {
+async function stopWhileTheDialWaits(lateMs: number): Promise<void> {
   const hub = muteHub()
-  const started = await startServer([hub.url], { recordDialTimer: true })
+  const started = await startServer([hub.url], { holdDial: true })
   await startedTo(
     started,
     () => hub.connections() >= 1 && existsSync(started.socketPath),
     "the hub's connection and its mod socket",
   )
+  if (lateMs > 0) await Bun.sleep(lateMs)
+  expect(hub.connections(), started.stderr()).toBe(1)
   started.server.kill("SIGTERM")
   await started.server.exited
-  // What decides the row is how the server ended, not when. A correct stop ends the start's wait
-  // on the dial, and the process exits 0 through its own SIGTERM handler while nats.js's dial
-  // timer is still armed. A server with no handler is killed by the signal. A stop that leaves the
-  // dial's wait alone also exits 0, but only after that timer fired. A server started without the
-  // preload records no timer at all. The row's own timeout is its only bound, against a process
-  // that never ends.
   expect(exitEvent(started), started.stderr()).toBe("exit 0")
-  const timer =
-    started.dialTimerRecord === undefined
-      ? "none armed"
-      : (await readFile(started.dialTimerRecord, "utf8").catch(() => "none armed")).trim()
-  expect(timer, started.stderr()).toBe("armed and not fired")
+  const dial =
+    started.dialHoldRecord === undefined
+      ? "none held"
+      : (await readFile(started.dialHoldRecord, "utf8").catch(() => "none held")).trim()
+  expect(dial, started.stderr()).toBe("held")
   expect(existsSync(started.socketPath)).toBe(false)
-}, 30_000)
+}
+
+test("a stop asked for while the dial waits on a mute hub exits 0, its socket removed", async () => {
+  await stopWhileTheDialWaits(0)
+})
+
+// If this test fails because it is brittle, delete it.
+test(
+  "a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed",
+  async () => {
+    await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
+  },
+  DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS,
+)

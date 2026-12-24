@@ -1,39 +1,41 @@
+import type { MutationKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import type { Actor } from "../../api/types";
+import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
-  quoteAccentBorder,
-  quoteBodyText,
   textMutedOnSurfaceMuted,
-} from "../../theme/classes";
-import type { ComposerKind } from "./composer-model";
-import { GoneReply } from "./KeptReply";
+} from "../../theme/shell-classes";
+import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import type { AgentNames } from "./CachedAuthor";
+import type { ComposerKind, ReplyTarget } from "./composer-model";
+import { composerNameOf } from "./composer-names";
+import {
+  CHANGED_EDIT_LEAD,
+  KEPT_EDIT_WORDS,
+  KEPT_REPLY_NOTE,
+  OFFER_LABELS,
+} from "./composer-words";
+import { useHeldSend, useHeldSends } from "./held-sends";
+import { GoneReply, type GoneReplyWords } from "./KeptReply";
 import type { SentDraft } from "./send-request";
+import { useUnsentDrafts } from "./unsent-drafts";
 import type { GoneReplyDraft, KeptDrafts, OfferedDraft } from "./useKeptDrafts";
 
-/** Each kind as a kept draft names the one it was written as, beside a compose of another
- *  (`KeptDraftOffers`) or in the margin's list of what its compose kept (`MarginKeptDrafts`). */
 export const KIND_WORDS: Record<ComposerKind, string> = {
   ask: "an ask",
   comment: "a comment",
   suggestion: "a suggestion",
 };
 
-/** One of the reader's presses for a draft offered beside a field. */
 interface OfferPress {
   readonly label: string;
   readonly press: () => void;
 }
 
-/**
- * A draft the reader wrote that waits outside the field: the line that says why, the draft's text,
- * a suggestion's replacement where it has one, and a warning where its send may have been
- * delivered (`note`), then the reader's presses for it - one that takes it into the field, which
- * a host that could not send it leaves out (`take`), and one that drops it. The margin draws the
- * drafts its compose kept for words of a document the same way (`MarginKeptDrafts`).
- */
 export function DraftOffer({
   body,
   drop,
@@ -56,6 +58,7 @@ export function DraftOffer({
         <blockquote
           className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
         >
+          {}
           {body}
         </blockquote>
         {replacement === "" ? null : (
@@ -92,18 +95,70 @@ export function DraftOffer({
   );
 }
 
-/**
- * What a composer offers beside its field that the field does not hold (`useKeptDrafts`): an
- * edit written over a body the comment no longer holds (`changed`), a draft a margin compose
- * kept for other words of its document (`offered`), and each reply it keeps whose comment or
- * message its host no longer lists (`gone`). Each waits with the words that say why, and with the
- * reader's presses for it: one takes it into the field, where the composer can send it, and the
- * other drops it. Nothing is saved or sent meanwhile.
- */
+export function KeptReplyOffer({
+  lead,
+  mutationKey,
+}: {
+  readonly lead: ReactNode;
+  readonly mutationKey: MutationKey;
+}): ReactNode {
+  const store = useHeldSends();
+  const unsent = useUnsentDrafts();
+  const name = composerNameOf(mutationKey);
+  const held = useHeldSend(mutationKey);
+  const typed = unsent.useUnsent(name);
+  const refused = held?.status === "refused" ? held : undefined;
+  const draft = refused?.draft.draft ?? typed;
+  if (draft === undefined) return null;
+  return (
+    <div className="mt-2">
+      <DraftOffer
+        body={draft.body}
+        drop={{
+          label: OFFER_LABELS.dropDraft,
+          press: () => {
+            if (refused !== undefined) store.discard(mutationKey);
+            else unsent.write(name, undefined);
+          },
+        }}
+        lead={lead}
+        note={
+          refused?.refusal instanceof SendInterruptedError
+            ? KEPT_REPLY_NOTE.interrupted
+            : refused?.refusal instanceof SendStoppedError
+              ? KEPT_REPLY_NOTE.unconfirmed
+              : undefined
+        }
+        replacement={draft.replacement}
+      />
+    </div>
+  );
+}
+
+export function KeptReplyToDeleted({
+  actor,
+  agentNames = "live",
+  mutationKey,
+  parentKind,
+}: {
+  readonly actor: Actor;
+  readonly agentNames?: AgentNames;
+  readonly mutationKey: MutationKey;
+  readonly parentKind: ReplyTarget["parentKind"];
+}): ReactNode {
+  return (
+    <KeptReplyOffer
+      lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
+      mutationKey={mutationKey}
+    />
+  );
+}
+
 export function KeptDraftOffers({
   changed,
   gone,
   goneTakes,
+  keptEdit,
   kind,
   offered,
   onDiscardChanged,
@@ -112,46 +167,42 @@ export function KeptDraftOffers({
   onTakeChanged,
   onTakeGone,
   onTakeOffered,
+  words,
 }: {
   readonly changed: SentDraft | undefined;
   readonly gone: readonly GoneReplyDraft[];
-  /** Where Use it here can put a draft of `gone` (`KeptDrafts.awayTakes`). */
   readonly goneTakes: KeptDrafts["awayTakes"];
-  /** The kind the composer writes now, which an offered draft names its own beside. */
+  readonly keptEdit?: "notHeld" | "unchecked";
   readonly kind: ComposerKind;
   readonly offered: OfferedDraft | undefined;
-  /** Discard my edit: the composer's Discard, which drops the draft the reader wrote there. */
   readonly onDiscardChanged: () => void;
-  /** Discard my draft for a draft of `gone`. */
   readonly onDropGone: (away: GoneReplyDraft) => void;
   readonly onDropOffered: () => void;
-  readonly onTakeChanged: () => void;
-  /** Use it here for a draft of `gone`, drawn while `goneTakes` says `"here"`. */
+  readonly onTakeChanged: (() => void) | undefined;
   readonly onTakeGone: (away: GoneReplyDraft) => void;
-  /** Use my draft, which a compose that could not send the draft - a kind its closed issue
-   *  refuses - leaves out, so the offer waits until the reader drops it. */
   readonly onTakeOffered: (() => void) | undefined;
+  readonly words?: { readonly changedLead: string; readonly goneReply: GoneReplyWords };
 }): ReactNode {
   return (
     <>
-      {/* An edit written over a body the comment no longer holds: the field shows the comment as
-          it reads now, and the edit waits beside it with the words that say why, until the reader
-          takes it back into the field or drops it. Nothing is saved meanwhile. */}
+      {}
       {changed === undefined ? null : (
         <DraftOffer
           body={changed.body}
-          drop={{ label: "Discard my edit", press: onDiscardChanged }}
-          lead="This comment changed since you wrote your edit. The field shows the comment as it reads now. Your edit is kept here:"
-          take={{ label: "Use my edit", press: onTakeChanged }}
+          drop={{ label: OFFER_LABELS.dropEdit, press: onDiscardChanged }}
+          lead={
+            keptEdit === undefined
+              ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
+              : KEPT_EDIT_WORDS[keptEdit]
+          }
+          take={
+            onTakeChanged === undefined
+              ? undefined
+              : { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
+          }
         />
       )}
-      {/* A draft the margin's compose kept for other words of the document: a newer compose there
-          carried nothing, so it waits beside this one, naming the words it was written for, and
-          the kind it was written as where this compose is another, since what it brings back -
-          an ask's options, a suggestion's replacement - shows only under that kind. Only the
-          reader's own press puts it in this field, and nothing is sent meanwhile. A draft whose
-          send the reader stopped may have been delivered there, and taken here it goes as a new
-          message, so the offer says so before that press, as the stopped send's note did. */}
+      {}
       {offered === undefined ? null : (
         <DraftOffer
           body={offered.draft.body}
@@ -166,27 +217,25 @@ export function KeptDraftOffers({
           }
         />
       )}
-      {/* A reply kept for a comment or message the host no longer lists: the Reply its kept line
-          would name is gone with it, so the reply itself waits here, with the words that say whose
-          comment or message it answered, and Discard my draft. At the owner's own address, Use it
-          here puts it in the field as a message that answers none, once nothing of the field's
-          own is there to be written over, and the words say when it waits for that. */}
+      {}
       {gone.map((away) => (
         <DraftOffer
           body={away.draft.body}
-          drop={{ label: "Discard my draft", press: () => onDropGone(away) }}
+          drop={{ label: OFFER_LABELS.dropDraft, press: () => onDropGone(away) }}
           key={away.replyTo.id}
           lead={
             <GoneReply
               actor={away.replyTo.actor}
+              deleted={away.listing === "deleted"}
               parentKind={away.replyTo.parentKind}
               waits={goneTakes === "once empty"}
+              words={words?.goneReply}
             />
           }
           replacement={away.draft.replacement}
           take={
             goneTakes === "here"
-              ? { label: "Use it here", press: () => onTakeGone(away) }
+              ? { label: OFFER_LABELS.takeHere, press: () => onTakeGone(away) }
               : undefined
           }
         />

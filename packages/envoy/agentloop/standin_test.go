@@ -2,6 +2,7 @@ package agentloop
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,82 +14,244 @@ import (
 	"time"
 )
 
-// standIn is a provider endpoint that records every request it gets and answers each with the next
-// of its replies.
 type standIn struct {
-	server  *httptest.Server
-	mu      sync.Mutex
-	replies []reply
-	got     []recorded
+	server              *httptest.Server
+	mu                  sync.Mutex
+	replies             []reply
+	every               *reply
+	drops               int
+	held                chan struct{}
+	unsettled           chan struct{}
+	got                 []recorded
+	refusesForcedChoice bool
 }
 
-// reply is one response a stand-in gives: an SSE stream, or an error status with a body, after a
-// delay.
 type reply struct {
 	status  int
 	body    []byte
 	headers map[string]string
-	delay   time.Duration
+	hold    chan<- struct{}
 }
 
-// recorded is a request a stand-in got.
+type memoryReply struct {
+	reply reply
+	calls int
+}
+
+func (m *memoryReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	m.calls++
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	status := m.reply.status
+	contentType := "application/json"
+	if status == 0 || status == http.StatusOK {
+		status = http.StatusOK
+		contentType = "text/event-stream"
+	}
+	headers := http.Header{"Content-Type": {contentType}}
+	for k, v := range m.reply.headers {
+		headers.Set(k, v)
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:        headers,
+		Body:          io.NopCloser(bytes.NewReader(m.reply.body)),
+		Request:       req,
+		ContentLength: int64(len(m.reply.body)),
+	}, nil
+}
+
+func memoryRequest(kind Kind, base http.RoundTripper) Request {
+	return Request{
+		Model: Model{
+			ID: "standin",
+			Endpoint: Endpoint{
+				Kind: kind, BaseURL: "http://provider.invalid",
+				Token: func(context.Context) (string, error) { return "standin-token", nil },
+			},
+		},
+		Input:  []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}}},
+		Bounds: Bounds{Calls: 1, Time: time.Minute, OutputTokens: 4000},
+		base:   base,
+	}
+}
+
+var noMoreReplies = reply{
+	status: http.StatusBadRequest,
+	body:   []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"the stand-in has no more replies"}}`),
+}
+
 type recorded struct {
-	path string
-	// query is the request URL's raw query string, exactly as it arrived, so a test can tell
-	// no query string from an empty parameter.
+	path   string
 	query  string
 	header http.Header
 	body   []byte
+	lost   bool
 }
 
 func newStandIn(t *testing.T, replies ...reply) *standIn {
 	t.Helper()
-	s := &standIn{replies: replies}
+	return serveStandIn(t, &standIn{replies: replies})
+}
+
+func newStandInAnsweringEvery(t *testing.T, r reply) *standIn {
+	t.Helper()
+	return serveStandIn(t, &standIn{every: &r})
+}
+
+func serveStandIn(t *testing.T, s *standIn) *standIn {
+	t.Helper()
 	s.server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.server.Close)
 	return s
+}
+
+func (s *standIn) dropping(n int) *standIn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drops = n
+	return s
+}
+
+func (s *standIn) holding(held chan struct{}) *standIn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held = held
+	return s
+}
+
+func (s *standIn) refusingForcedToolUse() *standIn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusesForcedChoice = true
+	return s
+}
+
+var forcedChoiceRefused = reply{
+	status: http.StatusBadRequest,
+	body:   []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice forces tool use, which this model does not support"}}`),
+}
+
+func forcesToolUse(body []byte) bool {
+	var request struct {
+		ToolChoice struct {
+			Type string `json:"type"`
+		} `json:"tool_choice"`
+	}
+	return json.Unmarshal(body, &request) == nil && (request.ToolChoice.Type == "any" || request.ToolChoice.Type == "tool")
 }
 
 func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	s.got = append(s.got, recorded{path: r.URL.Path, query: r.URL.RawQuery, header: r.Header.Clone(), body: body})
-	if len(s.replies) == 0 {
+	at := len(s.got) - 1
+	drop := len(s.got) <= s.drops
+	held := s.held
+	for s.unsettled != nil {
+		unsettled := s.unsettled
 		s.mu.Unlock()
-		http.Error(w, `{"type":"error","error":{"type":"invalid_request_error","message":"the stand-in has no more replies"}}`, http.StatusBadRequest)
+		select {
+		case <-unsettled:
+		case <-r.Context().Done():
+			s.mu.Lock()
+			s.got[at].lost = true
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Lock()
+	}
+	var next reply
+	taken := false
+	switch {
+	case s.refusesForcedChoice && forcesToolUse(body):
+		next = forcedChoiceRefused
+	case s.every != nil:
+		next = *s.every
+	case len(s.replies) > 0:
+		next, taken = s.replies[0], true
+		s.replies = s.replies[1:]
+	case !drop:
+		next = noMoreReplies
+	}
+	turn := make(chan struct{})
+	s.unsettled = turn
+	s.mu.Unlock()
+	settled := false
+	settle := func(answered bool) {
+		if settled {
+			return
+		}
+		settled = true
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !answered {
+			s.got[at].lost = true
+			if taken {
+				s.replies = append([]reply{next}, s.replies...)
+			}
+		}
+		close(turn)
+		s.unsettled = nil
+	}
+	defer settle(false)
+	if drop {
+		settle(false)
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		if held != nil {
+			<-held
+		}
 		return
 	}
-	next := s.replies[0]
-	s.replies = s.replies[1:]
-	s.mu.Unlock()
-	if next.delay > 0 {
+	if next.hold != nil {
 		select {
-		case <-time.After(next.delay):
+		case next.hold <- struct{}{}:
 		case <-r.Context().Done():
 			return
 		}
+		<-r.Context().Done()
+		return
+	}
+	if next.status != 0 && next.status != http.StatusOK {
+		w.Header().Set("Content-Type", "application/json")
+	} else {
+		w.Header().Set("Content-Type", "text/event-stream")
 	}
 	for k, v := range next.headers {
 		w.Header().Set(k, v)
 	}
 	if next.status != 0 && next.status != http.StatusOK {
-		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(next.status)
-		_, _ = w.Write(next.body)
-		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	_, _ = w.Write(next.body)
+	_, err := w.Write(next.body)
+	settle(err == nil && http.NewResponseController(w).Flush() == nil)
 }
 
-// requests are the requests the stand-in got, in order.
 func (s *standIn) requests() []recorded {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var calls []recorded
+	for i, r := range s.got {
+		if r.lost && i+1 < len(s.got) {
+			if again := s.got[i+1]; again.path == r.path && again.query == r.query && bytes.Equal(again.body, r.body) {
+				continue
+			}
+		}
+		calls = append(calls, r)
+	}
+	return calls
+}
+
+func (s *standIn) attempts() []recorded {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]recorded(nil), s.got...)
 }
 
-// decoded is a recorded request's JSON body.
 func (r recorded) decoded(t *testing.T) map[string]any {
 	t.Helper()
 	var body map[string]any
@@ -108,7 +271,6 @@ func (w *sseWriter) event(name string, v any) {
 	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
 }
 
-// anthropicUsage is a Messages API usage object.
 type anthropicUsage struct {
 	Input, Output, CacheWrite, CacheRead int
 }
@@ -120,8 +282,6 @@ func (u anthropicUsage) object() map[string]any {
 	}
 }
 
-// anthropicStream is the event stream the Messages API sends for a message of blocks (each a
-// Messages API content block) that stops for stopReason.
 func anthropicStream(stopReason string, usage anthropicUsage, blocks ...map[string]any) reply {
 	var w sseWriter
 	w.event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
@@ -157,14 +317,10 @@ func anthropicText(text string) map[string]any {
 	return map[string]any{"type": "text", "text": text}
 }
 
-// anthropicTexts is a Messages API text block whose text arrives in several deltas, as a reply
-// the model writes a piece at a time does.
 func anthropicTexts(deltas ...string) map[string]any {
 	return map[string]any{"type": "text", "text": strings.Join(deltas, ""), "deltas": deltas}
 }
 
-// textDeltas are the deltas one text block's text arrives in: the deltas anthropicTexts set, or
-// the whole of the text as one.
 func textDeltas(b map[string]any) []string {
 	if deltas, ok := b["deltas"].([]string); ok {
 		return deltas
@@ -176,12 +332,10 @@ func anthropicThinking(thinking, signature string) map[string]any {
 	return map[string]any{"type": "thinking", "thinking": thinking, "signature": signature}
 }
 
-// anthropicToolUse is a Messages API tool_use block calling name with input as its arguments.
 func anthropicToolUse(id, name string, input any) map[string]any {
 	return map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}
 }
 
-// openaiUsage is a Responses API usage object.
 type openaiUsage struct {
 	Input, Cached, CacheWrite, Output, Reasoning int
 }
@@ -196,9 +350,6 @@ func (u openaiUsage) object() map[string]any {
 	}
 }
 
-// openaiStream is the event stream the Responses API sends for a response of output items, each
-// raw JSON as the response.output_item.done event carries it; incomplete, when set, is the reason
-// the response did not complete.
 func openaiStream(usage openaiUsage, incomplete string, items ...string) reply {
 	seq := 0
 	var w sseWriter
@@ -275,7 +426,6 @@ func openaiReasoning(id, encrypted, summary string) string {
 	return `{"id":"` + id + `","type":"reasoning","encrypted_content":` + quote(encrypted) + `,"summary":[{"type":"summary_text","text":` + quote(summary) + `}]}`
 }
 
-// openaiToolCall is a Responses API function_call item calling name with input as its arguments.
 func openaiToolCall(id, callID, name string, input any) string {
 	arguments, err := json.Marshal(input)
 	if err != nil {
@@ -288,8 +438,6 @@ func openaiMessage(id, text string) string {
 	return `{"id":"` + id + `","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + quote(text) + `,"annotations":[]}]}`
 }
 
-// openaiPhasedMessage is a Responses API message item the model produced in a phase, which the
-// API names on the item itself.
 func openaiPhasedMessage(id, phase, text string) string {
 	return `{"id":"` + id + `","type":"message","role":"assistant","status":"completed","phase":` + quote(phase) +
 		`,"content":[{"type":"output_text","text":` + quote(text) + `,"annotations":[]}]}`
@@ -300,8 +448,6 @@ func quote(s string) string {
 	return string(b)
 }
 
-// chatUsage is a Chat Completions usage object: the prompt and completion counts, the prompt
-// tokens the provider served from its cache, and the reasoning tokens.
 type chatUsage struct {
 	Prompt, Cached, Completion, Reasoning int
 }
@@ -315,8 +461,6 @@ func (u chatUsage) object() map[string]any {
 	}
 }
 
-// chatChunk is one chat.completion.chunk of a Chat Completions stream: its choices and, on the
-// chunk the usage rides in, the usage.
 func chatChunk(choices []any, usage any) map[string]any {
 	c := map[string]any{
 		"id": "chatcmpl-standin", "object": "chat.completion.chunk", "created": 1,
@@ -328,32 +472,26 @@ func chatChunk(choices []any, usage any) map[string]any {
 	return c
 }
 
-// chatDelta is one chunk's single choice: what the reply added, and the finish reason where the
-// reply ended there.
 func chatDelta(delta map[string]any, finish any) []any {
 	return []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}
 }
 
-// chatStream is the event stream the Chat Completions API sends for a reply whose content
-// arrives in deltas and that stops for finishReason, with the usage chunk the stream is asked
-// for and the [DONE] line that ends it.
 func chatStream(finishReason string, usage chatUsage, deltas ...string) reply {
+	return chatStreamOf(finishReason, usage.object(), deltas...)
+}
+
+func chatStreamOf(finishReason string, usage any, deltas ...string) reply {
 	var w sseWriter
 	w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))
 	for _, delta := range deltas {
 		w.event("chunk", chatChunk(chatDelta(map[string]any{"content": delta}, nil), nil))
 	}
 	w.event("chunk", chatChunk(chatDelta(map[string]any{}, finishReason), nil))
-	w.event("chunk", chatChunk([]any{}, usage.object()))
+	w.event("chunk", chatChunk([]any{}, usage))
 	fmt.Fprint(&w, "data: [DONE]\n\n")
 	return reply{body: w.Bytes()}
 }
 
-// chatRefusalStream is the event stream Chat Completions sends for a reply the model refused:
-// the refusal arrives in the choice's delta, as OpenAI streams one, or on the choice's whole
-// message, as a gateway that answers a stream request with the whole reply sends it. Either
-// shape stops for "stop" and carries no content at all, so a refusal the body is not read for
-// reaches the caller as an empty answer.
 func chatRefusalStream(refusal string, whole bool) reply {
 	var w sseWriter
 	w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))

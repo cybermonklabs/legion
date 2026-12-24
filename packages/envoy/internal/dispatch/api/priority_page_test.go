@@ -1,0 +1,384 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const priorityPageRows = 200
+
+func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	corpus := seedListCorpus(t)
+	if _, err := corpus.database.Pool.Exec(ctx, `vacuum (analyze) priority_members`); err != nil {
+		t.Fatalf("vacuum and analyze priority_members: %v", err)
+	}
+	t.Log(corpus.String())
+	largest := corpus.priorities[0]
+	first := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&offset=0", largest, priorityPageRows)
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, identity: headerIdentity(corpus.database)})
+	opening := readPriorityPageAnswer(t, handler, first)
+	if len(opening.Issues) != priorityPageRows || opening.Total != listCorpusLargestOpen || opening.NextAfter == "" {
+		t.Fatalf("%s answers %d issues of %d with next_after %q, want %d of the corpus's %d and a next_after", first,
+			len(opening.Issues), opening.Total, opening.NextAfter, priorityPageRows, listCorpusLargestOpen)
+	}
+	after := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&after=%s", largest, priorityPageRows, url.QueryEscape(opening.NextAfter))
+	for _, plan := range []struct{ name, mode string }{
+		{"the plan made for its arguments", "force_custom_plan"},
+		{"the generic plan", "force_generic_plan"},
+	} {
+		for _, page := range []struct{ name, target string }{
+			{"the first page", first},
+			{"the page after the first page's last row", after},
+		} {
+			t.Run(plan.mode+"/"+strings.ReplaceAll(page.name, " ", "_"), func(t *testing.T) {
+				forced := newForcedPlan(t, corpus.database, plan.mode)
+				began := time.Now()
+				_, statement := listingRequest(t, forced.handler, forced.trace, page.target)
+				reading := forced.explain(t, statement, forced.warm(t, page.target, began, planStableWarmBudget))
+				where := fmt.Sprintf("%s's open issues, %d a page, %s, %s", largest, priorityPageRows, page.name, plan.name)
+				requirePriorityPageRowsFromTheIndex(t, reading, where, priorityPageRows+1)
+			})
+		}
+	}
+}
+
+func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading, where string, maxRows int) {
+	t.Helper()
+	rows := readingSubplan(t, reading, "CTE priority_page")
+	var (
+		read  float64
+		reads []string
+	)
+	for _, node := range rows.everyNode() {
+		if node.RelationName == "priority_members" || strings.HasPrefix(node.IndexName, "priority_members") {
+			read += (node.Rows + node.RemovedByFilter) * node.Loops
+			reads = append(reads, fmt.Sprintf("%s: %.0f rows over %.0f loops, %.0f thrown away by its filter", node.name(), node.Rows*node.Loops, node.Loops, node.RemovedByFilter*node.Loops))
+		}
+	}
+	if read > float64(maxRows) {
+		t.Errorf("the page's rows (%s) read %.0f rows of priority_members, want at most %d, including rows skipped by the offset: %v:\n%s",
+			where, read, maxRows, reads, reading.plan)
+	}
+}
+
+func readingSubplan(t *testing.T, reading forcedPlanReading, name string) analyzedNode {
+	t.Helper()
+	for _, node := range reading.top.everyNode() {
+		if node.SubplanName == name {
+			return node
+		}
+	}
+	t.Fatalf("the plan has no subplan %s:\n%s", name, reading.plan)
+	return analyzedNode{}
+}
+
+type priorityPageAnswer struct {
+	Issues    json.RawMessage `json:"issues"`
+	Total     int             `json:"total"`
+	Limit     int             `json:"limit"`
+	Offset    int             `json:"offset"`
+	NextAfter string          `json:"next_after"`
+}
+
+func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) displaymodel.IssueSummaryPage {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
+	}
+	return decodeBody[displaymodel.IssueSummaryPage](t, response)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	corpus := seedListCorpus(t)
+	t.Log(corpus.String())
+	pageTrace := &speedTrace{}
+	pages, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: pageTrace, identity: headerIdentity(corpus.database)})
+	general, generalTrace := newGeneralListingServer(t, corpus.database)
+	both := priorityPageServers{pages: pages, pageTrace: pageTrace, general: general, generalTrace: generalTrace}
+
+	for _, priority := range corpus.priorities[:3] {
+		for _, open := range []bool{false, true} {
+			whole := both.compareWhole(t, priority, open)
+			for _, limit := range []int{50, priorityPageRows} {
+				both.compareEveryPage(t, priority, open, limit, whole)
+			}
+		}
+	}
+
+	largest := corpus.priorities[0]
+	for _, offset := range []int{math.MaxInt, math.MaxInt - priorityPageRows + 1} {
+		target := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&offset=%d", largest, priorityPageRows, offset)
+		got, want := both.pageOf(t, target), both.generalOf(t, target)
+		holdPage(t, target, got, want, offset)
+		var rows []json.RawMessage
+		if err := json.Unmarshal(got.Issues, &rows); err != nil {
+			t.Fatalf("decode the issues of %s: %v", target, err)
+		}
+		if len(rows) != 0 || want.Total == 0 || got.Offset != offset || want.Offset != offset {
+			t.Fatalf("%s answers %d issues of %d at offset %d, and the listing's text offset %d, want none of a total above 0 at offset %d from both",
+				target, len(rows), got.Total, got.Offset, want.Offset, offset)
+		}
+	}
+	t.Logf("%s's open issues at offsets %d and %d answer no issue and their total, as the listing's text", largest, math.MaxInt, math.MaxInt-priorityPageRows+1)
+
+	opening := readPriorityPageAnswer(t, pages, fmt.Sprintf("/api/v1/issues?advances=%s&limit=10", largest))
+	if len(opening.Issues) < 3 {
+		t.Fatalf("%s's first page holds %d issues, too few to write", largest, len(opening.Issues))
+	}
+	moved, closed, reopened := opening.Issues[0].Key, opening.Issues[1].Key, ""
+	if err := corpus.database.Pool.QueryRow(ctx, `
+		select m.issue_key from priority_members m
+		where m.priority_id = $1 and m.closed_at is not null
+		order by m.issue_key limit 1`, largest).Scan(&reopened); err != nil {
+		t.Fatalf("read a closed member of %s: %v", largest, err)
+	}
+	tx, err := corpus.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the writes of %s's members: %v", largest, err)
+	}
+	for _, write := range []struct {
+		what, sql string
+		key       string
+	}{
+		{"move a rank to the end of its status", `update issues set rank = 'zzzzzzzz' where key = $1`, moved},
+		{"close a member into done", `update issues set status = 'done', closed_at = now() where key = $1`, closed},
+		{"reopen a member with a rank of its own", `update issues set status = 'todo', closed_at = null, rank = '0' where key = $1`, reopened},
+	} {
+		if _, err := tx.Exec(ctx, write.sql, write.key); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s (%s): %v", write.what, write.key, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the writes of %s's members: %v", largest, err)
+	}
+	t.Logf("after %s's rank moved, %s closed and %s reopened in one transaction", moved, closed, reopened)
+	for _, open := range []bool{false, true} {
+		whole := both.compareWhole(t, largest, open)
+		for _, limit := range []int{50, priorityPageRows} {
+			both.compareEveryPage(t, largest, open, limit, whole)
+		}
+	}
+
+	third := corpus.priorities[2]
+	archivePriorityMembers(t, corpus.database, third, false)
+	both.compareTheTail(t, third, 4)
+	for _, open := range []bool{false, true} {
+		both.compareWhole(t, third, open)
+	}
+}
+
+type priorityPageServers struct {
+	pages, general          http.Handler
+	pageTrace, generalTrace *speedTrace
+}
+
+func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bool) []json.RawMessage {
+	t.Helper()
+	target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
+	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
+	oracle, general := listingRequest(t, s.general, s.generalTrace, target)
+	if sent.sql != priorityPageTexts.stored.unpaged && sent.sql != priorityPageTexts.resolved.unpaged {
+		t.Fatalf("%s sent a statement that is not the complete indexed listing", target)
+	}
+	if general.sql != listingTextsV1.stored.unpaged && general.sql != listingTextsV1.resolved.unpaged {
+		t.Fatalf("%s sent a statement that is not the complete general listing", target)
+	}
+	if !bytes.Equal(response.Body.Bytes(), oracle.Body.Bytes()) {
+		holdToAnswer(t, target, "the indexed listing's answer", "the general statement's",
+			answerOf(t, response.Body.Bytes(), false), answerOf(t, oracle.Body.Bytes(), false))
+	}
+	var whole []json.RawMessage
+	if err := json.Unmarshal(oracle.Body.Bytes(), &whole); err != nil || len(whole) == 0 {
+		t.Fatalf("%s: decode nonempty general listing: %d rows, %v", target, len(whole), err)
+	}
+	return whole
+}
+
+func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAnswer {
+	t.Helper()
+	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
+	if !isPriorityPageText(sent.sql) {
+		t.Fatalf("%s sent a statement that is not a page of one priority's issues (priorityPageQuery)", target)
+	}
+	return decodeBody[priorityPageAnswer](t, response)
+}
+
+func (s priorityPageServers) generalOf(t *testing.T, target string) priorityPageAnswer {
+	t.Helper()
+	response, sent := listingRequest(t, s.general, s.generalTrace, target)
+	if sent.sql != listingTextsV1.stored.paged && sent.sql != listingTextsV1.resolved.paged {
+		t.Fatalf("%s sent a statement that is not the listing's paged text, stored or resolved", target)
+	}
+	return decodeBody[priorityPageAnswer](t, response)
+}
+
+func holdPage(t *testing.T, target string, got, want priorityPageAnswer, offset int) string {
+	t.Helper()
+	if !bytes.Equal(got.Issues, want.Issues) {
+		at := 0
+		for at < min(len(got.Issues), len(want.Issues)) && got.Issues[at] == want.Issues[at] {
+			at++
+		}
+		excerpt := func(body []byte) string { return string(body[max(at-80, 0):min(at+160, len(body))]) }
+		t.Fatalf("%s answers other issues than the listing's text at offset %d; the bytes part at %d:\n got  %s\n want %s",
+			target, offset, at, excerpt(got.Issues), excerpt(want.Issues))
+	}
+	if got.Total != want.Total || got.Limit != want.Limit {
+		t.Fatalf("%s answers total %d and limit %d, and the listing's text at offset %d total %d and limit %d",
+			target, got.Total, got.Limit, offset, want.Total, want.Limit)
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(got.Issues, &rows); err != nil {
+		t.Fatalf("decode the issues of %s: %v", target, err)
+	}
+	if follow := offset+len(rows) < got.Total; follow != (got.NextAfter != "") {
+		t.Fatalf("%s answers %d issues from offset %d of %d with next_after %q, want one exactly where rows follow",
+			target, len(rows), offset, got.Total, got.NextAfter)
+	}
+	return got.NextAfter
+}
+
+func (s priorityPageServers) compareEveryPage(t *testing.T, priority string, open bool, limit int, whole []json.RawMessage) {
+	t.Helper()
+	base := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t&limit=%d", priority, open, limit)
+	total := len(whole)
+	pages := (total + limit - 1) / limit
+	want := make([]priorityPageAnswer, pages+1)
+	var first string
+	for page := range want {
+		offset := page * limit
+		rows := whole[min(offset, total):min(offset+limit, total)]
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatalf("%s: encode the general listing's page at %d: %v", base, offset, err)
+		}
+		expected := priorityPageAnswer{Issues: raw, Total: total, Limit: limit, Offset: offset}
+		want[page] = expected
+		target := fmt.Sprintf("%s&offset=%d", base, offset)
+		if page <= 1 || page >= pages-1 {
+			general := s.generalOf(t, target)
+			if !bytes.Equal(general.Issues, expected.Issues) || general.Total != total || general.Limit != limit || general.Offset != offset {
+				t.Fatalf("%s: the general page does not match the complete general listing at offset %d", target, offset)
+			}
+		}
+		next := holdPage(t, target, s.pageOf(t, target), expected, offset)
+		if page == 0 {
+			first = next
+		}
+	}
+	walked := 1
+	for after := first; after != ""; walked++ {
+		if walked >= pages {
+			t.Fatalf("%s's cursor walk reached page %d of %d", base, walked+1, pages)
+		}
+		target := base + "&after=" + url.QueryEscape(after)
+		after = holdPage(t, target, s.pageOf(t, target), want[walked], walked*limit)
+	}
+	if walked != pages {
+		t.Fatalf("%s's walk by cursor read %d pages of %d issues, want the %d its total %d holds", base, walked, total, pages, total)
+	}
+	t.Logf("%s: %d pages of %d issues by offset and by cursor match the general listing", base, walked, total)
+}
+
+func (s priorityPageServers) compareTheTail(t *testing.T, priority string, tail int) {
+	t.Helper()
+	base := fmt.Sprintf("/api/v1/issues?advances=%s&limit=1", priority)
+	total := s.generalOf(t, base+"&offset=0").Total
+	offset := total - tail
+	target := fmt.Sprintf("%s&offset=%d", base, offset)
+	after := holdPage(t, target, s.pageOf(t, target), s.generalOf(t, target), offset)
+	var statuses []string
+	for offset++; after != ""; offset++ {
+		target := base + "&after=" + url.QueryEscape(after)
+		got := s.pageOf(t, target)
+		after = holdPage(t, target, got, s.generalOf(t, fmt.Sprintf("%s&offset=%d", base, offset)), offset)
+		var rows []displaymodel.IssueSummary
+		if err := json.Unmarshal(got.Issues, &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("decode the one issue of %s: %d issues (%v)", target, len(rows), err)
+		}
+		statuses = append(statuses, rows[0].Status)
+	}
+	if offset != total {
+		t.Fatalf("%s's walk by cursor from offset %d ended at offset %d, want the total %d", base, total-tail, offset, total)
+	}
+	if outside := slices.DeleteFunc(slices.Clone(statuses), model.IsIssueStatus); len(outside) < 2 {
+		t.Fatalf("%s's last pages stand in %v, want two pages past a row outside the lifecycle at least", base, statuses)
+	}
+	t.Logf("%s: the last %d issues, standing in %v after the first, answer as the listing's text one at a time by cursor", base, tail, statuses)
+}
+
+func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	status := 4
+	cursor := priorityPageCursorOf(displaymodel.IssueSummary{Key: "REF-1", Status: model.IssueStatuses[status-1], Rank: "U", CreatedAt: time.Now()})
+	undecoded := map[string]string{
+		"no base64":        "not a cursor!",
+		"no JSON":          base64.RawURLEncoding.EncodeToString([]byte("rank U")),
+		"no key":           base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U","c":"2026-12-06T00:00:00Z"}`)),
+		"no status":        base64.RawURLEncoding.EncodeToString([]byte(`{"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+		"a status past 10": base64.RawURLEncoding.EncodeToString([]byte(`{"s":11,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+		"a status of 0":    base64.RawURLEncoding.EncodeToString([]byte(`{"s":0,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+	}
+	type refusalCase struct{ name, target, message string }
+	refusals := []refusalCase{
+		{"after beside offset 3", "/api/v1/issues?advances=ref-p&limit=50&offset=3&after=" + cursor, "after and an offset of 3 name two starts of one page"},
+		{"after beside a second advances id", "/api/v1/issues?advances=ref-p&advances=ref-q&limit=50&after=" + cursor, priorityPageAfterRefused},
+		{"after beside a q search", "/api/v1/issues?advances=ref-p&q=word&limit=50&after=" + cursor, priorityPageAfterRefused},
+		{"after beside advances=any", "/api/v1/issues?advances=any&limit=50&after=" + cursor, priorityPageAfterRefused},
+		{"after at a past time", withAsOf(t, "/api/v1/issues?advances=ref-p&limit=50&after="+cursor, databaseCut(t, database)), priorityPageAfterAtCut},
+		{"after while the server sends the listing's text", "/api/v1/issues?advances=ref-p&limit=50&after=" + cursor, priorityPageAfterUnserved},
+		{"cursor", "/api/v1/issues?advances=ref-p&limit=50&cursor=" + cursor, "cursor is not a query parameter of GET /api/v1/issues"},
+	}
+	for name, value := range undecoded {
+		refusals = append(refusals, refusalCase{"a cursor with " + name,
+			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
+	}
+	refuse := func(on http.Handler, refusal refusalCase) {
+		t.Run(strings.ReplaceAll(refusal.name, " ", "_"), func(t *testing.T) {
+			response := dispatchRequest(t, on, http.MethodGet, refusal.target, nil, "alice")
+			body := decodeBody[refusalAnswer](t, response)
+			if response.Code != http.StatusBadRequest || body.Code != "INVALID_QUERY" || !strings.Contains(body.Error, refusal.message) {
+				t.Fatalf("%s: status=%d body=%.400s, want 400 INVALID_QUERY saying %q", refusal.target, response.Code, response.Body.String(), refusal.message)
+			}
+		})
+	}
+	for _, refusal := range refusals {
+		refuse(handler, refusal)
+	}
+
+	fillPriorityMembers(t, database)
+	paging, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database})
+	target := "/api/v1/issues?advances=ref-p&limit=50&after=" + cursor
+	if admitted := dispatchRequest(t, paging, http.MethodGet, target, nil, "alice"); admitted.Code != http.StatusOK {
+		t.Fatalf("%s on the filled store: status=%d body=%.300s, want 200", target, admitted.Code, admitted.Body.String())
+	}
+	unrepresentable := map[string]string{
+		"a NUL in its rank": base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U\u0000","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+		"a NUL in its key":  base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-\u00001"}`)),
+	}
+	for name, value := range unrepresentable {
+		refuse(paging, refusalCase{"a cursor with " + name,
+			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
+	}
+}

@@ -9,9 +9,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -23,6 +26,7 @@ func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
 }
 
 func TestPutDeliverySettingsRejectsIncompleteInput(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo": "acme/widgets",
@@ -36,6 +40,7 @@ func TestPutDeliverySettingsRejectsIncompleteInput(t *testing.T) {
 // (no event is appended: delivery_settings has no project/issue/artifact to own one -- see the
 // handler's own doc comment).
 func TestPutDeliverySettingsWritesSettings(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
 	handler, database := newArchitectureSourceServer(t, fake)
 
@@ -69,6 +74,7 @@ func TestPutDeliverySettingsWritesSettings(t *testing.T) {
 // TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep checks that each production-job
 // name and the optional apply step are trimmed, and that the GET preserves the names' order.
 func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
 	handler, _ := newArchitectureSourceServer(t, fake)
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
@@ -97,7 +103,9 @@ func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T)
 
 // TestPutDeliverySettingsRefusesABadProductionJobList proves malformed production name lists do
 // not write settings.
+// If this test fails because it is brittle, delete it.
 func TestPutDeliverySettingsRefusesABadProductionJobList(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		names any
 		want  string
@@ -138,6 +146,7 @@ func TestPutDeliverySettingsRefusesABadProductionJobList(t *testing.T) {
 }
 
 func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{}}
 	handler, _ := newArchitectureSourceServer(t, fake)
 
@@ -156,6 +165,7 @@ func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
 // TestPutDeliverySettingsRoundTripsThePipelineJobNames proves the three optional job names the
 // Pipeline page follows are stored as sent and read back through the GET.
 func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
 	handler, _ := newArchitectureSourceServer(t, fake)
 
@@ -193,6 +203,7 @@ func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 // TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull proves the three job names are
 // optional: a PUT that leaves them out, or sends one empty, stores null, and the GET answers null.
 func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
 	handler, database := newArchitectureSourceServer(t, fake)
 
@@ -230,9 +241,13 @@ func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 	}
 }
 
+// An agent's token holding the settings scope saves the delivery settings, attributed to the
+// session its body names.
 func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
 	handler, database := newArchitectureSourceServer(t, fake)
+	writer := personalTokenHolding(t, database, model.ScopeSettings)
 
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo":             "acme/widgets",
@@ -241,7 +256,7 @@ func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
 		"population_authors":      []string{"octocat"},
 		"actor":                   map[string]string{"kind": "session", "id": "agent-delivery-put"},
-	}, "agent-token")
+	}, writer)
 	if response.Code != http.StatusOK {
 		t.Fatalf("agent put delivery settings: status=%d body=%s", response.Code, response.Body.String())
 	}

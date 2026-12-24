@@ -1,54 +1,3 @@
-// Package memoryguard ends the largest process it may end when a container nears its memory
-// limit, so that the kernel does not end the whole sandbox instead (INFRA-3557, by the rules of
-// INFRA-3531). Under gVisor the host kernel sees one sandbox and not its processes: a container
-// that passes its limit loses every process at once, which in an issue pod is every role's turn.
-//
-// The guard reads the pod's anonymous memory, AnonPages of /proc/meminfo, and the container's
-// limit, the cgroup's memory.limit_in_bytes, once each interval. The cgroup's counter,
-// memory.usage_in_bytes, is not the reading: it counts the pages of mapped files, so a database's
-// map raises it past any mark while AnonPages stays low, and one read of it costs about 18 ms
-// under gVisor where a read of meminfo costs a fraction of one. The counter is read every few
-// seconds for the hourly line and at each kill, and never at each interval.
-//
-// At or above the act share of the limit (the mark), the guard lists the processes it may end,
-// reads the sizes of those alone, and acts where their sizes sum to at least the floor share of
-// the limit: it sends SIGKILL to the largest through a pidfd, then takes a reading at each
-// interval. The reading has fallen when it is below the reading at the kill by any amount, or
-// below the mark (fell). Fallen and still at or above the mark, once the process has exited or
-// the wait has passed, the guard ends the next largest, so a pool of forked workers (make -j, a
-// Lean build), whose shared pages no one worker's kill frees, is ended one worker at a time. When
-// the wait passes and the kill has not lowered the reading at all, or when no process may be
-// ended, the guard logs the sizes it saw and ends nothing more for that rise, until the reading
-// has gone below the mark; a stop that repeats is logged at most once a minute (stopRise).
-//
-// A process's size, by which the guard ranks it, is the sum of the `Anonymous:` lines of its
-// smaps, the `Rss:` of its shared mappings of memory-backed files (a shared anonymous map, a
-// memfd, POSIX or System V shared memory), and, for each memfd it holds open by a file descriptor
-// and has not mapped, that memfd's size or the pod's Shmem reading, whichever is less, since its
-// end frees that memfd's pages too and Shmem bounds them. A memfd that a process the guard read
-// maps counts through that mapping's `Rss` alone, and one that several of them hold by a
-// descriptor counts once, for the largest of them (smapsSize, heldMemfdBytes, addHeldMemfds).
-// The scan leaves out a zombie and a dead process, which hold no memory, and reads nothing of
-// either past its stat and status: under gVisor a zombie's exe link answers EACCES, which would
-// otherwise count it unread. A process in either state whose status counts more than one thread
-// is one whose main thread alone has exited, alive with all its memory, and is read as live. A
-// process whose exe, ns/pid or smaps fails to read after its stat was read is left out the same
-// way when its stat, read again, shows it gone or exited, since it may have exited in between.
-//
-// What it may end is its caller's to say (Classifier): the launcher protects Legion's own
-// processes and the agents', and INFRA-3531's controller pod protects its own. The package
-// protects only its own process.
-//
-// In a pod that runs in a GKE Sandbox microVM (INFRA-3729) the launcher runs Guest in place of the
-// guard (guest.go). The microVM's kernel is the pod's own, and its out-of-memory killer stops one
-// process rather than the whole sandbox, so Guest ends nothing. At each scan it raises to
-// oom_score_adj 1000 every process of a role that the same Classifier does not protect, and sets
-// each protected process that reads above the starting score back to it, so that the kernel stops
-// a command before an agent. It names each process that the kernel stopped from a rise of the
-// cgroup's oom_kill counter, writes the guard's own ended line for it and gives the sink a Kill,
-// through the guard's own writer (writeKill), with one of the kernel's two causes, the second for
-// a process the Classifier protects; and it logs the cgroup's memory each hour. Like the guard, it
-// runs only where its launcher is the container's first process.
 package memoryguard
 
 import (
@@ -59,21 +8,20 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Settings are what a guard runs by: the act share and the floor share of the limit, in percent,
-// the longest wait after a kill for the reading to fall, and the time between two readings.
 type Settings struct {
 	ActPercent   int
 	FloorPercent int
@@ -81,19 +29,28 @@ type Settings struct {
 	Interval     time.Duration
 }
 
-// Defaults are the settings a guard runs by before anyone has said otherwise, the shimwire
-// defaults, which the daemon's configuration defaults are too: one change moves both.
 func Defaults() Settings {
 	return SettingsOf(shimwire.LauncherMemoryGuard{
-		ActPercent:           shimwire.MemoryGuardActDefault,
+		ActPercent:           shimwire.MemoryGuardIssueActDefault,
 		FloorPercent:         shimwire.MemoryGuardFloorDefault,
 		WaitSeconds:          shimwire.MemoryGuardWaitDefault,
 		IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault,
 	})
 }
 
-// SettingsOf is the settings an acknowledgement's member carries. It does not check the ranges
-// (shimwire.LauncherMemoryGuard.Validate does, and Apply calls it).
+func ControllerDefaults() Settings {
+	s := Defaults()
+	s.ActPercent = shimwire.MemoryGuardControllerActDefault
+	s.Wait = shimwire.MemoryGuardControllerWaitDefault * time.Second
+	return s
+}
+
+func ControllerRolesDirStart() Settings {
+	s := Defaults()
+	s.ActPercent = shimwire.MemoryGuardControllerActDefault
+	return s
+}
+
 func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 	return Settings{
 		ActPercent:   w.ActPercent,
@@ -103,208 +60,255 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 	}
 }
 
-// Class is what a classifier says of one process: the role whose process it is, "" outside
-// every role (a line names it `none`), and whether the guard must spare it.
-//
-// Session is a process whose end ends its role's session: the role's role-init, its shim, and
-// every direct child of the shim. The classifier cannot tell the agent from the shim's other
-// direct children (the secrets renewer, the working copy's adoption, the CodeGraph warm-up), so it
-// marks them all, a superset of the agent whose only cost is a kill left unnamed, never a wrong
-// name (Guest). Oh My Pi's helpers are not session processes, since one can end alone. The guest
-// watch reads it; the guard ignores it.
 type Class struct {
 	Role      string
 	Protected bool
 	Session   bool
+	Agent     bool
+	WarmUp    int
 }
 
-// Classifier says, for each process of a scan, whose it is and whether the guard may end it. It
-// is called once a scan, from the guard's loop when it acts and from its hourly scan, which may
-// run at the same time. A pid absent from the map is a process the guard may end, of no role.
 type Classifier func(t *Table) map[int]Class
 
-// Kill is one process the guard ended: the report its role is sent, which names the process by
-// processName and carries none of its arguments, and Role, the role whose process it was, ""
-// outside every role.
-type Kill struct {
-	shimwire.LauncherMemoryKill
-	Role string
+func (c Classifier) classes(t *Table) map[int]Class {
+	if c == nil {
+		return nil
+	}
+	return c(t)
 }
 
-// Clock is the time a guard reads and waits on. After is called by the guard's loop alone, one
-// wait at a time, so a clock may reuse one timer for every wait.
+type Kill struct {
+	shimwire.LauncherMemoryKill
+	Role       string
+	Rule       string
+	Sizes      string
+	LessParent uint64
+	NewRead    string
+	WarmUp     string
+	First      string
+}
+
 type Clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
 }
 
-// Signaler is how a guard ends a process: Open holds the process by its pid, so that the signal
-// the handle sends reaches that process or none, even when the pid is taken by another process
-// after the scan read it.
 type Signaler interface {
-	// Open holds pid. An error that errors.Is reads as errors.ErrUnsupported is a system with
-	// no way to hold a process, on which the guard turns off.
 	Open(pid int) (Handle, error)
 }
 
-// Handle is one process a Signaler holds.
 type Handle interface {
-	// Kill sends the process SIGKILL.
 	Kill() error
-	// Exited answers, without waiting, whether the process has exited.
 	Exited() bool
 	Close() error
 }
 
-// Config is what a guard reads, whom it asks, and where it reports.
 type Config struct {
-	// Proc is the root of the processes the guard reads, "/proc" when empty.
-	Proc string
-	// Cgroup is the container's memory cgroup directory, "/sys/fs/cgroup/memory" when empty.
-	Cgroup string
-	// Classify says which processes are protected and whose they are; nil protects nothing but
-	// the guard's own process.
+	Proc     string
+	Cgroup   string
 	Classify Classifier
-	// Sink takes each kill, on the guard's loop, so it must not block.
-	Sink func(Kill)
-	// Logf writes one line of the guard's; nil discards them.
-	Logf func(format string, args ...any)
-	// Clock is the time the guard reads and waits on; nil is the wall clock.
-	Clock Clock
-	// Signal ends a process; nil is the pidfd kill, which only a Linux build has.
-	Signal Signaler
+	Sink     func(Kill)
+	Logf     func(format string, args ...any)
+	Clock    Clock
+	Signal   Signaler
+	Start    Settings
+	IssuePod bool
+	Observe  func(now time.Time, reading, limit uint64)
 }
 
-// phase is where a guard is in a rise.
 type phase int
 
 const (
-	// armed acts on the next reading at or above the mark.
 	armed phase = iota
-	// waiting has sent a kill and reads until the reading falls or the wait passes.
 	waiting
-	// stopped has given up on this rise and acts on nothing until the reading is below the mark.
 	stopped
 )
 
-// afterKill is the kill a waiting guard watches: the process held, the reading at the kill, which
-// the reading must fall below (fell), and when the wait passes.
 type afterKill struct {
-	handle   Handle
+	kills    []killedProc
 	reading  uint64
+	at       time.Time
 	deadline time.Time
-	exited   bool
 	fallen   bool
 }
 
-// window is one hour of readings, from the guard's start onward: each hour's line gives its own
-// highs and lows and nothing of the hour before. scannedHigh is the reading at which the window's
-// last scan for its largest process started.
+type killedProc struct {
+	handle Handle
+	key    procKey
+	exited bool
+}
+
+type sentKill struct {
+	target candidate
+	rule   string
+	at     time.Time
+	warmUp bool
+}
+
+const (
+	bandPercent  = 10
+	growthWindow = 300 * time.Millisecond
+	growthNoise  = 1 << 20
+)
+
+type procKey struct {
+	pid   int
+	start uint64
+}
+
+type sizeRead struct {
+	at   time.Time
+	size uint64
+}
+
+type procReads struct {
+	window      []sizeRead
+	readings    int
+	before      forkRead
+	readBefore  bool
+	firstTaken  bool
+	atReading   []forkRead
+	programs    []program
+	parents     []readParent
+	beforeKill  int
+	forkProgram program
+}
+
+type readParent struct {
+	key       procKey
+	readThere bool
+}
+
+type forkRead struct {
+	size uint64
+	fork bool
+}
+
+type program struct {
+	exe  string
+	args []string
+}
+
+func programOf(p *Process) program { return program{exe: p.Exe, args: p.Args} }
+
+func (p program) is(q program) bool { return p.exe == q.exe && slices.Equal(p.args, q.args) }
+
+func anotherProgram(read, later bool) bool { return read && !later }
+
+type bandStay struct {
+	least uint64
+	grew  bool
+}
+
 type window struct {
 	start, end    time.Time
 	readings      bool
 	readingHigh   uint64
 	readingLow    uint64
 	readingHighAt time.Time
+	highLimit     uint64
 	counters      bool
 	counterHigh   uint64
 	counterLow    uint64
 	scanned       bool
 	scannedHigh   uint64
-	largest       largest
+	scanTaken     bool
+	largest       scannedProcess
 }
 
-// largest is the largest process one scan found.
-type largest struct {
-	pid        int
-	role       string
+type scannedProcess struct {
+	key        procKey
+	class      Class
 	size       uint64
 	executable string
+	cpuTicks   uint64
+	cpuRead    bool
 }
 
-// largestScan is a finished scan for the largest process, and the start of the window it was
-// started in, so a scan that finishes after its hour is over is not credited to the next one.
-type largestScan struct {
-	window time.Time
-	largest
+type processScan struct {
+	trigger        string
+	window, at     time.Time
+	reading, limit uint64
+	processes      []scannedProcess
+	unread         int
+	elapsed        time.Duration
+	panicked       string
 }
 
-// counterEvery is how often the guard reads the cgroup's counter for the hourly line.
 const counterEvery = 5 * time.Second
 
-// stoppedEvery is the least time between two stopped lines: a stop that repeats, as a reading
-// that holds near the mark crosses it again and again, writes one line in each stoppedEvery and
-// counts the rest (stopRise).
+const bandScanEvery = 10 * time.Second
+
 const stoppedEvery = time.Minute
 
-// noLimit is the smallest limit that is no limit at all: cgroup v1 writes an unlimited
-// container's limit as the largest page-aligned int64, and no container is given 4 EiB.
 const noLimit = 1 << 62
 
-// Guard is one memory guard. One runs in a launcher (Run), and the settings of each role's
-// acknowledgement reach it from that role's connection (Apply).
 type Guard struct {
-	// killWriter is the guard's id, its log, its sink and its count of kills (writeKill).
 	killWriter
-	proc     string
-	classify Classifier
-	clock    Clock
-	signal   Signaler
-	self     int
-	// observe, when set, is called with each reading the guard takes, on its loop and before it
-	// acts on the reading. The live test (live_test.go) sets it to time the guard's decisions
-	// and falls from the guard's own readings; production leaves it nil.
-	observe func(now time.Time, reading, limit uint64)
-	// smapsRead, when set, is called with the pid of each smaps the guard's loop reads (size),
-	// before it reads it. The tests set it to count which processes a stop reads; production
-	// leaves it nil.
-	smapsRead func(pid int)
-	// memfdLink is how the link of a descriptor that holds a memfd starts (heldMemfdBytes):
-	// memfdPrefix, as New sets it. The tests set their fake pod's own, since a fake descriptor's
-	// link must lead to a file the guard can stat.
-	memfdLink string
+	proc          string
+	classify      Classifier
+	clock         Clock
+	signal        Signaler
+	self          int
+	issuePod      bool
+	observe       func(now time.Time, reading, limit uint64)
+	smapsRead     func(pid int)
+	scanSmapsRead func(pid int)
+	identityRead  func(pid int)
+	argsRead      func(pid int)
+	counterRead   func()
+	memfdLink     string
 
-	mu       sync.Mutex
-	settings Settings
-	on       bool
-	// dead is the guard turned off for good: it cannot read the pod or end a process.
-	dead bool
+	mu         sync.Mutex
+	settings   Settings
+	on         bool
+	agentKills map[string]bool
+	dead       bool
 
-	// The rest is Run's own.
 	meminfoFile, limitFile, counterFile heldFile
-	// meminfoData is the meminfo of the last reading, which a kill, an assessment and the start
-	// of a scan for the largest process read Shmem from.
-	meminfoData  []byte
-	smaps        []byte
-	phase        phase
-	wait         afterKill
-	window       window
-	counterAt    time.Time
-	unreadLogged map[int]bool
-	// killFailures are the processes the guard could not end, for as long as each lives, by pid
-	// with the start time that tells each from a process that takes its pid later: they count as
-	// unread from then on, so a refusal does not have the guard pick the same process at every
-	// reading while the next largest grows.
-	killFailures map[int]uint64
-	// stoppedAt is when the guard last wrote its stopped line, by its clock, and stoppedLeftOut
-	// how many stopped lines it has left out since (stopRise).
-	stoppedAt      time.Time
-	stoppedLeftOut int
-	// memfds are the memfds an assessment's sizes have counted (addHeldMemfds), emptied at each
-	// assessment and kept for the next.
-	memfds map[memfdID]bool
+	meminfoData                         []byte
+	smaps                               []byte
+	phase                               phase
+	wait                                afterKill
+	window                              window
+	counterAt                           time.Time
+	unreadLogged                        map[int]bool
+	killFailures                        map[int]uint64
+	stoppedAt                           time.Time
+	stoppedLeftOut                      int
+	stop                                keptGiveUp
+	memfds                              map[memfdID]bool
+	again                               readAgain
+	sizes                               map[procKey]procReads
+	held                                []candidate
+	heldTable                           *Table
+	stays                               map[procKey]bandStay
+	stayTable                           *Table
+	atKill                              map[procKey]forkRead
+	atFirstKill                         map[procKey]forkRead
+	firstKillKept                       bool
+	sent                                []sentKill
+	sentWarmUp                          warmUpSet
+	decided                             []candidate
+	warmUps                             map[procKey]bool
+	lastRead                            []candidate
+	lastTable                           *Table
 
-	scans    sync.WaitGroup
-	scanMu   sync.Mutex
-	scanBusy bool
-	scanDone *largestScan
-	// The rest is scanLargest's own, one scan at a time, since startScan starts none while one
-	// runs: its smaps buffer and the memfds its sizes have counted.
-	scanSmaps  []byte
-	scanMemfds map[memfdID]bool
+	scans       sync.WaitGroup
+	scanMu      sync.Mutex
+	scanBusy    bool
+	scanDone    *processScan
+	scanSmaps   []byte
+	scanMemfds  map[memfdID]bool
+	pendingScan string
+	scanLeftOut int
+	bandScanAt  time.Time
+	bandStayAt  time.Time
+	agentBases  map[procKey]uint64
+	agentBased  bool
+	cmdline     []byte
 }
 
-// New is a guard of cfg, at the default settings and on, with an id of its own.
 func New(cfg Config) *Guard {
 	proc := cmp.Or(cfg.Proc, "/proc")
 	cgroup := cmp.Or(cfg.Cgroup, "/sys/fs/cgroup/memory")
@@ -314,9 +318,12 @@ func New(cfg Config) *Guard {
 		classify:     cfg.Classify,
 		clock:        cfg.Clock,
 		signal:       cfg.Signal,
+		observe:      cfg.Observe,
 		self:         os.Getpid(),
-		settings:     Defaults(),
+		issuePod:     cfg.IssuePod,
+		settings:     cmp.Or(cfg.Start, Defaults()),
 		on:           true,
+		agentKills:   map[string]bool{},
 		meminfoFile:  heldFile{path: filepath.Join(proc, "meminfo")},
 		limitFile:    heldFile{path: filepath.Join(cgroup, "memory.limit_in_bytes")},
 		counterFile:  heldFile{path: filepath.Join(cgroup, "memory.usage_in_bytes")},
@@ -324,7 +331,14 @@ func New(cfg Config) *Guard {
 		killFailures: map[int]uint64{},
 		memfdLink:    memfdPrefix,
 		memfds:       map[memfdID]bool{},
+		again:        readAgain{sizes: map[procKey]uint64{}, memfds: map[memfdID]bool{}},
+		sizes:        map[procKey]procReads{},
+		atKill:       map[procKey]forkRead{},
+		atFirstKill:  map[procKey]forkRead{},
+		stays:        map[procKey]bandStay{},
 		scanMemfds:   map[memfdID]bool{},
+		agentBases:   map[procKey]uint64{},
+		warmUps:      map[procKey]bool{},
 	}
 	if g.clock == nil {
 		g.clock = &wallClock{}
@@ -335,19 +349,12 @@ func New(cfg Config) *Guard {
 	return g
 }
 
-// newWatchID is a watch's own id, 8 random bytes in hex: the guard's (New) and the guest watch's
-// (NewGuest) alike.
 func newWatchID() string {
 	var id [8]byte
 	_, _ = rand.Read(id[:])
 	return hex.EncodeToString(id[:])
 }
 
-// killWriter is how a watch writes each process it names as stopped for memory and hands that
-// process's report to its sink: the guard's own kills (Guard.act) and the ones the guest kernel
-// made (Guest.report) alike, so either watch writes the same line and the same report, under the
-// watch's own id and its own count of kills from 1. logf writes every other line of the watch's
-// too. sequence is the watch's loop's own.
 type killWriter struct {
 	id       string
 	logf     func(format string, args ...any)
@@ -355,8 +362,6 @@ type killWriter struct {
 	sequence uint64
 }
 
-// newKillWriter is a watch's killWriter, with an id of its own (newWatchID): a nil logf discards
-// every line, and a nil sink takes no report.
 func newKillWriter(logf func(format string, args ...any), sink func(Kill)) killWriter {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -364,35 +369,25 @@ func newKillWriter(logf func(format string, args ...any), sink func(Kill)) killW
 	return killWriter{id: newWatchID(), logf: logf, sink: sink}
 }
 
-// writeKill takes the next sequence for k, a process the watch names as stopped for memory: it
-// writes the guard's own endedLine for k, with shmem, the pod's shared memory then, which the line
-// alone carries, and hands the sink k under the watch's id and that sequence.
-func (w *killWriter) writeKill(k Kill, shmem uint64) {
+func (w *killWriter) writeKill(k Kill, shmem uint64, report bool) {
 	w.sequence++
 	k.Guard, k.Sequence = w.id, w.sequence
-	w.logf(endedLine, k.PID, roleName(k.Role), k.SizeBytes, k.ReadingBytes, k.CounterBytes, shmem, k.LimitBytes, k.Executable)
-	if w.sink != nil {
+	w.logf(endedLine, k.PID, roleName(k.Role), k.SizeBytes, k.ReadingBytes, k.CounterBytes, shmem, k.LimitBytes, k.Rule, k.Sizes, k.LessParent,
+		cmp.Or(k.NewRead, "-"), cmp.Or(k.WarmUp, "-"), cmp.Or(k.First, "-"), k.Executable)
+	if report && w.sink != nil {
 		w.sink(k)
 	}
 }
 
-// ID is the guard's own id, random for each guard, which every kill report carries: with the
-// report's sequence it names one kill, so a report sent twice is applied once.
 func (g *Guard) ID() string { return g.id }
 
-// Apply takes the settings of a role's acknowledgement in place. No settings turn the guard off
-// and a later acknowledgement that carries them turns it on again, each with one line; settings
-// that differ from the ones it runs by replace them with one line, and the same settings again
-// change nothing and log nothing, since every role's connection carries them. Off, the guard
-// keeps its readings and its hourly lines and ends nothing. Settings outside shimwire's ranges
-// change nothing, with one line. A guard that has turned off for good takes nothing. Apply is
-// safe to call from any goroutine.
-func (g *Guard) Apply(w *shimwire.LauncherMemoryGuard) {
+func (g *Guard) Apply(role string, w *shimwire.LauncherMemoryGuard, agentKills bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.dead {
 		return
 	}
+	g.agentKills[role] = agentKills
 	if w == nil {
 		if g.on {
 			g.on = false
@@ -412,13 +407,19 @@ func (g *Guard) Apply(w *shimwire.LauncherMemoryGuard) {
 	g.logf(settingsLine, s.ActPercent, s.FloorPercent, s.Wait, s.Interval)
 }
 
-// Run reads and acts until ctx ends. It logs its start line once, with the first reading; a guard
-// that cannot read the pod, or cannot end a process on this system, logs one line instead and
-// waits for ctx without reading again.
+func (g *Guard) endsAgentsOf(role string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.agentKills[role]
+}
+
 func (g *Guard) Run(ctx context.Context) {
-	defer g.scans.Wait()
+	defer func() {
+		g.scans.Wait()
+		g.step(g.takeScan)
+	}()
 	defer g.release()
-	if !g.begin() {
+	if !g.step(g.begin) {
 		<-ctx.Done()
 		return
 	}
@@ -428,17 +429,24 @@ func (g *Guard) Run(ctx context.Context) {
 			return
 		case <-g.clock.After(g.interval()):
 		}
-		if !g.tick(false) {
+		if !g.step(func() bool { return g.tick(false) }) {
 			<-ctx.Done()
 			return
 		}
 	}
 }
 
-// begin turns the guard off for good where it has no kill to send, and otherwise takes its first
-// reading. It holds its own process once to learn whether pidfd_open is there at all, so a
-// sandbox without it says so at the start rather than at the first kill, when the pod is already
-// near its limit.
+func (g *Guard) step(run func() bool) (on bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			g.releaseSmaps()
+			g.diePanicked(panicReason("panic", p))
+			on = false
+		}
+	}()
+	return run()
+}
+
 func (g *Guard) begin() bool {
 	if g.signal == nil {
 		g.die("this build has no pidfd kill; the memory guard runs on Linux alone")
@@ -446,15 +454,13 @@ func (g *Guard) begin() bool {
 	}
 	if h, err := g.signal.Open(g.self); err == nil {
 		_ = h.Close()
-	} else if errors.Is(err, errors.ErrUnsupported) {
+	} else if f := fault.ProcError(fault.ProcSignal, err); f.Code == fault.ProcUnsupported {
 		g.die(fmt.Sprintf("pidfd_open is not supported here: %v", err))
 		return false
 	}
 	return g.tick(true)
 }
 
-// tick is one reading and what follows from it, and false once the guard has turned off for
-// good.
 func (g *Guard) tick(first bool) bool {
 	now := g.clock.Now()
 	reading, limit, reason := g.sample()
@@ -470,13 +476,18 @@ func (g *Guard) tick(first bool) bool {
 		g.logf(startedLine, s.ActPercent, s.FloorPercent, s.Wait, s.Interval, limit, reading)
 		g.window = window{start: now, end: now.Add(time.Hour)}
 	}
+	if !g.rollWindow(now) {
+		return false
+	}
+	g.decideReading(now, s, on, reading, limit)
+	if g.isDead() {
+		return false
+	}
+	g.startScans(now, s, reading, limit)
 	g.hour(now, reading, limit)
-	g.decide(now, s, on, reading, limit)
-	return !g.isDead()
+	return true
 }
 
-// sample is one reading: the pod's AnonPages and the container's limit, in bytes, or why the guard
-// cannot read them. It allocates nothing unless it fails.
 func (g *Guard) sample() (reading, limit uint64, reason string) {
 	data, err := g.meminfoFile.read()
 	if err != nil {
@@ -501,143 +512,1094 @@ func (g *Guard) sample() (reading, limit uint64, reason string) {
 	return reading, limit, ""
 }
 
-// decide acts on one reading by the guard's phase in the rise.
+func (g *Guard) decideReading(now time.Time, s Settings, on bool, reading, limit uint64) {
+	before := g.phase
+	g.decide(now, s, on, reading, limit)
+	if before != waiting && g.phase == waiting {
+		g.stop.end()
+		g.wantScan(triggerKill)
+	}
+}
+
 func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64) {
 	mark := share(limit, s.ActPercent)
 	if !on {
 		g.endWait()
-		if g.phase == stopped && reading < mark {
-			g.phase = armed
+		g.forgetSizes()
+		if g.phase == stopped {
+			g.keepStopped(reading, mark)
 		}
 		return
 	}
 	switch g.phase {
 	case stopped:
-		if reading < mark {
-			g.phase = armed
+		if g.keepStopped(reading, mark) {
+			g.actAfterStop(now, s, reading, limit)
+			return
 		}
-		return
 	case waiting:
-		w := &g.wait
-		w.exited = w.exited || w.handle.Exited()
-		w.fallen = w.fallen || fell(w.reading, reading, mark)
-		passed := !now.Before(w.deadline)
-		switch {
-		case reading < mark:
-			// The rise is over.
-			g.endWait()
-			return
-		case w.fallen && (w.exited || passed):
-			// The kill freed something and the pod is still at the mark: the next largest. The
-			// guard waits for the exit, while the wait lasts, because the reading can fall below
-			// the mark as the rest of the process's memory goes.
-			g.endWait()
-		case passed:
-			g.endWait()
-			g.stopRise(now, reasonNotFallen, reading, limit, nil)
-			return
-		default:
+		if reading >= mark {
+			g.watch(now, s, reading, limit, mark)
 			return
 		}
-	case armed:
-		if reading < mark {
+		g.endWait()
+	}
+	if reading < bandStart(limit, s.ActPercent) {
+		g.forgetSizes()
+		return
+	}
+	if reading >= mark && g.held != nil {
+		sent := g.endHeld(now, s, reading, limit)
+		g.held, g.heldTable = nil, nil
+		if sent {
+			if a, ok := g.assessAt(now, readAgain{}); ok {
+				if g.sinceStayKill(a.endable, a.table) {
+					rank(a.endable)
+				}
+				g.keepKillSizes()
+				g.lastRead, g.lastTable = a.endable, a.table
+			}
+			return
+		}
+		if g.isDead() {
 			return
 		}
 	}
-	g.act(now, s, reading, limit)
+	a, ok := g.assessAt(now, readAgain{})
+	if !ok {
+		return
+	}
+	g.keepStayTable(a.table)
+	switch {
+	case reading < mark:
+		g.sinceStayKill(a.endable, a.table)
+		g.held, g.heldTable = a.endable, a.table
+		g.keepStays(a.endable, a.table)
+	default:
+		if g.sinceStayKill(a.endable, a.table) {
+			rank(a.endable)
+		}
+		g.act(now, s, reading, limit, &a, 0, withHistory(a.endable))
+	}
 }
 
-// fell is whether a reading has fallen after a kill taken at the reading atKill: it is below that
-// reading by any amount, or below the mark. Any fall counts, not one the size of the killed
-// process, because a forked worker shares most of its pages with its parent and its siblings: its
-// kill frees only the pages it wrote itself, far less than the size its smaps read, and a rule
-// that waited for that size would stop for the rise after the first worker of a pool that is
-// still filling the pod. A kill that lowers the reading by nothing freed nothing, and the guard
-// stops there rather than end process after process for memory no kill frees.
-func fell(atKill, reading, mark uint64) bool { return reading < atKill || reading < mark }
+func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
+	floor := share(limit, s.FloorPercent)
+	grew, heldBytes := g.orderHeld(now)
+	if len(g.held) == 0 || heldBytes < floor {
+		return false
+	}
+	g.clearEndedSets(g.held, g.heldTable)
+	sizes := sizesBand
+	var readField string
+	var read newRead
+	var search startedSearch
+	var cache argsCache
+	urgent := reading >= urgentShare(limit, s.ActPercent)
+	half, whole := now.Add(s.Interval/2), now.Add(s.Interval)
+	sent := false
+	if !grew || urgent {
+		g.rereadHeld(now, half, &cache)
+		grewSince := slices.ContainsFunc(g.held, func(c candidate) bool { return c.growth > 0 })
+		g.discountForks(now, g.held, g.heldTable, &cache)
+		read = g.heldNewRead(now)
+		if grewSince && urgent {
+			if sizeSum(g.held) < floor {
+				return false
+			}
+			g.sinceStayKill(g.held, g.heldTable)
+			set, cs := largestWarmUp(g.held), g.held
+			if set.holds(floor) {
+				for _, c := range g.held {
+					if c.warmUp == set.leader {
+						g.decided = append(g.decided, c)
+					}
+				}
+				rank(g.decided)
+				cs = g.decided
+			}
+			sent = g.sendRanked(now, s, reading, floor, set, cs, slices.MinFunc(g.held, orderOfEnds))
+			clear(g.decided)
+			g.decided = g.decided[:0]
+			if !sent {
+				return false
+			}
+		}
+		if !grewSince || urgent {
+			inBudget := func() bool { return g.clock.Now().Before(half) || g.readOnNew(read, whole) }
+			batch := sent && g.sent[0].rule == ruleWarmUp
+			take := func(c *candidate) bool { return inBudget() && (!batch || !g.triedHere(c)) }
+			pastHalf := func() bool { return !g.clock.Now().Before(half) }
+			g.readHeldNew(now, false, take, &read, &cache, nil)
+			g.startedSince(&search, now, pastHalf, inBudget, &read, &cache, nil)
+			g.readHeldNew(now, true, take, &read, &cache, nil)
+		}
+		reread := g.settleNew(now)
+		if !sent && (len(g.held) == 0 || sizeSum(g.held) < floor) {
+			return false
+		}
+		if reread {
+			sizes = sizesReread
+		}
+		readField = read.field()
+	} else {
+		g.discountForks(now, g.held, g.heldTable, &cache)
+	}
+	if len(search.found) > 0 {
+		g.held = append(g.held, search.found...)
+		sizes = sizesSearch
+	}
+	g.sinceStayKill(g.held, g.heldTable)
+	rank(g.held)
+	if !sent && !g.sendRanked(now, s, reading, floor, largestWarmUp(g.held), g.held, g.held[0]) {
+		return false
+	}
+	history := withHistory(g.held)
+	g.endUrgent(s, reading, limit, g.held, history)
+	if urgent && history {
+		g.readOn(now, whole, &search, &read, &cache)
+		readField = read.field()
+	}
+	g.reportKills(reading, limit, sizes, readField)
+	return true
+}
 
-// act ends the largest process the guard may end, or gives the rise up when the processes it may
-// end hold less than the floor between them: ending one of them would free too little to matter.
-// A process that ended (exited, whether its parent has reaped it yet or not), or whose pid another
-// process took, between the scan and the kill is not killed and not reported, and the next reading
-// decides again: the scan leaves out a zombie. One that exits in the instant between the handle's
-// Exited and its Kill is still reported, since no read can close that window. A process the kill
-// fails on for any other reason is logged once and counted unread from then on (noteKillFailure),
-// and the next reading ends the next largest.
-func (g *Guard) act(now time.Time, s Settings, reading, limit uint64) {
+func sizeSum(cs []candidate) uint64 {
+	var total uint64
+	for _, c := range cs {
+		total += c.size
+	}
+	return total
+}
+
+type newRead struct{ reached, own int }
+
+func (r *newRead) add(c *candidate) {
+	r.reached++
+	if c.rankSize() > 0 {
+		r.own++
+	}
+}
+
+func (r newRead) field() string { return strconv.Itoa(r.reached) + ":" + strconv.Itoa(r.own) }
+
+func (g *Guard) readOnNew(r newRead, whole time.Time) bool {
+	return r.reached == 0 || r.own == 0 && g.clock.Now().Before(whole)
+}
+
+func (g *Guard) heldNewRead(now time.Time) newRead {
+	var r newRead
+	for i := range g.held {
+		if c := &g.held[i]; c.newToStay && g.readAt(c, now) {
+			r.add(c)
+		}
+	}
+	return r
+}
+
+func (g *Guard) readAt(c *candidate, now time.Time) bool {
+	r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]
+	return r.readAt(now)
+}
+
+func (r *procReads) readAt(at time.Time) bool {
+	n := len(r.window)
+	return n > 0 && r.window[n-1].at.Equal(at)
+}
+
+func (r *procReads) newToStayAt(at time.Time) bool {
+	readings := r.readings
+	if r.readAt(at) {
+		readings--
+	}
+	return readings < 2
+}
+
+func (g *Guard) readHeldNew(now time.Time, forks bool, take func(c *candidate) bool, read *newRead, cache *argsCache, end func(c *candidate)) {
 	defer g.releaseSmaps()
-	a, err := g.assess()
+	kept := g.held[:0]
+	for _, c := range g.held {
+		if c.newToStay && c.nothingAtBand == forks && !g.readAt(&c, now) && take(&c) {
+			size, err := g.size(c.PID, nil)
+			if err != nil || !g.reidentify(c.Process, cache) {
+				continue
+			}
+			c.size, c.unreached = size+c.descriptorBytes, false
+			g.keepSize(now, &c)
+			g.discountFork(now, &c, g.heldTable, cache)
+			read.add(&c)
+			if end != nil {
+				end(&c)
+			}
+		}
+		kept = append(kept, c)
+	}
+	g.held = kept
+}
+
+func (g *Guard) settleNew(now time.Time) (reread bool) {
+	for i := range g.held {
+		c := &g.held[i]
+		at := g.readAt(c, now)
+		c.unreached = c.newToStay && !at
+		reread = reread || at
+	}
+	return reread
+}
+
+func (g *Guard) orderHeld(now time.Time) (grew bool, heldBytes uint64) {
+	atMark, atBand := false, false
+	for _, c := range g.held {
+		reads := g.sizes[procKey{pid: c.PID, start: c.StartTime}].window
+		if len(reads) == 0 {
+			continue
+		}
+		atMark = atMark || len(reads)-windowStart(reads, now) >= 2
+		atBand = atBand || len(reads)-windowStart(reads, reads[len(reads)-1].at) >= 2
+	}
+	bandWindow := !atMark && atBand
+	for i := range g.held {
+		c := &g.held[i]
+		r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]
+		end := now
+		if bandWindow && len(r.window) > 0 {
+			end = r.window[len(r.window)-1].at
+		}
+		c.growth = growthOver(r.window[windowStart(r.window, end):], c.size)
+		c.newToStay = r.newToStayAt(now)
+		c.nothingAtBand = c.newToStay && c.rankSize() == 0
+		grew = grew || c.growth > 0
+		heldBytes += c.size
+	}
+	return grew, heldBytes
+}
+
+type startedSearch struct {
+	listed  bool
+	t       *Table
+	pids    []int
+	next    int
+	started map[int]*Process
+	left    bool
+	found   []candidate
+}
+
+func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn func() bool, read *newRead, cache *argsCache, end func(c *candidate)) {
+	if !sr.listed {
+		if !goOn() {
+			return
+		}
+		sr.listed = true
+		g.listStarted(sr)
+	}
+	t := sr.t
+	if t == nil {
+		return
+	}
+	defer g.releaseSmaps()
+	cmdline := g.cmdlineBuffer()
+	for {
+		from := sr.next
+		for ; !sr.left && sr.next < len(sr.pids); sr.next++ {
+			if sr.next > from && oneAtATime() || !goOn() {
+				break
+			}
+			pid := sr.pids[sr.next]
+			if g.identityRead != nil {
+				g.identityRead(pid)
+			}
+			p, err := readProcess(g.proc, pid, cmdline)
+			if err != nil {
+				if p == nil && (fault.ProcScanClass(err) == fault.Gone || errors.Is(err, errExited)) {
+					continue
+				}
+				t.unread[pid] = err
+			}
+			if p != nil {
+				sr.started[pid] = p
+			}
+		}
+		if sr.next == from && !sr.left {
+			break
+		}
+		sr.left = false
+		placed := placeStarted(t, sr.started)
+		for _, p := range placed {
+			t.byPID[p.PID] = p
+		}
+		clear(t.children)
+		t.linkChildren()
+		g.applyKillFailures(t)
+		classes := g.classify.classes(t)
+		for _, p := range placed {
+			if classes[p.PID].WarmUp != 0 {
+				g.warmUps[procKey{pid: p.PID, start: p.StartTime}] = true
+			}
+		}
+		slices.SortFunc(placed, func(x, y *Process) int {
+			return cmp.Or(cmp.Compare(y.StartTime, x.StartTime), cmp.Compare(y.PID, x.PID))
+		})
+		var waiting []int
+		for _, p := range placed {
+			if !g.mayEnd(t, classes, p.PID) {
+				continue
+			}
+			if !goOn() {
+				sr.left = true
+				break
+			}
+			delete(sr.started, p.PID)
+			size, err := g.size(p.PID, nil)
+			if err != nil {
+				continue
+			}
+			c := candidate{Process: p, role: classes[p.PID].Role, size: size, warmUp: classes[p.PID].WarmUp}
+			g.keepSize(now, &c)
+			g.discountFork(now, &c, t, cache)
+			read.add(&c)
+			for i := range sr.found {
+				if f := &sr.found[i]; f.PPID == c.PID {
+					own := f.rankSize() > 0
+					g.discountFork(now, f, t, cache)
+					if own && f.rankSize() == 0 {
+						read.own--
+					}
+				}
+			}
+			sr.found = append(sr.found, c)
+			if end == nil {
+				continue
+			}
+			waiting = slices.DeleteFunc(waiting, func(i int) bool {
+				if sr.found[i].PPID != c.PID {
+					return false
+				}
+				end(&sr.found[i])
+				return true
+			})
+			_, parentWaits := sr.started[c.PPID]
+			if parentWaits && g.mayEnd(t, classes, c.PPID) && g.sameProgram(c.Process, t.byPID[c.PPID], cache) {
+				waiting = append(waiting, len(sr.found)-1)
+			} else {
+				end(&sr.found[len(sr.found)-1])
+			}
+		}
+		for _, i := range waiting {
+			end(&sr.found[i])
+		}
+		if !goOn() {
+			break
+		}
+	}
+}
+
+func (g *Guard) listStarted(sr *startedSearch) {
+	band := g.heldTable
+	if band == nil {
+		return
+	}
+	entries, err := os.ReadDir(g.proc)
+	if err != nil {
+		return
+	}
+	t := &Table{proc: g.proc, byPID: make(map[int]*Process, len(band.byPID)), children: map[int][]*Process{}, unread: map[int]error{}}
+	var newPIDs []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		p, held := band.byPID[pid]
+		reason, unread := band.unread[pid]
+		if !held && !unread {
+			newPIDs = append(newPIDs, pid)
+			continue
+		}
+		if held {
+			t.byPID[pid] = p
+		}
+		if unread {
+			t.unread[pid] = reason
+		}
+	}
+	if len(newPIDs) == 0 {
+		return
+	}
+	slices.SortFunc(newPIDs, func(x, y int) int { return cmp.Compare(y, x) })
+	sr.t, sr.pids, sr.started = t, newPIDs, map[int]*Process{}
+}
+
+func (g *Guard) mayEnd(t *Table, classes map[int]Class, pid int) bool {
+	_, unread := t.unread[pid]
+	return !unread && pid != g.self && !classes[pid].Protected
+}
+
+func placeStarted(t *Table, started map[int]*Process) []*Process {
+	placed := make(map[int]bool, len(started))
+	for again := true; again; {
+		again = false
+		for pid, p := range started {
+			if _, listed := t.byPID[p.PPID]; !placed[pid] && (listed || placed[p.PPID]) {
+				placed[pid], again = true, true
+			}
+		}
+	}
+	out := make([]*Process, 0, len(placed))
+	for pid, p := range started {
+		if placed[pid] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (g *Guard) rereadHeld(now, deadline time.Time, cache *argsCache) {
+	defer g.releaseSmaps()
+	slices.SortFunc(g.held, func(x, y candidate) int {
+		xTier, xGrowth := g.rereadOrder(x)
+		yTier, yGrowth := g.rereadOrder(y)
+		return cmp.Or(cmp.Compare(xTier, yTier), cmp.Compare(yGrowth, xGrowth),
+			cmp.Compare(y.StartTime, x.StartTime), cmp.Compare(y.PID, x.PID))
+	})
+	kept := g.held[:0]
+	read, passed := false, false
+	for _, c := range g.held {
+		if tier, _ := g.rereadOrder(c); !passed && tier < notReread {
+			passed = read && !g.clock.Now().Before(deadline)
+			if !passed {
+				read = true
+				size, err := g.size(c.PID, nil)
+				if err != nil || !g.reidentify(c.Process, cache) {
+					continue
+				}
+				c.size = size + c.descriptorBytes
+				held := c.growth
+				g.keepSize(now, &c)
+				c.growth = max(c.growth, held)
+			}
+		}
+		kept = append(kept, c)
+	}
+	g.held = kept
+}
+
+func (g *Guard) reidentify(p *Process, cache *argsCache) bool {
+	parent, listed := g.heldTable.byPID[p.PPID]
+	if !listed || !g.sameProgram(p, parent, cache) {
+		return true
+	}
+	dir := filepath.Join(g.proc, strconv.Itoa(p.PID))
+	exe, err := os.Readlink(filepath.Join(dir, "exe"))
+	if err != nil {
+		return false
+	}
+	p.Exe, p.Args, p.argsWhole = exe, nil, false
+	buf := g.cmdlineBuffer()
+	if cmdline, err := readHead(filepath.Join(dir, "cmdline"), buf); err == nil {
+		p.Args, p.argsWhole = splitCmdline(cmdline), len(cmdline) < len(buf)
+	}
+	return true
+}
+
+func (g *Guard) cmdlineBuffer() []byte {
+	if g.cmdline == nil {
+		g.cmdline = make([]byte, classifierArgsBytes)
+	}
+	return g.cmdline
+}
+
+const (
+	grewInTheBand = iota
+	newToTheStay
+	notReread
+)
+
+func (g *Guard) rereadOrder(c candidate) (tier int, growth uint64) {
+	switch stay := g.stays[procKey{pid: c.PID, start: c.StartTime}]; {
+	case stay.grew:
+		return grewInTheBand, c.size - min(stay.least, c.size)
+	case c.newToStay && !c.nothingAtBand:
+		return newToTheStay, 0
+	}
+	return notReread, 0
+}
+
+func (g *Guard) watch(now time.Time, s Settings, reading, limit, mark uint64) {
+	w := &g.wait
+	exited := true
+	for i := range w.kills {
+		k := &w.kills[i]
+		k.exited = k.exited || k.handle.Exited()
+		exited = exited && k.exited
+	}
+	w.fallen = w.fallen || fell(w.reading, reading, mark)
+	passed := !now.Before(w.deadline)
+	if (exited || passed) && reading >= urgentShare(limit, s.ActPercent) {
+		g.watchUrgent(now, s, reading, limit, exited, passed)
+		return
+	}
+	if a, ok := g.assessAt(now, readAgain{}); ok {
+		g.decideWait(now, s, reading, limit, &a, exited, passed)
+	}
+}
+
+func (g *Guard) decideWait(now time.Time, s Settings, reading, limit uint64, a *assessment, exited, passed bool) {
+	w := &g.wait
+	for _, k := range w.kills {
+		if !k.exited {
+			a.leaveOut(k.key)
+		}
+	}
+	grown := g.grownSinceKill(a.endable, a.table)
+	rank(a.endable)
+	floor := share(limit, s.FloorPercent)
+	switch {
+	case !exited && !passed:
+	case w.fallen || grown && a.endableBytes >= floor:
+		g.endWait()
+		g.act(now, s, reading, limit, a, 0, withHistory(a.endable))
+		return
+	default:
+		history := withHistory(a.endable)
+		if first := g.urgentFirst(s, reading, limit, a.endable, history); first >= 0 && a.endableBytes >= floor {
+			g.endWait()
+			g.act(now, s, reading, limit, a, first, history)
+			return
+		}
+		if passed {
+			g.endWait()
+			g.giveUp(now, s, reasonNotFallen, reading, limit, a)
+			return
+		}
+	}
+	g.lastRead, g.lastTable = a.endable, a.table
+}
+
+func (g *Guard) watchUrgent(now time.Time, s Settings, reading, limit uint64, exited, passed bool) {
+	clear(g.again.sizes)
+	clear(g.again.memfds)
+	sent, history, left := g.endKnown(now, s, reading, limit, g.again)
+	a, ok := g.assessAt(now, g.again)
+	if !ok || g.isDead() {
+		if sent {
+			g.reportKills(reading, limit, sizesReading, "")
+		}
+		return
+	}
+	if !sent {
+		g.decideWait(now, s, reading, limit, &a, exited, passed)
+		return
+	}
+	for _, key := range left {
+		a.leaveOut(key)
+	}
+	for _, k := range g.wait.kills {
+		a.leaveOut(k.key)
+	}
+	g.sinceStayKill(a.endable, a.table)
+	rank(a.endable)
+	g.endRest(s, reading, limit, &a, history || withHistory(a.endable))
+}
+
+type readAgain struct {
+	sizes  map[procKey]uint64
+	memfds map[memfdID]bool
+}
+
+func (g *Guard) endKnown(now time.Time, s Settings, reading, limit uint64, again readAgain) (sent, history bool, left []procKey) {
+	defer g.releaseSmaps()
+	floor := share(limit, s.FloorPercent)
+	known := slices.DeleteFunc(slices.Clone(g.lastRead), func(c candidate) bool { return g.triedHere(&c) })
+	g.clearEndedSets(known, g.lastTable)
+	history = slices.ContainsFunc(known, func(c candidate) bool {
+		r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]
+		return !r.newToStayAt(now) && g.stillRuns(c.Process)
+	})
+	var cache argsCache
+	kept := known[:0]
+	var before []killedProc
+	swept := 0
+	defer func() {
+		if sent {
+			for _, k := range before {
+				_ = k.handle.Close()
+			}
+		}
+	}()
+	batched := false
+	for i, c := range known {
+		if sent && g.triedHere(&c) {
+			continue
+		}
+		key := procKey{pid: c.PID, start: c.StartTime}
+		size, err := g.size(c.PID, again.memfds)
+		if err != nil {
+			continue
+		}
+		again.sizes[key] = size
+		c.size = size + c.descriptorBytes
+		g.keepSize(now, &c)
+		g.discountFork(now, &c, g.lastTable, &cache)
+		c.sinceFirstKill = g.growthSinceStayKill(&c)
+		kept = append(kept, c)
+		if !sent && keepGrowth(g.atKill, &c) > 0 && sizeSum(kept)+sizeSum(known[i+1:]) >= floor {
+			before = slices.Clone(g.wait.kills)
+			var set warmUpSet
+			cs := kept
+			if ofSet := func(c candidate) bool { return c.warmUp != 0 }; slices.ContainsFunc(kept, ofSet) || slices.ContainsFunc(known[i+1:], ofSet) {
+				g.decided = append(append(g.decided[:0], kept...), known[i+1:]...)
+				cs, set = g.decided, largestWarmUp(g.decided)
+			}
+			if batched {
+				g.sentWarmUp = set
+				sent = !g.triedHere(&c) && g.sendFirst(now, s, reading, c)
+			} else {
+				batched = set.holds(floor)
+				sent = g.sendRanked(now, s, reading, floor, set, cs, c)
+			}
+			clear(g.decided)
+			g.decided = g.decided[:0]
+		}
+		if !sent {
+			continue
+		}
+		for ; swept < len(kept); swept++ {
+			if p := &kept[swept]; !g.triedHere(p) && (keepGrowth(g.atKill, p) > 0 || g.urgentEnds(p, history)) {
+				g.sendBeside(*p, ruleUrgent)
+			}
+		}
+	}
+	if sent {
+		for _, k := range before {
+			if !k.exited {
+				left = append(left, k.key)
+			}
+		}
+	}
+	return sent, history, left
+}
+
+func (g *Guard) stillRuns(p *Process) bool {
+	dir := filepath.Join(g.proc, strconv.Itoa(p.PID))
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return false
+	}
+	read, err := parseStat(stat)
+	return err == nil && read.StartTime == p.StartTime && !exited(dir, read.state)
+}
+
+func (g *Guard) clearEndedSets(cs []candidate, t *Table) {
+	for i := range cs {
+		leader := cs[i].warmUp
+		if leader == 0 || slices.ContainsFunc(cs[:i], func(c candidate) bool { return c.warmUp == leader }) {
+			continue
+		}
+		if p, listed := t.byPID[leader]; listed && g.stillRuns(p) {
+			continue
+		}
+		for j := i; j < len(cs); j++ {
+			if cs[j].warmUp == leader {
+				cs[j].warmUp = 0
+			}
+		}
+	}
+}
+
+func (g *Guard) urgentFirst(s Settings, reading, limit uint64, cs []candidate, history bool) int {
+	if reading < urgentShare(limit, s.ActPercent) || !history || !slices.ContainsFunc(cs, func(c candidate) bool { return g.endsInStay(&c) }) {
+		return -1
+	}
+	return slices.IndexFunc(cs, func(c candidate) bool { return g.urgentEnds(&c, history) })
+}
+
+func bandStart(limit uint64, act int) uint64 {
+	mark, band := share(limit, act), share(limit, bandPercent)
+	if band > mark {
+		return 0
+	}
+	return mark - band
+}
+
+func urgentShare(limit uint64, act int) uint64 {
+	mark := share(limit, act)
+	return mark + (limit-mark)/2
+}
+
+func (g *Guard) assessAt(now time.Time, again readAgain) (assessment, bool) {
+	a, err := g.assess(now, again)
+	g.releaseSmaps()
 	if err != nil {
 		g.die(fmt.Sprintf("cannot list the processes in %s: %v", g.proc, err))
+		return assessment{}, false
+	}
+	return a, true
+}
+
+func fell(atKill, reading, mark uint64) bool { return reading < atKill || reading < mark }
+
+func (g *Guard) act(now time.Time, s Settings, reading, limit uint64, a *assessment, first int, history bool) {
+	floor := share(limit, s.FloorPercent)
+	if len(a.endable) == 0 || a.endableBytes < floor {
+		g.giveUp(now, s, reasonNothingToEnd, reading, limit, a)
 		return
 	}
-	if len(a.endable) == 0 || a.endableBytes < share(limit, s.FloorPercent) {
-		g.stopRise(now, reasonNothingToEnd, reading, limit, &a)
+	set := largestWarmUp(a.endable)
+	if first == 0 {
+		if !g.sendRanked(now, s, reading, floor, set, a.endable, a.endable[0]) {
+			return
+		}
+	} else {
+		g.sentWarmUp = set
+		if !g.sendFirst(now, s, reading, a.endable[first]) {
+			return
+		}
+		g.sent[0].rule = ruleUrgent
+	}
+	g.endRest(s, reading, limit, a, history)
+}
+
+func (g *Guard) endRest(s Settings, reading, limit uint64, a *assessment, history bool) {
+	g.endUrgent(s, reading, limit, a.endable, history)
+	g.finishReadingKills(reading, limit, a)
+}
+
+func (g *Guard) finishReadingKills(reading, limit uint64, a *assessment) {
+	g.reportKills(reading, limit, sizesReading, "")
+	g.keepKillSizes()
+	g.lastRead, g.lastTable = a.endable, a.table
+}
+
+func (g *Guard) giveUp(now time.Time, s Settings, reason string, reading, limit uint64, a *assessment) {
+	if g.endSinceStop(now, s, reading, limit, a) || g.endAgent(now, s, reading, limit, a) {
 		return
 	}
-	target := a.endable[0]
+	g.stopRise(now, reason, reading, limit, a)
+}
+
+func (g *Guard) endAgent(now time.Time, s Settings, reading, limit uint64, a *assessment) bool {
+	if len(g.agentBases) == 0 {
+		return false
+	}
+	classes := a.classes
+	agentBase := func(p *Process) (uint64, bool) {
+		class := classes[p.PID]
+		base, based := g.agentBases[procKey{pid: p.PID, start: p.StartTime}]
+		_, unread := a.table.unread[p.PID]
+		if !class.Agent || !based || unread || p.PID == g.self || !g.endsAgentsOf(class.Role) {
+			return 0, false
+		}
+		return base, true
+	}
+	eligible := false
+	for _, p := range a.table.byPID {
+		if _, ok := agentBase(p); ok {
+			eligible = true
+			break
+		}
+	}
+	if !eligible {
+		return false
+	}
+	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
+	read, _ := g.sizeEvery(a.table, &g.smaps, g.memfds, shmem, g.smapsRead)
+	g.releaseSmaps()
+	chosen := grewMost(read, share(limit, s.FloorPercent), func(c *candidate) (uint64, bool) {
+		return agentBase(c.Process)
+	})
+	if chosen == nil {
+		return false
+	}
+	chosen.role = classes[chosen.PID].Role
+	if g.endChosen(now, s, reading, limit, a, *chosen, ruleAgent) {
+		delete(g.agentBases, procKey{pid: chosen.PID, start: chosen.StartTime})
+	}
+	return true
+}
+
+func (g *Guard) endChosen(now time.Time, s Settings, reading, limit uint64, a *assessment, c candidate, rule string) bool {
+	g.sentWarmUp = largestWarmUp(a.endable)
+	if !g.sendFirst(now, s, reading, c) {
+		return false
+	}
+	g.sent[0].rule = rule
+	g.finishReadingKills(reading, limit, a)
+	return true
+}
+
+func (g *Guard) keepStopped(reading, mark uint64) bool {
+	if reading < mark {
+		g.stop.end()
+		g.phase = armed
+		return false
+	}
+	if g.stop.kept() {
+		g.stop.low = min(g.stop.low, reading)
+	}
+	return true
+}
+
+func (g *Guard) actAfterStop(now time.Time, s Settings, reading, limit uint64) {
+	if !g.stop.kept() || reading-g.stop.low < limit/100 {
+		return
+	}
+	a, ok := g.assessAt(now, readAgain{})
+	if !ok {
+		return
+	}
+	g.keepStayTable(a.table)
+	g.act(now, s, reading, limit, &a, 0, withHistory(a.endable))
+	if g.phase != waiting {
+		g.forgetSizes()
+	}
+}
+
+func (g *Guard) endSinceStop(now time.Time, s Settings, reading, limit uint64, a *assessment) bool {
+	chosen := grewMost(a.endable, limit/100, g.stop.base)
+	if chosen == nil {
+		return false
+	}
+	g.endChosen(now, s, reading, limit, a, *chosen, ruleSinceStop)
+	return true
+}
+
+func grewMost(cs []candidate, least uint64, base func(*candidate) (uint64, bool)) *candidate {
+	var chosen *candidate
+	var most uint64
+	for i := range cs {
+		c := &cs[i]
+		b, ok := base(c)
+		if !ok || c.size < b || c.size-b < least {
+			continue
+		}
+		if growth := c.size - b; chosen == nil || growth > most || growth == most && c.PID < chosen.PID {
+			chosen, most = c, growth
+		}
+	}
+	return chosen
+}
+
+func (g *Guard) sendFirst(now time.Time, s Settings, reading uint64, first candidate) bool {
+	h := g.signalKill(first)
+	if h == nil {
+		return false
+	}
+	g.phase = waiting
+	g.wait = afterKill{
+		kills:    append(g.wait.kills[:0], killedProc{handle: h, key: procKey{pid: first.PID, start: first.StartTime}}),
+		reading:  reading,
+		at:       now,
+		deadline: now.Add(s.Wait),
+	}
+	g.sent = append(g.sent[:0], sentKill{target: first, rule: first.rule(), at: g.clock.Now(), warmUp: g.ofWarmUp(&first)})
+	return true
+}
+
+type warmUpSet struct {
+	leader int
+	bytes  uint64
+}
+
+func largestWarmUp(cs []candidate) warmUpSet {
+	var largest warmUpSet
+	for i := range cs {
+		leader := cs[i].warmUp
+		if leader == 0 || slices.ContainsFunc(cs[:i], func(c candidate) bool { return c.warmUp == leader }) {
+			continue
+		}
+		set := warmUpSet{leader: leader}
+		for _, c := range cs[i:] {
+			if c.warmUp == leader {
+				set.bytes += c.size
+			}
+		}
+		if largest.leader == 0 || set.bytes > largest.bytes || set.bytes == largest.bytes && leader < largest.leader {
+			largest = set
+		}
+	}
+	return largest
+}
+
+func (w warmUpSet) holds(floor uint64) bool { return w.leader != 0 && w.bytes >= floor }
+
+func (w warmUpSet) field() string {
+	if w.leader == 0 {
+		return warmUpNone
+	}
+	return strconv.FormatUint(w.bytes, 10)
+}
+
+func (g *Guard) sendRanked(now time.Time, s Settings, reading, floor uint64, set warmUpSet, cs []candidate, first candidate) bool {
+	g.sentWarmUp = set
+	if !set.holds(floor) {
+		return g.sendFirst(now, s, reading, first)
+	}
+	return g.sendWarmUp(now, s, reading, set.leader, cs) || !g.triedHere(&first) && g.sendFirst(now, s, reading, first)
+}
+
+func (g *Guard) sendWarmUp(now time.Time, s Settings, reading uint64, leader int, cs []candidate) bool {
+	sent := false
+	send := func(c *candidate) {
+		if g.triedHere(c) {
+			return
+		}
+		if sent {
+			g.sendBeside(*c, ruleWarmUp)
+			return
+		}
+		if sent = g.sendFirst(now, s, reading, *c); sent {
+			g.sent[0].rule = ruleWarmUp
+		}
+	}
+	for i := range cs {
+		if cs[i].PID == leader && cs[i].warmUp == leader {
+			send(&cs[i])
+		}
+	}
+	for i := range cs {
+		if cs[i].warmUp == leader && cs[i].PID != leader {
+			send(&cs[i])
+		}
+	}
+	return sent
+}
+
+func (g *Guard) ofWarmUp(c *candidate) bool {
+	return c.warmUp != 0 || g.warmUps[procKey{pid: c.PID, start: c.StartTime}]
+}
+
+func (g *Guard) endUrgent(s Settings, reading, limit uint64, cs []candidate, history bool) {
+	if reading < urgentShare(limit, s.ActPercent) {
+		return
+	}
+	for i := range cs {
+		if c := &cs[i]; !g.triedHere(c) && g.urgentEnds(c, history) {
+			g.sendBeside(*c, ruleUrgent)
+		}
+	}
+}
+
+func (g *Guard) urgentEnds(c *candidate, history bool) bool {
+	return c.growth > 0 || history && g.endsInStay(c)
+}
+
+func withHistory(cs []candidate) bool {
+	return slices.ContainsFunc(cs, func(c candidate) bool { return !c.newToStay })
+}
+
+func (g *Guard) endsInStay(c *candidate) bool {
+	return !c.unreached && (c.inNewTier() || c.sinceFirstKill > 0 || !c.fork && c.rankSize() > 0 && g.startedInStay(c))
+}
+
+func (g *Guard) startedInStay(c *candidate) bool {
+	return g.stayTable != nil && !lists(g.stayTable, procKey{pid: c.PID, start: c.StartTime})
+}
+
+func (g *Guard) sendBeside(c candidate, rule string) {
+	if h := g.signalKill(c); h != nil {
+		g.wait.kills = append(g.wait.kills, killedProc{handle: h, key: procKey{pid: c.PID, start: c.StartTime}})
+		g.sent = append(g.sent, sentKill{target: c, rule: rule, at: g.clock.Now(), warmUp: g.ofWarmUp(&c)})
+	}
+}
+
+func (g *Guard) readOn(now, whole time.Time, sr *startedSearch, read *newRead, cache *argsCache) {
+	before := func() bool { return g.clock.Now().Before(whole) }
+	take := func(c *candidate) bool { return before() && !g.triedHere(c) }
+	end := func(c *candidate) {
+		if g.firstKillKept {
+			c.sinceFirstKill = g.growthSinceStayKill(c)
+		}
+		if g.urgentEnds(c, true) {
+			g.sendBeside(*c, ruleUrgent)
+		}
+	}
+	g.readHeldNew(now, false, take, read, cache, end)
+	oneAtATime := func() bool { return true }
+	g.startedSince(sr, now, oneAtATime, before, read, cache, end)
+	g.readHeldNew(now, true, take, read, cache, end)
+}
+
+func (g *Guard) triedHere(c *candidate) bool {
+	key := procKey{pid: c.PID, start: c.StartTime}
+	if start, failed := g.killFailures[c.PID]; failed && start == c.StartTime {
+		return true
+	}
+	return slices.ContainsFunc(g.wait.kills, func(k killedProc) bool { return k.key == key })
+}
+
+func (g *Guard) reportKills(reading, limit uint64, sizes, newRead string) {
+	shared := Kill{
+		LauncherMemoryKill: shimwire.LauncherMemoryKill{
+			ReadingBytes: reading,
+			CounterBytes: g.readCounter(g.clock.Now()),
+			LimitBytes:   limit,
+			Cause:        shimwire.MemoryKillCauseGuard,
+		},
+		Sizes:   sizes,
+		NewRead: newRead,
+		WarmUp:  g.sentWarmUp.field(),
+		First:   firstNo,
+	}
+	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
+	for i, k := range g.sent {
+		kill := shared
+		kill.PID = k.target.PID
+		kill.Executable = processName(k.target.Process)
+		kill.SizeBytes = k.target.size
+		kill.At = k.at
+		kill.Role = k.target.role
+		kill.Rule = k.rule
+		if k.rule == ruleAgent {
+			kill.Cause = shimwire.MemoryKillCauseGuardAgent
+		}
+		if i == 0 {
+			kill.First = firstYes
+		}
+		kill.LessParent = k.target.lessParent
+		g.writeKill(kill, shmem, !k.warmUp)
+	}
+}
+
+func (g *Guard) signalKill(target candidate) Handle {
 	h, err := g.signal.Open(target.PID)
 	if err != nil {
 		g.killFailed(target.Process, err)
-		return
+		return nil
 	}
 	if start, err := ReadStartTime(g.proc, target.PID); err != nil || start != target.StartTime {
 		_ = h.Close()
-		return
+		return nil
 	}
-	// An exited process its parent has not reaped yet keeps its pid and its start time, so the
-	// check above passes it, and the kill of it answers no error. The handle is asked because it
-	// holds the very process the kill goes to, so its answer is of that process and of no other.
 	if h.Exited() {
 		_ = h.Close()
-		return
+		return nil
 	}
 	if err := h.Kill(); err != nil {
 		_ = h.Close()
 		g.killFailed(target.Process, err)
-		return
+		return nil
 	}
-	at := g.clock.Now()
-	counter := g.readCounter(at)
-	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
-	g.writeKill(Kill{
-		LauncherMemoryKill: shimwire.LauncherMemoryKill{
-			PID: target.PID, Executable: processName(target.Process), SizeBytes: target.size,
-			ReadingBytes: reading, CounterBytes: counter, LimitBytes: limit, At: at, Cause: shimwire.MemoryKillCauseGuard,
-		},
-		Role: target.role,
-	}, shmem)
-	g.phase = waiting
-	g.wait = afterKill{handle: h, reading: reading, deadline: now.Add(s.Wait)}
+	return h
 }
 
-// killFailed acts on a kill that failed: a system with no way to hold or signal a process turns
-// the guard off, a process that has ended (ESRCH) leaves the next reading to decide again, and any
-// other failure is noted against the process (noteKillFailure).
 func (g *Guard) killFailed(p *Process, err error) {
+	f := fault.ProcError(fault.ProcSignal, err)
 	switch {
-	case errors.Is(err, errors.ErrUnsupported):
+	case f != nil && f.Code == fault.ProcUnsupported:
 		g.die(fmt.Sprintf("pidfd is not supported here: %v", err))
-	case errors.Is(err, syscall.ESRCH):
+	case f != nil && f.Class == fault.Gone:
 	default:
 		g.noteKillFailure(p, err)
 	}
 }
 
-// errKillFailed is why a process the kill failed on counts unread at each later scan; the failure
-// itself has had its line when it was noted (noteKillFailure).
 var errKillFailed = errors.New("the kill failed")
 
-// noteKillFailure logs a process the kill failed on, once, and keeps it by its start time, which
-// tells it from a process that takes its pid later, so that every later scan counts it unread for
-// as long as it lives.
 func (g *Guard) noteKillFailure(p *Process, err error) {
 	g.killFailures[p.PID] = p.StartTime
 	g.logf(killFailedLine, p.PID, err)
 }
 
-// applyKillFailures counts each process the kill failed on unread in t, and forgets each that has
-// ended or whose pid another process now has.
 func (g *Guard) applyKillFailures(t *Table) {
 	for pid, start := range g.killFailures {
 		if p, listed := t.byPID[pid]; listed && p.StartTime == start {
@@ -648,88 +1610,433 @@ func (g *Guard) applyKillFailures(t *Table) {
 	}
 }
 
-// candidate is a process with its size as the guard ranks it, and its role: in an assessment, a
-// process the guard may end.
 type candidate struct {
 	*Process
-	role string
-	size uint64
+	role            string
+	size            uint64
+	growth          uint64
+	newToStay       bool
+	unreached       bool
+	nothingAtBand   bool
+	fork            bool
+	sinceFirstKill  uint64
+	descriptorBytes uint64
+	lessParent      uint64
+	warmUp          int
 }
 
-// assessment is one scan as the guard acts on it: the processes it may end, largest first, and
-// their sizes' sum.
+func (c *candidate) rankSize() uint64 { return c.size - c.lessParent }
+
+func (c *candidate) inNewTier() bool { return c.newToStay && !c.unreached && c.rankSize() > 0 }
+
+func (c *candidate) addedInStay() uint64 {
+	if c.inNewTier() {
+		return c.rankSize()
+	}
+	return c.sinceFirstKill
+}
+
+func (g *Guard) discountForks(now time.Time, cs []candidate, t *Table, cache *argsCache) {
+	for i := range cs {
+		g.discountFork(now, &cs[i], t, cache)
+	}
+}
+
+func (g *Guard) discountFork(now time.Time, c *candidate, t *Table, cache *argsCache) {
+	c.lessParent, c.fork = 0, false
+	var parent procKey
+	if p, listed := t.byPID[c.PPID]; listed && g.sameProgram(c.Process, p, cache) {
+		parent = procKey{pid: p.PID, start: p.StartTime}
+		if r := g.sizes[parent]; len(r.window) > 0 {
+			c.lessParent, c.fork = min(r.window[len(r.window)-1].size, c.size), true
+		}
+	}
+	key := procKey{pid: c.PID, start: c.StartTime}
+	r, kept := g.sizes[key]
+	if !kept {
+		return
+	}
+	if c.fork {
+		if p := programOf(c.Process); !r.forkProgram.is(p) {
+			r.forkProgram = p
+			g.sizes[key] = r
+		}
+	} else {
+		c.fork = r.forkProgram.exe != "" && r.forkProgram.is(programOf(c.Process))
+	}
+	if r.readAt(now) {
+		i := len(r.atReading) - 1
+		r.atReading[i].fork, r.parents[i].key = c.fork, parent
+	}
+}
+
+type argsCache map[procKey][]byte
+
+func (g *Guard) sameProgram(p, parent *Process, cache *argsCache) bool {
+	if p.Exe == "" || p.Exe != parent.Exe || len(p.Args) == 0 || !slices.Equal(p.Args, parent.Args) {
+		return false
+	}
+	if p.argsWhole && parent.argsWhole {
+		return true
+	}
+	own := g.wholeArgs(p, cache)
+	return own != nil && bytes.Equal(own, g.wholeArgs(parent, cache))
+}
+
+func (g *Guard) wholeArgs(p *Process, cache *argsCache) []byte {
+	key := procKey{pid: p.PID, start: p.StartTime}
+	if data, read := (*cache)[key]; read {
+		return data
+	}
+	if g.argsRead != nil {
+		g.argsRead(p.PID)
+	}
+	data, err := os.ReadFile(filepath.Join(g.proc, strconv.Itoa(p.PID), "cmdline"))
+	if err != nil {
+		data = nil
+	}
+	if *cache == nil {
+		*cache = argsCache{}
+	}
+	(*cache)[key] = data
+	return data
+}
+
+func (c *candidate) rule() string {
+	switch {
+	case c.growth > 0:
+		return ruleGrew
+	case c.inNewTier():
+		return ruleNew
+	case c.sinceFirstKill > 0:
+		return ruleGrewSinceKill
+	}
+	return ruleLargest
+}
+
 type assessment struct {
 	table        *Table
+	classes      map[int]Class
 	endable      []candidate
 	endableBytes uint64
+	leftOut      []int
+	leftOutBytes uint64
 }
 
-// assess scans the processes, asks the classifier, and reads the size of each process it may
-// end: one that is not protected, not the guard's own and not unread. A process whose smaps
-// cannot be read is unread too, since it cannot be ranked, unless it has ended since the scan
-// read its stat (endedSince): it is then left out of the processes it may end and of unread
-// alike. The processes it may end are the only ones whose files it reads, so they alone are the
-// holders and the mappers of memfds among which a memfd counts once (addHeldMemfds).
-func (g *Guard) assess() (assessment, error) {
+func (a *assessment) leaveOut(key procKey) {
+	for i, c := range a.endable {
+		if c.PID == key.pid && c.StartTime == key.start {
+			a.endableBytes -= c.size
+			a.endable = slices.Delete(a.endable, i, i+1)
+			a.leftOut = append(a.leftOut, c.PID)
+			a.leftOutBytes += c.size
+			return
+		}
+	}
+}
+
+func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 	t, err := Scan(g.proc)
 	if err != nil {
 		return assessment{}, err
 	}
 	g.applyKillFailures(t)
-	classes := g.classes(t)
-	a := assessment{table: t}
+	classes := g.classify.classes(t)
+	a := assessment{table: t, classes: classes}
 	clear(g.memfds)
-	for _, p := range t.Processes() {
-		if _, unread := t.unread[p.PID]; unread || p.PID == g.self || classes[p.PID].Protected {
-			continue
+	maps.Copy(g.memfds, again.memfds)
+	for key := range g.warmUps {
+		p, listed := t.byPID[key.pid]
+		_, unread := t.unread[key.pid]
+		if listed && p.StartTime != key.start || !listed && !unread {
+			delete(g.warmUps, key)
 		}
-		size, err := g.size(p.PID, g.memfds)
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
-				t.unread[p.PID] = fmt.Errorf("read the smaps: %w", err)
-			}
-			continue
-		}
-		a.endable = append(a.endable, candidate{Process: p, role: classes[p.PID].Role, size: size})
 	}
-	// A held memfd counts at most the Shmem of the reading the decision is made on. A meminfo
-	// with no Shmem line gives 0, and a memfd held and not mapped then counts nothing; Linux and
-	// gVisor both print the line.
+	for _, p := range t.Processes() {
+		class := classes[p.PID]
+		if class.WarmUp != 0 {
+			g.warmUps[procKey{pid: p.PID, start: p.StartTime}] = true
+		}
+		if !g.mayEnd(t, classes, p.PID) {
+			continue
+		}
+		size, reread := again.sizes[procKey{pid: p.PID, start: p.StartTime}]
+		if !reread {
+			var err error
+			if size, err = g.size(p.PID, g.memfds); err != nil {
+				if fault.ProcScanClass(err) != fault.Gone && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+					t.unread[p.PID] = fmt.Errorf("read the smaps: %w", err)
+				}
+				continue
+			}
+		}
+		a.endable = append(a.endable, candidate{Process: p, role: class.Role, size: size, warmUp: class.WarmUp})
+	}
 	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
 	addHeldMemfds(a.endable, g.proc, g.memfdLink, g.memfds, shmem)
-	for _, c := range a.endable {
-		a.endableBytes += c.size
-	}
+	g.keepSizes(now, a.endable, t)
+	var cache argsCache
+	g.discountForks(now, a.endable, t, &cache)
+	rank(a.endable)
+	a.endableBytes = sizeSum(a.endable)
 	g.logUnread(t)
 	return a, nil
 }
 
-// addHeldMemfds adds to the size of each process of cs, read under proc, the memfds it holds open
-// by a descriptor, each at its size or shmem, the pod's Shmem reading, whichever is less
-// (heldMemfdBytes), and ranks cs largest first (rank). Ending a holder frees only its memfds'
-// resident pages, which Shmem bounds and which under gVisor neither a memfd's size nor its block
-// count shows. counted holds, on entry, the memfds that the reads of cs's smaps found mapped,
-// which count through their mappings alone. cs is ranked by those smaps sizes before any
-// descriptor is read, so the first of a memfd's holders to read it, the one it counts for, is the
-// largest of them by the size without any memfd a descriptor holds, the newest among equal sizes.
+func (g *Guard) keepSizes(now time.Time, cs []candidate, t *Table) {
+	for i := range cs {
+		g.keepSize(now, &cs[i])
+	}
+	for key, r := range g.sizes {
+		switch {
+		case r.readAt(now):
+			g.settleForks(now, key, r)
+		case !lists(t, key):
+			delete(g.sizes, key)
+		case r.readings != 0:
+			r.readings = 0
+			g.sizes[key] = r
+		}
+	}
+}
+
+func (g *Guard) settleForks(now time.Time, key procKey, r procReads) {
+	latest := r.forkProgram
+	for i := range r.parents {
+		p := &r.parents[i]
+		if p.key == (procKey{}) {
+			continue
+		}
+		if !r.atReading[i].fork {
+			parent := g.sizes[p.key]
+			p.readThere = parent.readAt(now)
+		}
+		if r.atReading[i].fork || p.readThere {
+			latest = r.programs[i]
+		}
+	}
+	if !r.forkProgram.is(latest) {
+		r.forkProgram = latest
+		g.sizes[key] = r
+	}
+}
+
+func (g *Guard) keepSize(now time.Time, c *candidate) {
+	key := procKey{pid: c.PID, start: c.StartTime}
+	r := g.sizes[key]
+	again := r.readAt(now)
+	if !again {
+		r.readBefore = len(r.window) > 0
+		if r.readBefore {
+			r.before = r.read(len(r.atReading) - 1)
+		} else {
+			r.atReading, r.programs, r.parents = make([]forkRead, 0, 2), make([]program, 0, 2), make([]readParent, 0, 2)
+		}
+		r.atReading, r.programs, r.parents, r.beforeKill, r.firstTaken = r.atReading[:0], r.programs[:0], r.parents[:0], 0, false
+	}
+	if !g.wait.at.Equal(now) {
+		r.beforeKill++
+	}
+	r.atReading, r.programs, r.parents = append(r.atReading, forkRead{size: c.size}), append(r.programs, programOf(c.Process)), append(r.parents, readParent{})
+	c.newToStay = r.newToStayAt(now)
+	reads := r.window[:copy(r.window, r.window[windowStart(r.window, now):])]
+	if again {
+		reads = reads[:len(reads)-1]
+		r.readings--
+	}
+	c.growth = growthOver(reads, c.size)
+	r.window, r.readings = append(reads, sizeRead{at: now, size: c.size}), r.readings+1
+	g.sizes[key] = r
+}
+
+func (g *Guard) keepStays(cs []candidate, t *Table) {
+	for _, c := range cs {
+		key := procKey{pid: c.PID, start: c.StartTime}
+		stay, known := g.stays[key]
+		if known && c.size >= stay.least+growthNoise {
+			stay.grew = true
+		}
+		if !known || c.size < stay.least {
+			stay.least = c.size
+		}
+		g.stays[key] = stay
+	}
+	for key := range g.stays {
+		if !lists(t, key) {
+			delete(g.stays, key)
+		}
+	}
+}
+
+func (g *Guard) keepStayTable(t *Table) {
+	if g.stayTable == nil {
+		g.stayTable = t
+	}
+}
+
+func windowStart(reads []sizeRead, now time.Time) int {
+	i := 0
+	for i < len(reads) && now.Sub(reads[i].at) > growthWindow {
+		i++
+	}
+	return i
+}
+
+func growthOver(reads []sizeRead, size uint64) uint64 {
+	if len(reads) > 0 && size >= reads[0].size+growthNoise {
+		return size - reads[0].size
+	}
+	return 0
+}
+
+func (g *Guard) forgetSizes() {
+	clear(g.sizes)
+	clear(g.stays)
+	g.held, g.heldTable = nil, nil
+	g.stayTable = nil
+	if g.firstKillKept {
+		clear(g.atFirstKill)
+		g.firstKillKept = false
+	}
+}
+
+func (g *Guard) keepKillSizes() {
+	first := !g.firstKillKept
+	g.firstKillKept = true
+	clear(g.atKill)
+	for key, r := range g.sizes {
+		asOf, afterKill := r.asOfKill(g.wait.at)
+		g.atKill[key] = asOf
+		switch {
+		case first && afterKill:
+			g.takeFirstSince(key, r)
+		case first:
+			g.atFirstKill[key] = asOf
+		case r.firstTaken:
+			g.takeFirstSince(key, r)
+		}
+	}
+}
+
+func (r *procReads) asOfKill(at time.Time) (asOf forkRead, afterKill bool) {
+	newest := len(r.atReading) - 1
+	if !r.readAt(at) {
+		return r.read(newest), false
+	}
+	if !r.readBefore && r.beforeKill == 0 {
+		return r.read(0), true
+	}
+	fork := r.read(newest).fork
+	found := r.readBefore && !anotherProgram(r.before.fork, fork)
+	if found {
+		asOf = r.before
+	}
+	for i := range r.beforeKill {
+		if read := r.read(i); !anotherProgram(read.fork, fork) && (!found || read.size < asOf.size) {
+			asOf, found = read, true
+		}
+	}
+	return asOf, false
+}
+
+func (r *procReads) read(i int) forkRead {
+	read := r.atReading[i]
+	for j := 0; !read.fork && j < len(r.atReading); j++ {
+		read.fork = (r.atReading[j].fork || r.parents[j].readThere) && r.programs[j].is(r.programs[i])
+	}
+	return read
+}
+
+func (r *procReads) firstReadSince() forkRead {
+	if read := r.read(0); read.fork {
+		return read
+	}
+	return forkRead{}
+}
+
+func (g *Guard) grownSinceKill(cs []candidate, t *Table) bool {
+	g.sinceStayKill(cs, t)
+	dropEnded(g.atKill, t)
+	grew := false
+	for i := range cs {
+		grew = keepGrowth(g.atKill, &cs[i]) > 0 || grew
+	}
+	return grew
+}
+
+func (g *Guard) sinceStayKill(cs []candidate, t *Table) bool {
+	if !g.firstKillKept {
+		return false
+	}
+	dropEnded(g.atFirstKill, t)
+	for i := range cs {
+		cs[i].sinceFirstKill = g.growthSinceStayKill(&cs[i])
+	}
+	return true
+}
+
+func (g *Guard) growthSinceStayKill(c *candidate) uint64 {
+	key := procKey{pid: c.PID, start: c.StartTime}
+	r := g.sizes[key]
+	if _, known := g.atFirstKill[key]; !known || r.firstTaken {
+		g.takeFirstSince(key, r)
+	}
+	return keepGrowth(g.atFirstKill, c)
+}
+
+func (g *Guard) takeFirstSince(key procKey, r procReads) {
+	g.atFirstKill[key] = r.firstReadSince()
+	if !r.firstTaken {
+		r.firstTaken = true
+		g.sizes[key] = r
+	}
+}
+
+func dropEnded(kept map[procKey]forkRead, t *Table) {
+	for key := range kept {
+		if !lists(t, key) {
+			delete(kept, key)
+		}
+	}
+}
+
+func lists(t *Table, key procKey) bool {
+	p, listed := t.byPID[key.pid]
+	return listed && p.StartTime == key.start
+}
+
+func keepGrowth(kept map[procKey]forkRead, c *candidate) uint64 {
+	key := procKey{pid: c.PID, start: c.StartTime}
+	asOf, known := kept[key]
+	if !known {
+		kept[key] = forkRead{size: c.size, fork: c.fork}
+		return 0
+	}
+	if anotherProgram(asOf.fork, c.fork) {
+		asOf.size = 0
+	}
+	if c.size >= asOf.size+growthNoise {
+		return c.size - asOf.size
+	}
+	return 0
+}
+
 func addHeldMemfds(cs []candidate, proc, link string, counted map[memfdID]bool, shmem uint64) {
 	rank(cs)
 	for i := range cs {
-		cs[i].size += heldMemfdBytes(filepath.Join(proc, strconv.Itoa(cs[i].PID)), link, counted, shmem)
+		cs[i].descriptorBytes = heldMemfdBytes(filepath.Join(proc, strconv.Itoa(cs[i].PID)), link, counted, shmem)
+		cs[i].size += cs[i].descriptorBytes
 	}
 	rank(cs)
 }
 
-// rank sorts cs largest first, and the newest first among equal sizes: of a parent and the child
-// it forked, which read the same, the child is the one that was started for the work.
-func rank(cs []candidate) {
-	slices.SortFunc(cs, func(x, y candidate) int {
-		return cmp.Or(cmp.Compare(y.size, x.size), cmp.Compare(y.StartTime, x.StartTime), cmp.Compare(y.PID, x.PID))
-	})
+func rank(cs []candidate) { slices.SortFunc(cs, orderOfEnds) }
+
+func orderOfEnds(x, y candidate) int {
+	return cmp.Or(cmp.Compare(y.growth, x.growth), cmp.Compare(y.addedInStay(), x.addedInStay()),
+		cmp.Compare(y.rankSize(), x.rankSize()), cmp.Compare(y.StartTime, x.StartTime), cmp.Compare(y.PID, x.PID))
 }
 
-// logUnread logs each unread process once for as long as its pid lives. A process the kill failed
-// on has had its own line (noteKillFailure).
 func (g *Guard) logUnread(t *Table) {
 	for pid := range g.unreadLogged {
 		_, listed := t.byPID[pid]
@@ -746,125 +2053,164 @@ func (g *Guard) logUnread(t *Table) {
 	}
 }
 
-// stopRise gives up on this rise with one line that says where the reading's memory is: in the
-// processes the guard may end, at their sizes; in the protected ones and in the ones it could not
-// read, at their smaps sizes alone (smapsSize), since the line does not read their descriptors;
-// and the rest, which no process holds (tmpfs pages, which no kill frees) or only a descriptor of
-// a process the guard may not end holds (a memfd it has not mapped), or, negative, what the
-// processes' sizes count more than once (a page a parent and its forked child share). a is the
-// scan the decision was made on, or nil to scan again.
-//
-// A stop that repeats, as a reading that holds near the mark goes below it and back above it,
-// writes its line at most once in each stoppedEvery by the guard's clock: each stop in between is
-// counted and left out, and the next line written carries that count (left_out). What the line
-// alone needs is read only for a line written: the smaps of every process the guard may not end,
-// and, after a kill, the scan the line is made from. The scan a stop is decided on, with the smaps
-// of the processes the guard may end, is act's, at every rise, since it decides whether to act.
 func (g *Guard) stopRise(now time.Time, reason string, reading, limit uint64, a *assessment) {
 	defer g.releaseSmaps()
 	g.phase = stopped
+	g.forgetSizes()
+	if g.issuePod {
+		g.stop.keep(reading, a)
+	}
 	if !g.stoppedAt.IsZero() && now.Sub(g.stoppedAt) < stoppedEvery {
 		g.stoppedLeftOut++
 		return
 	}
-	var endable, protected, unread uint64
-	if a == nil {
-		if fresh, err := g.assess(); err == nil {
-			a = &fresh
+	var protected, unread uint64
+	counted := make(map[int]bool, len(a.endable)+len(a.leftOut))
+	for _, c := range a.endable {
+		counted[c.PID] = true
+	}
+	for _, pid := range a.leftOut {
+		counted[pid] = true
+	}
+	for pid := range a.table.byPID {
+		if _, isUnread := a.table.unread[pid]; counted[pid] || isUnread {
+			continue
+		}
+		if size, err := g.size(pid, nil); err == nil {
+			protected += size
 		}
 	}
-	if a != nil {
-		endable = a.endableBytes
-		counted := make(map[int]bool, len(a.endable))
-		for _, c := range a.endable {
-			counted[c.PID] = true
+	var named []byte
+	for _, pid := range slices.Sorted(maps.Keys(a.table.unread)) {
+		if len(named) > 0 {
+			named = append(named, ',')
 		}
-		pids := slices.Collect(maps.Keys(a.table.byPID))
-		for pid := range a.table.unread {
-			if _, listed := a.table.byPID[pid]; !listed {
-				pids = append(pids, pid)
-			}
+		named = strconv.AppendInt(named, int64(pid), 10)
+		if p, listed := a.table.byPID[pid]; !listed || p.state == 'Z' {
+			continue
 		}
-		for _, pid := range pids {
-			if counted[pid] {
-				continue
-			}
-			size, err := g.size(pid, nil)
-			if err != nil {
-				continue
-			}
-			if _, isUnread := a.table.unread[pid]; isUnread {
-				unread += size
-			} else {
-				protected += size
-			}
+		if size, err := g.size(pid, nil); err == nil {
+			unread += size
+			named = strconv.AppendUint(append(named, ':'), size, 10)
 		}
 	}
+	unreadProcesses := "none"
+	if len(named) > 0 {
+		unreadProcesses = string(named)
+	}
+	endable := a.endableBytes + a.leftOutBytes
 	unheld := int64(reading) - int64(endable+protected+unread)
-	g.logf(stoppedLine, reason, reading, endable, protected, unread, unheld, limit, g.stoppedLeftOut)
+	g.logf(stoppedLine, reason, reading, endable, protected, unread, unheld, limit, g.stoppedLeftOut, unreadProcesses)
 	g.stoppedAt, g.stoppedLeftOut = now, 0
+	g.wantScan(triggerStopped)
 }
 
-// endWait lets go of the process a waiting guard holds.
+type keptGiveUp struct {
+	table *Table
+	low   uint64
+	sizes map[procKey]uint64
+}
+
+func (k *keptGiveUp) keep(reading uint64, a *assessment) {
+	k.table, k.low = a.table, reading
+	if k.sizes == nil {
+		k.sizes = make(map[procKey]uint64, len(a.endable))
+	}
+	clear(k.sizes)
+	for _, c := range a.endable {
+		k.sizes[procKey{pid: c.PID, start: c.StartTime}] = c.size
+	}
+}
+
+func (k *keptGiveUp) end() {
+	clear(k.sizes)
+	k.table, k.low = nil, 0
+}
+
+func (k *keptGiveUp) kept() bool { return k.table != nil }
+
+func (k *keptGiveUp) base(c *candidate) (base uint64, based bool) {
+	if k.table == nil {
+		return 0, false
+	}
+	if size, read := k.sizes[procKey{pid: c.PID, start: c.StartTime}]; read {
+		return size, true
+	}
+	if p, listed := k.table.byPID[c.PID]; listed {
+		return 0, p.StartTime != c.StartTime
+	}
+	_, unread := k.table.unread[c.PID]
+	return 0, !unread
+}
+
 func (g *Guard) endWait() {
 	if g.phase != waiting {
 		return
 	}
-	_ = g.wait.handle.Close()
-	g.wait = afterKill{}
+	for _, k := range g.wait.kills {
+		_ = k.handle.Close()
+	}
+	g.wait = afterKill{kills: g.wait.kills[:0]}
+	clear(g.atKill)
+	g.lastRead, g.lastTable = nil, nil
 	g.phase = armed
 }
 
-// hour keeps the hourly window: it closes the window whose hour has passed with its line, takes
-// this reading into the window it falls in, reads the counter every counterEvery and at each
-// window's start, and starts a scan for the largest process when the reading is a new high of the
-// hour at least 1% of the limit above the high the last scan started at. The scan runs on its own
-// goroutine and the reading never waits for it.
-func (g *Guard) hour(now time.Time, reading, limit uint64) {
-	g.takeScan()
+func (g *Guard) rollWindow(now time.Time) bool {
+	if !g.takeScan() {
+		return false
+	}
 	if !now.Before(g.window.end) {
 		g.closeWindow()
 		start, end := nextWindow(g.window.end, now)
 		g.window = window{start: start, end: end}
 	}
+	return true
+}
+
+func (g *Guard) hour(now time.Time, reading, limit uint64) {
 	w := &g.window
 	first := !w.readings
 	if first || reading > w.readingHigh {
-		w.readingHigh, w.readingHighAt = reading, now
+		w.readingHigh, w.readingHighAt, w.highLimit = reading, now, limit
 	}
 	if first || reading < w.readingLow {
 		w.readingLow = reading
 	}
 	w.readings = true
-	if first || now.Sub(g.counterAt) >= counterEvery {
+	if (first && g.counterAt.Before(now)) || now.Sub(g.counterAt) >= counterEvery {
 		g.readCounter(now)
 	}
-	if reading == w.readingHigh && (!w.scanned || reading >= w.scannedHigh+limit/100) && g.startScan(w.start) {
-		w.scanned, w.scannedHigh = true, reading
+	if reading == w.readingHigh && (!w.scanned || reading >= w.scannedHigh+limit/100) {
+		if g.startScan(triggerHour, now, reading, limit) {
+			w.scanned, w.scannedHigh = true, reading
+		} else {
+			g.scanLeftOut++
+		}
 	}
 }
 
-// nextWindow is the start and the end of the hour now falls in, counted in whole hours from end,
-// the end of an hourly window that has passed: the guard's (Guard.hour) and the guest watch's
-// (Guest.hour) alike.
 func nextWindow(end, now time.Time) (time.Time, time.Time) {
 	start := end.Add(now.Sub(end).Truncate(time.Hour))
 	return start, start.Add(time.Hour)
 }
 
-// closeWindow logs the hourly line of the window that has passed, if it holds any reading.
 func (g *Guard) closeWindow() {
 	w := g.window
 	if !w.readings {
 		return
 	}
 	g.logf(hourLine, stamp(w.start), stamp(w.end), w.readingHigh, stamp(w.readingHighAt), w.readingLow,
-		w.counterHigh, w.counterLow, w.largest.pid, roleName(w.largest.role), w.largest.size, w.largest.executable)
+		w.counterHigh, w.counterLow, w.largest.key.pid, roleName(w.largest.class.Role), w.largest.size, w.largest.executable)
+	if !w.scanTaken {
+		g.writeProcesses(&processScan{trigger: triggerHour, window: w.start, at: w.readingHighAt, reading: w.readingHigh, limit: w.highLimit})
+	}
 }
 
-// readCounter reads the cgroup's counter into the window, and answers it: 0 when it cannot be
-// read, which it is not the guard's to act on.
 func (g *Guard) readCounter(now time.Time) uint64 {
+	if g.counterRead != nil {
+		g.counterRead()
+	}
 	g.counterAt = now
 	data, err := g.counterFile.read()
 	if err != nil {
@@ -885,11 +2231,32 @@ func (g *Guard) readCounter(now time.Time) uint64 {
 	return n
 }
 
-// startScan starts a scan for the largest process in the window that starts at start, unless one
-// is running. It reads here, on the loop's goroutine, the Shmem of the reading that starts the
-// scan, by which the scan caps each memfd a descriptor holds, and hands the scan that value: the
-// loop replaces meminfoData at each reading while the scan runs.
-func (g *Guard) startScan(start time.Time) bool {
+func (g *Guard) startScans(now time.Time, s Settings, reading, limit uint64) {
+	if g.pendingScan != "" && g.startScan(g.pendingScan, now, reading, limit) {
+		g.pendingScan = ""
+	}
+	if reading < bandStart(limit, s.ActPercent) {
+		g.bandScanAt, g.bandStayAt = time.Time{}, time.Time{}
+		clear(g.agentBases)
+		g.agentBased = false
+		return
+	}
+	if g.bandStayAt.IsZero() {
+		g.bandStayAt = now
+	}
+	if !g.bandScanAt.IsZero() && now.Sub(g.bandScanAt) < bandScanEvery {
+		return
+	}
+	if g.startScan(triggerBand, now, reading, limit) {
+		g.bandScanAt = now
+	} else {
+		g.scanLeftOut++
+	}
+}
+
+func (g *Guard) wantScan(trigger string) { g.pendingScan = trigger }
+
+func (g *Guard) startScan(trigger string, now time.Time, reading, limit uint64) bool {
 	g.scanMu.Lock()
 	defer g.scanMu.Unlock()
 	if g.scanBusy {
@@ -898,64 +2265,107 @@ func (g *Guard) startScan(start time.Time) bool {
 	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
 	g.scanBusy = true
 	g.scans.Add(1)
-	go g.scanLargest(start, shmem)
+	go g.scanLargest(processScan{trigger: trigger, window: g.window.start, at: now, reading: reading, limit: limit}, shmem)
 	return true
 }
 
-// takeScan credits a finished scan to the window it was started in.
-func (g *Guard) takeScan() {
+func (g *Guard) takeScan() bool {
 	g.scanMu.Lock()
 	done := g.scanDone
-	g.scanDone = nil
 	g.scanMu.Unlock()
-	if done != nil && done.window.Equal(g.window.start) {
-		g.window.largest = done.largest
+	if done == nil {
+		return true
 	}
-}
-
-// scanLargest finds the largest process of every process the pod shows, protected ones among
-// them: the hourly line says what held the memory, whatever the guard may end. It ranks them by
-// the sizes and in the order an assessment ranks the processes the guard may end (addHeldMemfds),
-// every process whose smaps it read being a holder and a mapper of memfds here, and shmem the
-// Shmem of the reading that started it (startScan).
-func (g *Guard) scanLargest(start time.Time, shmem uint64) {
-	defer g.scans.Done()
-	found := largestScan{window: start}
-	if t, err := Scan(g.proc); err == nil {
-		classes := g.classes(t)
-		clear(g.scanMemfds)
-		read := make([]candidate, 0, len(t.byPID))
-		for _, p := range t.Processes() {
-			data, err := readAll(g.smapsPath(p.PID), g.scanSmaps)
-			g.scanSmaps = data
-			if err != nil {
-				continue
-			}
-			read = append(read, candidate{Process: p, role: classes[p.PID].Role, size: smapsSize(data, g.scanMemfds)})
+	if done.panicked != "" {
+		if !g.isDead() {
+			g.diePanicked(done.panicked)
 		}
-		g.scanSmaps = keepSmaps(g.scanSmaps)
-		addHeldMemfds(read, g.proc, g.memfdLink, g.scanMemfds, shmem)
-		if len(read) > 0 {
-			biggest := read[0]
-			found.pid, found.role, found.size = biggest.PID, biggest.role, biggest.size
-			found.executable = processName(biggest.Process)
+		return false
+	}
+	g.writeProcesses(done)
+	g.logf(scanLine, done.trigger, stamp(done.at), done.elapsed.Round(time.Millisecond))
+	g.keepAgentBases(done)
+	if w := &g.window; done.trigger == triggerHour && done.window.Equal(w.start) {
+		w.largest, w.scanTaken = scannedProcess{}, true
+		if len(done.processes) > 0 {
+			w.largest = done.processes[0]
 		}
 	}
 	g.scanMu.Lock()
-	g.scanDone, g.scanBusy = &found, false
+	g.scanDone, g.scanBusy = nil, false
 	g.scanMu.Unlock()
+	return true
 }
 
-// classes is the classifier's answer for t, or none.
-func (g *Guard) classes(t *Table) map[int]Class {
-	if g.classify == nil {
-		return nil
+func (g *Guard) keepAgentBases(sc *processScan) {
+	if !g.issuePod || g.agentBased || g.bandStayAt.IsZero() || sc.at.Before(g.bandStayAt) {
+		return
 	}
-	return g.classify(t)
+	g.agentBased = true
+	for _, p := range sc.processes {
+		if p.class.Agent {
+			g.agentBases[p.key] = p.size
+		}
+	}
 }
 
-// size is pid's smaps size (smapsSize), read into the guard's own buffer, which adds each memfd
-// pid maps shared to mapped when mapped is not nil.
+func (g *Guard) writeProcesses(sc *processScan) {
+	head := fmt.Sprintf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit)
+	g.logf("%s", processesLineOf(head, sc.processes, sc.unread, g.scanLeftOut))
+	g.scanLeftOut = 0
+}
+
+func (g *Guard) scanLargest(found processScan, shmem uint64) {
+	defer g.scans.Done()
+	began := g.clock.Now()
+	defer func() {
+		if p := recover(); p != nil {
+			found = processScan{panicked: panicReason("panic in the scan for the largest process", p)}
+		} else {
+			found.elapsed = g.clock.Now().Sub(began)
+		}
+		g.scanSmaps = keepSmaps(g.scanSmaps)
+		g.scanMu.Lock()
+		g.scanDone = &found
+		g.scanMu.Unlock()
+	}()
+	t, err := Scan(g.proc)
+	if err != nil {
+		return
+	}
+	classes := g.classify.classes(t)
+	read, unread := g.sizeEvery(t, &g.scanSmaps, g.scanMemfds, shmem, g.scanSmapsRead)
+	found.unread = unread
+	found.processes = make([]scannedProcess, len(read))
+	for i, c := range read {
+		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process),
+			cpuTicks: c.cpuTicks, cpuRead: c.cpuRead}
+	}
+	rankScanned(found.processes)
+}
+
+func (g *Guard) sizeEvery(t *Table, smaps *[]byte, counted map[memfdID]bool, shmem uint64, readHook func(pid int)) (read []candidate, unread int) {
+	clear(counted)
+	read = make([]candidate, 0, len(t.byPID))
+	for _, p := range t.Processes() {
+		if readHook != nil {
+			readHook(p.PID)
+		}
+		data, err := readAll(g.smapsPath(p.PID), *smaps)
+		*smaps = data
+		if err != nil {
+			if fault.ProcScanClass(err) != fault.Gone && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+				unread++
+			}
+			continue
+		}
+		read = append(read, candidate{Process: p, size: smapsSize(data, counted)})
+	}
+	unread += t.unlistedUnread()
+	addHeldMemfds(read, g.proc, g.memfdLink, counted, shmem)
+	return read, unread
+}
+
 func (g *Guard) size(pid int, mapped map[memfdID]bool) (uint64, error) {
 	if g.smapsRead != nil {
 		g.smapsRead(pid)
@@ -968,12 +2378,8 @@ func (g *Guard) size(pid int, mapped map[memfdID]bool) (uint64, error) {
 	return smapsSize(data, mapped), nil
 }
 
-// releaseSmaps lets go of the guard's smaps buffer once it has grown past maxHeldFile (keepSmaps).
 func (g *Guard) releaseSmaps() { g.smaps = keepSmaps(g.smaps) }
 
-// keepSmaps is buf, kept for the next read of a smaps, or nil once it has grown past maxHeldFile:
-// a process with many mappings grows the buffer to the size of its smaps, and the guard does not
-// hold that much of the pod's memory from one scan to the next.
 func keepSmaps(buf []byte) []byte {
 	if cap(buf) > maxHeldFile {
 		return nil
@@ -985,13 +2391,44 @@ func (g *Guard) smapsPath(pid int) string {
 	return filepath.Join(g.proc, strconv.Itoa(pid), "smaps")
 }
 
-// die turns the guard off for good, with one line that says why.
 func (g *Guard) die(reason string) {
 	g.logf(offLine, reason)
 	g.mu.Lock()
 	g.dead = true
 	g.mu.Unlock()
 	g.endWait()
+}
+
+func (g *Guard) diePanicked(reason string) {
+	defer func() {
+		if recover() != nil {
+			g.mu.Lock()
+			g.dead = true
+			g.mu.Unlock()
+			g.wait, g.phase = afterKill{}, armed
+		}
+	}()
+	g.die(reason)
+}
+
+func panicReason(what string, p any) string {
+	return fmt.Sprintf("%s: %v at %s", what, p, panicSite())
+}
+
+func panicSite() string {
+	var pcs [32]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	pastPanic := false
+	for {
+		f, more := frames.Next()
+		if pastPanic && !strings.HasPrefix(f.Function, "runtime.") {
+			return fmt.Sprintf("%s (%s:%d)", f.Function, filepath.Base(f.File), f.Line)
+		}
+		pastPanic = pastPanic || f.Function == "runtime.gopanic"
+		if !more {
+			return "an unknown place"
+		}
+	}
 }
 
 func (g *Guard) isDead() bool {
@@ -1012,7 +2449,6 @@ func (g *Guard) interval() time.Duration {
 	return g.settings.Interval
 }
 
-// release lets go of what Run holds when it returns.
 func (g *Guard) release() {
 	g.endWait()
 	g.meminfoFile.close()
@@ -1020,13 +2456,11 @@ func (g *Guard) release() {
 	g.counterFile.close()
 }
 
-// share is percent of limit, with no product that could pass a uint64.
 func share(limit uint64, percent int) uint64 {
 	p := uint64(percent)
 	return limit/100*p + limit%100*p/100
 }
 
-// wallClock is the time of the machine, with one timer reused for every wait.
 type wallClock struct{ timer *time.Timer }
 
 func (*wallClock) Now() time.Time { return time.Now() }

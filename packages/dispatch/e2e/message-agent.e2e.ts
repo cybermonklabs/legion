@@ -1,5 +1,7 @@
+/** @stack real mention targets posted and their delivery failures */
 import { type FakeSession, getSentMessages, setLiveSessions, setSessionSendStatus } from "./agents";
 import { createIssue, createProject, patchIssue } from "./api";
+import { pickReference } from "./ref-picker";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -24,8 +26,7 @@ const worker: FakeSession = {
 
 async function selectMention(page: Page, name: string): Promise<void> {
   const composer = page.getByRole("form", { name: "Comment composer" });
-  await composer.getByLabel("Comment").fill("@");
-  await composer.getByRole("option", { name }).click();
+  await pickReference(composer.getByLabel("Comment"), "@", name);
 }
 
 async function postPayload(page: Page): Promise<Record<string, unknown>> {
@@ -41,8 +42,7 @@ async function postPayload(page: Page): Promise<Record<string, unknown>> {
   return (await response).request().postDataJSON() as Record<string, unknown>;
 }
 
-// @pr: A write a person makes: the composer offers the live roles and sessions and posts the canonical mention target for the one picked.
-test("the unified composer offers live roles and sessions and posts canonical mention targets @pr", async ({
+test("the unified composer offers live roles and sessions and posts canonical mention targets", async ({
   browser,
 }) => {
   await setLiveSessions([planner, worker]);
@@ -56,9 +56,8 @@ test("the unified composer offers live roles and sessions and posts canonical me
     await selectMention(page, "worker");
     const payload = await postPayload(page);
     expect(payload).toEqual({
-      body: "@worker",
+      body: "[@worker](dispatch://agent/B)",
       delivery: "steer",
-      mentions: [{ target: "session:B" }],
     });
   } finally {
     await alice.close();
@@ -101,14 +100,8 @@ test("an offline selected mention is posted and exposes its failed delivery", as
     await selectMention(page, "worker");
     await setSessionSendStatus("B", 404);
     const payload = await postPayload(page);
-    expect(payload.mentions).toEqual([{ target: "session:B" }]);
+    expect(payload.body).toBe("[@worker](dispatch://agent/B)");
     await expect(page.getByRole("list", { name: "Mention deliveries" })).toContainText("failed");
-    // The sender retries a "no live session" answer under the one attempt and its key for the
-    // listener take-over window - half a second under the harness's
-    // DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (e2e/run-server.sh), of the twelve
-    // listenerTakeoverWindow gives a deployment (packages/envoy/internal/dispatch/api/
-    // envoy_resolve.go) - so the listener records more than one send, all of one attempt: every
-    // one to B under the same idempotency key.
     const sends = await getSentMessages();
     expect(sends.length).toBeGreaterThan(0);
     expect(sends.every((send) => send.target_session === "B")).toBe(true);

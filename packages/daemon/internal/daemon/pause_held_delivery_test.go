@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -11,25 +12,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A merge forward's message the pause held for a role released before the pause wakes that role
-// after the resume with the pause's held wake, which pairs with no release (decision 15 of
-// dispatch://INFRA-3759, store.Store.TakePodWake). The pause did not stop the role, since it was
-// already released, so no stop says the wake is the pause's (store.StoppingPauseTx answers 0) and
-// the project is no longer paused when the row runs: the row's mark (record.OutboxRow.HeldByPause),
-// which deliverHeld passes to wakeForDelivery, is the one thing that does. Without it the wake
-// pairs with the release from before the pause, and the release records count the pause's wait as
-// that release's. deliverHeld is the delivery a merge-queue removal shares, so this holds for both.
 func TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause(t *testing.T) {
+	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.Gates.Design = config.DesignGateOff.Steps() })
 	issue := r.issue(1)
 	head := "c0de000000000000000000000000000000000001"
 	r.seed(r.root(issue, phase.Testing), r.running(issue, claim.RoleTester, supervise.StateIdle),
 		r.released(issue, claim.RoleImplementer))
-	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: 42,
 			Branch: "legion/" + issue, Base: "main", HeadSHA: head, HeadUpdatedAt: r.clock.Now().Add(-time.Hour).UTC(),
 			State: record.PullRequestOpen, MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Testing,
@@ -37,8 +32,6 @@ func TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause(t
 	}); err != nil {
 		t.Fatalf("record the pull request of %s with its merge forward: %v", issue, err)
 	}
-	// The idle release that took the implementer's pod before the pause, which a wake no pause held
-	// would pair with.
 	if _, err := r.pool.Exec(r.ctx, `insert into pod_releases (project, issue, generation, roles, at)
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)

@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -9,25 +10,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestWithNameNamesEveryConnectionTheClientDials: the server lists a client's connection under the
-// name WithName gives it, and the connection the client dials to replace a closed one under the
-// same name, while a client given no name stays "envoy". An operator reading the server's
-// connections can then tell Dispatch's intakes from its publisher and from every listener. The
-// client's lifecycle log lines carry the same name, so a line such as `envoy nats connection
-// closed` says which of a process's clients it came from.
 func TestWithNameNamesEveryConnectionTheClientDials(t *testing.T) {
-	logs := captureBusLogs(t)
+	t.Parallel()
+	logs := captureBusLogs()
 	srv, uri := testnats.Start(t)
 	connections := serverConnections(t, srv)
 
-	named, err := bus.Connect([]string{uri}, bus.WithName("dispatch-intake"))
+	named, err := bus.Connect([]string{uri}, bus.WithName("dispatch-intake"), bus.WithLogger(logs.logger))
 	if err != nil {
 		t.Fatalf("connect a named client: %v", err)
 	}
 	t.Cleanup(named.Close)
-	unnamed, err := bus.Connect([]string{uri})
+	unnamed, err := bus.Connect([]string{uri}, bus.WithLogger(logs.logger))
 	if err != nil {
 		t.Fatalf("connect an unnamed client: %v", err)
 	}
@@ -39,32 +36,20 @@ func TestWithNameNamesEveryConnectionTheClientDials(t *testing.T) {
 		t.Fatalf("the server lists %v, want one connection named dispatch-intake and one named envoy", listed)
 	}
 
-	// Closed underneath it, the client dials a replacement (recover).
 	named.Conn.Close()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		listed = connections()
-		if replaced := listed["dispatch-intake"]; len(replaced) == 1 && replaced[0] != first[0] {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("after the client replaced connection %d the server lists %v, want a new connection named dispatch-intake", first[0], listed)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("the server to list a new connection named dispatch-intake after the client replaced connection %d (the last read is what it listed)", first[0]), func() (map[string][]uint64, bool) {
+		listed := connections()
+		replaced := listed["dispatch-intake"]
+		return listed, len(replaced) == 1 && replaced[0] != first[0]
+	})
 
-	// One line from a connection callback, one from the recovery.
 	for _, message := range []string{"envoy nats connection closed", "envoy nats recovery successful"} {
-		for !loggedWithName(logs, message, "dispatch-intake") {
-			if time.Now().After(deadline) {
-				t.Fatalf("no %q record with name dispatch-intake among:\n%s", message, logs.String())
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
+		testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("a %q record with name dispatch-intake (the last read is every record)", message), func() (string, bool) {
+			return logs.String(), loggedWithName(logs, message, "dispatch-intake")
+		})
 	}
 }
 
-// loggedWithName reports whether logs holds a record with message msg whose name is name.
 func loggedWithName(logs *busLogs, msg, name string) bool {
 	for _, line := range logs.lines() {
 		var record struct{ Msg, Name string }
@@ -75,8 +60,6 @@ func loggedWithName(logs *busLogs, msg, name string) bool {
 	return false
 }
 
-// serverConnections reads the open connections of the server srv runs from its monitoring
-// endpoint, as each name's connection ids.
 func serverConnections(t *testing.T, srv *testnats.Server) func() map[string][]uint64 {
 	t.Helper()
 	return func() map[string][]uint64 {

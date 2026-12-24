@@ -12,67 +12,94 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stateClock is the registry's clock for the tests below: the real time moved on by what the test
-// advanced it, so the creation times the server stamps and the registry's own time agree until a
-// test moves a session past a window without waiting it out.
 type stateClock struct {
 	mu     sync.Mutex
+	at     time.Time
 	offset time.Duration
 }
 
 func (c *stateClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.at.IsZero() {
+		return c.at
+	}
 	return time.Now().Add(c.offset)
 }
 
 func (c *stateClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.at.IsZero() {
+		c.at = c.at.Add(d)
+		return
+	}
 	c.offset += d
 }
 
-// stalledSessionsRig opens the two registries and the clock these tests cross the session windows
-// with: a live window of a minute, a gone horizon of two, and a bucket whose maximum age is far
-// longer than either, which is the deployed shape (ENVOY_SESSION_MAX_AGE past the gone horizon)
-// where a stalled session's record still stands to be read as unresponsive.
+func (c *stateClock) hold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() {
+		c.at = time.Now().Add(c.offset)
+	}
+}
+
+func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
+	t.Helper()
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read JetStream's creation time for the stream: %v", err)
+	}
+	return &stateClock{at: stream.Created.Truncate(time.Millisecond)}
+}
+
 func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	return stalledSessionsRigOn(t, testnats.URL(t))
+}
+
+func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	now := &stateClock{}
+	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(time.Hour),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(time.Minute),
-		session.WithSessionGoneHorizon(2*time.Minute))
+		session.WithSessionGoneHorizon(2*time.Minute),
+		session.WithSessionRequestWait(client.RequestWait()))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
-	return &listenerDeps{client: client, registry: registry, sessions: sessions}, now
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions}), now
 }
 
-// register writes sessionID's registration as its plugin's heartbeat does, and answers the
-// registration time the record now carries.
 func register(t *testing.T, d *listenerDeps, sessionID string, entry session.SessionEntry) int64 {
 	t.Helper()
 	if err := d.sessions.Put(sessionID, entry); err != nil {
@@ -85,12 +112,8 @@ func register(t *testing.T, d *listenerDeps, sessionID string, entry session.Ses
 	return stored.UpdatedAt
 }
 
-// A session that stopped heartbeating is not dropped from the registry's answers: it is left out
-// of the default listing, as it always was, and listed with state "unresponsive" and its last
-// registration when the caller asks for the unresponsive rows. Before this change the same
-// session was simply absent, and every caller reading that absence - a Legion controller looking
-// for a worker to replace among them - read it as dead.
 func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	stalledAt := register(t, d, "ses_stalled", session.SessionEntry{MachineID: "test-machine", Dir: "/test/stalled", SelfSubscribed: true})
 	now.advance(90 * time.Second)
@@ -99,7 +122,7 @@ func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *t
 	listed := func(query string) []listenerwire.SessionInfo {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		sessionsHandler(d.registry, d.sessions).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
+		sessionsHandler(d.registry, d.sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("GET /v1/sessions%s: status %d, body %s", query, recorder.Code, recorder.Body.String())
 		}
@@ -127,12 +150,8 @@ func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *t
 	}
 }
 
-// GET /v1/registry/<session_id> keeps its 404 for a session that stopped answering, so a caller
-// that reads only the "no live session " prefix - an older Dispatch classifying a delivery
-// failure - is unaffected, and adds the state and the last registration to that body, so a caller
-// that reads them can tell "stalled" from "gone". With include=unresponsive it answers the
-// session itself, which is how a caller that must still address it gets its port and its machine.
 func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	stalledAt := register(t, d, "ses_stalled", session.SessionEntry{MachineID: "test-machine", Dir: "/test/stalled", SelfSubscribed: true})
 	now.advance(90 * time.Second)
@@ -146,7 +165,7 @@ func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
 	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
 	}
-	if refusal.Error != "no live session ses_stalled" {
+	if refusal.Error != contracts.NoLiveSession+" ses_stalled" {
 		t.Fatalf("the refusal reads %q, want the kept prefix and nothing after it", refusal.Error)
 	}
 	if refusal.State != session.Unresponsive || refusal.LastSeen != stalledAt {
@@ -167,16 +186,8 @@ func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-// A role whose holder stopped answering keeps that holder's claim, however many times the role is
-// looked up and whatever the reapers do, until the holder is gone. Each lookup answers the 404 it
-// always did, now naming the holder's state and saying in so many words that it released nothing;
-// the claim and its claimed_at are untouched afterwards, so the holder's own relaunch can take its
-// role back with a soft claim rather than finding it unclaimed by whoever asked for it first.
-//
-// Five lookups and a role-reaper pass, because the release this replaces happened inside the
-// lookup: one lookup used to be enough to lose the role, and a pass of the reaper used to end it
-// on the session cache's word alone.
 func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	const (
 		role   = "reviewer"
@@ -192,7 +203,7 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 
 	for attempt := range 5 {
 		recorder := httptest.NewRecorder()
-		roleGetHandler(d).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
+		roleGetHandler(d, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
 		if recorder.Code != http.StatusNotFound {
 			t.Fatalf("lookup %d: status %d, body %s; want 404", attempt, recorder.Code, recorder.Body.String())
 		}
@@ -213,11 +224,13 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 
 	live, _ := d.sessions.Windows()
 	logger := logging.New("test")
-	// A live window of zero, so the claim's own renewal keeps nothing: what must keep it here
-	// is the holder, which is unresponsive rather than gone.
-	sweep, err := d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
-		return roleHolderMayBeLive(logger, d.sessions, sessionID)
-	}, live, 0)
+	reap := func() (store.RoleClaimSweep, error) {
+		return d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
+			return roleHolderMayBeLive(logger, clock.Real(), d.sessions, sessionID)
+		}, live, 0)
+	}
+	now.advance(30 * time.Second)
+	sweep, err := reap()
 	if err != nil || sweep.Reaped != 0 {
 		t.Fatalf("the role reaper released %+v, %v; want none while the holder is only unresponsive", sweep, err)
 	}
@@ -226,16 +239,19 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 		t.Fatalf("read the claim after the lookups and the pass: %v", err)
 	}
 	if after.HolderSessionID != holder || after.ClaimedAt != claimed.ClaimedAt {
-		t.Fatalf("the claim after the lookups and the pass = %+v, want %+v, untouched", after, claimed)
+		t.Fatalf("the claim at the gone horizon = %+v, want %+v, untouched", after, claimed)
+	}
+	now.advance(time.Millisecond)
+	if sweep, err := reap(); err != nil || sweep.Reaped != 1 {
+		t.Fatalf("the pass 1 ms past the gone horizon released %+v, %v; want one claim freed", sweep, err)
+	}
+	if claim, err := d.registry.RoleClaim(context.Background(), role); err != nil || claim.HolderSessionID != "" {
+		t.Fatalf("the claim past the gone horizon = %+v, %v; want no holder", claim, err)
 	}
 }
 
-// A send to a session that stopped answering is taken and stored for it, naming the state it was
-// taken for, because that is exactly what the session's own consumer hands it when it registers
-// again. A send to a session past the gone horizon is refused, keeping the "no live session "
-// prefix a sender routes around the pane on, and names the state and the registration the
-// refusal was decided on.
 func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	const sessionID = "ses_stalled_recipient"
 	registeredAt := register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -270,7 +286,7 @@ func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
 	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
 	}
-	if refusal.Error != "no live session "+sessionID {
+	if refusal.Error != contracts.NoLiveSession+" "+sessionID {
 		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
 	}
 	if refusal.State != session.Gone || refusal.LastSeen != registeredAt {
@@ -278,14 +294,8 @@ func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
 	}
 }
 
-// A listener that restarted after its reaper deleted a session's record remembers no last
-// registration for it, so its refusal carries no `last_seen` at all. A sender then cannot tell a
-// session this listener watched reach the gone horizon from one it has never heard of, and the
-// two call for different acts: the first is dead, the second may be alive on another listener.
-// The refusal says in its own text that the listener cannot name that time (dispatch://INFRA-392,
-// A6). A session this rig holds no record and no remembered registration for is exactly the state
-// a restart leaves.
 func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
+	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	const sessionID = "ses_reaped_before_the_restart"
 
@@ -299,7 +309,7 @@ func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
 	}
-	if !strings.HasPrefix(refusal.Error, "no live session "+sessionID) {
+	if !strings.HasPrefix(refusal.Error, contracts.NoLiveSession+" "+sessionID) {
 		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
 	}
 	if refusal.LastSeen != 0 {
@@ -313,17 +323,13 @@ func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
 	}
 }
 
-// /healthz says which maximum age the session bucket is keeping records for, and says it again
-// after another process changed it: the registry settles the age on every reaper pass, so an
-// operator who raises it past the gone horizon can read, from a running listener and with no
-// restart, that the raise took. Without the field, a deployment whose bucket still drops records
-// after five minutes looks exactly like one that keeps them for ninety.
 func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *testing.T) {
+	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	maxAge := func() string {
 		t.Helper()
-		value, ok := sessionHealthFields(d.sessions)["session_max_age"].(string)
-		if !ok {
+		value := sessionHealthFields(d.sessions).SessionMaxAge
+		if value == "" {
 			t.Fatalf("/healthz carries no session_max_age: %+v", sessionHealthFields(d.sessions))
 		}
 		return value
@@ -332,16 +338,14 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 		t.Fatalf("session_max_age = %s, want the %s the bucket was opened with", got, time.Hour)
 	}
 
-	js, err := d.client.Conn.JetStream()
+	js, err := d.client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
 	if _, err := bus.SetKeyValueMaxAge(t.Context(), d.client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
 		t.Fatalf("another process raising the bucket's maximum age: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	d.sessions.ReapSessions(ctx, session.SessionReaper{})
+	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})
 	if got, want := maxAge(), (90 * time.Minute).String(); got != want {
 		t.Fatalf("session_max_age after one pass = %s, want the %s another process set", got, want)
 	}

@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+    The populated state fixtures (`state.json`, `state-paused.json` and `issue-record.json`) date
+    their two slot holders whose implementer is stored `working` with no open turn, LEGION-208 and
+    LEGION-220, by the starts and the task of their roles still on their way; no claim of theirs
+    gains a `lastTurnStart`. In `state.json` and `issue-record.json` LEGION-208's slot reads
+    `working` since 2126-09-22T09:14:00Z, when the start of its implementer that a lane runs was
+    queued; in `state-paused.json`, where that start has finished, since 2126-09-22T09:15:30Z, when
+    the start of its architect was queued. LEGION-220's slot reads `working` since
+    2126-09-22T09:17:40Z in both state fixtures, when the start of its checker that waits for its
+    pod was queued. The `working` count of `admission.slots` carries the oldest of the two as
+    `oldest`, and the slots line reads `2 working (oldest 2126-09-22T09:14Z)` (`09:15Z` in
+    `state-paused.json`). The new fixture `contracts/20261206033633_working-holder-times.json` adds
+    `admission.slots.working.oldest` to the state's record at that entry.
+
+    The state events fixture (`state-events.json`) dates its slot holder on its fixed clock: while
+    the root's architect claim is launching, the slot reads `working` since 2026-11-18T16:02:00Z,
+    when the claim's start began; while it is working, since 16:03:00Z, the start of its turn
+    (`lastTurnStart`); and from the moment it is idle, `idle` since 16:04:00Z, the end of that turn
+    (`lastTurnEnd`). Each count's `oldest` and the slots line follow. No field of the TypeScript
+    mirror is added, removed or retyped.
+time: 2026-12-05T23:42:23Z
+custom:
+    Issue: pr7381

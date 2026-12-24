@@ -12,39 +12,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldRow is one row the outbox holds, decoded, with the issue it is queued on.
 type heldRow struct {
 	issue   string
 	payload record.OutboxPayload
 }
 
-// queuedRows is every row the outbox holds, decoded, in the order they were written.
 func queuedRows(t *testing.T, pool *pgxpool.Pool) []heldRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "select id, kind, issue, payload from outbox order by id")
+	queued, err := queuedSince(t.Context(), pool, 0)
 	if err != nil {
 		t.Fatalf("read the outbox: %v", err)
-	}
-	defer rows.Close()
-	var queued []heldRow
-	for rows.Next() {
-		var row record.OutboxRow
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-			t.Fatalf("scan an outbox row: %v", err)
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			t.Fatalf("decode outbox row %d: %v", row.ID, err)
-		}
-		queued = append(queued, heldRow{issue: row.Issue, payload: payload})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the outbox: %v", err)
 	}
 	return queued
 }
 
-// startsOf is the index in queued of every start of role, in order.
 func startsOf(queued []heldRow, role claim.Role) []int {
 	var at []int
 	for i, row := range queued {
@@ -55,7 +36,6 @@ func startsOf(queued []heldRow, role claim.Role) []int {
 	return at
 }
 
-// branchRowsOf is the index in queued of every row that creates an issue's branch, in order.
 func branchRowsOf(queued []heldRow) []int {
 	var at []int
 	for i, row := range queued {
@@ -66,15 +46,8 @@ func branchRowsOf(queued []heldRow) []int {
 	return at
 }
 
-// A child's first phase start, which admission's promotion makes when the waiting line gives the
-// child its slot (Engine.StartFirstPhase), starts the child's own architect beside its planner. The
-// outbox holds, on the child and in this order, the row that creates the child's branch, the
-// start of the child's architect, and the planner's start, so the outbox, which runs an issue's
-// starts oldest first, starts the architect before the worker it owns, and both after the branch
-// exists. The architect's start is the plain one (childArchitectStart): no phase, no task, no
-// entry and no slot mark, so it waits for no slot. A root's first phase start starts no architect:
-// admission started the root's with its tree.
 func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) {
+	t.Parallel()
 	t.Run("a child", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})

@@ -1,14 +1,19 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { ApiError, api } from "../../api/client";
 import { pastDeadlineKey } from "../../hooks/useSending";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
 import { heldSends } from "./held-sends";
 import type { SentRequest } from "./send-request";
 import { threadReplySendKey, usePhoneThread } from "./usePhoneThread";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const sendKey: MutationKey = ["conversation-composer", "CORE-1"];
 
@@ -19,7 +24,6 @@ const reply: ReplyTarget = {
   parentKind: "comment",
 };
 
-/** Starts a send named `mutationKey` that stays out until the returned call answers it. */
 function startSend(queryClient: QueryClient, mutationKey: MutationKey): () => Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const mutation = queryClient
@@ -36,8 +40,6 @@ function startSend(queryClient: QueryClient, mutationKey: MutationKey): () => Pr
     });
 }
 
-/** Sends a reply to `reply` under `mutationKey` through the held-send store, as the thread
- *  composer does, and waits for the server's refusal. */
 async function refuseReply(queryClient: QueryClient, mutationKey: MutationKey): Promise<void> {
   const createComment = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(400, { code: "COMMENT_INPUT", error: "the comment was refused" })
@@ -45,7 +47,7 @@ async function refuseReply(queryClient: QueryClient, mutationKey: MutationKey): 
   const request: SentRequest = {
     anchor: undefined,
     ask: { multiple: false, options: [], urgency: "med" },
-    draft: { body: "Refused reply", mentions: [], replacement: "" },
+    draft: { body: "Refused reply", replacement: "" },
     edit: undefined,
     kind: "comment",
     owner: { issueKey: "CORE-1", kind: "issue" },
@@ -100,9 +102,6 @@ test("a thread opened on a phone closes when the viewport widens with nothing ou
   }
 });
 
-// The card's reply composer lives in the view, so the view outlives a widening while that reply is
-// out, and stays open after it lands, until Back. Back itself waits for the reply until its
-// deadline, after which the send goes on beneath its name and Back lets the reader go.
 test("the card's own reply keeps the thread through a widening, and holds Back until its deadline", async () => {
   const { queryClient, view } = renderPhoneThread();
 
@@ -132,8 +131,6 @@ test("the card's own reply keeps the thread through a widening, and holds Back u
   }
 });
 
-// The thread composer is the view's, and nothing else shows its send's outcome on a wider screen:
-// a widening while it is out reopens the thread it answers, even one the reader left with Back.
 test("the thread composer's send out through a widening reopens the thread it answers", async () => {
   const { queryClient, view } = renderPhoneThread();
 
@@ -178,9 +175,6 @@ test("a Reply while the tab has a send out is refused and leaves the thread wher
   }
 });
 
-// Back and Escape are the host's moves, so the thread composer's refusal on screen stays held for
-// its comment, its draft and its reply with it: the composer stays mounted, hidden, and that
-// comment's Reply brings it back where it was.
 test("Back with the thread composer's refusal showing keeps the refusal and its reply for the comment's Reply", async () => {
   const { queryClient, view } = renderPhoneThread();
 
@@ -206,8 +200,6 @@ test("Back with the thread composer's refusal showing keeps the refusal and its 
   }
 });
 
-// Back from another comment's thread leaves the composer's refusal where it is: it is not on
-// screen there, and the thread it answers still finds it.
 test("Back from another thread keeps the thread composer's refusal for its own thread", async () => {
   const { queryClient, view } = renderPhoneThread();
 
@@ -226,9 +218,6 @@ test("Back from another thread keeps the thread composer's refusal for its own t
   }
 });
 
-// A send that landed, and the reader's Discard, end the reply and with it the composer: nothing of
-// it is left to carry, and a refusal it still holds goes too rather than coming back under the
-// next comment's Reply. Cancel reply carries the draft instead (`ConversationTab.test.tsx`).
 test("ending the thread composer's reply drops a refusal it holds", async () => {
   const { queryClient, view } = renderPhoneThread();
 

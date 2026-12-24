@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -14,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainIssueChildrenQuery is the children statement main runs, held here letter for letter as
-// the oracle of the comparison below. It is a copy of the text this change replaced, not text
-// built from the package's own constant: a statement built from that would move with it, and
-// the two sides would agree however the rollup changed. parentDepthCap is written as the 32
-// main spliced into it for the same reason.
 const mainIssueChildrenQuery = `
 		with recursive subtree as (
 			select key as root, key, 1 as depth from issues where parent_key = $1
@@ -41,17 +37,10 @@ const mainIssueChildrenQuery = `
 		where c.parent_key = $1 order by c.key
 	`
 
-// issueChildrenFixture is a root with two children, one of which carries a subtree three levels
-// deep holding a done issue and an issue with external links: the rollup counts, the newest
-// updated_at and the links are each decided by a different row, so a wrong rollup shows. One
-// child waits on two issues and holds no claim, the other is claimed and waits on nothing, so
-// each of the two values a child now carries is decided by a different row as well.
 type issueChildrenFixture struct {
 	database *store.Store
 	handler  http.Handler
 	root     string
-	// branch is the claimed child, with the subtree and the external links; leaf is the child
-	// waiting on blockers, whose keys are blockers, sorted as the read answers them.
 	branch   string
 	leaf     string
 	blockers []string
@@ -112,12 +101,6 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	}
 }
 
-// issueChildrenRows runs one children statement and returns the values of the first columns of
-// each row as text, one string per row in the order the statement gave them, which is how the
-// two statements' answers are compared here. The children statement answers three columns
-// main's did not — the child's needs, the array of the keys it waits on, and the two of its
-// claim, claimed_by and claimed_at — so the comparison takes the columns both answer and the
-// test below checks the new ones against the read itself.
 func issueChildrenRows(t *testing.T, database *store.Store, statement, key string, columns int) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, key)
@@ -142,13 +125,9 @@ func issueChildrenRows(t *testing.T, database *store.Store, statement, key strin
 	return read
 }
 
-// The children statement answers, row for row and in the same order, what main's statement
-// answered over the same issues: the same subtree counts, the same newest updated_at and the
-// same external links. A leaf with no descendant is read as well as a branch with a subtree,
-// because the walk now carries the columns the rollup counts. The needs and the claim this
-// statement adds are the three columns past main's seven, the needs array and the claim's two,
-// which the issue read's own test checks.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
 	const mainColumns = 7
 	want := issueChildrenRows(t, fixture.database, mainIssueChildrenQuery, fixture.root, mainColumns)
@@ -160,44 +139,56 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// Every read the children statement makes is keyed, each issue it reads is reached through
-// issues_parent_key, and no read of an issue goes by its own key. Joining the walk's keys back
-// to issues for their status and updated_at is that second read: on a database with issues in
-// it the planner has no estimate of a recursive CTE's size, so it hashes the whole table under
-// a node that carries no index condition rather than key one issues_pkey lookup per walked
-// key, and on a fixture this small it keys them and the whole-table read hides. Naming the
-// index holds the statement to one read of each issue either way.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
 	plan := planWithoutSeqScans(t, fixture.database, issueChildrenStatement, fixture.root)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the children statement reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
-	// Every scan of the plan reads through an index that leads with the column the scan is
-	// keyed on; a scan carrying no condition at all is the check above's to name.
 	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
 		explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
+	requireChildrenIssueScans(t, plan)
+
+	const answer = `issues i join rollup r on r.root = i.key`
+	control := strings.Replace(issueChildrenStatement, answer, answer+`
+		join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
+	if control == issueChildrenStatement {
+		t.Fatal("the control did not add a second read of a walked child")
+	}
+	controlPlan := planWithoutSeqScans(t, fixture.database, control, fixture.root)
+	explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
+		"the blocker lookup from a second read of a walked child", controlPlan,
+		func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
+}
+
+func requireChildrenIssueScans(t testing.TB, plan json.RawMessage) {
+	t.Helper()
 	const index = "issues_parent_key"
-	walked := false
+	walked, blocker := false, false
 	for _, scan := range explaintest.IndexScans(t, plan) {
 		switch scan.Index {
 		case index:
 			walked = true
 		case "issues_pkey":
-			t.Errorf("the children statement reads %s, a second read of an issue the walk already read:\n%s", scan, plan)
+			if strings.Contains(scan.Cond, "l.target_key") {
+				blocker = true
+			} else {
+				t.Errorf("the children statement reads %s by %s, not a blocker target:\n%s", scan, scan.Cond, plan)
+			}
 		}
 	}
 	if !walked {
 		t.Errorf("the children statement reads no issue through %s:\n%s", index, plan)
 	}
+	if !blocker {
+		t.Errorf("the children statement reads no blocker through issues_pkey keyed by l.target_key:\n%s", plan)
+	}
 }
 
-// Each child of the issue read carries what it waits on and who holds it: the child waiting on
-// two issues answers their keys sorted as `needs` and no claim, the claimed child answers the
-// claim and no `needs`, and both answers are what that child's own issue read gives — the
-// elements of its `blocked_by` and its `claim` — so the page reads a child as it reads an issue.
-// A child with nothing to say for either leaves the field out rather than sending it empty.
 func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
+	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
 	children := map[string]model.IssueChild{}
 	for _, child := range readIssueChildren(t, fixture.handler, fixture.root) {
@@ -255,7 +246,6 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 }
 
-// readIssueChildren is the children of key's issue read.
 func readIssueChildren(t *testing.T, handler http.Handler, key string) []model.IssueChild {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")

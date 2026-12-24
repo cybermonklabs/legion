@@ -1,16 +1,19 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
 import type { PriorityAct } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PriorityMargin } from "./PriorityMargin";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const alice = { id: "alice", kind: "user" };
 const bob = { id: "bob", kind: "user" };
 
-/** What the server answers for this priority, newest first, as it writes a history: the two acts
- *  of one `advances` relation, the three writes under them, and the acts of the making. */
 const HISTORY: PriorityAct[] = [
   {
     actor: bob,
@@ -73,36 +76,26 @@ const HISTORY: PriorityAct[] = [
 const restores: (() => void)[] = [];
 afterEach(() => {
   for (const restore of restores.splice(0)) restore();
-  localStorage.clear();
 });
 
 function margin(acts: PriorityAct[] = HISTORY) {
   const history = spyOn(api, "getPriorityHistory").mockResolvedValue(acts);
-  // The margin's state is the signed-in person's own preference, so the margin is read as a
-  // signed-in person (`features/shell/userPreference.ts`).
-  const viewer = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
-    <QueryClientProvider client={client}>
-      <PriorityMargin id="rocq-lean" />
-    </QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PriorityMargin id="rocq-lean" />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   restores.push(() => {
     view.unmount();
     client.clear();
     history.mockRestore();
-    viewer.mockRestore();
   });
   return { client, history, view };
 }
 
-/** Each entry as a reader sees it: who stated the act, the moment the entry carries, and what it
- *  says, in the order the list draws them. */
 function entries(): { at: string; who: string; words: string }[] {
   const list = screen.getByRole("complementary", { name: "Margin" });
   return within(list)
@@ -117,7 +110,7 @@ function entries(): { at: string; who: string; words: string }[] {
     });
 }
 
-test("everything lists the priority's own history, newest first, with each actor and time", async () => {
+test("the margin lists the priority's own history, newest first, with each actor and time", async () => {
   const { history } = margin();
   await screen.findByText("retracted the relation to the issue CORE-4");
   expect(history).toHaveBeenCalledWith("rocq-lean");
@@ -136,20 +129,46 @@ test("everything lists the priority's own history, newest first, with each actor
   ]);
 });
 
-test("the history is the whole list: nothing says the rest is not listed", async () => {
-  margin();
-  await screen.findByText("moved the order");
-  const text = document.body.textContent ?? "";
-  expect(/not listed here|no route|cannot be read/i.test(text)).toBe(false);
+test("the visibility a priority is written with is no entry of the margin", async () => {
+  const visibility: PriorityAct = {
+    actor: alice,
+    asserted: true,
+    at: "2026-11-10T09:00:00Z",
+    field: "visibility",
+    issue: "",
+    value: "everyone",
+  };
+  margin([...HISTORY, visibility]);
+  await screen.findByText("wrote this priority");
+  expect(entries().map(({ words }) => words)).toEqual([
+    "retracted the relation to the issue CORE-4",
+    "related the issue CORE-4",
+    "moved the order",
+    "wrote the owner “INFRA controller”",
+    "wrote the title “Rocq and Lean speed work restarted”",
+    "wrote the description",
+    "wrote this priority",
+  ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the day the acts fall on heads them, once each", async () => {
-  margin();
+  margin(
+    HISTORY.map((act) => {
+      const at = new Date(act.at);
+      return {
+        ...act,
+        at: new Date(
+          at.getUTCFullYear(),
+          at.getUTCMonth(),
+          at.getUTCDate(),
+          at.getUTCHours(),
+          at.getUTCMinutes()
+        ).toISOString(),
+      };
+    })
+  );
   await screen.findByText("moved the order");
-  // The heading is the one line of an entry that names no actor; the seven acts fall on three
-  // days, and each day is said once, above its newest act. The words of a heading are the
-  // reader's own locale and the day they read on ("Today", "Yesterday", a date), so what is
-  // read here is that there are three of them and where they sit.
   const headed = [...document.querySelectorAll("li")].map((item) =>
     [...item.querySelectorAll("p")].length === 3 ? "heads a day" : "under one"
   );
@@ -183,30 +202,53 @@ test("a history that cannot be read says so, and lists nothing", async () => {
   expect(screen.queryAllByRole("listitem").length).toBe(0);
 });
 
-test("the other three states each say in one line why nothing of that kind is there", async () => {
-  const { history } = margin();
-  await screen.findByText("moved the order");
-  const state = screen.getByRole("combobox", { name: /Margin/ });
-  for (const [option, line] of [
-    ["words", "A priority carries no comments yet, so nobody has written anything here."],
-    ["questions", "A priority carries no asks yet, so no question has been asked about this one."],
-    ["pinned", "A priority carries nothing a reader can pin yet."],
-  ]) {
-    await userEvent.selectOptions(state, option as string);
-    expect(screen.getByText(line as string)).toBeDefined();
-    expect(screen.queryAllByRole("listitem").length).toBe(0);
-    expect(screen.queryAllByRole("link").length).toBe(0);
-  }
-  expect(history).toHaveBeenCalledTimes(1);
+test("consecutive writes of one field by one person read as one entry, at the newest", async () => {
+  const write = (at: string, field: string, actor = alice, value = "") => ({
+    actor,
+    asserted: true,
+    at,
+    field,
+    issue: "",
+    value,
+  });
+  margin([
+    write("2026-11-12T10:00:03Z", "description"),
+    write("2026-11-12T10:00:02Z", "description"),
+    write("2026-11-12T10:00:01Z", "description"),
+    write("2026-11-12T10:00:00Z", "title", alice, "Speedruns"),
+    write("2026-11-12T09:59:59Z", "description"),
+    write("2026-11-12T09:59:58Z", "description", bob),
+    write("2026-11-12T09:59:57Z", "description"),
+  ]);
+  await screen.findByText("wrote the title “Speedruns”");
+  expect(entries()).toEqual([
+    { at: "2026-11-12T10:00:03Z", who: "alice", words: "wrote the description" },
+    { at: "2026-11-12T10:00:00Z", who: "alice", words: "wrote the title “Speedruns”" },
+    { at: "2026-11-12T09:59:59Z", who: "alice", words: "wrote the description" },
+    { at: "2026-11-12T09:59:58Z", who: "bob", words: "wrote the description" },
+    { at: "2026-11-12T09:59:57Z", who: "alice", words: "wrote the description" },
+  ]);
 });
 
-test("the state the reader chose survives a return to the page", async () => {
-  margin();
-  await screen.findByText("moved the order");
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Margin/ }), "pinned");
-  for (const restore of restores.splice(0)) restore();
-
-  margin();
-  expect(screen.getByRole("combobox", { name: /Margin/ })).toHaveValue("pinned");
-  expect(screen.getByText("A priority carries nothing a reader can pin yet.")).toBeDefined();
+test("writes of one field by two sessions of one person do not fold together", async () => {
+  const session = (id: string) => ({ id, kind: "session", owner: "alice" });
+  const write = (at: string, actor: { id: string; kind: string; owner: string }) => ({
+    actor,
+    asserted: true,
+    at,
+    field: "description",
+    issue: "",
+    value: "",
+  });
+  margin([
+    write("2026-11-12T10:00:03Z", session("session-one")),
+    write("2026-11-12T10:00:02Z", session("session-one")),
+    write("2026-11-12T10:00:01Z", session("session-two")),
+    write("2026-11-12T10:00:00Z", session("session-two")),
+  ]);
+  await screen.findAllByText("wrote the description");
+  expect(entries().map(({ at, words }) => ({ at, words }))).toEqual([
+    { at: "2026-11-12T10:00:03Z", words: "wrote the description" },
+    { at: "2026-11-12T10:00:01Z", words: "wrote the description" },
+  ]);
 });

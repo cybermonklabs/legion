@@ -1,0 +1,329 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func cutTokenAnswer(t *testing.T, jkt string, cut asof.Cut) ciphertoken.Introspection {
+	t.Helper()
+	answer := ciphertokentest.NarrowedAnswers(t, jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login-with-a-cut"]
+	if answer.AsOf == "" {
+		t.Fatal("the golden machine-login-with-a-cut answer names no cut")
+	}
+	answer.AsOf = cut.String()
+	answer.Person = brokerTestPerson
+	return answer
+}
+
+func sayCutToken(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, token string, cut asof.Cut) *model.Credential {
+	t.Helper()
+	rig.broker.Says(token, cutTokenAnswer(t, caller.jkt, cut))
+	actor, _, err := rig.served.brokerTokenActor(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly ||
+		!credential.Holds(model.ScopePerson) || !credential.Cut.Equal(cut.Time()) {
+		t.Fatalf("the token cut at %s: Dispatch's actor is %+v (%v), want a read-only credential holding person and carrying the cut", cut, actor, err)
+	}
+	return actor.Credential
+}
+
+func cutTokenRefusal(cut asof.Cut, name string) string {
+	return "this token reads Dispatch as of " + cutText(cut.Time()) + "; " + name + " holds no past answer"
+}
+
+func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut, name string) string {
+	refusal := gateRefusalOf(response)
+	switch {
+	case response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchAsOfTokenNotServed:
+		return "answered " + http.StatusText(response.Code) + " " + strings.TrimSpace(response.Body.String())
+	case response.Header().Get("WWW-Authenticate") != "":
+		return "carries the challenge " + response.Header().Get("WWW-Authenticate")
+	case refusal.Error != cutTokenRefusal(cut, name):
+		return fmt.Sprintf("refused with the message %q, want %q", refusal.Error, cutTokenRefusal(cut, name))
+	}
+	return ""
+}
+
+const malformedAsOf = "yesterday"
+
+func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
+	t.Parallel()
+	rig := newAsOfRig(t)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
+	rig.settle(t)
+	cut := rig.cut(t)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	world.writeAfterTheCut(t, rig.handler)
+	rig.settle(t)
+	fillTextVersionsPast(t, rig.database, cut)
+	later := rig.cut(t)
+	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
+
+	callers := rig.callers(t)
+	token := rig.cutCaller(t, cut)
+	held := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == token.login })
+	if held < 0 {
+		t.Fatalf("no caller of the harness names %s, the person the cut token names", token.login)
+	}
+	reference := callers[held]
+	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, malformedAsOf)
+
+	rows := map[string]asOfRow{}
+	for _, row := range asOfEqualityRows {
+		rows[row.route] = row
+	}
+	answers := 0
+	reads := declaredReads()
+	for _, name := range slices.Sorted(maps.Keys(reads)) {
+		if reads[name].AsOf != asOfAnswers {
+			continue
+		}
+		answers++
+		row, held := rows[name]
+		if !held {
+			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, read := range row.reads(world) {
+				want := rig.read(t, reference, withAsOf(t, read.target, cut), false)
+				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
+					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.name, read.target, problem)
+				}
+				for _, sent := range []struct{ name, target string }{
+					{"no as_of", read.target},
+					{"an as_of before the cut", withAsOf(t, read.target, earlier)},
+					{"an as_of after the cut", withAsOf(t, read.target, later)},
+					{"an as_of that is no time", withAsOfValue(t, read.target, malformedAsOf)},
+				} {
+					got := rig.read(t, token, sent.target, false)
+					if difference := cutTokenAnswerDifference(want, got); difference != "" {
+						t.Errorf("%s as %s with %s (%s): %s", name, token.name, sent.name, sent.target, difference)
+					}
+				}
+			}
+		})
+	}
+	if answers == 0 {
+		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
+	}
+}
+
+func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
+	switch {
+	case read.removed || read.missing:
+		if want.status != http.StatusNotFound {
+			return fmt.Sprintf("answered %d %s, want 404", want.status, abbreviateAnswer(want.body))
+		}
+	case want.status != http.StatusOK:
+		return fmt.Sprintf("answered %d %s, want 200", want.status, abbreviateAnswer(want.body))
+	case want.header.Get(contracts.DispatchAsOfHeader) != cut.String():
+		return fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, want.header.Get(contracts.DispatchAsOfHeader), cut)
+	}
+	return ""
+}
+
+func cutTokenAnswerDifference(want, got asOfAnswer) string {
+	if got.status != want.status {
+		return fmt.Sprintf("answered %d %s, and as_of at the cut answered %d", got.status, abbreviateAnswer(got.body), want.status)
+	}
+	for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader} {
+		if gotValue, wantValue := got.header.Get(header), want.header.Get(header); gotValue != wantValue {
+			return fmt.Sprintf("its %s header is %q, and as_of at the cut's is %q", header, gotValue, wantValue)
+		}
+	}
+	wantDoc, wantErr := decodeAsOfBody(want.body)
+	gotDoc, gotErr := decodeAsOfBody(got.body)
+	if wantErr != nil || gotErr != nil {
+		if string(got.body) != string(want.body) {
+			return fmt.Sprintf("its body is %s, and as_of at the cut's is %s", abbreviateAnswer(got.body), abbreviateAnswer(want.body))
+		}
+		return ""
+	}
+	dropFreshSearchMembers(wantDoc, gotDoc)
+	if difference, found := firstDifference("", wantDoc, gotDoc); found {
+		return difference
+	}
+	return ""
+}
+
+func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	caller := newBrokerCaller(t)
+	clock := databaseClock(t, rig.database)
+	cut := asof.CutAt(clock.Add(-time.Hour))
+	const token = "a-cut-token-walking-the-table"
+	credential := sayCutToken(t, rig, caller, token, cut)
+	table := readOnlyTable()
+	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
+
+	for _, pass := range []struct{ name, asOf string }{
+		{name: "no as_of"},
+		{name: "an as_of after the cut", asOf: cut.Time().Add(30 * time.Minute).Format(time.RFC3339Nano)},
+		{name: "an as_of after the database's now", asOf: clock.Add(time.Hour).Format(time.RFC3339Nano)},
+		{name: "an as_of that is no time", asOf: malformedAsOf},
+	} {
+		t.Run(pass.name, func(t *testing.T) {
+			query := ""
+			if pass.asOf != "" {
+				query = "?" + url.Values{asOfParameter: {pass.asOf}}.Encode()
+			}
+			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
+			for _, route := range table {
+				name := route.Method + " " + route.Pattern
+				entry := declaredClass(route)
+				recorder := &cutRecorder{}
+				route.Handler = recorder.handler
+				callerRow := name == asOfCallerRow || name == asOfCallerV2Row
+				memberReadsRow := name == asOfMemberReadsRow || name == asOfMemberReadsV2Row
+				if callerRow {
+					own := rig.served.whoami
+					if name == asOfCallerV2Row {
+						own = rig.served.getMeV2
+					}
+					route.Handler = func(w http.ResponseWriter, r *http.Request) {
+						recorder.runs = append(recorder.runs, "")
+						if seen, carried := asof.CutFrom(r.Context()); carried {
+							recorder.runs[len(recorder.runs)-1] = seen.String()
+						}
+						own(w, r)
+					}
+				}
+				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern)+query, token, routeProbePayload(route))
+				request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
+				response := httptest.NewRecorder()
+				rig.served.routeHandler(route).ServeHTTP(response, request)
+
+				missingScope := ""
+				for _, scope := range route.OAuthScopes {
+					if missingScope == "" && !credential.Holds(scope) {
+						missingScope = scope
+					}
+				}
+				switch {
+				case route.Method != http.MethodGet || entry.Writes != readWritesNothing:
+					if len(recorder.runs) != 0 {
+						t.Errorf("%s is no read, and its handler ran %d times, want none", name, len(recorder.runs))
+					}
+					if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
+						t.Errorf("%s %s, want 403 %s", name, why, contracts.DispatchReadOnlyToken)
+					}
+					readOnly++
+				case entry.AsOf == asOfAnswers && missingScope != "":
+					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
+						t.Errorf("%s ran its handler %d times and answered %d %s, want its scopes' 403 %s (%s) and no handler",
+							name, len(recorder.runs), response.Code, strings.TrimSpace(response.Body.String()), readWalkScopeCode, missingScope)
+					}
+					scopes++
+				case entry.AsOf == asOfAnswers:
+					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{cut.String()}) {
+						t.Errorf("%s answers as_of, and answered %d %s with its handler's runs seeing the cuts %q, want one run under the token's cut %s",
+							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs, cut)
+					}
+					if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
+						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
+					}
+					answered++
+				case (route.CallerIntrospection || name == asOfCallerV2Row || memberReadsRow) && pass.asOf != "":
+					unknownKey := apicode.QueryKeyUnknown.Name()
+					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
+						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",
+							name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.runs), unknownKey)
+					}
+					undeclared++
+				case route.CallerIntrospection || memberReadsRow:
+					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) ||
+						response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q and %s header %q, want one run with no cut or header and 204",
+							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs,
+							contracts.DispatchAsOfHeader, response.Header().Get(contracts.DispatchAsOfHeader))
+					}
+					present++
+				case callerRow:
+					var answer struct {
+						Cut *string `json:"cut"`
+					}
+					if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||
+						answer.Cut == nil || *answer.Cut != cutText(cut.Time()) || !slices.Equal(recorder.runs, []string{""}) {
+						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut and 200 naming the cut %s",
+							name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs, cutText(cut.Time()))
+					}
+					answered++
+				default:
+					if len(recorder.runs) != 0 {
+						t.Errorf("%s holds no past answer, and its handler ran %d times, want none", name, len(recorder.runs))
+					}
+					if why := cutTokenRefusalDifference(response, cut, name); why != "" {
+						t.Errorf("%s %s, want 403 %s %q", name, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
+					}
+					refused++
+				}
+				walked++
+			}
+			if walked == 0 || walked != mounted {
+				t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
+			}
+			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
+				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
+		})
+	}
+}
+
+func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
+	const token = "a-cut-token-at-the-live-socket"
+	sayCutToken(t, rig, caller, token, cut)
+	opened := 0
+	live := rig.served.liveSocketHandler(func(w http.ResponseWriter, _ *http.Request) {
+		opened++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	name := http.MethodGet + " " + liveSocketPattern
+
+	response := httptest.NewRecorder()
+	live.ServeHTTP(response, caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil))
+	if opened != 0 {
+		t.Fatalf("GET %s under a token cut at %s opened the socket %d times, want none", liveSocketPattern, cut, opened)
+	}
+	if why := cutTokenRefusalDifference(response, cut, name); why != "" {
+		t.Errorf("GET %s under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
+	}
+	if why := cutTokenRefusalDifference(rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil)), cut, name); why != "" {
+		t.Errorf("GET %s on the mounted server under a token cut at %s %s, want 403 %s %q", liveSocketPattern, cut, why, contracts.DispatchAsOfTokenNotServed, cutTokenRefusal(cut, name))
+	}
+
+	const uncut = "the-same-token-with-no-cut-at-the-live-socket"
+	control := ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login"]
+	control.Person = brokerTestPerson
+	if control.AsOf != "" {
+		t.Fatalf("the golden machine-login answer names the cut %q, want none", control.AsOf)
+	}
+	rig.broker.Says(uncut, control)
+	response = httptest.NewRecorder()
+	live.ServeHTTP(response, caller.presenting(t, http.MethodGet, liveSocketPattern, uncut, nil))
+	if opened != 0 {
+		t.Fatalf("GET %s under the token with no cut opened the socket %d times, want none", liveSocketPattern, opened)
+	}
+	if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
+		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
+	}
+}

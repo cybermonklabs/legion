@@ -5,16 +5,12 @@ import (
 	"testing"
 )
 
-// The browser editor's accept takes block content across exactly two textblocks, reading each
-// one position short of its end, and replaces both whole: a one-character textblock at the
-// range's edge is not one of them.
 func TestMultiblockRangeIsTheTextblocksTheEditorReads(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("L", 250)
 	for _, test := range []struct {
 		name, markdown, quote string
-		// ok is whether the editor reads two textblocks; whole, whether they are the quote's
-		// textblocks, from the first one's start to the last one's end.
-		ok, whole bool
+		ok, whole             bool
 	}{
 		{"two whole paragraphs", "abc\n\nNext\n", "abc Next", true, true},
 		{"a whole heading into a table's first cell", "# abc\n\n| Next | b |\n| --- | --- |\n| c | d |\n", "abc Next", true, true},

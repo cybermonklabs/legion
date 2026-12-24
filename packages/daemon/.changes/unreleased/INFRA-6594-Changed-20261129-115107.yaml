@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The role prompts and the production check's task say that an upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask. A defect that needs the deploy window of any other change still goes to a person as an ask.
+time: 2026-11-29T11:51:07Z
+custom:
+    Issue: INFRA-6594

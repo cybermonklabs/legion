@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,17 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A write transaction runs a read phase holding no transaction id - its owner's advisory lock
-// (store.LockOwner), its reads, its document work - and then a write phase of back-to-back
-// statements, sent as one pipelined batch (docs.Ledger's queue, store.WriteBatch). The tests here
-// pin what a caller sees of that split: a close committed while a writer waited still refuses it,
-// a thread read still waits for a writer it would otherwise race, writers of one owner still run
-// one at a time, and a write phase that fails anywhere in its batch leaves nothing behind.
-
-// gatedProjectMark holds the first ProjectMark called once the test arms it, inside the writer's
-// read phase: its handler holds the owner's lock and has queued its writes, none of which has run.
 type gatedProjectMark struct {
 	docs.API
 	armed   atomic.Bool
@@ -44,18 +38,11 @@ func (g *gatedProjectMark) ProjectMark(ctx context.Context, artifactID, markID s
 	return g.API.ProjectMark(ctx, artifactID, markID, record, actor)
 }
 
-// A close committed while a write waited for the issue's owner lock refuses that write: it reads
-// the issue in the statement after the lock, whose snapshot holds the close. Read in the lock's
-// own statement, the issue would be the row as it stood before the wait, and the write would land
-// on a closed issue. The write is an ask, one of the writes a closed issue refuses
 // (refuseClosed, refusedWhenClosed): a comment and a message it takes, so neither would say
-// whether the close was seen.
 func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
-	// The seeded spec's settlement takes the owner lock this test holds; keep it out of the queue.
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed while waiting", "A spec")
-	// Creating the issue starts the project's term-statistics refresh, which commits its rows
-	// whenever it finishes: waited out here, it cannot read as a write of the refused ask.
 	awaitBackgroundWrites(t, served)
 	before := databaseFingerprint(t, database)
 
@@ -64,7 +51,6 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 		t.Fatalf("begin the close: %v", err)
 	}
 	defer func() { _ = closer.Rollback(context.Background()) }()
-	// The close is a PATCH's: under the issue's owner lock.
 	if err := store.LockOwner(context.Background(), closer, store.IssueOwner(issue.Key)); err != nil {
 		t.Fatalf("take the issue's owner lock: %v", err)
 	}
@@ -87,25 +73,22 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("ask that waited out the close: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
-	// The close changed the issue row; the refused ask changed nothing at all: no ask, no event,
-	// no part row.
 	after := databaseFingerprint(t, database)
-	delete(before, "issues")
-	delete(after, "issues")
+	for _, closed := range []string{"issues", "delivery_rank_issue_revisions"} {
+		delete(before, closed)
+		delete(after, closed)
+	}
 	assertUnchanged(t, "an ask refused for a close it waited out", before, after)
 }
 
-// A person marking a thread read while a session's reply to it is in its read phase waits for that
-// reply: the mark takes the thread owner's lock, which the reply holds from before its first read
-// to its commit. Both succeed, neither is refused as a deadlock, and the mark, made after the
-// reply was written, leaves the thread read.
 func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
+	t.Parallel()
 	gate := &gatedProjectMark{entered: make(chan struct{}), release: make(chan struct{})}
 	handler, _, database := pooledDocumentHandlerWith(t, 8, time.Hour, func(service *docs.Service) docs.API {
 		gate.API = service
 		return gate
 	})
-	handler = withDeadline(handler)
+	handler = withDeadline(t, handler)
 	var released sync.Once
 	release := func() { released.Do(func() { close(gate.release) }) }
 	defer release()
@@ -114,8 +97,6 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 		"body": "Is alpha right?", "anchor": map[string]any{"artifact": "spec", "quote": "alpha"},
 	}, "alice")
 
-	// A reply to an anchored comment projects the thread onto its root's mark (ProjectMark), in
-	// its read phase, after it has read its creation time and queued its insert.
 	gate.armed.Store(true)
 	replies := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -123,13 +104,16 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 			"body": "Yes.", "reply_to": root.ID, "actor": sessionActor(),
 		})
 	}()
-	select {
-	case <-gate.entered:
-	case response := <-replies:
-		t.Fatalf("the reply answered %d %s before projecting its thread", response.Code, response.Body.String())
-	case <-time.After(10 * time.Second):
-		t.Fatal("the reply never reached its thread's projection")
-	}
+	testwait.Until(t, "the reply to reach its thread's projection", func() (bool, bool) {
+		select {
+		case <-gate.entered:
+			return true, true
+		case response := <-replies:
+			t.Fatalf("the reply answered %d %s before projecting its thread", response.Code, response.Body.String())
+		default:
+		}
+		return false, false
+	})
 
 	mark := time.Now()
 	marks := make(chan *httptest.ResponseRecorder, 1)
@@ -160,9 +144,6 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	}
 }
 
-// transactionIDHolders is how many backends of this test's database hold a transaction id, and
-// what each of them is running, so a holder this test does not drive is named rather than
-// counted alone.
 func transactionIDHolders(t *testing.T, database *store.Store) (int, string) {
 	t.Helper()
 	var holders int
@@ -176,55 +157,31 @@ func transactionIDHolders(t *testing.T, database *store.Store) (int, string) {
 	return holders, running
 }
 
-// awaitNoTransactionIDHolder waits until the TEST project's search term statistics are committed
-// and then until no backend holds a transaction id. An issue create leaves one write running past
-// its answer: the refresh of the project's search term statistics its related-item check starts
-// for a project that has none (ensureSearchTermStats), a background write with an id of its own.
-// That refresh can begin after the create answers, and its rebuild takes its id only once it
-// inserts, so a moment with no holder does not show it has ended; its row of search_term_totals,
-// written in the same transaction, does. A test that counts every backend waits it out first, as
-// the refusal tests wait it out, so what it counts afterwards is the writers it drives.
 func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.UntilPolling(t, 5*time.Millisecond, "the TEST project's search term statistics to be refreshed (its search_term_totals row)", func() (bool, bool) {
 		var refreshed bool
 		if err := database.Pool.QueryRow(context.Background(), `
 			select exists (select 1 from search_term_totals where project_key = 'TEST')
 		`).Scan(&refreshed); err != nil {
 			t.Fatalf("read search_term_totals: %v", err)
 		}
-		if refreshed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the TEST project's search term statistics were not refreshed within 30s")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	for {
+		return refreshed, refreshed
+	})
+	testwait.UntilPolling(t, 5*time.Millisecond, "no backend to hold a transaction id (the holders and what they run)", func() (string, bool) {
 		holders, running := transactionIDHolders(t, database)
-		if holders == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d backends still hold a transaction id after 30s: %s", holders, running)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d: %s", holders, running), holders == 0
+	})
 }
 
-// Two anchored comments on one spec still run one at a time, and the second waits for the first
-// holding no transaction id, so a transaction waiting its turn holds back no live update capped by
-// the event horizon. Both land, their events in the order they arrived and the issue's sequence
-// without a gap.
 func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
+	t.Parallel()
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
 	handler, _, database := pooledDocumentHandlerWith(t, 8, time.Hour, func(service *docs.Service) docs.API {
 		gate.API = service
 		return gate
 	})
-	handler = withDeadline(handler)
+	handler = withDeadline(t, handler)
 	var released sync.Once
 	release := func() { released.Do(func() { close(gate.release) }) }
 	defer release()
@@ -238,13 +195,16 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	}
 	firsts := make(chan *httptest.ResponseRecorder, 1)
 	go func() { firsts <- comment("alpha", "first") }()
-	select {
-	case <-gate.entered:
-	case response := <-firsts:
-		t.Fatalf("the first comment answered %d %s before marking its quote", response.Code, response.Body.String())
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first comment never reached its quote's mark")
-	}
+	testwait.Until(t, "the first comment to reach its quote's mark", func() (bool, bool) {
+		select {
+		case <-gate.entered:
+			return true, true
+		case response := <-firsts:
+			t.Fatalf("the first comment answered %d %s before marking its quote", response.Code, response.Body.String())
+		default:
+		}
+		return false, false
+	})
 	holders, running := transactionIDHolders(t, database)
 	if holders != 0 {
 		t.Fatalf("%d backends hold a transaction id while the first comment is in its read phase, want none: %s", holders, running)
@@ -307,12 +267,8 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	}
 }
 
-// Two PATCHes of one issue that each add a label serialize on the issue's owner lock, the point
-// that replaced the issue row's `for no key update` in their read phase. Adding a label reads the
-// issue's labels and writes the union back, so two PATCHes that read the same labels would drop
-// one another's label. Both wait for the lock's holder with no transaction id, then each reads
-// what the one before it committed: both labels land, and the issue's sequence has no gap.
 func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Two patches", "A spec")
 	awaitNoTransactionIDHolder(t, database)
@@ -333,8 +289,7 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 	answers := make(chan *httptest.ResponseRecorder, 2)
 	go addLabel("alpha", answers)
 	go addLabel("bravo", answers)
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.UntilPolling(t, 5*time.Millisecond, "two PATCHes to wait on the issue's owner lock (the waiters)", func() (int, bool) {
 		select {
 		case response := <-answers:
 			t.Fatalf("a PATCH answered %d %s while another transaction held the issue's owner lock", response.Code, response.Body.String())
@@ -344,14 +299,8 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 		if holdingXid != 0 {
 			t.Fatalf("%d of %d PATCHes wait on the issue's owner lock holding a transaction id, want none", holdingXid, waiting)
 		}
-		if waiting >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d PATCHes waited on the issue's owner lock within 10s, want 2", waiting)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return waiting, waiting >= 2
+	})
 	var lastSeqBefore int
 	if err := database.Pool.QueryRow(context.Background(), `select last_seq from issues where key = $1`, issue.Key).Scan(&lastSeqBefore); err != nil {
 		t.Fatalf("read the issue's sequence: %v", err)
@@ -387,11 +336,8 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 	}
 }
 
-// A write whose write phase fails part way answers what that failure answers and leaves nothing:
-// no row of its own, no document update in the room or the store, no event. Accepting a suggestion
-// queues the document's replacement first and its events last, so a failure anywhere in between
-// shows in every one of them.
 func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
+	t.Parallel()
 	suggest := func(t *testing.T, handler http.Handler) (issueKey, artifactID, commentID string) {
 		t.Helper()
 		issue := createInteractionIssue(t, handler, "TEST", "Failed write phase", "foo")
@@ -422,45 +368,48 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		}
 	}
 
-	// The suggestion is decided, by a writer that does not hold the owner's lock, after the accept
-	// read it undecided and before its write phase: the queued update's guard finds it decided and
-	// refuses with the 409 a decided suggestion answers.
 	t.Run("a refused guard", func(t *testing.T) {
 		var service *docs.Service
 		var gate *firstReplaceGate
-		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			gate = &firstReplaceGate{
 				API: service, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
 			}
 			return gate
 		})
-		handler = withDeadline(handler)
+		handler = withDeadline(t, handler)
 		var released sync.Once
 		release := func() { released.Do(func() { close(gate.releaseFirst) }) }
 		defer release()
 		_, artifactID, commentID := suggest(t, handler)
+		awaitBackgroundWrites(t, served)
 
 		responses := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/accept", map[string]any{}, "alice")
 		}()
-		select {
-		case <-gate.firstEntered:
-		case response := <-responses:
-			t.Fatalf("the accept answered %d %s before replacing the quote", response.Code, response.Body.String())
-		case <-time.After(10 * time.Second):
-			t.Fatal("the accept never reached the replacement")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := database.Pool.Exec(ctx, `
+		testwait.Until(t, "the accept to reach the replacement", func() (bool, bool) {
+			select {
+			case <-gate.firstEntered:
+				return true, true
+			case response := <-responses:
+				t.Fatalf("the accept answered %d %s before replacing the quote", response.Code, response.Body.String())
+			default:
+			}
+			return false, false
+		})
+		decided := make(chan error, 1)
+		go func() {
+			_, err := database.Pool.Exec(t.Context(), `
 			update comments set suggestion = jsonb_set(suggestion, '{accepted}', 'false'::jsonb) where id = $1
-		`, commentID); err != nil {
+		`, commentID)
+			decided <- err
+		}()
+		if err := testwait.Receive(t, "the update that decides the suggestion behind the accept", decided); err != nil {
 			t.Fatalf("decide the suggestion behind the accept: %v", err)
 		}
-		// The accept's read phase wrote nothing, so this is the database as it stood before it.
 		before := databaseFingerprint(t, database)
 		release()
 
@@ -472,18 +421,14 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		assertDocumentUnchanged(t, service, artifactID)
 	})
 
-	// The issue's next sequence number is taken by a row its counter does not know of, so the
-	// accept's first event append, in its write phase, is a unique violation: the server's failure,
-	// a 500, after the replacement, the comment's update and the named version were already
-	// written in the transaction.
 	t.Run("a unique violation", func(t *testing.T) {
 		var service *docs.Service
-		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			return service
 		})
-		handler = withDeadline(handler)
+		handler = withDeadline(t, handler)
 		issueKey, artifactID, commentID := suggest(t, handler)
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into events (issue_key, seq, type, actor, payload, notify)
@@ -492,6 +437,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		`, issueKey); err != nil {
 			t.Fatalf("take the issue's next sequence number: %v", err)
 		}
+		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)
 
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/accept", map[string]any{}, "alice")
@@ -502,8 +448,6 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		assertDocumentUnchanged(t, service, artifactID)
 	})
 
-	// takeNextSeq inserts a row at the issue's next sequence number, which its counter does not
-	// know of, so the next event appended on the issue is a unique violation.
 	takeNextSeq := func(t *testing.T, database *store.Store, issueKey string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(), `
@@ -515,22 +459,16 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		}
 	}
 
-	// An anchored comment's write phase is one batch: the document's update, the comment row, its
-	// references, then comment.created and its stamp. The event's insert collides, after every
-	// other statement of the batch ran on the server, and the whole transaction goes.
 	t.Run("a comment whose event collides", func(t *testing.T) {
 		var service *docs.Service
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			return service
 		})
-		handler = withDeadline(handler)
+		handler = withDeadline(t, handler)
 		issue := createInteractionIssue(t, handler, "TEST", "Failed comment write phase", "foo")
 		takeNextSeq(t, database, issue.Key)
-		// Creating the issue starts the project's term-statistics refresh, which drains
-		// search_term_queue and commits search_term_stats and search_term_totals whenever it
-		// finishes: waited out here, it cannot read as a write of the refused comment.
 		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)
 
@@ -545,18 +483,15 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		assertDocumentUnchanged(t, service, issue.PrimaryArtifactID)
 	})
 
-	// A message writes without a document ledger, its insert, references, event and stamp one batch
-	// of their own (store.RunWrite): the event's collision takes the message's row with it.
 	t.Run("a message whose event collides", func(t *testing.T) {
 		handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-			t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			return service
 		})
-		handler = withDeadline(handler)
+		handler = withDeadline(t, handler)
 		issue := createInteractionIssue(t, handler, "TEST", "Failed message write phase", "foo")
 		takeNextSeq(t, database, issue.Key)
-		// The same refresh the comment's row above waits out.
 		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)
 

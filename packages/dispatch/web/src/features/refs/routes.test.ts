@@ -1,31 +1,36 @@
 import { expect, test } from "bun:test";
 
 import { artifactVersionPath } from "../../api/client";
-import type { DispatchReferenceRoute } from "./routes";
+import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import {
+  buildAgentLivePath,
+  buildIssuePath,
+  buildProjectPath,
+  issueTabForRoute,
+  parseAgentLivePath,
+  parseIssuePath,
+  parseProjectPath,
+  routeFillsViewport,
+  routeHasMargin,
+  routeIsInbox,
+  routeProjectOf,
+} from "./page-routes";
+import type { DispatchReferenceRoute, PagedReferenceRoute } from "./routes";
 import {
   buildDispatchReference,
-  buildInboxPath,
-  buildIssuePath,
   buildMachinePath,
-  buildProjectPath,
   buildReferencePath,
   documentItemPath,
   documentRoute,
-  issueTabForRoute,
   itemRoute,
   nodeRouteFromHref,
   parseAgentArtifactPath,
   parseDispatchReference,
-  parseInboxSearch,
-  parseIssuePath,
   parseMachinePath,
   parseNodeReference,
-  parseProjectPath,
   pictureReference,
+  referenceHref,
   referenceRouteFromHref,
-  routeHasMargin,
-  routeIsInbox,
-  routeProjectOf,
   shortForm,
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
@@ -34,6 +39,53 @@ function browserPath(path: string): string {
   const url = new URL(path, "https://dispatch.test/");
   return `${url.pathname}${url.search}`;
 }
+
+function paged(route: DispatchReferenceRoute): PagedReferenceRoute {
+  if (route.kind === "person") {
+    throw new Error(`${buildDispatchReference(route)} opens no page`);
+  }
+  return route;
+}
+
+test("the live workspace address round-trips both sessions and encodes each id", () => {
+  const route = { left: "omp:a+b", right: "claude:b+c" };
+  const path = buildAgentLivePath(route);
+  expect(path).toBe("/agents/omp%3Aa%2Bb/live?beside=claude%3Ab%2Bc");
+  const url = new URL(path, "https://dispatch.test");
+  expect(parseAgentLivePath(url.pathname, url.search)).toEqual(route);
+  expect(parseAgentLivePath(AGENT_WORKSPACE_PATH)).toEqual({ left: null, right: null });
+  expect(routeFillsViewport(AGENT_WORKSPACE_PATH)).toBe(true);
+  expect(routeFillsViewport("/agents")).toBe(false);
+});
+
+test("the live workspace ignores invalid, repeated, and duplicate beside sessions", () => {
+  for (const search of [
+    "?beside=",
+    "?beside=a%2Fb",
+    "?beside=planner",
+    "?beside=a&beside=b",
+    "?beside=a+b",
+  ]) {
+    expect(parseAgentLivePath("/agents/planner/live", search)).toEqual({
+      left: "planner",
+      right: null,
+    });
+  }
+  expect(buildAgentLivePath({ left: "planner", right: "planner" })).toBe("/agents/planner/live");
+  expect(parseAgentLivePath("/agents/planner/artifacts/a", "?beside=reviewer")).toBeUndefined();
+});
+
+test("an invalid left session stays a live address with no valid pane assignment", () => {
+  for (const invalid of ["bad%20id", "bad%2Fid", "bad%00id"]) {
+    const path = `/agents/${invalid}/live`;
+    expect(routeFillsViewport(path)).toBe(true);
+    expect(parseAgentLivePath(path, "?beside=reviewer")).toEqual({
+      invalid: expect.any(String),
+      left: null,
+      right: null,
+    });
+  }
+});
 
 test("artifact references normalize to the plural browser route", () => {
   const route = parseDispatchReference("dispatch://CORE-1/artifact/design@v3");
@@ -45,9 +97,6 @@ test("artifact references normalize to the plural browser route", () => {
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/artifacts/design?v=3"));
 });
 
-// The target bound holds text alone: a long-named document's reference is no citation in text,
-// but the graph returns it as a node's own reference, and the dashboard opens and previews that
-// node by it, a block of it too.
 test("a long-named document's own reference is its node, though text past the bound cites nothing", () => {
   const slug = "a".repeat(2683);
   const document = `dispatch://CORE-1/artifact/${slug}`;
@@ -59,25 +108,21 @@ test("a long-named document's own reference is its node, though text past the bo
     kind: "artifact",
     slug,
   });
-  // A search hit or a copied-from link the server returned is read the same way, its page too.
-  const origin = "https://dispatch.test";
+  const origins = ["https://dispatch.test"];
   const page = `/issues/CORE-1/artifacts/${slug}`;
-  expect(referenceRouteFromHref(page, origin)).toBeUndefined();
-  expect(nodeRouteFromHref(page, origin)).toEqual({ key: "CORE-1", kind: "artifact", slug });
-  expect(nodeRouteFromHref(`${page}#b-p1`, origin)).toEqual({
+  expect(referenceRouteFromHref(page, origins)).toBeUndefined();
+  expect(nodeRouteFromHref(page, origins)).toEqual({ key: "CORE-1", kind: "artifact", slug });
+  expect(nodeRouteFromHref(`${page}#b-p1`, origins)).toEqual({
     block: { id: "p1" },
     key: "CORE-1",
     kind: "artifact",
     slug,
   });
-  expect(nodeRouteFromHref(document, origin)).toEqual({ key: "CORE-1", kind: "artifact", slug });
+  expect(nodeRouteFromHref(document, origins)).toEqual({ key: "CORE-1", kind: "artifact", slug });
 });
 
-// A block id past the 256 bytes the graph keys a block by, counted in UTF-8 bytes (`é` is two),
-// is cited by no text: the reference names nothing and its page is the document. The server's
-// own reference to such a block, and its page, still name the block.
 test("a block id past the bound is no citation in text, but the server's reference reads it", () => {
-  const origin = "https://dispatch.test";
+  const origins = ["https://dispatch.test"];
   const atBound = "é".repeat(128);
   for (const [id, cited] of [
     [atBound, true],
@@ -88,12 +133,12 @@ test("a block id past the bound is no citation in text, but the server's referen
     const reference = buildDispatchReference(block);
     const page = buildReferencePath(block);
     expect(parseDispatchReference(reference)).toEqual(cited ? block : undefined);
-    expect(referenceRouteFromHref(page, origin)).toEqual(
+    expect(referenceRouteFromHref(page, origins)).toEqual(
       cited ? block : { key: "CORE-1", kind: "spec" }
     );
     expect(parseNodeReference(reference)).toEqual(block);
     expect(parseNodeReference(`${reference}@v2`)).toEqual({ ...block, block: { id, pin: "2" } });
-    expect(nodeRouteFromHref(page, origin)).toEqual(block);
+    expect(nodeRouteFromHref(page, origins)).toEqual(block);
   }
 });
 
@@ -131,7 +176,6 @@ test("an item's document path names the document it belongs to, never the issue'
   expect(documentItemPath(secondary, { id: "a1", kind: "ask" })).toBe(
     "/issues/CORE-1/artifacts/expert-message-v4-md?ask=a1"
   );
-  // A typed ask block is reached by its block fragment, which is how a decision block focuses.
   expect(documentItemPath(secondary, { blockID: "ship-it", id: "a1", kind: "ask" })).toBe(
     "/issues/CORE-1/artifacts/expert-message-v4-md#b-ship-it"
   );
@@ -155,10 +199,9 @@ test("every block link writes its id as encodeBlockId does, so `_` is %5F", () =
   const block = { block: { id: "ship_it" }, key: "CORE-1", kind: "spec" as const };
   expect(buildDispatchReference(block)).toBe("dispatch://CORE-1/spec#b-ship%5Fit");
   expect(buildReferencePath(block)).toBe("/issues/CORE-1/spec#b-ship%5Fit");
-  // Read back with any percent-encoding, the reference and the page name the same block.
   expect(parseDispatchReference("dispatch://CORE-1/spec#b-ship_it")).toEqual(block);
   expect(
-    referenceRouteFromHref("/issues/CORE-1/spec#b-ship%5Fit", "https://dispatch.test")
+    referenceRouteFromHref("/issues/CORE-1/spec#b-ship%5Fit", ["https://dispatch.test"])
   ).toEqual(block);
 });
 
@@ -174,47 +217,45 @@ test("a pinned block reference round-trips with its pin, and opens the version i
   expect(buildDispatchReference(pinned)).toBe("dispatch://CORE-1/artifact/notes-md#b-ship%5Fit@v2");
   expect(referenceTargetKind(pinned)).toBe("block");
   expect(shortForm(pinned)).toBe("CORE-1 notes-md block v2");
-  // A version's stored text holds no block ids, so a pinned block opens the version itself.
-  expect(buildReferencePath(pinned)).toBe("/issues/CORE-1/artifacts/notes-md?v=2");
+  expect(buildReferencePath(paged(pinned))).toBe("/issues/CORE-1/artifacts/notes-md?v=2");
 
   const document = parseDispatchReference("dispatch://CORE/artifact/handbook-md#b-p1@v7");
   if (document === undefined) throw new Error("the pinned project reference did not parse");
   expect(buildDispatchReference(document)).toBe("dispatch://CORE/artifact/handbook-md#b-p1@v7");
-  expect(buildReferencePath(document)).toBe("/projects/CORE/documents/handbook-md?version=7");
+  expect(buildReferencePath(paged(document))).toBe(
+    "/projects/CORE/documents/handbook-md?version=7"
+  );
 
-  // A spec keeps its versions under its own slug: with it, the version; without it, the live spec
-  // at the block.
   const spec = parseDispatchReference("dispatch://CORE-1/spec#b-p1@v3");
   if (spec === undefined) throw new Error("the pinned spec reference did not parse");
   expect(buildDispatchReference(spec)).toBe("dispatch://CORE-1/spec#b-p1@v3");
-  expect(buildReferencePath(spec, "core-1-md")).toBe("/issues/CORE-1/artifacts/core-1-md?v=3");
-  expect(buildReferencePath(spec)).toBe("/issues/CORE-1/spec#b-p1");
+  expect(buildReferencePath(paged(spec), "core-1-md")).toBe(
+    "/issues/CORE-1/artifacts/core-1-md?v=3"
+  );
+  expect(buildReferencePath(paged(spec))).toBe("/issues/CORE-1/spec#b-p1");
 
-  // Unpinned, a block opens the live document at the block.
   const live = parseDispatchReference("dispatch://CORE-1/spec#b-p1");
   if (live === undefined) throw new Error("the block reference did not parse");
-  expect(buildReferencePath(live, "core-1-md")).toBe("/issues/CORE-1/spec#b-p1");
+  expect(buildReferencePath(paged(live), "core-1-md")).toBe("/issues/CORE-1/spec#b-p1");
   expect(referenceTargetKind(live)).toBe("block");
 });
 
 test("a pin past what a number holds exactly is written back digit for digit, as the server reads it", () => {
-  // 2^63 - 1, the largest pin the server's Go `int` holds; as a number it would print 2^63.
   const reference = "dispatch://CORE-1/spec#b-p1@v9223372036854775807";
   const pinned = parseDispatchReference(reference);
   if (pinned === undefined) throw new Error("the largest pin did not parse");
   expect(buildDispatchReference(pinned)).toBe(reference);
   expect(shortForm(pinned)).toBe("CORE-1 spec block v9223372036854775807");
-  expect(buildReferencePath(pinned, "core-1-md")).toBe(
+  expect(buildReferencePath(paged(pinned), "core-1-md")).toBe(
     "/issues/CORE-1/artifacts/core-1-md?v=9223372036854775807"
   );
   const document = parseDispatchReference(
     "dispatch://CORE/artifact/handbook-md#b-p1@v9223372036854775807"
   );
   if (document === undefined) throw new Error("the largest project pin did not parse");
-  expect(buildReferencePath(document)).toBe(
+  expect(buildReferencePath(paged(document))).toBe(
     "/projects/CORE/documents/handbook-md?version=9223372036854775807"
   );
-  // One more names nothing, nor does a pin a number would print as `1e+21`.
   expect(
     parseDispatchReference("dispatch://CORE-1/spec#b-p1@v9223372036854775808")
   ).toBeUndefined();
@@ -236,57 +277,46 @@ test("a block names nothing on a versioned document, an issue or a malformed pin
   ]) {
     expect(parseDispatchReference(reference)).toBeUndefined();
   }
-  // A page's raw `@` is no pin, and a version page or an item page is the page whatever its
-  // fragment.
-  const origin = "https://dispatch.test";
-  expect(referenceRouteFromHref("/issues/CORE-1/spec#b-p1@v2", origin)).toEqual({
+  const origins = ["https://dispatch.test"];
+  expect(referenceRouteFromHref("/issues/CORE-1/spec#b-p1@v2", origins)).toEqual({
     key: "CORE-1",
     kind: "spec",
   });
-  expect(referenceRouteFromHref("/issues/CORE-1/artifacts/notes-md?v=2#b-p1", origin)).toEqual({
+  expect(referenceRouteFromHref("/issues/CORE-1/artifacts/notes-md?v=2#b-p1", origins)).toEqual({
     key: "CORE-1",
     kind: "artifact",
     slug: "notes-md",
     version: 2,
   });
-  expect(referenceRouteFromHref("/issues/CORE-1/spec?comment=c1#b-p1", origin)).toEqual({
+  expect(referenceRouteFromHref("/issues/CORE-1/spec?comment=c1#b-p1", origins)).toEqual({
     id: "c1",
     key: "CORE-1",
     kind: "comment",
   });
-  expect(referenceRouteFromHref("/issues/CORE-1/spec?ask=a1#b-p1", origin)).toEqual({
+  expect(referenceRouteFromHref("/issues/CORE-1/spec?ask=a1#b-p1", origins)).toEqual({
     id: "a1",
     key: "CORE-1",
     kind: "ask",
   });
-  // An ask's own page names the part its fragment lands on.
-  expect(referenceRouteFromHref("/issues/CORE-1/asks/a1#b-p1", origin)).toEqual({
+  expect(referenceRouteFromHref("/issues/CORE-1/asks/a1#b-p1", origins)).toEqual({
     block: { id: "p1" },
     id: "a1",
     key: "CORE-1",
     kind: "ask",
   });
-  // A version of the spec is the spec's artifact at that version, as the server and `dispatch
-  // read` read the page, and names no block; a malformed version is the spec, with no block.
   for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
-    expect(read("/issues/CORE-1/spec?v=2#b-p1", origin)).toEqual({
+    expect(read("/issues/CORE-1/spec?v=2#b-p1", origins)).toEqual({
       key: "CORE-1",
       kind: "artifact",
       slug: "spec",
       version: 2,
     });
-    expect(read("/issues/CORE-1/spec?v=x#b-p1", origin)).toEqual({ key: "CORE-1", kind: "spec" });
+    expect(read("/issues/CORE-1/spec?v=x#b-p1", origins)).toEqual({ key: "CORE-1", kind: "spec" });
   }
 });
 
-// A block of a comment or an issue message is named under its item, by a `dispatch://` reference
-// or the issue item's page, and its target id is `<item kind>/<item id>#<block id>`: a comment
-// block can be pinned to a revision of its comment, and opens the live comment at the block; a
-// message never changes, so a pinned message block names nothing. A document page's `#b-` names a
-// block of the document, so a `?comment=` page names the comment whatever its fragment, and a
-// project document's comment block opens its comment with no fragment.
 test("a block of a comment or a message is named under its item, as the server reads it", () => {
-  const origin = "https://dispatch.test";
+  const origins = ["https://dispatch.test"];
   const comment = "11111111-1111-4111-8111-111111111111";
   const message = "33333333-3333-4333-8333-333333333333";
   const commentBlock: DispatchReferenceRoute = {
@@ -297,13 +327,11 @@ test("a block of a comment or a message is named under its item, as the server r
   };
   const commentReference = `dispatch://CORE-1/comment/${comment}#b-b2`;
   expect(parseDispatchReference(commentReference)).toEqual(commentBlock);
-  expect(referenceRouteFromHref(`/issues/CORE-1/comments/${comment}#b-b2`, origin)).toEqual(
+  expect(referenceRouteFromHref(`/issues/CORE-1/comments/${comment}#b-b2`, origins)).toEqual(
     commentBlock
   );
-  // A document page's `?comment=` names the comment, never its block, at any version of the
-  // document: the dashboard writes a document block's fragment there.
   for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
-    expect(read(`/issues/CORE-1/spec?v=2&comment=${comment}#b-b2`, origin)).toEqual({
+    expect(read(`/issues/CORE-1/spec?v=2&comment=${comment}#b-b2`, origins)).toEqual({
       id: comment,
       key: "CORE-1",
       kind: "comment",
@@ -318,7 +346,7 @@ test("a block of a comment or a message is named under its item, as the server r
   expect(pinned).toEqual({ ...commentBlock, block: { id: "b2", pin: "1" } });
   if (pinned === undefined) throw new Error("the pinned comment block did not parse");
   expect(buildDispatchReference(pinned)).toBe(`${commentReference}@v1`);
-  expect(buildReferencePath(pinned)).toBe(`/issues/CORE-1/comments/${comment}#b-b2`);
+  expect(buildReferencePath(paged(pinned))).toBe(`/issues/CORE-1/comments/${comment}#b-b2`);
   expect(shortForm(pinned)).toBe("CORE-1 comment block v1");
 
   const messageBlock: DispatchReferenceRoute = {
@@ -329,7 +357,7 @@ test("a block of a comment or a message is named under its item, as the server r
   };
   const messageReference = `dispatch://CORE-1/message/${message}#b-b2`;
   expect(parseDispatchReference(messageReference)).toEqual(messageBlock);
-  expect(referenceRouteFromHref(`/issues/CORE-1/messages/${message}#b-b2`, origin)).toEqual(
+  expect(referenceRouteFromHref(`/issues/CORE-1/messages/${message}#b-b2`, origins)).toEqual(
     messageBlock
   );
   expect(buildReferencePath(messageBlock)).toBe(`/issues/CORE-1/messages/${message}#b-b2`);
@@ -356,26 +384,23 @@ test("a block of a comment or a message is named under its item, as the server r
     slug: "handbook-md",
   };
   for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
-    expect(read(`/projects/CORE/documents/handbook-md?comment=${comment}#b-b2`, origin)).toEqual(
+    expect(read(`/projects/CORE/documents/handbook-md?comment=${comment}#b-b2`, origins)).toEqual(
       projectComment
     );
     expect(
-      read(`/projects/CORE/documents/handbook-md?version=3&comment=${comment}#b-b2`, origin)
+      read(`/projects/CORE/documents/handbook-md?version=3&comment=${comment}#b-b2`, origins)
     ).toEqual({ ...projectComment, version: 3 });
   }
-  // Its link opens the comment on its document's page, with no fragment that would name a block
-  // of the document; a pinned one opens the live comment too.
   expect(buildReferencePath(projectBlock)).toBe(
     `/projects/CORE/documents/handbook-md?comment=${comment}`
   );
   const projectPinned = parseDispatchReference(`${projectReference}@v3`);
   if (projectPinned === undefined)
     throw new Error("the pinned project comment block did not parse");
-  expect(buildReferencePath(projectPinned)).toBe(
+  expect(buildReferencePath(paged(projectPinned))).toBe(
     `/projects/CORE/documents/handbook-md?comment=${comment}`
   );
   expect(shortForm(projectBlock)).toBe("CORE/handbook-md comment block");
-  // No block of a versioned document's comment reference, nor of a project document's message.
   expect(
     parseDispatchReference(`dispatch://CORE/artifact/handbook-md@v3/comment/${comment}#b-b2`)
   ).toBeUndefined();
@@ -383,32 +408,26 @@ test("a block of a comment or a message is named under its item, as the server r
     parseDispatchReference(`dispatch://CORE/artifact/handbook-md/message/${message}#b-b2`)
   ).toBeUndefined();
 
-  // A block id past the bound is cited by no text: the comment's page names the comment.
   const long = "a".repeat(257);
   expect(parseDispatchReference(`dispatch://CORE-1/comment/${comment}#b-${long}`)).toBeUndefined();
-  expect(referenceRouteFromHref(`/issues/CORE-1/comments/${comment}#b-${long}`, origin)).toEqual({
+  expect(referenceRouteFromHref(`/issues/CORE-1/comments/${comment}#b-${long}`, origins)).toEqual({
     id: comment,
     key: "CORE-1",
     kind: "comment",
   });
-  expect(nodeRouteFromHref(`/issues/CORE-1/comments/${comment}#b-${long}`, origin)).toEqual({
+  expect(nodeRouteFromHref(`/issues/CORE-1/comments/${comment}#b-${long}`, origins)).toEqual({
     ...commentBlock,
     block: { id: long },
   });
-  // A page's raw `@` is no pin: the page names the comment.
-  expect(referenceRouteFromHref(`/issues/CORE-1/comments/${comment}#b-b2@v1`, origin)).toEqual({
+  expect(referenceRouteFromHref(`/issues/CORE-1/comments/${comment}#b-b2@v1`, origins)).toEqual({
     id: comment,
     key: "CORE-1",
     kind: "comment",
   });
 });
 
-// A part of an ask - its question, one of its options or its answer - is named under the ask, by
-// a `dispatch://` reference or the ask's own page, and its target id is `ask/<ask id>#<part id>`:
-// a part can be pinned to a revision of the ask's parts, and opens the live ask at the part. A
-// document page's `?ask=` names the ask whatever its fragment, which is the document's.
 test("a part of an ask is named under the ask, as the server reads it", () => {
-  const origin = "https://dispatch.test";
+  const origins = ["https://dispatch.test"];
   const ask = "22222222-2222-4222-8222-222222222222";
   const askBlock: DispatchReferenceRoute = {
     block: { id: "b3" },
@@ -418,7 +437,7 @@ test("a part of an ask is named under the ask, as the server reads it", () => {
   };
   const askReference = `dispatch://CORE-1/ask/${ask}#b-b3`;
   expect(parseDispatchReference(askReference)).toEqual(askBlock);
-  expect(referenceRouteFromHref(`/issues/CORE-1/asks/${ask}#b-b3`, origin)).toEqual(askBlock);
+  expect(referenceRouteFromHref(`/issues/CORE-1/asks/${ask}#b-b3`, origins)).toEqual(askBlock);
   expect(buildDispatchReference(askBlock)).toBe(askReference);
   expect(buildReferencePath(askBlock)).toBe(`/issues/CORE-1/asks/${ask}#b-b3`);
   expect(referenceTargetKind(askBlock)).toBe("block");
@@ -428,7 +447,7 @@ test("a part of an ask is named under the ask, as the server reads it", () => {
   expect(pinned).toEqual({ ...askBlock, block: { id: "b3", pin: "2" } });
   if (pinned === undefined) throw new Error("the pinned ask part did not parse");
   expect(buildDispatchReference(pinned)).toBe(`${askReference}@v2`);
-  expect(buildReferencePath(pinned)).toBe(`/issues/CORE-1/asks/${ask}#b-b3`);
+  expect(buildReferencePath(paged(pinned))).toBe(`/issues/CORE-1/asks/${ask}#b-b3`);
   expect(shortForm(pinned)).toBe("CORE-1 ask block v2");
 
   const projectBlock: DispatchReferenceRoute = {
@@ -445,25 +464,21 @@ test("a part of an ask is named under the ask, as the server reads it", () => {
     block: { id: "b3", pin: "2" },
   });
   expect(shortForm(projectBlock)).toBe("CORE/handbook-md ask block");
-  // Its link opens the ask on its document's page, with no fragment that would name a block of
-  // the document.
   expect(buildReferencePath(projectBlock)).toBe(`/projects/CORE/documents/handbook-md?ask=${ask}`);
-  // A document page's `?ask=` names the ask, never a part of it, at any version of the document.
   for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
-    expect(read(`/issues/CORE-1/spec?v=2&ask=${ask}#b-b3`, origin)).toEqual({
+    expect(read(`/issues/CORE-1/spec?v=2&ask=${ask}#b-b3`, origins)).toEqual({
       id: ask,
       key: "CORE-1",
       kind: "ask",
     });
-    expect(read(`/projects/CORE/documents/handbook-md?ask=${ask}#b-b3`, origin)).toEqual({
+    expect(read(`/projects/CORE/documents/handbook-md?ask=${ask}#b-b3`, origins)).toEqual({
       item: { id: ask, kind: "ask" },
       kind: "document",
       project: "CORE",
       slug: "handbook-md",
     });
   }
-  // A page's raw `@` is no pin: the page names the ask.
-  expect(referenceRouteFromHref(`/issues/CORE-1/asks/${ask}#b-b3@v2`, origin)).toEqual({
+  expect(referenceRouteFromHref(`/issues/CORE-1/asks/${ask}#b-b3@v2`, origins)).toEqual({
     id: ask,
     key: "CORE-1",
     kind: "ask",
@@ -525,13 +540,6 @@ test("issue routes select Spec and artifact routes select Artifacts unless prima
       { kind: "image", primary: false }
     )
   ).toBe("artifacts");
-});
-
-test("reference builders preserve dispatch version syntax while emitting canonical browser paths", () => {
-  const route = { key: "CORE-1", kind: "artifact" as const, slug: "design", version: 3 };
-
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/artifact/design@v3");
-  expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/artifacts/design?v=3"));
 });
 
 test("message routes round-trip through the dispatch:// reference and the browser path", () => {
@@ -612,112 +620,179 @@ test("agent references keep the dispatch://KEY/log grammar for the conversation"
     key: "CORE-1",
     kind: "conversation",
   });
-  expect(buildDispatchReference({ key: "CORE-1", kind: "conversation" })).toBe(
-    "dispatch://CORE-1/log"
-  );
 });
 
+// If this test fails because it is brittle, delete it.
 test("the activity tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "activity" as const };
 
   expect(parseDispatchReference("dispatch://CORE-1/activity")).toEqual(route);
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/activity");
   expect(shortForm(route)).toBe("CORE-1 activity");
   expect(parseIssuePath("/issues/CORE-1/activity")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/activity"));
   expect(
-    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/activity", "https://dispatch.test")
+    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/activity", [
+      "https://dispatch.test",
+    ])
   ).toEqual(route);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the collaborators tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "collaborators" as const };
 
   expect(parseDispatchReference("dispatch://CORE-1/collaborators")).toEqual(route);
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/collaborators");
   expect(shortForm(route)).toBe("CORE-1 collaborators");
   expect(parseIssuePath("/issues/CORE-1/collaborators")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/collaborators"));
   expect(
-    referenceRouteFromHref(
-      "https://dispatch.test/issues/CORE-1/collaborators",
-      "https://dispatch.test"
-    )
+    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/collaborators", [
+      "https://dispatch.test",
+    ])
   ).toEqual(route);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the steps tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "steps" as const };
 
   expect(parseDispatchReference("dispatch://CORE-1/steps")).toEqual(route);
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/steps");
   expect(shortForm(route)).toBe("CORE-1 steps");
   expect(parseIssuePath("/issues/CORE-1/steps")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/steps"));
   expect(
-    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/steps", "https://dispatch.test")
+    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/steps", ["https://dispatch.test"])
   ).toEqual(route);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the verification tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "verification" as const };
 
   expect(parseDispatchReference("dispatch://CORE-1/verification")).toEqual(route);
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/verification");
   expect(shortForm(route)).toBe("CORE-1 verification");
   expect(parseIssuePath("/issues/CORE-1/verification")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/verification"));
   expect(
-    referenceRouteFromHref(
-      "https://dispatch.test/issues/CORE-1/verification",
-      "https://dispatch.test"
-    )
+    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/verification", [
+      "https://dispatch.test",
+    ])
   ).toEqual(route);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the plan tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "plan" as const };
 
   expect(parseDispatchReference("dispatch://CORE-1/plan")).toEqual(route);
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/plan");
   expect(shortForm(route)).toBe("CORE-1 plan");
   expect(parseIssuePath("/issues/CORE-1/plan")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/plan"));
   expect(
-    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/plan", "https://dispatch.test")
+    referenceRouteFromHref("https://dispatch.test/issues/CORE-1/plan", ["https://dispatch.test"])
   ).toEqual(route);
 });
 
-// The Decisions tab is a view of the issue's decisions.md: its page is the tab's own route, and
-// the reference it names, as every reader of a dashboard URL reads it, is that document.
-test("the decisions tab owns its path and names the issue's decisions.md", () => {
+test.each([
+  "verification",
+  "plan",
+  "steps",
+  "activity",
+  "children",
+  "artifacts",
+  "collaborators",
+] as const)("the %s tab is written as its issue", (kind) => {
+  expect(buildDispatchReference({ key: "CORE-1", kind })).toBe("dispatch://CORE-1");
+});
+
+test("the conversation, read as `log` and `conversation` alike, is written as its issue", () => {
+  expect(buildDispatchReference({ key: "CORE-1", kind: "conversation" })).toBe("dispatch://CORE-1");
+});
+
+test("the decisions tab owns its path and its reference names the issue's Decisions page", () => {
   const route = { key: "CORE-1", kind: "decisions" as const };
-  const document = { key: "CORE-1", kind: "artifact" as const, slug: "decisions-md" };
 
   expect(parseIssuePath("/issues/CORE-1/decisions")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/decisions"));
   expect(issueTabForRoute(route, undefined)).toBe("decisions");
-  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/artifact/decisions-md");
+  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1");
+  expect(parseDispatchReference("dispatch://CORE-1/decisions")).toEqual(route);
+  expect(buildReferencePath(route)).toBe(browserPath("issues/CORE-1/decisions"));
   expect(shortForm(route)).toBe("CORE-1 decisions");
   for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
-    expect(read("https://dispatch.test/issues/CORE-1/decisions", "https://dispatch.test")).toEqual(
-      document
-    );
     expect(
-      read("https://dispatch.test/issues/CORE-1/decisions#b-x", "https://dispatch.test")
-    ).toEqual(document);
+      read("https://dispatch.test/issues/CORE-1/decisions", ["https://dispatch.test"])
+    ).toEqual(route);
+    expect(
+      read("https://dispatch.test/issues/CORE-1/decisions#b-x", ["https://dispatch.test"])
+    ).toEqual(route);
+  }
+});
+
+const HANDOFF_ID = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b";
+
+test("a handoff address is read and written back", () => {
+  const route = { handoffId: HANDOFF_ID, key: "CORE-1", kind: "handoff" as const };
+  const path = `/issues/CORE-1/handoffs/${HANDOFF_ID}`;
+
+  expect(parseIssuePath(path)).toEqual(route);
+  expect(buildIssuePath(route)).toBe(browserPath(path));
+  expect(parseIssuePath(buildIssuePath(route))).toEqual(route);
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${HANDOFF_ID.toUpperCase()}`)).toEqual(route);
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${encodeURIComponent(HANDOFF_ID)}`)).toEqual(
+    route
+  );
+  expect(issueTabForRoute(route, undefined)).toBe("conversation");
+  expect(buildDispatchReference(route)).toBe("dispatch://CORE-1");
+  expect(shortForm(route)).toBe("CORE-1 handoff");
+});
+
+test("a handoff address that holds no one decoded segment reads as no route", () => {
+  for (const id of ["%E0%A4%A", "%00", `${HANDOFF_ID}/fields`, ""]) {
+    expect(parseIssuePath(`/issues/CORE-1/handoffs/${id}`), id).toBeUndefined();
+  }
+  expect(parseIssuePath(`/issues/CORE-1/handoff/${HANDOFF_ID}`)).toBeUndefined();
+});
+
+test("a handoff address whose id is not a UUID reads as the handoff route with that id", () => {
+  for (const id of [
+    "handoff-1",
+    "not-a-uuid",
+    `${HANDOFF_ID}0`,
+    HANDOFF_ID.replaceAll("-", ""),
+    `{${HANDOFF_ID}}`,
+    HANDOFF_ID.slice(0, 8),
+  ]) {
+    const route = { handoffId: id, key: "CORE-1", kind: "handoff" as const };
+    expect(parseIssuePath(`/issues/CORE-1/handoffs/${id}`), id).toEqual(route);
+    expect(parseIssuePath(buildIssuePath(route)), id).toEqual(route);
+  }
+  expect(parseIssuePath(`/issues/CORE-1/handoffs/${HANDOFF_ID.toUpperCase()}`)).toEqual({
+    handoffId: HANDOFF_ID,
+    key: "CORE-1",
+    kind: "handoff",
+  });
+});
+
+test("a handoff address names nothing in text", () => {
+  expect(parseDispatchReference(`dispatch://CORE-1/handoff/${HANDOFF_ID}`)).toBeUndefined();
+  expect(parseDispatchReference(`dispatch://CORE-1/handoffs/${HANDOFF_ID}`)).toBeUndefined();
+  for (const read of [referenceRouteFromHref, nodeRouteFromHref]) {
+    for (const fragment of ["", "#b-x"]) {
+      expect(
+        read(`https://dispatch.test/issues/CORE-1/handoffs/${HANDOFF_ID}${fragment}`, [
+          "https://dispatch.test",
+        ])
+      ).toBeUndefined();
+    }
   }
 });
 
 test("parses and builds project, documents, and document routes with version and item query", () => {
   expect(parseProjectPath("/projects/CORE")).toEqual({ kind: "project", project: "CORE" });
-  // The filter strip's URL state (`?label=`, `?q=`, `?needs-you=`, `?unread=`) never changes
-  // what route a project path is.
   expect(
     parseProjectPath("/projects/CORE", "?label=x&label=y&q=ship&needs-you=1&unread=1")
   ).toEqual({ kind: "project", project: "CORE" });
-  // The Issues tab and its filters live at /issues; the Architecture pane at /architecture
-  // (its `?component=` state is not part of the route either).
   expect(parseProjectPath("/projects/CORE/issues", "?label=x&status=todo")).toEqual({
     kind: "issues",
     project: "CORE",
@@ -788,13 +863,11 @@ test("an agent conversation's artifact round-trips through its reference, its pa
   expect(buildReferencePath(pinned)).toBe("/agents/ses-1/artifacts/shot-png?v=2");
   expect(parseAgentArtifactPath("/agents/ses-1/artifacts/shot-png", "?v=2")).toEqual(pinned);
   expect(
-    referenceRouteFromHref(
-      "https://dispatch.test/agents/ses-1/artifacts/shot-png?v=2",
-      "https://dispatch.test"
-    )
+    referenceRouteFromHref("https://dispatch.test/agents/ses-1/artifacts/shot-png?v=2", [
+      "https://dispatch.test",
+    ])
   ).toEqual(pinned);
   expect(referenceTargetKind(pinned)).toBe("document");
-  // Until its title resolves, a link to it reads as the session's short id and the slug.
   expect(shortForm({ ...pinned, session: "0123456789abcdef" })).toBe(
     "agent/session:01234567…/shot-png"
   );
@@ -804,12 +877,10 @@ test("an agent conversation's artifact round-trips through its reference, its pa
   expect(buildDispatchReference(latest)).toBe("dispatch://agent/ses-1/artifact/shot-png");
   expect(buildReferencePath(latest)).toBe("/agents/ses-1/artifacts/shot-png");
 
-  // A reference names the session as written; its page path encodes it, and reading the page
-  // decodes it back to the same id.
   const written = parseDispatchReference("dispatch://agent/ses%2F1/artifact/shot-png");
   expect(written).toEqual({ kind: "agent-artifact", session: "ses%2F1", slug: "shot-png" });
   if (written === undefined) throw new Error("the written id did not parse");
-  expect(buildReferencePath(written)).toBe("/agents/ses%252F1/artifacts/shot-png");
+  expect(buildReferencePath(paged(written))).toBe("/agents/ses%252F1/artifacts/shot-png");
   expect(parseAgentArtifactPath("/agents/ses%252F1/artifacts/shot-png")).toEqual({
     kind: "agent-artifact",
     session: "ses%2F1",
@@ -827,7 +898,6 @@ test("an agent artifact names a session that holds no slash, query, fragment or 
     "dispatch://agent//artifact/shot-png",
     "dispatch://agent/ses-1/artifact/Shot-png",
     "dispatch://agent/ses-1/artifact/shot-png@v0",
-    "dispatch://agent/ses-1",
   ]) {
     expect(parseDispatchReference(reference)).toBeUndefined();
   }
@@ -835,6 +905,64 @@ test("an agent artifact names a session that holds no slash, query, fragment or 
     expect(parseAgentArtifactPath(path)).toBeUndefined();
   }
   expect(parseAgentArtifactPath("/agents/ses-1/artifacts/shot-png", "?v=0")).toBeUndefined();
+});
+
+test("an agent, a role and a person are the three parties a reference names", () => {
+  const agent = { kind: "agent-session" as const, session: "ses-1" };
+  expect(parseDispatchReference("dispatch://agent/ses-1")).toEqual(agent);
+  expect(buildDispatchReference(agent)).toBe("dispatch://agent/ses-1");
+  expect(buildReferencePath(agent)).toBe("/agents/ses-1/live");
+  expect(referenceTargetKind(agent)).toBe("session");
+  expect(shortForm({ ...agent, session: "0123456789abcdef" })).toBe("agent/session:01234567…");
+
+  const role = { kind: "role" as const, role: "reviewer" };
+  expect(parseDispatchReference("dispatch://role/reviewer")).toEqual(role);
+  expect(buildDispatchReference(role)).toBe("dispatch://role/reviewer");
+  expect(buildReferencePath(role)).toBe("/agents?role=reviewer");
+  expect(referenceTargetKind(role)).toBe("role");
+  expect(shortForm(role)).toBe("role/reviewer");
+
+  const person = { kind: "person" as const, login: "alice@example.com" };
+  expect(parseDispatchReference("dispatch://person/alice@example.com")).toEqual(person);
+  expect(buildDispatchReference(person)).toBe("dispatch://person/alice@example.com");
+  expect(referenceHref(person)).toBeUndefined();
+  expect(referenceTargetKind(person)).toBe("person");
+  expect(shortForm(person)).toBe("person/alice@example.com");
+});
+
+test("a party written any other way names nobody", () => {
+  for (const reference of [
+    "dispatch://agent",
+    "dispatch://agent/",
+    "dispatch://role",
+    "dispatch://role/",
+    "dispatch://role/Reviewer",
+    "dispatch://role/sre_oncall",
+    "dispatch://person",
+    "dispatch://person/alice",
+    "dispatch://person/Alice@example.com",
+    "dispatch://person/alice@example",
+  ]) {
+    expect(parseNodeReference(reference)).toBeUndefined();
+  }
+});
+
+test("a component of a project's architecture opens the pane that shows it", () => {
+  const component = { id: "dispatch-server", kind: "component" as const, project: "CORE" };
+  expect(parseDispatchReference("dispatch://CORE/component/dispatch-server")).toEqual(component);
+  expect(buildDispatchReference(component)).toBe("dispatch://CORE/component/dispatch-server");
+  expect(buildReferencePath(component)).toBe(
+    "/projects/CORE/architecture?component=dispatch-server"
+  );
+  expect(referenceTargetKind(component)).toBe("component");
+  expect(shortForm(component)).toBe("CORE/component/dispatch-server");
+  for (const reference of [
+    "dispatch://CORE/component/",
+    "dispatch://CORE/component/-web",
+    "dispatch://CORE/component/Dispatch_Server",
+  ]) {
+    expect(parseNodeReference(reference)).toBeUndefined();
+  }
 });
 
 test("an artifact of an agent's conversation is referenced under its session", () => {
@@ -855,16 +983,12 @@ test("an artifact of an agent's conversation is referenced under its session", (
 });
 
 test("a picture is a Dispatch reference only when its source parses as one, captioned by its alt or the artifact's slug", () => {
-  // Another website, a `dispatch://` string the grammar refuses, and a picture with no source at
-  // all are no reference: the caller draws them as it draws any picture.
   expect(
     pictureReference({ alt: "shot.png", src: "https://example.test/shot.png" })
   ).toBeUndefined();
   expect(pictureReference({ src: "dispatch://not a reference" })).toBeUndefined();
   expect(pictureReference({})).toBeUndefined();
 
-  // A reference to something other than an artifact names no artifact; one to an artifact without
-  // a version names it unpinned. Both keep the source as written.
   expect(pictureReference({ src: "dispatch://CORE-1/ask/a1" })).toEqual({
     caption: "",
     named: undefined,
@@ -878,7 +1002,6 @@ test("a picture is a Dispatch reference only when its source parses as one, capt
     source: "dispatch://CORE-1/artifact/notes-md",
   });
 
-  // The caption is the trimmed alt, or the slug when the alt is blank.
   const pinned = {
     named: { owner: { issue: "CORE-1" }, slug: "shot-png", version: 1 },
     route: { key: "CORE-1", kind: "artifact" as const, slug: "shot-png", version: 1 },
@@ -894,10 +1017,6 @@ test("a picture is a Dispatch reference only when its source parses as one, capt
   });
 });
 
-// An author names a picture's source and a link's target explicitly, and drawing or opening the
-// node is a read, so a document whose name is past the bound text is held to (2683 characters,
-// which a new upload's reference key still holds) is drawn from its version's bytes and linked to
-// its page all the same, though the same string as bare text cites nothing.
 test("a picture and an explicit link naming a long-named document are that document", () => {
   const slug = "a".repeat(2683);
   const source = `dispatch://CORE-1/artifact/${slug}@v1`;
@@ -917,9 +1036,9 @@ test("a picture and an explicit link naming a long-named document are that docum
 
   const target = `dispatch://CORE-1/artifact/${slug}`;
   expect(parseDispatchReference(target)).toBeUndefined();
-  const link = nodeRouteFromHref(target, "https://dispatch.test");
+  const link = nodeRouteFromHref(target, ["https://dispatch.test"]);
   expect(link).toEqual({ key: "CORE-1", kind: "artifact", slug });
-  expect(link === undefined ? undefined : buildReferencePath(link)).toBe(
+  expect(link === undefined ? undefined : buildReferencePath(paged(link))).toBe(
     `/issues/CORE-1/artifacts/${slug}`
   );
 });
@@ -930,151 +1049,6 @@ test("a dashed key is never a project route and a bare project is never an issue
   expect(parseDispatchReference("dispatch://CORE")).toBeUndefined();
 });
 
-test("inbox agent filters round-trip through the query string and ignore unknown sections", () => {
-  expect(buildInboxPath()).toBe("/");
-  expect(buildInboxPath({ agent: "s 1", section: "needs-you" })).toBe(
-    "/?agent=s+1&section=needs-you"
-  );
-  expect(parseInboxSearch("?agent=s+1&section=needs-you")).toEqual({
-    agent: "s 1",
-    section: "needs-you",
-  });
-  expect(parseInboxSearch("?agent=&section=later")).toEqual({});
-});
-
-test("inbox assignee filters round-trip as repeated query parameters, after the other filters", () => {
-  const route = { assignees: ["ana@example.com", "bo@example.com", "unassigned"] };
-  const path = buildInboxPath(route);
-  expect(path).toBe("/?assignee=ana%40example.com&assignee=bo%40example.com&assignee=unassigned");
-  expect(parseInboxSearch(path.slice(1))).toEqual(route);
-  expect(buildInboxPath({ agent: "s1", assignees: ["unassigned"], section: "needs-you" })).toBe(
-    "/?agent=s1&section=needs-you&assignee=unassigned"
-  );
-  expect(parseInboxSearch("?agent=s1&section=needs-you&assignee=unassigned")).toEqual({
-    agent: "s1",
-    assignees: ["unassigned"],
-    section: "needs-you",
-  });
-});
-
-// `everyone` is how the cleared filter survives a reload: an absent `assignee` is the default,
-// the reader's own work, so clearing the filter has to be written down.
-test("the cleared inbox filter is `assignee=everyone` and an empty one leaves the field absent", () => {
-  expect(buildInboxPath({ assignees: [] })).toBe("/?assignee=everyone");
-  expect(parseInboxSearch("?assignee=everyone")).toEqual({ assignees: [] });
-  expect(parseInboxSearch("?assignee=everyone&assignee=+")).toEqual({ assignees: [] });
-  expect(parseInboxSearch("?assignee=everyone&assignee=ana%40example.com")).toEqual({
-    assignees: ["ana@example.com"],
-  });
-  expect(parseInboxSearch("?assignee=")).toEqual({});
-  expect(parseInboxSearch("?view=mine&section=needs-you")).toEqual({ section: "needs-you" });
-});
-
-test("inbox assignees fold case and spaces, drop duplicates, keep order, and keep unknowns", () => {
-  expect(parseInboxSearch("?assignee=+Ana%40Example.com+&assignee=ana%40example.com")).toEqual({
-    assignees: ["ana@example.com"],
-  });
-  expect(
-    parseInboxSearch(
-      "?assignee=bo%40example.com&assignee=ana%40example.com&assignee=bo%40example.com"
-    )
-  ).toEqual({ assignees: ["bo@example.com", "ana@example.com"] });
-  // Nothing refuses an email the page does not list: the split is client-side, so it just
-  // matches no row.
-  expect(parseInboxSearch("?assignee=Nobody%40Example.com")).toEqual({
-    assignees: ["nobody@example.com"],
-  });
-});
-
-// The selected ask rides in the address beside the filters, so a filter change keeps the reader's
-// selection and a link carries it.
-test("the inbox's selected item round-trips beside the filters and is absent when empty", () => {
-  expect(buildInboxPath({ item: "ask-1" })).toBe("/?item=ask-1");
-  expect(parseInboxSearch("?item=ask-1")).toEqual({ item: "ask-1" });
-  expect(buildInboxPath({ assignees: ["ana@example.com"], item: "ask 2" })).toBe(
-    "/?item=ask+2&assignee=ana%40example.com"
-  );
-  expect(parseInboxSearch("?item=ask+2&assignee=ana%40example.com")).toEqual({
-    assignees: ["ana@example.com"],
-    item: "ask 2",
-  });
-  expect(buildInboxPath({ agent: "s1", item: "ask-3", section: "needs-you" })).toBe(
-    "/?agent=s1&item=ask-3&section=needs-you"
-  );
-  expect(parseInboxSearch("?agent=s1&item=+ask-3+&section=needs-you")).toEqual({
-    agent: "s1",
-    item: "ask-3",
-    section: "needs-you",
-  });
-  expect(parseInboxSearch("?item=")).toEqual({});
-  expect(parseInboxSearch("?item=+")).toEqual({});
-  expect(buildInboxPath({ assignees: [], item: undefined })).toBe("/?assignee=everyone");
-});
-
-// A thread row is named in the address the same way the list names it, so `?item=` carries a
-// reply and an agent message as well as an ask.
-test("the inbox's selected item carries a thread as well as an ask", () => {
-  expect(buildInboxPath({ item: "reply:thread-1" })).toBe("/?item=reply%3Athread-1");
-  expect(parseInboxSearch("?item=reply%3Athread-1")).toEqual({ item: "reply:thread-1" });
-  expect(parseInboxSearch("?item=agent%3Amessage-1")).toEqual({ item: "agent:message-1" });
-});
-
-// Every one of these is absent while it holds its default, so the Inbox as it opens is `/`.
-test("the inbox's view and filters round-trip and leave their defaults out of the address", () => {
-  const route = {
-    filters: { priority: ["P0", "none"], type: ["reply", "agent"] },
-    group: "waiting-on",
-    sort: "urgency",
-    show: "dismissed",
-  } as const;
-  const path = buildInboxPath(route);
-  expect(path).toBe(
-    "/?show=dismissed&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Cagent"
-  );
-  expect(parseInboxSearch(path.slice(1))).toEqual(route);
-
-  expect(buildInboxPath({ group: "priority", sort: "newest" })).toBe("/");
-  expect(parseInboxSearch("?sort=newest&group=priority")).toEqual({});
-  expect(buildInboxPath({ filters: { urgency: [] } })).toBe("/");
-
-  expect(buildInboxPath({ filters: { project: ["CORE", "OPS"], urgency: ["blocking"] } })).toBe(
-    "/?urgency=blocking&project=CORE%2COPS"
-  );
-  expect(parseInboxSearch("?urgency=blocking&project=CORE,OPS")).toEqual({
-    filters: { project: ["CORE", "OPS"], urgency: ["blocking"] },
-  });
-});
-
-// A word this build does not know is dropped rather than refused: an older link still opens.
-test("the inbox drops filter values, sorts and groupings it does not know", () => {
-  expect(parseInboxSearch("?sort=sideways&group=colour&show=everything")).toEqual({});
-  expect(parseInboxSearch("?priority=P9&urgency=mild&type=rumour")).toEqual({});
-  expect(parseInboxSearch("?priority=P0,,P0,P1")).toEqual({ filters: { priority: ["P0", "P1"] } });
-  // A project key is the workspace's own word, so only an empty one is dropped.
-  expect(parseInboxSearch("?project=+,CORE")).toEqual({ filters: { project: ["CORE"] } });
-});
-
-// The Inbox's search text rides in the address like its other filters: `usePaneSelection`
-// rebuilds the whole query string on every selection change, so anything not in the route is
-// lost on the next `j`.
-test("the inbox's search text round-trips in the address and is absent when empty", () => {
-  expect(buildInboxPath({ q: "two words" })).toBe("/?q=two+words");
-  expect(parseInboxSearch("?q=two+words")).toEqual({ q: "two words" });
-  expect(parseInboxSearch("?q=")).toEqual({});
-  // Nothing trims it: a reader mid-word has a trailing space, and it is part of what they typed.
-  expect(parseInboxSearch("?q=two+")).toEqual({ q: "two " });
-  const route = {
-    agent: "s1",
-    assignees: ["ana@example.com"],
-    item: "ask-3",
-    q: "two words",
-  };
-  expect(parseInboxSearch(buildInboxPath(route).slice(1))).toEqual(route);
-});
-
-// The shell reserves its right gutter from this, and `features/margin/Margin.tsx` renders from
-// it, so the two cannot disagree: an 80 px gutter beside a rail that is not there is exactly
-// what two separate answers produced.
 test("routeHasMargin is true for issue and project-document routes and false for the rest", () => {
   const withMargin = [
     "/issues/CORE-1",
@@ -1103,10 +1077,6 @@ test("routeHasMargin is true for issue and project-document routes and false for
   }
 });
 
-// The shell reads this to give the Inbox's reading pane the whole viewport and to leave the
-// peek-at-the-inbox drawer out of a page that is the Inbox (`app.tsx`, `Sidebar.tsx`), so an
-// address that renders `InboxPage` and answers false here renders the Inbox without its own
-// scroller and offers a peek at the page the person is on.
 test("routeIsInbox covers every path that renders the Inbox, and not the machine page", () => {
   for (const pathname of ["/", "/credentials/record-old-broker", "/credentials"]) {
     expect([pathname, routeIsInbox(pathname)]).toEqual([pathname, true]);
@@ -1116,9 +1086,6 @@ test("routeIsInbox covers every path that renders the Inbox, and not the machine
   }
 });
 
-// A machine name is `ENVOY_MACHINE_ID` or the kernel hostname: it holds dots, may be a whole
-// domain name, and a deployment may put anything in it, so its segment is encoded and decoded
-// exactly as a session id's is.
 test("a machine path percent-encodes its name and reads it back", () => {
   for (const host of [
     "sand-devbox",

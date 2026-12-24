@@ -1,28 +1,17 @@
 import type { ReactNode } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import type { TreeNode } from "./issue-tree";
 import { conversationItem } from "./outline-writer";
 
-/** Where the outline marks one thread read: the issue it is on, the thread's id, and the time of
- *  the newest write in it the outline draws. */
 export interface ThreadMark {
   readonly at: string;
   readonly issueKey: string;
   readonly threadId: string;
 }
 
-/**
- * Each thread of the outline by the node that draws its newest write (`useMarkThreadRead`, the
- * rule every surface that draws a thread marks its Inbox row read by). A thread is an ask, a
- * comment or a message no other conversation entry holds, with every reply drawn under it at any
- * depth; an ask's answer is one of its writes, drawn in the ask's own row. A thread with no reply
- * and no answer has nothing to read past its head, and marks nothing, as the threads it replaced
- * in the panel did not.
- *
- * `root` is the issue's node, whose id is the issue's key.
- */
 export function threadMarks(root: TreeNode): ReadonlyMap<string, ThreadMark> {
   const marks = new Map<string, ThreadMark>();
   const visit = (node: TreeNode): void => {
@@ -58,14 +47,10 @@ export function threadMarks(root: TreeNode): ReadonlyMap<string, ThreadMark> {
   return marks;
 }
 
-/**
- * The read mark of the thread whose newest write is this row: once the row's foot has been on
- * screen for a second, the thread's Inbox row is read through that write. It takes no room: one
- * pixel along the foot of the row's card.
- */
 export function ThreadReadMark({ mark }: { mark: ThreadMark }): ReactNode {
   const { ref } = useMarkThreadRead({
     enabled: true,
+    freshness: EVENT_FRESH,
     newestShownAt: mark.at,
     owner: { issue: mark.issueKey },
     threadId: mark.threadId,

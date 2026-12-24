@@ -1,13 +1,11 @@
 package netaddr
 
 import (
+	"errors"
 	"net/netip"
 	"testing"
 )
 
-// TestCanonicalDropsAZoneAndUnmaps: the one reading every address check makes. A zoned address is
-// the address without its zone, an IPv4-mapped address is the IPv4 address it holds, and a zoned
-// link-local or loopback address is still link-local or loopback.
 func TestCanonicalDropsAZoneAndUnmaps(t *testing.T) {
 	for in, want := range map[string]string{
 		"2001:db8:5::10%eth0":      "2001:db8:5::10",
@@ -33,9 +31,6 @@ func TestCanonicalDropsAZoneAndUnmaps(t *testing.T) {
 	}
 }
 
-// TestHostWritesAnAddressLiteralAsCanonicalDoes: a host string is what the bound-host check
-// compares and what the proxy's certificate names, so an address literal is written as Canonical
-// writes it, and any other host is left as it is.
 func TestHostWritesAnAddressLiteralAsCanonicalDoes(t *testing.T) {
 	for in, want := range map[string]string{
 		"2001:db8:7::1%eth0":   "2001:db8:7::1",
@@ -47,6 +42,29 @@ func TestHostWritesAnAddressLiteralAsCanonicalDoes(t *testing.T) {
 	} {
 		if got := Host(in); got != want {
 			t.Errorf("Host(%q) = %q; want %q", in, got, want)
+		}
+	}
+}
+
+func TestForwardedClientReadsTheEntryTheBalancerAppends(t *testing.T) {
+	for _, tc := range []struct {
+		lines []string
+		want  string
+		err   error
+	}{
+		{lines: []string{"203.0.113.9, 34.120.0.1"}, want: "203.0.113.9"},
+		{lines: []string{"198.51.100.7, 203.0.113.9,34.120.0.1"}, want: "203.0.113.9"},
+		{lines: []string{"::ffff:203.0.113.9, 34.120.0.1"}, want: "203.0.113.9"},
+		{lines: []string{"2001:db8:1:2::ff, 34.120.0.1"}, want: "2001:db8:1:2::/64"},
+		{lines: nil, err: ErrForwardedLines},
+		{lines: []string{"198.51.100.7", "203.0.113.9, 34.120.0.1"}, err: ErrForwardedLines},
+		{lines: []string{"203.0.113.9"}, err: ErrForwardedEntries},
+		{lines: []string{" , 34.120.0.1"}, err: ErrForwardedAddress},
+		{lines: []string{"unknown, 34.120.0.1"}, err: ErrForwardedAddress},
+	} {
+		got, err := ForwardedClient(tc.lines)
+		if got != tc.want || !errors.Is(err, tc.err) {
+			t.Errorf("ForwardedClient(%q) = %q, %v; want %q, %v", tc.lines, got, err, tc.want, tc.err)
 		}
 	}
 }

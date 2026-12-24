@@ -8,24 +8,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// fireWorkBackHooks fires each hook of the deployment that stands on the work-back event and
-// counts this move, now that recordPass has counted it. counts is the issue's whole
-// backward-move map after the move, which is what each hook reads its own number from.
-//
-// A hook fires when the move is one its Moves selects and the counts of the moves it selects,
-// added up after this move, are a positive whole multiple of its Every. Two hooks on one event
-// each fire on their own moves and their own multiple, so a deployment reads each firing as the
-// count of what that hook watches and of nothing else. recordPass calls this for no conflict
-// round: such a round raised no pair, so nobody sent the work back and no hook counts it.
-//
-// A hook whose Every is not positive fires never. The loader refuses such a hook
-// (config's readHookEvery), so this is the guard that keeps a hook written by any other route
-// from dividing by nothing rather than a rule of its own.
-func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue string, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
 	pair := phase.Pair(from, to)
 	for _, hook := range e.cfg.Hooks {
 		if hook.On != HookEventWorkBack || hook.Every <= 0 || !hookSelects(hook, pair) {
@@ -35,23 +23,17 @@ func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue string,
 		if count <= 0 || count%hook.Every != 0 {
 			continue
 		}
-		if err := e.fireHook(ctx, tx, issue, hook, from, to, count, counts, pr); err != nil {
+		if err := e.fireHook(ctx, tx, s, hook, from, to, count, counts, pr); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// hookSelects says whether hook counts the move spelled pair. A hook that names no move selects
-// every move back, which is what `moves: any` and a hook with no `moves` key at all read as.
 func hookSelects(hook Hook, pair string) bool {
 	return len(hook.Moves) == 0 || slices.Contains(hook.Moves, pair)
 }
 
-// hookCount is the hook's own number of moves back after the move just counted: the counts of the
-// moves it selects, added up. A hook over every move adds up the whole map. A move named twice in
-// one hook's `moves` is added once, since it is one kind of move however often the operator wrote
-// it down.
 func hookCount(hook Hook, counts map[string]int) int {
 	if len(hook.Moves) == 0 {
 		count := 0
@@ -71,40 +53,65 @@ func hookCount(hook Hook, counts map[string]int) int {
 	return count
 }
 
-// fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
-// the hook names, in the hook's own order with repeats dropped, and then one message on the issue
-// naming what fired and whom it reached.
-//
-// Whether a role has a session is not read here. A role that has run no phase holds no topic, and
-// the outbox ends that one row undelivered with a log line, as it does for any role message; a
-// firing that read the phase rows first would write a different set of rows on an issue whose
-// reviewer has not started, which is not what the hook names.
-//
-// The counts map is the implementer row's own and is handed to each row as it stands: the outbox
-// row encodes it at once (record.NewOutboxRow), and nothing writes to it after the move that
-// raised it, so the firing copies nothing.
-func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue string, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
-	// The pull request is named as GitHub names it, owner/name#n, and is left out for an issue
-	// whose record holds none: a hook can fire on a move made before the pull request exists.
+func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
 	pull := ""
 	if pr != nil {
 		pull = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
 	}
 	prompted := make([]string, 0, len(hook.Roles))
+	var runs []record.Run
+	runsRead := false
 	for _, role := range hook.Roles {
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
+		if !taskWorks(s.walk, role) {
+			continue
+		}
 		prompted = append(prompted, string(role))
-		if err := e.enqueue(ctx, tx, issue, record.HookPrompt{Hook: hook.Name, Role: role, From: from, To: to,
-			Count: count, Counts: counts, PullRequest: pull, Prompt: hook.Prompt}); err != nil {
+		if recordsSteps(s.issue) && !runsRead {
+			var err error
+			if runs, err = e.store.Runs(ctx, tx, []string{s.issue.Key}); err != nil {
+				return err
+			}
+			runsRead = true
+		}
+		var worker claim.Token
+		if recordsSteps(s.issue) {
+			var run record.Run
+			if place, placed := s.walk.runPlace(role); placed {
+				run, _ = record.RunOfStep(runs, s.issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+			}
+			var err error
+			worker, err = entryWorker(s, role, run)
+			if err != nil {
+				return err
+			}
+			project, err := claim.ProjectToken(s.issue.Project)
+			if err != nil {
+				return err
+			}
+			worker, err = record.SuperviseClaimNamed(project, s.issue.Key, role, worker)
+			if err != nil {
+				return err
+			}
+		}
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
+			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {
 			return err
 		}
 	}
-	// One fixed line, so that a reader of a fleet can grep the firings out of the issues' messages
-	// and count them, which is what today's cap message is read by in production. The count is the
-	// hook's own, so it is a whole multiple of that hook's `every`.
-	return e.enqueue(ctx, tx, issue, record.MessagePost{Body: fmt.Sprintf(
+	if len(prompted) == 0 {
+		return nil
+	}
+	return e.enqueue(ctx, tx, s.issue.Key, record.MessagePost{Body: fmt.Sprintf(
 		"Legion hook %s fired at %d moves back: %s to %s. Prompted: %s.",
-		hook.Name, count, from, to, strings.Join(prompted, ", "))})
+		hook.Name, count, from, to, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
+}
+
+func taskWorks(w Walk, role claim.Role) bool {
+	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return record.PlaceRole(record.PlaceStep, step) == role }) {
+		return true
+	}
+	return w.Merges && (role == record.PlaceRole(record.PlaceRetro, record.PlanStep{}) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))
 }

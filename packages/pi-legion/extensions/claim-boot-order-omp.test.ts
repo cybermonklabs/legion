@@ -1,12 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type Block,
+  bunOptionsPath,
   type Cleanup,
   call,
+  deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
   ompRoot,
@@ -16,138 +19,105 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
 
-// INFRA-1573 on the real binary: a phase worker takes its Envoy name once its first turn has
-// started, so a message the listener kept for a role no session held is handed over inside a turn
-// that is already running rather than ahead of the daemon's task.
-//
-// The worker is the pinned Oh My Pi in RPC mode, as the daemon launches a phase worker, with both
-// plugin entries from this checkout. One stand-in is the model gateway — each Messages request
-// held until the case answers it — the daemon's claim routes and the Envoy listener; the Envoy
-// role claim and the delivery that follows it run over the real NATS server. The stand-in
-// listener does what the real one does with a message published to a role no session holds: it
-// keeps it, records the session that takes the role, and hands the kept message over the moment
-// the claim is granted, as a card forwarded on the role's lane to the session's agent subject.
-// LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in this package's
-// other real-binary tests. A run without both skips, except on GitHub Actions, where the
-// pi-legion job supplies both (GITHUB_ACTIONS, not CI: agent harnesses on the devbox export
-// CI=true).
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 const skip = (omp === undefined || natsUrl === undefined) && !onActions;
 
-/** The binary and NATS server a case runs against; throws on GitHub Actions without them. */
 function setup(): { readonly binary: string; readonly nats: string } {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   if (natsUrl === undefined) throw new Error("LEGION_TEST_NATS_URL is unset on GitHub Actions");
   return { binary: omp, nats: natsUrl };
 }
 
-/**
- * The extensions every Legion pane loads. The Envoy entry is the sibling plugin's: a pane loads
- * both, and the Legion entry refuses to run without it.
- */
 const WORKER_EXTENSIONS = [
   path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
   path.resolve(import.meta.dir, "legion.ts"),
 ];
 
-/** The claim the stand-in daemon registers: a phase worker of one issue, whose Envoy role is its
- * claim token. */
 const ROLE = "implementer";
 const TREE = "INFRA-1573";
 const ISSUE = "INFRA-1573";
 const CLAIM_TOKEN = "legion-claim-boot-order-infra-1573-implementer";
 
-/** The registration secret the stand-in daemon answers, and the boot token the worker starts with. */
 const REGISTRATION_SECRET = fixtureSecret("reg");
 const BOOT_TOKEN = fixtureSecret("boot");
 
-/** The daemon's assignment, written to the worker as one RPC `prompt`, as the shim writes it
- * (packages/daemon/internal/shimwire `Prompt`). */
 const TASK = "Legion task: implement INFRA-1573 and report.";
 
-/**
- * How long after the spawn a wait may last: Oh My Pi's startup, which loads both extensions
- * before it reads any RPC command, took about 27 s of wall time in a slow but normal pod, so the
- * waits that span it get this much from the spawn.
- */
-const STARTUP_DEADLINE_MS = 150_000;
-
-/** How long one wait for something the started session owes a case may last once startup is over. */
-const STEP_DEADLINE_MS = 30_000;
-
-/** A case's own timeout: its startup, each of its waits and the cleanup of its processes. */
-const CASE_TIMEOUT_MS = 600_000;
+const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, COLD_PANE_GUARD_MS);
 
-/** One Messages request the stand-in holds until the case answers it. */
 interface Turn {
   readonly request: Request;
-  /** Answers it with one text block. */
   reply(text: string): void;
-  /** Answers it with `blocks` (a tool call among them), so the run takes another step. */
   replyBlocks(blocks: readonly Block[]): void;
 }
 
-/** The fields of a transcript card entry the cases read; the rest is passed through. */
 const CardEntrySchema = z.object({
   type: z.literal("custom_message"),
   customType: z.literal("envoy-message"),
   details: z.object({ handOver: z.string() }),
 });
 
-/** A running worker session, the stand-in it runs against, and the message kept for its role. */
+const RoleClaimEntrySchema = z.object({
+  customType: z.literal("envoy-role-claim"),
+  timestamp: z.string(),
+});
+
+const ClaimStepSchema = z.union([
+  z.object({ armed: z.number(), boundMs: z.number() }),
+  z.object({ claimedBy: z.enum(["bound", "first-turn"]), at: z.number() }),
+]);
+
 interface Worker {
-  /** Every Messages request so far, in arrival order. */
   readonly turns: readonly Turn[];
-  /** The next Messages request after the ones already taken, once it arrives. */
   nextTurn(what: string): Promise<Turn>;
-  /**
-   * Writes the daemon's delivery of `message` as the shim writes it to Oh My Pi's stdin: one RPC
-   * `prompt`. Its response is not awaited here, as the daemon's delivery reads only the turn it
-   * starts.
-   */
   deliver(message: string): void;
-  /**
-   * Oh My Pi's own refusal of that prompt, once it has answered with one, else undefined: a
-   * prompt the host takes is answered only when its turn ends, a prompt it refuses at once.
-   */
   refusal(): string | undefined;
-  /** The summary of the message the stand-in listener kept for this worker's role. */
   readonly kept: string;
-  /** Resolves once the session has taken that message: the word it answers the relay frame with
-   * (`sendRelayFrame`, which refuses a `nak` by name, so this resolves on a take alone). */
   handedOver(what: string): Promise<void>;
-  /** How long after the stand-in answered `claims/ready` the role claim reached the listener. */
-  claimedAfterReadyMs(): number;
-  /** How many runs of this session have ended: a message read inside a turn that is already
-   * running arrives with none of them over. */
+  bootOrder(): readonly string[];
+  armedBeforeReady(): boolean | undefined;
   runsEnded(): number;
-  /**
-   * How the session's own host handed the card carrying `summary` over, read off the transcript
-   * Oh My Pi wrote rather than any record of the extension's: `run-active` is a card the session
-   * took while a run of its own was running, `startup` one it took while it was idle and still
-   * starting (`CardHandOver`, packages/pi-envoy/src/card-wake.ts).
-   */
   handOverOf(summary: string): Promise<string>;
+  claimSteps(): Promise<z.infer<typeof ClaimStepSchema>[]>;
+  roleClaimedAt(): Promise<number>;
+  readonly initialRegistrationError?: () => Promise<string>;
+  readonly exited: Promise<number>;
+  readonly pid: number;
+  holder(): string;
+  claimCount(): number;
+  claimPaths(): readonly string[];
+  stderrAtExit(): Promise<string>;
 }
 
-/**
- * Starts one phase worker against its stand-in: the daemon's claim routes, the Envoy listener
- * that keeps one message for the worker's role, and the model gateway, with `boundMs` as the
- * claim boot's first-turn bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so a case drives that bound
- * rather than waiting out the 30 seconds a deployment runs on.
- */
-async function startWorker(options: { readonly boundMs: number }): Promise<Worker> {
+async function startWorker(options: {
+  readonly boundMs: number;
+  readonly retryFirstDelayMs?: number;
+  readonly resetFirst?: boolean;
+  readonly takeover?: boolean;
+  readonly predecessor?: string;
+  readonly resetBeforeWrite?: boolean;
+  readonly conditional503?: boolean;
+  readonly firstRegistrationRefusedAt?: string;
+  readonly daemonURL?: string;
+  readonly onDeregister?: (session: string) => void;
+  readonly onFirstReady?: () => Promise<void>;
+  readonly onStartupTimeout?: () => void;
+}): Promise<Worker> {
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(
     binary,
@@ -156,8 +126,7 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
   );
   const state = path.join(root, "state");
   await mkdir(state, { recursive: true, mode: 0o700 });
-  // The daemon's golden registration answer (packages/daemon/internal/api), so a field the daemon
-  // adds to it reaches this stand-in's `claims/register` too.
+  const claimRecord = path.join(state, "claim-record.jsonl");
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -165,14 +134,10 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     )
   );
 
-  // The message the listener kept while no session held the role, and the connection it is handed
-  // over on. A session takes its messages from its own consumer alone (dispatch://INFRA-771), so
-  // the hand-over is a relay frame of that consumer on the session's deliver subject, as the
-  // listener's relay sends it; the session answers the frame, which is the receipt a case waits
-  // for.
   const kept = `KEPT-${randomUUID().slice(0, 8)}`;
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
+  await deleteRelayCapturingStreams(connection);
   const codec = StringCodec();
   let receipt: Promise<unknown> | undefined;
   let relayedSeq = 0;
@@ -200,17 +165,24 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       ),
       stopped: closed,
     });
-    // A case that never waits for the receipt (the hand-over is the proposition, not the ack)
-    // leaves no rejection unhandled.
     receipt.catch(() => undefined);
   };
 
   const turns: Turn[] = [];
-  let readyAt = 0;
-  let claimAt = 0;
-  let roleHolder = "";
+  const bootOrder: string[] = [];
+  let armedBeforeReady: boolean | undefined;
+  const readClaimSteps = async (): Promise<z.infer<typeof ClaimStepSchema>[]> => {
+    const text = await readFile(claimRecord, "utf8").catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) return "";
+      throw error;
+    });
+    return completeLines(text).map((line) => ClaimStepSchema.parse(JSON.parse(line)));
+  };
+  let roleHolder = options.predecessor ?? "";
   let grants = 0;
-  const { base } = serveStandin(cleanup, async (url, body) => {
+  let claimCount = 0;
+  const claimPaths: string[] = [];
+  const answer = async (url: URL, body: Record<string, unknown>, request: globalThis.Request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
@@ -232,13 +204,16 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
         issue: ISSUE,
         role: ROLE,
         generation: 1,
+        ...(options.predecessor ? { replaces: options.predecessor } : {}),
         secret: REGISTRATION_SECRET,
       });
     }
     if (url.pathname === "/legion/v1/claims/ready") {
-      // The boot's own, which the deferred claim's bound is armed after; a capability report
-      // later in the session's life is a ready of its own and moves nothing.
-      if (readyAt === 0) readyAt = Date.now();
+      if (!bootOrder.includes("ready")) {
+        bootOrder.push("ready");
+        armedBeforeReady = (await readClaimSteps()).some((step) => "armed" in step);
+        await options.onFirstReady?.();
+      }
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/legion/v1/grants") {
@@ -251,21 +226,51 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
-    // An unavailable Dispatch arms no run-end self-check, so every Messages request is a turn.
     if (url.pathname.startsWith("/api/")) return new Response("unavailable", { status: 503 });
-    // The Envoy listener, which serves `/v1/` and nothing else: the role claim records its
-    // holder and hands the kept message over, the role read names the holder, and registration
-    // and any other `/v1/` read answer with an interest. A path outside it is a route this
-    // stand-in does not serve, and it is refused.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
+    if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
+      options.onDeregister?.(url.pathname.slice("/v1/sessions/".length));
+      return new Response(null, { status: 204 });
+    }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
-    if (url.pathname === "/v1/roles/set") {
+    if (url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder") {
+      claimCount++;
+      claimPaths.push(url.pathname);
+      if (
+        url.pathname === "/v1/roles/set-if-holder" &&
+        roleHolder !== "" &&
+        roleHolder !== sid &&
+        roleHolder !== body.previous_session_id
+      ) {
+        return Response.json(
+          { error: "role held", role: CLAIM_TOKEN, holder: roleHolder },
+          { status: 409 }
+        );
+      }
+      if (options.conditional503 && claimCount === 2) {
+        return Response.json({ error: "service starting" }, { status: 503 });
+      }
+      if (
+        (options.resetFirst && claimCount <= 2) ||
+        (options.resetBeforeWrite && claimCount === 1)
+      ) {
+        if (!options.resetBeforeWrite) {
+          roleHolder = options.takeover && claimCount === 1 ? "ses_other" : sid;
+        } else if (options.takeover) {
+          roleHolder = "ses_other";
+        }
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error("connection reset"));
+            },
+          })
+        );
+      }
       if (body.role === CLAIM_TOKEN && roleHolder === "") {
-        claimAt = Date.now();
-        // The next turn of the stand-in's event loop, so the grant goes out before the lane it
-        // hands over, as the listener grants a claim and then forwards what it kept.
+        bootOrder.push("claim");
         setImmediate(() => handOver(sid));
       }
       roleHolder = sid;
@@ -273,9 +278,6 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     if (url.pathname === `/v1/roles/${CLAIM_TOKEN}`) {
       return Response.json({ role: CLAIM_TOKEN, holder: roleHolder, last_seen: 1 });
     }
-    // Every registration asks for a consumer and is refused without one in the client
-    // (`parseSubscribeAnswer`), which would leave this session deaf and end its claim boot
-    // (dispatch://INFRA-771), so the stand-in answers the consumer the client asked for.
     return Response.json({
       session_id: sid === "" ? roleHolder : sid,
       machine_id: "claim-boot-order-machine",
@@ -283,17 +285,42 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       topics: [],
       ...deliveryFor(url.pathname, body, roleHolder),
     });
-  });
-  // A request still held at the end is answered, so the server stops at once.
+  };
+  const { base } = serveStandin(
+    cleanup,
+    answer,
+    options.onFirstReady === undefined ? undefined : { idleTimeout: 60 }
+  );
   cleanup.push(async () => {
     for (const turn of turns) turn.reply("Case over.");
   });
   await writeStandinProfile(home, base);
+  const refusalFile = path.join(state, "registration-refusal");
+  let preload: string | undefined;
+  if (options.firstRegistrationRefusedAt !== undefined) {
+    preload = bunOptionsPath(path.join(root, "refuse-first-registration.js"));
+    await writeFile(
+      preload,
+      `const fetchOnWire = globalThis.fetch;
+let first = true;
+globalThis.fetch = async (input, init) => {
+  if (!first || String(input) !== ${JSON.stringify(`${base}/legion/v1/claims/register`)})
+    return fetchOnWire(input, init);
+  first = false;
+  try {
+    return await fetchOnWire(${JSON.stringify(options.firstRegistrationRefusedAt)}, init);
+  } catch (error) {
+    await Bun.write(${JSON.stringify(refusalFile)}, String(error.code));
+    throw error;
+  }
+};
+`
+    );
+  }
 
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   const closed: { error?: unknown } = {};
   let runsEnded = 0;
-  const spawnedAt = Date.now();
   const rpc = spawnRpc(
     binary,
     {
@@ -302,7 +329,8 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       workspace,
       sessions,
       env: {
-        LEGION_DAEMON_URL: base,
+        LEGION_DAEMON_URL: options.daemonURL ?? base,
+        ...(preload === undefined ? {} : { BUN_OPTIONS: `--preload ${preload}` }),
         LEGION_ROLE: ROLE,
         LEGION_TREE: TREE,
         LEGION_ISSUE: ISSUE,
@@ -311,10 +339,27 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
         LEGION_STATE_DIR: state,
         LEGION_WORKSPACE: workspace,
         LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(options.boundMs),
+        ...(options.retryFirstDelayMs === undefined
+          ? {}
+          : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(options.retryFirstDelayMs) }),
+        LEGION_CLAIM_RECORD_FILE: claimRecord,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
       },
       onFrame: (frame) => {
+        if (
+          "type" in frame &&
+          frame.type === "extension_error" &&
+          "extensionPath" in frame &&
+          frame.extensionPath === WORKER_EXTENSIONS[1] &&
+          "event" in frame &&
+          frame.event === "session_start" &&
+          "error" in frame &&
+          typeof frame.error === "string" &&
+          frame.error.includes("handler timed out")
+        ) {
+          options.onStartupTimeout?.();
+        }
         if ("type" in frame && frame.type === "response" && "id" in frame) {
           responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
         }
@@ -333,29 +378,32 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     closed.error = error;
   });
 
-  const until = async <T>(
+  const waitFor = async <T>(
     what: string,
     probe: () => T | undefined | Promise<T | undefined>
   ): Promise<T> => {
-    // The first wait spans Oh My Pi's startup, which no case can shorten.
-    const deadline = Math.max(Date.now() + STEP_DEADLINE_MS, spawnedAt + STARTUP_DEADLINE_MS);
-    for (;;) {
+    const answered = await until(what, async () => {
       if (closed.error !== undefined) throw closed.error;
       const value = await probe();
-      if (value !== undefined) return value;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-      // What the cases wait on — a request reaching the stand-in, a frame omp prints — has no
-      // event of its own to await.
-      await Bun.sleep(25);
-    }
+      return value === undefined ? undefined : { value };
+    });
+    return answered.value;
   };
 
   let taken = 0;
   let prompt: Record<string, unknown> | undefined;
   return {
+    ...(preload === undefined
+      ? {}
+      : { initialRegistrationError: () => readFile(refusalFile, "utf8") }),
     turns,
+    exited: rpc.exited,
+    pid: rpc.pid,
+    holder: () => roleHolder,
+    claimCount: () => claimCount,
+    claimPaths: () => claimPaths,
     async nextTurn(what) {
-      const turn = await until(what, () => turns[taken]);
+      const turn = await waitFor(what, () => turns[taken]);
       taken += 1;
       return turn;
     },
@@ -372,10 +420,11 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       prompt === undefined || prompt.success === true ? undefined : JSON.stringify(prompt),
     kept,
     async handedOver(what) {
-      const sent = await until(what, () => receipt);
+      const sent = await waitFor(what, () => receipt);
       await sent;
     },
-    claimedAfterReadyMs: () => claimAt - readyAt,
+    bootOrder: () => bootOrder,
+    armedBeforeReady: () => armedBeforeReady,
     runsEnded: () => runsEnded,
     async handOverOf(summary) {
       const files = (await readdir(sessions, { recursive: true })).filter((file) =>
@@ -388,20 +437,31 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       if (written.length !== 1) throw new Error(`want one card carrying ${summary}: ${written}`);
       return CardEntrySchema.parse(JSON.parse(written[0] ?? "")).details.handOver;
     },
+    claimSteps: readClaimSteps,
+    async roleClaimedAt() {
+      const entry = await waitFor("the role claim's transcript entry", async () => {
+        const files = (await readdir(sessions, { recursive: true })).filter((file) =>
+          file.endsWith(".jsonl")
+        );
+        if (files.length !== 1) return undefined;
+        return completeLines(await readFile(path.join(sessions, files[0] ?? ""), "utf8")).find(
+          (line) => line.includes('"envoy-role-claim"')
+        );
+      });
+      return Date.parse(RoleClaimEntrySchema.parse(JSON.parse(entry)).timestamp);
+    },
+    async stderrAtExit() {
+      await rpc.end();
+      const error = await rpc.closed.catch((closedOn: unknown) => closedOn);
+      return error instanceof Error ? error.message : String(error);
+    },
   };
 }
 
-/** A Messages request's conversation, as one string to find texts in. */
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-/**
- * The request of the running turn that carries `text`, the run kept going meanwhile: each
- * request before it is answered with a tool call the host runs to its end, so a message the
- * session took while a request was in flight reaches the model at one of the steps that follow.
- * An aside the host never put into this run reaches none of them, and the search fails.
- */
 async function stepUntilRead(worker: Worker, text: string, steps: number): Promise<Turn> {
   for (let step = 0; step < steps; step += 1) {
     const turn = await worker.nextTurn(`the run's model request carrying ${text}`);
@@ -411,28 +471,80 @@ async function stepUntilRead(worker: Worker, text: string, steps: number): Promi
   throw new Error(`${text} reached no model request within ${steps} steps of the task's run`);
 }
 
-// The first state the issue's third check names: the stand-in daemon answers `claims/ready` and
-// then sends the task, as the daemon does. The session's first turn is the task's, the task is
-// not refused, and the message kept for the role reaches the session inside that turn, because
-// the name is taken as that turn starts and the lane is handed over then. The case holds the
-// task's model request until the session has acknowledged the kept message, then keeps the run
-// going with tool calls: the aside the host took reaches the model at one of the run's next
-// steps, with no run of this session ended, and the host's own record of the hand-over says the
-// session took it with a run of its own active.
-//
-// At the commit before this change the boot claims the role before it calls ready, so the
-// stand-in listener hands the kept message over inside Oh My Pi's startup, where it is a startup
-// card whose wake starts the session's first turn. **The first assertion, that the session's
-// first model request carries the daemon's task, is the one that fails there**: that request is
-// the wake's, "1 Envoy message above arrived with no turn to read it". The daemon's prompt,
-// written once ready answered and read only when the startup drain is over, is refused with Oh
-// My Pi's own words — "Agent is already processing. Use steer() or followUp() to queue messages,
-// or wait for completion." — which the second assertion would name had the first one held (both
-// measured at 0c803aaa9 on 2026-11-09).
+test.skipIf(skip)(
+  "a worker starting during a daemon restart offers legion on its first turn",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({
+      boundMs: 120_000,
+      firstRegistrationRefusedAt: refusingOrigin(),
+    });
+    worker.deliver(TASK);
+    const turn = await worker.nextTurn(
+      "the worker's first model request after a refused connection"
+    );
+    const tools = z.array(z.object({ name: z.string() })).parse(turn.request.body.tools);
+    expect(tools.map((tool) => tool.name)).toContain("legion");
+    expect(await worker.initialRegistrationError?.()).toBe("ECONNREFUSED");
+    turn.reply("The worker has Legion.");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a worker exits without a turn and deregisters when the daemon stays unreachable",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const deregistered: string[] = [];
+    const worker = await startWorker({
+      boundMs: 120_000,
+      daemonURL: refusingOrigin(),
+      onDeregister: (session) => deregistered.push(session),
+    });
+    worker.deliver(TASK);
+    expect(await worker.exited).not.toBe(0);
+    expect(deregistered).toHaveLength(1);
+    expect(worker.turns).toEqual([]);
+    expect(await worker.stderrAtExit()).toContain("claims/register did not answer within");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a worker offers legion after Oh My Pi times out startup with the ready reply pending",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const readyAccepted = Promise.withResolvers<void>();
+    const releaseReply = Promise.withResolvers<void>();
+    const startupTimedOut = Promise.withResolvers<void>();
+    const worker = await startWorker({
+      boundMs: 120_000,
+      firstRegistrationRefusedAt: refusingOrigin(),
+      onFirstReady: () => {
+        readyAccepted.resolve();
+        return releaseReply.promise;
+      },
+      onStartupTimeout: startupTimedOut.resolve,
+    });
+    try {
+      await settled("the daemon to accept ready", readyAccepted.promise);
+      await settled("Oh My Pi to release the startup handler", startupTimedOut.promise);
+      worker.deliver(TASK);
+      const turn = await worker.nextTurn("the daemon's task after startup timed out");
+      const tools = z.array(z.object({ name: z.string() })).parse(turn.request.body.tools);
+      expect(tools.map((tool) => tool.name)).toContain("legion");
+      turn.reply("The worker has Legion.");
+    } finally {
+      releaseReply.resolve();
+    }
+  },
+  COLD_PANE_GUARD_MS
+);
+
 test.skipIf(skip)(
   "the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn",
   async () => {
-    // Past every wait of this case, so only the first turn can take the name.
+    useRowGuard(COLD_PANE_GUARD_MS);
     const worker = await startWorker({ boundMs: 120_000 });
     worker.deliver(TASK);
 
@@ -443,35 +555,134 @@ test.skipIf(skip)(
     await worker.handedOver("the session to take the message kept for its role");
     task.replyBlocks([call("read", { path: "." })]);
     const read = await stepUntilRead(worker, worker.kept, 3);
-    // Inside the task's own turn: no run of this session has ended since it started, and the
-    // host wrote the card as one taken while a run was active.
     expect(worker.runsEnded()).toBe(0);
     expect(await worker.handOverOf(worker.kept)).toBe("run-active");
+    expect(
+      (await worker.claimSteps()).flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))
+    ).toEqual(["first-turn"]);
+    expect(worker.armedBeforeReady()).toBe(false);
     read.reply("Read the task and the message.");
   },
-  CASE_TIMEOUT_MS
+  COLD_PANE_GUARD_MS
 );
 
-// The second state: the stand-in daemon sends no task at all, which is a role brought back with
-// none. No turn starts of its own accord, so the claim boot takes the name at its bound, the
-// stand-in listener hands the kept message over then, and that message starts the session's turn
-// — a worker that is only brought back still hears what waited for it.
-//
-// At the commit before this change the name is taken during the boot, before `claims/ready`, so
-// the first assertion — the claim reached the listener no sooner than the bound after the ready
-// — fails there with a negative measurement (−4 ms at 0c803aaa9 on 2026-11-09).
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const boundMs = 5_000;
     const worker = await startWorker({ boundMs });
 
     const woken = await worker.nextTurn("the turn the kept message started");
-    expect(worker.claimedAfterReadyMs()).toBeGreaterThanOrEqual(boundMs);
+    expect(worker.bootOrder()).toEqual(["ready", "claim"]);
+    expect(worker.armedBeforeReady()).toBe(false);
+    const steps = await worker.claimSteps();
+    const armed = steps.flatMap((step) => ("armed" in step ? [step] : []));
+    expect(armed).toEqual([{ armed: expect.any(Number), boundMs }]);
+    expect(steps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
+      "bound",
+    ]);
+    expect((await worker.roleClaimedAt()) - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(
+      boundMs
+    );
     expect(conversation(woken.request)).toContain(worker.kept);
-    // This session was sent nothing, so the turn it ran is the kept message's own.
     expect(worker.turns).toHaveLength(1);
     woken.reply("Read the message.");
   },
-  CASE_TIMEOUT_MS
+  COLD_PANE_GUARD_MS
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "a worker survives a lost role answer, but exits if another session takes the role",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const [recovered, contested] = await Promise.all([
+      startWorker({ boundMs: 0, resetFirst: true }),
+      startWorker({ boundMs: 0, resetFirst: true, takeover: true }),
+    ]);
+    await recovered.roleClaimedAt();
+    expect(recovered.claimCount()).toBe(3);
+    expect(recovered.holder()).not.toBe("");
+    process.kill(recovered.pid, 0);
+
+    expect(await contested.exited).toBe(1);
+    expect(contested.claimCount()).toBe(2);
+    expect(contested.holder()).toBe("ses_other");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a worker's first hard claim takes the role from its predecessor",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({ boundMs: 0, predecessor: "ses_predecessor" });
+    await worker.roleClaimedAt();
+    expect(worker.claimCount()).toBe(1);
+    expect(worker.holder()).not.toBe("ses_predecessor");
+    process.kill(worker.pid, 0);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "a lost first claim retries while its predecessor still holds the role",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const [worker, contested] = await Promise.all([
+      startWorker({
+        boundMs: 0,
+        predecessor: "ses_predecessor",
+        resetBeforeWrite: true,
+      }),
+      startWorker({
+        boundMs: 0,
+        predecessor: "ses_predecessor",
+        resetBeforeWrite: true,
+        takeover: true,
+      }),
+    ]);
+    await worker.roleClaimedAt();
+    expect(worker.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+    expect(worker.holder()).not.toBe("");
+    expect(worker.holder()).not.toBe("ses_predecessor");
+    process.kill(worker.pid, 0);
+
+    expect(await contested.exited).toBe(1);
+    expect(contested.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+    expect(contested.holder()).toBe("ses_other");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+const RETRY_FIRST_DELAY_MS = 50;
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "a worker keeps its conditional claim when a 503 reaches the outer retry",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({
+      boundMs: 0,
+      retryFirstDelayMs: RETRY_FIRST_DELAY_MS,
+      resetFirst: true,
+      conditional503: true,
+    });
+    await worker.roleClaimedAt();
+    expect(worker.claimCount()).toBe(3);
+    expect(worker.claimPaths()).toEqual([
+      "/v1/roles/set",
+      "/v1/roles/set-if-holder",
+      "/v1/roles/set-if-holder",
+    ]);
+    expect(worker.holder()).not.toBe("");
+    process.kill(worker.pid, 0);
+    expect(await worker.stderrAtExit()).toContain(
+      `claim of Envoy role ${CLAIM_TOKEN} was answered 503 at attempt 1; claiming it again in ${RETRY_FIRST_DELAY_MS} ms`
+    );
+  },
+  COLD_PANE_GUARD_MS
 );

@@ -1,24 +1,18 @@
-import { dispatchToolSpecs } from "../src/dispatch-tools";
+import { type DispatchToolSpec, dispatchToolSpecs } from "../src/dispatch-tools";
 import type { SchemaApi, SchemaNode } from "../src/tool-schema";
 
-// The slice of a schema the Go side needs to check a proposed call: what each argument holds,
-// whether it is required, and the names an enum allows. gen-go runs every dispatch tool's
-// arguments through a SchemaApi that records these calls instead of building zod, so the Go the
-// server validates a call with is the TypeScript declaration itself rather than a second copy
-// of it. Bounds (min, max) are left out on purpose: the server's own handler enforces them and
-// names them in its refusal, and a bound carried here would be a number nothing checks.
 type RecordedField = {
   kind: "string" | "number" | "boolean" | "enum" | "array" | "object" | "any";
   optional: boolean;
   nullable: boolean;
   description: string;
   values?: readonly string[];
+  min?: number;
+  max?: number;
   item?: RecordedField;
   fields?: [string, RecordedField][];
 };
 
-// One recorded node. Every modifier answers a new node, as zod's do, so a shared helper's
-// `.optional()` never reaches the node another route built from it.
 class RecordedNode implements SchemaNode<RecordedNode> {
   constructor(readonly field: RecordedField) {}
 
@@ -43,16 +37,13 @@ function recordedFields(shape: Record<string, RecordedNode>): [string, RecordedF
   return Object.entries(shape).map(([name, node]) => [name, node.field]);
 }
 
-// The facade the tool specs' arguments are written against, recording what each call declares.
-// `refineObject` records the object alone: a cross-field rule is the tool's and the route
-// handler's to enforce, and the catalogue's check is of the arguments an action names, not of
-// how they agree.
 const recordingApi: SchemaApi<RecordedNode> = {
-  string: () => recordedNode({ kind: "string" }),
-  number: () => recordedNode({ kind: "number" }),
+  string: (opts = {}) => recordedNode({ kind: "string", min: opts.min, max: opts.max }),
+  number: (opts = {}) => recordedNode({ kind: "number", min: opts.min, max: opts.max }),
   boolean: () => recordedNode({ kind: "boolean" }),
   enum: (values) => recordedNode({ kind: "enum", values }),
-  array: (item) => recordedNode({ kind: "array", item: item.field }),
+  array: (item, opts = {}) =>
+    recordedNode({ kind: "array", item: item.field, min: opts.min, max: opts.max }),
   unknown: () => recordedNode({ kind: "any" }),
   object: (shape) => recordedNode({ kind: "object", fields: recordedFields(shape) }),
   refineObject: (shape) => recordedNode({ kind: "object", fields: recordedFields(shape) }),
@@ -68,14 +59,10 @@ const toolFieldKinds = {
   any: "ToolFieldAny",
 } satisfies Record<RecordedField["kind"], string>;
 
-// A Go string literal of text: JSON's escapes are Go's for every character JSON escapes.
 function goString(text: string) {
   return JSON.stringify(text);
 }
 
-// One field as a composite literal with its type elided, the form gofmt leaves alone inside a
-// []ToolField. An array's element is rendered with no name, since it is the array's shape
-// rather than an argument a call names.
 function renderToolField(name: string, field: RecordedField): string {
   const parts = name === "" ? [] : [`Name: ${goString(name)}`];
   parts.push(`Kind: ${toolFieldKinds[field.kind]}`);
@@ -83,6 +70,8 @@ function renderToolField(name: string, field: RecordedField): string {
   if (field.nullable) parts.push("Nullable: true");
   if (field.description !== "") parts.push(`Description: ${goString(field.description)}`);
   if (field.values) parts.push(`Values: []string{${field.values.map(goString).join(", ")}}`);
+  if (field.min !== undefined) parts.push(`Min: new(float64(${field.min}))`);
+  if (field.max !== undefined) parts.push(`Max: new(float64(${field.max}))`);
   if (field.item) parts.push(`Item: &ToolField${renderToolField("", field.item)}`);
   if (field.fields) {
     const nested = field.fields.map(([key, value]) => `${renderToolField(key, value)},`).join("\n");
@@ -91,74 +80,42 @@ function renderToolField(name: string, field: RecordedField): string {
   return `{${parts.join(", ")}}`;
 }
 
-// The Go the action catalogue is built from: every dispatch tool with its own description, its
-// own arguments and a call those arguments accept. Which of them the catalogue holds is the
-// server's to decide from its own route table, so nothing here says which tool writes: this is
-// what the TypeScript knows and the Go cannot read.
-export function renderDispatchTools() {
-  const tools = dispatchToolSpecs
-    .map((spec) => {
-      const fields = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>)
-        .map(([name, field]) => `${renderToolField(name, field)},`)
-        .join("\n");
-      const parts = [
-        `Name: ${goString(spec.name)}`,
-        `Description: ${goString(spec.description)}`,
-        `Arguments: []ToolField{\n${fields}\n}`,
-        `Example: json.RawMessage(${goString(JSON.stringify(spec.example))})`,
-      ];
-      return `{\n${parts.join(",\n")},\n},`;
-    })
-    .join("\n");
-
-  return `// Code generated by packages/contracts/scripts/gen-go.ts from
+export function renderDispatchTools(
+  specs: readonly DispatchToolSpec[] = dispatchToolSpecs
+): Record<string, string> {
+  const files: Record<string, string> = {};
+  const header = `// Code generated by packages/contracts/scripts/gen-go.ts from
 // packages/contracts/src/dispatch-tools.ts. DO NOT EDIT.
 
-package contracts
-
+package toolspec
+`;
+  for (const [index, spec] of specs.entries()) {
+    const fields = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>)
+      .map(([name, field]) => `${renderToolField(name, field)},`)
+      .join("\n");
+    const parts = [
+      `Name: ${goString(spec.name)}`,
+      `Description: ${goString(spec.description)}`,
+      `Arguments: []ToolField{\n${fields}\n}`,
+      `Example: json.RawMessage(${goString(JSON.stringify(spec.example))})`,
+    ];
+    const next = specs[index + 1];
+    files[`dispatch_tool_${spec.name}_generated.go`] = `${header}
 import "encoding/json"
 
-// ToolFieldKind is what one argument of a dispatch tool holds.
-type ToolFieldKind string
-
-const (
-	ToolFieldString  ToolFieldKind = "string"
-	ToolFieldNumber  ToolFieldKind = "number"
-	ToolFieldBoolean ToolFieldKind = "boolean"
-	ToolFieldEnum    ToolFieldKind = "enum"
-	ToolFieldArray   ToolFieldKind = "array"
-	ToolFieldObject  ToolFieldKind = "object"
-	// ToolFieldAny is an argument whose shape the route reads for itself, such as a typed
-	// block's attributes.
-	ToolFieldAny ToolFieldKind = "any"
-)
-
-// ToolField is one argument a tool takes: an element of an array carries no name, and an
-// object's own arguments hang from Fields.
-type ToolField struct {
-	Name        string        \`json:"name,omitempty"\`
-	Kind        ToolFieldKind \`json:"kind"\`
-	Required    bool          \`json:"required,omitempty"\`
-	Nullable    bool          \`json:"nullable,omitempty"\`
-	Description string        \`json:"description,omitempty"\`
-	Values      []string      \`json:"values,omitempty"\`
-	Item        *ToolField    \`json:"item,omitempty"\`
-	Fields      []ToolField   \`json:"fields,omitempty"\`
-}
-
-// DispatchTool is one tool of the \`dispatch\` CLI as its spec states it: the name it is called
-// by, the whole description a model chooses it on, the arguments it takes and a call those
-// arguments accept.
-type DispatchTool struct {
-	Name        string          \`json:"name"\`
-	Description string          \`json:"description"\`
-	Arguments   []ToolField     \`json:"arguments"\`
-	Example     json.RawMessage \`json:"example"\`
-}
-
-// DispatchTools is every dispatch tool, in the order dispatch-tools.ts states them.
-var DispatchTools = []DispatchTool{
-${tools}
+var tool_${spec.name} = dispatchToolEntry{
+  next: ${next ? `&tool_${next.name}` : "nil"},
+  tool: DispatchTool{
+${parts.join(",\n")},
+},
 }
 `;
+  }
+  const first = specs[0];
+  if (!first) throw new Error("cannot generate an empty Dispatch tool catalogue");
+  files["dispatch_tools_head_generated.go"] = `${header}
+// DispatchTools is every dispatch tool, in the order dispatch-tools.ts states them.
+var DispatchTools = collectDispatchTools(&tool_${first.name})
+`;
+  return files;
 }

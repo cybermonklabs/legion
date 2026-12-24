@@ -1,6 +1,3 @@
-// A send marked with the role it is sent for: whose mark the send route takes, and how it keeps a
-// send whose role moved before it arrived.
-
 package main
 
 import (
@@ -9,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,15 +16,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// refuseRoleMark answers a send carrying role, before anything is read, when the mark is not
-// taken: from any caller but Dispatch's own principal it is the 403 naming the field
-// (roleMarkRefusal), and a role no claim can name is the 400 naming it. It reports whether it
-// answered; a send with no role is never answered here.
 func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, role string) bool {
 	if role == "" {
 		return false
 	}
-	if refusal := roleMarkRefusal(r, d.dispatchPrincipal); refusal != "" {
+	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "role"); refusal != "" {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "role")
 		return true
 	}
@@ -36,77 +31,149 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 	return false
 }
 
-// answerRoleSend reads the claim of the role a send is marked with (item.Role) before the send's
-// target, from the role bucket under the role routes' own bound (readRoleClaimHolder), never from
-// this listener's watched copy of it, and reports whether it answered the send. A claim naming the
-// target answers nothing, and the send goes on to its target. A claim naming another session, or
-// none, is a role that moved between Dispatch's resolution and this send, and the message is the
-// role's: it is kept for the role's next live holder (keepRoleSend), as a role publish that finds
-// no live holder is - unless the send asked connected_only, for a session running now, which is
-// the 409 a stopped target gives, with nothing kept, since a message kept for the role would reach
-// another session at a later time. A claim read that failed is its 503, or the unreadable claim's
-// answer.
-func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, request listenerwire.SendRequest, target string) bool {
-	if item.Role == "" {
-		return false
+func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
+	if request.ConnectedOnly {
+		refuseConnectedRoleMiss(w, record, item.Role)
+		return
 	}
-	holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
-	switch {
-	case errors.Is(err, store.ErrMalformedRoleClaim):
-		record.refuseRoleClaimUnreadable(w, item.Role, err)
-	case err != nil:
-		record.refuseBusUnavailable(w, err)
-	case holder == target:
-		return false
-	case request.ConnectedOnly:
-		record.refuse(w, http.StatusConflict, outcomeSessionStopped,
-			fmt.Sprintf("the session no longer holds role %s, and a send that asks for a running session keeps nothing", item.Role))
-	default:
-		keepRoleSend(w, d, record, charge, item, target, holder, expectsReplyAnswer(request.ExpectsReply))
+	var result roles.Resolution
+	if holder == "" {
+		result = roles.Resolution{State: roles.Unclaimed}
+	} else {
+		var err error
+		result, err = resolveRoleHolderFromLeaders(ctx, d, item.Role)
+		if err != nil {
+			refuseRoleClaimRead(w, record, item.Role, err)
+			return
+		}
 	}
-	return true
+	handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, keep, result)
 }
 
-// roleMarkRefusal is why a send carrying a role mark is refused, or "" for one this listener takes
-// it from: a request whose identity token proved dispatchPrincipal, Dispatch's own
-// (ENVOY_DISPATCH_PRINCIPAL, verifiedPrincipal). The mark decides who receives the message once
-// the role moves - the listener copies a marked message to the role's next holder, and keeps one
-// whose role moved before it arrived - so it is taken from Dispatch's verified identity alone, and
-// never from the body's source, which is the caller's own word. Every other caller is refused: a
-// session's broker token, the shared token, another service's identity token, no credential, and
-// any caller of a listener that names no Dispatch principal.
-func roleMarkRefusal(r *http.Request, dispatchPrincipal string) string {
+func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, bool) {
+	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
+	if err != nil {
+		refuseRoleClaimRead(w, record, item.Role, err)
+		return roles.Resolution{}, false
+	}
+	targetHoldsRole := result.Holder == target
+	switch {
+	case targetHoldsRole && result.State == roles.Live:
+		item.HolderEpoch = envelopeHolderEpoch(result.HolderEpoch)
+		return result, true
+	case request.ConnectedOnly && targetHoldsRole:
+		refuseConnectedRoleStopped(w, record, item.Role)
+	case request.ConnectedOnly:
+		refuseConnectedRoleMiss(w, record, item.Role)
+	default:
+		handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, keep, result)
+	}
+	return roles.Resolution{}, false
+}
+
+const connectedRoleSendRefusalSuffix = ", and a send that asks for a running session keeps nothing"
+
+func refuseConnectedRoleMiss(w http.ResponseWriter, record *requestRecord, role string) {
+	record.refuse(w, http.StatusConflict, outcomeSessionStopped,
+		fmt.Sprintf("the session no longer holds role %s"+connectedRoleSendRefusalSuffix, role))
+}
+
+func refuseConnectedRoleStopped(w http.ResponseWriter, record *requestRecord, role string) {
+	record.refuse(w, http.StatusConflict, outcomeSessionStopped,
+		fmt.Sprintf("the session holding role %s is not live"+connectedRoleSendRefusalSuffix, role))
+}
+
+func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role string, err error) {
+	if errors.Is(err, store.ErrMalformedRoleClaim) {
+		record.refuseRoleClaimUnreadable(w, role, err)
+		return
+	}
+	record.refuseBusUnavailable(w, err)
+}
+
+func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {
 	if dispatchPrincipal == "" {
-		return "role is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)"
+		return field + " is taken from Dispatch's own principal alone, and this listener names none (ENVOY_DISPATCH_PRINCIPAL)"
 	}
 	if principal := verifiedPrincipal(r); principal != dispatchPrincipal {
 		if principal == "" {
-			return "role is taken from Dispatch's own principal alone, and this request's credential proves no principal"
+			return field + " is taken from Dispatch's own principal alone, and this request's credential proves no principal"
 		}
-		return fmt.Sprintf("role is taken from Dispatch's own principal alone, and this request's credential proves %s", principal)
+		return fmt.Sprintf("%s is taken from Dispatch's own principal alone, and this request's credential proves %s", field, principal)
 	}
 	return ""
 }
 
-// keepRoleSend keeps item, a send marked with its role whose claim names holder rather than the
-// target the send names, for the role's next live holder, with the keep the publish route's role
-// send takes (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
-// now: a live holder that took the role while the send was on its way receives it at once. It
-// raises the role's wake report first, as the publish route's send to a role with no live holder
-// does (roleSend.noHolder): a role released with its pod is brought back only by the wake, and the
-// daemons decide what a wake of a role whose holder is live means. It answers the 202
-// listenerwire.KeptSendResponse, with the copy the lane holds as the record's envelope. The wake
-// costs the sender one, and so does a copy the keep stored; one the lane already held inside its
-// hour costs nothing (senderCharge). A keep that stored nothing is the bus-unavailable 503, which
-// the sender retries under the same key, and the lane stores that message once (bus.KeptMsgID); a
-// keep whose publish went unacknowledged may have stored the copy, so its 503 says so
-// (writeBusUnavailable, listenerwire.CodeMaybeStored) and it costs the sender as a stored one.
-func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, target, holder string, expectsReply json.RawMessage) {
-	reportRoleWake(d, d.delivery.logger, item.Role)
+const keepForField = "keep_for"
+
+func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw, role string) (time.Duration, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, keepForField)
+	fromDispatch := refusal == ""
+	if !fromDispatch && !daemonCaller(r) {
+		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+			refusal+"; a Legion daemon's own broker token may send it too, and this request's credential is not one", keepForField)
+		return 0, true
+	}
+	if role == "" {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, keepForField+" requires a role publish or a role-marked send", keepForField)
+		return 0, true
+	}
+	most := maxRoleKeepWindow
+	if !fromDispatch {
+		most = roleKeepWindow
+		caller, _ := brokerCaller(r)
+		if _, own := roleNameOfProjects(role, caller.Projects); !own {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+				fmt.Sprintf("%s is taken from a Legion daemon's token for a role of its own project, %s, alone, and role %s is not one", keepForField, strings.Join(caller.Projects, ", "), role), keepForField)
+			return 0, true
+		}
+	}
+	keepFor, ok := bus.ParseKeepFor(raw)
+	if !ok || keepFor > most {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+			fmt.Sprintf("%s must be a Go duration in whole minutes from %s to %s", keepForField, time.Minute, most), keepForField)
+		return 0, true
+	}
+	return keepFor, false
+}
+
+func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
+	if result.State != roles.Live {
+		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
+			roleToken: item.Role, stampSender: true,
+			optedOut: optedOutOfHandoff(request.MessageBody),
+		}, record, sender, item)
+		if err != nil {
+			record.refuseBusUnavailable(w, err)
+			return
+		}
+		if handed != nil {
+			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
+			return
+		}
+		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
+			reportRoleWake(d, d.delivery.logger, item.Role, false)
+			charge.woke()
+			record.refuseRoleSendNoSourceSession(w, item.Role, result)
+			return
+		}
+	}
+	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, keep.For); refusal != nil {
+		record.refuseBusUnavailable(w, refusal)
+		return
+	}
 	charge.woke()
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item)
+	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
+}
+
+func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
+	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
-		charge.published(bus.StoredAck{}, err)
+		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))
 		return
 	}
@@ -115,14 +182,15 @@ func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord,
 	} else {
 		charge.stored()
 	}
-	*item = kept.item
+	duplicate := record.answerStored(item, kept.item, sender)
 	record.holder = holder
 	record.acceptWith(w, http.StatusAccepted, listenerwire.KeptSendResponse{
-		Envelope:     kept.item,
-		ExpectsReply: expectsReply,
+		Envelope:     *item,
+		ExpectsReply: expectsReplyAnswer(expectsReply, item.ExpectsReply),
 		Recipient:    target,
 		Holder:       holder,
 		Kept:         true,
 		KeptUntil:    kept.until,
+		Duplicate:    duplicate,
 	})
 }

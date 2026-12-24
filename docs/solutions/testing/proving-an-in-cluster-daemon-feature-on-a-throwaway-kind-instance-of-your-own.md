@@ -1,5 +1,5 @@
 ---
-title: "Proving an in-cluster daemon feature on a throwaway kind instance of your own: the standing order's correction, the branch image by digest, a short resync, one relayed root event, an inert controller, and a teardown that leaves nothing"
+title: "Proving an in-cluster daemon feature on a throwaway kind instance of your own: the order's correction, the branch image by digest, a short resync, one relayed root event, an inert controller, and a teardown that leaves nothing"
 category: testing
 tags:
   - kind
@@ -30,7 +30,7 @@ symptoms:
   - "your rig's daemon grows trees for LEGSMOKE issues you never created"
 applies_when:
   - Proving a `runtime: kubernetes` daemon change before READY (spec acceptance that names a kind check)
-  - Deciding what a worker may stand up on the shared dev box after the 2026-09-13 order and its 2026-09-14 correction
+  - Deciding what a worker may stand up on the shared dev box after the order and its correction
   - Building the worker image for an unmerged branch
 ---
 
@@ -40,11 +40,13 @@ applies_when:
 
 ## The order and its correction
 
-Sami's standing order of 2026-09-13 (19:00Z, via the operator) withdrew every pre-merge rig:
+At 19:00Z on 2026-09-13, Sami asked for the Legion smoke rig to be shut down (his words are
+relayed verbatim in https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554).
+The order that followed was broader:
 no smoke rig, no scratch daemon, no throwaway NATS or tmux server, no throwaway OMP profile —
 [pre-merge-surface-withdrawn-by-standing-order](../legion/pre-merge-surface-withdrawn-by-standing-order-what-the-pr-carries-instead.md)
-records how a pull request carries its proof when the surface is withdrawn. On 2026-09-14 at
-19:41Z Sami corrected it (LEGION-25 spec v21): a worker **may** build a throwaway instance of
+records how a pull request carries its proof when the surface is withdrawn. The order was later
+corrected: a worker **may** build a throwaway instance of
 its own — its own cluster, containers, ports, state directory, tmux server, and OMP profile —
 and **must** tear it down; what stays forbidden is the shared dev-box daemon and its state, the
 operator's `~/.omp/profiles/legion` and `~/.config/legion/*`, another issue's rig, and any pane
@@ -52,7 +54,8 @@ the worker did not start. Under the correction a reachable surface is not "withd
 Kubernetes-runtime change the kind check is required before READY, the implementer runs it on
 an instance of their own, and the tester runs it again on a *separate* instance of their own
 (LEGION-25: `legion-25b` and `legion-25t`, reproducing observation for observation). Ask the
-architect which order applies before writing "withdrawn"; do not assume the 09-13 text.
+architect which order applies before writing "withdrawn"; do not assume the order's text before
+its correction.
 
 ## The recipe (what cost time to learn)
 
@@ -72,8 +75,9 @@ legion/<KEY>` builds the branch head; off `main` the workflow publishes
 digest from the run's summary and pin it in *both*
 places — the overlay's kustomize `images:` and `runtime.kubernetes.image` in the overlay's
 `legion.yaml`. The probe pod is your first assertion: its log must read `probe-image: OK (…)
-… daemon-api-version=<the branch's LEGION_DAEMON_API_VERSION>`; with the branch's contract
-bumped, main's image fails that line by design (`plugin-daemon-api-contract-version-gate`).
+… daemon-api-version=<n>`, `<n>` being the branch's number, which `bash scripts/daemon-contract.sh
+<the image's commit>` prints; with the branch adding a contract entry, main's image fails that line
+by design (`plugin-daemon-api-contract-version-gate`).
 Note the code head the image was built from in the proof: a later conflict-forced rebase
 carries the same code under a new SHA, and the record has to say which one the pod ran.
 

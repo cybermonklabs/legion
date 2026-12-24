@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// R12: an ask or comment written on a document without an anchor belongs to the version current
-// when it was written, and an approval request to the version it named when it opened. A later
-// version of the document moves neither, though it moves the approval request's own
-// approval.version: the graph reads the version recorded at the write, never the document's
-// latest version or the request's current one.
 func TestALaterVersionMovesNoUnanchoredItemsVersion(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")

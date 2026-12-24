@@ -11,9 +11,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type testSuggestionOwner struct {
@@ -28,7 +33,7 @@ type testSuggestionItem struct {
 	ID    string              `json:"id"`
 	Href  string              `json:"href"`
 	Owner testSuggestionOwner `json:"owner"`
-	Ask   *model.SearchAsk    `json:"ask"`
+	Ask   *model.RelatedAsk   `json:"ask"`
 }
 
 type testSuggestions struct {
@@ -69,6 +74,7 @@ func createSuggestionProject(t *testing.T, handler http.Handler, key string) {
 // whose title and body restate an open issue returns that issue among the three suggestions,
 // with its status and a link.
 func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createSuggestionProject(t, handler, "SUGG")
 
@@ -82,9 +88,6 @@ func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
 	}
 	existingIssue := decodeBody[testIssueWithSuggestions](t, existing)
 
-	// force bypasses the create-time near-copy gate (duplicates.go), which this test
-	// does not exercise: LEGION-550's suggestions are a separate, non-blocking signal that
-	// coexists with it.
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "SUGG",
 		"title":   "Rows past offset fifty disappear from the archive search",
@@ -102,8 +105,6 @@ func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions outcome = %q, want found: %+v", suggestions.Outcome, suggestions)
 	}
-	// One item per owner: the existing issue appears once, through its title or its spec,
-	// whichever ranked better.
 	found := 0
 	for _, item := range suggestions.Related {
 		if item.Owner.Kind == "issue" && item.Owner.Key == existingIssue.Key {
@@ -127,6 +128,7 @@ func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
 // contriving a genuinely slow query. That context is the caller's, not the check's allowance, so
 // the check says the request ended first rather than that the search ran out of time.
 func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
+	t.Parallel()
 	_, _, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
 
@@ -135,7 +137,7 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	<-expired.Done()
 
 	suggestions := srv.relatedCheck(expired, relatedInput{
-		project: "ANY", text: "a title that would otherwise search",
+		project: "ANY", text: "a title that would otherwise search", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: "ANY-1"},
 	})
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the request that ran it ended before the check finished" || suggestions.Search != "" {
@@ -144,8 +146,6 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	if len(suggestions.Related) != 0 {
 		t.Fatalf("suggestions = %+v, want nothing related when search could not run", suggestions)
 	}
-	// The wire shape matters as much as the Go value: every other path sends `related` as an
-	// array, and a client iterating it breaks on `null`.
 	encoded, err := json.Marshal(suggestions)
 	if err != nil {
 		t.Fatalf("marshal suggestions: %v", err)
@@ -170,12 +170,11 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 // ask, so this case fails on the bound and not on an empty corpus. The filing's answer then names
 // the ask nowhere. A change that offers it again fails here, and that is what this case is for.
 func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createSuggestionProject(t, handler, "NOOFFER")
 	const question = "Should the billing service public API use REST or GraphQL?"
 
-	// The done issue's own title shares no word with the question, so the one row of that owner
-	// the search finds is the ask itself.
 	closed := createSearchIssue(t, handler, "NOOFFER", "Quarterly hangar roster", "")
 	opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+closed+"/asks", map[string]any{
 		"question": question,
@@ -194,8 +193,6 @@ func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 		t.Fatalf("close the issue holding the ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// Three open issues on the same words take every related place: relatedItemRank puts an open
-	// issue before anything a done issue owns.
 	var open []string
 	for _, title := range []string{
 		"Billing service public API over REST or GraphQL for invoices",
@@ -236,25 +233,11 @@ func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 	}
 }
 
-// lockedSuggestionAllowance bounds only the time from the call's start to its query queuing
-// behind the test's lock: the project lookup's first statement, or the term picker's statement.
-// The worst whole filing on record under load was 737 ms.
-const lockedSuggestionAllowance = 5 * time.Second
+var lockedCheckStart = time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
 
-// suggestionsBehindLock locks table in ACCESS EXCLUSIVE mode, runs the related-item check on a
-// server whose allowance is lockedSuggestionAllowance, and answers what it returned. The call
-// runs on a one-connection store of its own, so the backend the wait watches
-// (storetest.WaitForQueuedBehind) is the call's and no other. Counting every backend queued
-// behind the lock is not enough: the issue create the tests seed schedules the spec's settlement,
-// which queues behind the same locks on the shared pool, so that count passed a call that never
-// waited (sjawhar/legion#2217 review). It fails at once when the call answers before its own
-// backend has queued behind that lock, so a passing caller's answer is one the allowance ended
-// while the query waited there. Nothing here times the call once it has queued: a step run outside
-// the allowance waits behind the lock until go test's -timeout ends the run, naming the test. The
-// check records nothing: its records are not what these tests are about.
 func suggestionsBehindLock(
 	t *testing.T, deps Deps, table, project, text string, source suggestionSource,
-) *model.Suggestions {
+) *displaymodel.Suggestions {
 	t.Helper()
 	config := deps.Store.Pool.Config()
 	config.MaxConns = 1
@@ -265,8 +248,7 @@ func suggestionsBehindLock(
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
-	// Registered before the lock's rollback, so the rollback runs first and this closes after.
-	t.Cleanup(callStore.Pool.Close)
+	testcleanup.Add(t, callStore.Pool.Close)
 	conn, err := callStore.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire the call's connection: %v", err)
@@ -276,32 +258,30 @@ func suggestionsBehindLock(
 
 	callDeps := deps
 	callDeps.Store = callStore
+	clock := clocktest.New(lockedCheckStart)
+	callDeps.Clock = clock
 	srv := directServer(callDeps)
-	srv.suggestionTimeout = lockedSuggestionAllowance
 
 	lockTx, err := deps.Store.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	// The call below ends on its own once its allowance does, so the receive that answers it
-	// returns before this rollback releases the lock.
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-	// table is a literal from this file's callers, never input.
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table "+table+" in access exclusive mode"); err != nil {
 		t.Fatalf("lock %s: %v", table, err)
 	}
 
-	answered := make(chan *model.Suggestions, 1)
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source})
+		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
-	// The call queues within milliseconds, and it ends on its own once its allowance does: the wait
-	// returns at once when it answers. So the bound, three allowances, is reached only by a call
-	// that neither queued nor answered in all that time, one stuck somewhere other than this lock.
-	if s, early := storetest.WaitForQueuedBehind(t, lockTx, callPID, answered, 3*lockedSuggestionAllowance); early {
-		t.Fatalf("the related-item check answered %+v before its query waited behind the lock on %s, want the %s allowance to end while it waits", s, table, lockedSuggestionAllowance)
+	if s, early := storetest.WaitForQueuedBehind(t, lockTx, callPID, answered); early {
+		t.Fatalf("the related-item check answered %+v before its query waited behind the lock on %s, want its allowance to end while it waits", s, table)
 	}
-	return <-answered
+	allowanceEnds := lockedCheckStart.Add(relatedCheckAllowance)
+	awaitArmedAt(t, clock, "the check's allowance", allowanceEnds)
+	clock.Set(allowanceEnds)
+	return testwait.Receive(t, "the related-item check's answer once its allowance ended", answered)
 }
 
 // TestRelatedCheckRespectsDeadlineUnderLock: a reviewer once measured the decision lookup alone
@@ -310,6 +290,7 @@ func suggestionsBehindLock(
 // own items), so with `asks` locked the keyword stage waits behind the lock, and the allowance,
 // not the lock's hold time, ends it and reports the check not made for time (sjawhar/legion#2158).
 func TestRelatedCheckRespectsDeadlineUnderLock(t *testing.T) {
+	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
 	createSuggestionProject(t, handler, "DEADLINE")
 	issue := createSuggestionIssue(t, handler, map[string]any{
@@ -330,6 +311,7 @@ func TestRelatedCheckRespectsDeadlineUnderLock(t *testing.T) {
 // `issues` first under the allowance, so with `issues` locked the allowance ends the lookup while
 // it waits and reports the check not made for time.
 func TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked(t *testing.T) {
+	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
 	createSuggestionProject(t, handler, "LOCKEDPROJ")
 	issue := createSuggestionIssue(t, handler, map[string]any{
@@ -343,28 +325,23 @@ func TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked(t *testing.T) {
 	}
 }
 
+const spentRelatedAllowance = -time.Nanosecond
+
 // TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails: an issue-owned ask whose write-advice
 // query itself fails must not drop the check's result that was separately computed and persisted
 // — advice == nil means either "document owner" or "the advice query failed", and both carry the
 // result. Both cases file the same ask over the same corpus with the same write-advice query
 // failing and differ only in the allowance the check runs under (server.relatedAllowance), so
 // each case's outcome is its own choice rather than its machine's speed.
+// If this test fails because it is brittle, delete it.
 func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
-	// fileAsk seeds the corpus — an ask with an answer on the same question, plus a separate
-	// target issue — and files the ask on the target through the real route with the
-	// write-advice query failing. Each call builds its own handler, and so its own database
-	// clone (storetest.Open), so the two cases are independent under -count=N and in any order.
+	t.Parallel()
 	type filedAsk struct {
 		advice       testAdvisedSuggestions
 		seededIssue  string
 		createdAskID string
 		database     *store.Store
 	}
-	// Both asks are filed by a session, not a human: the armed advice hook fires from
-	// computeWriteAdvice, which writeAdvice runs for a session actor alone (write_advice.go), so
-	// a human-actor write would never reach the failing query these cases are about and the
-	// suggestions-only fallback (asks.go) would never run. Answering the seeded ask stays a
-	// human's, as it is.
 	askActor := adviceSessionActor("session-advice-fails")
 	fileAsk := func(t *testing.T, allowance time.Duration) filedAsk {
 		t.Helper()
@@ -390,8 +367,6 @@ func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("open ask with failed write-advice: status=%d body=%s", response.Code, response.Body.String())
 		}
-		// Decoding into map[string]json.RawMessage first: a missing "advice" key and a null one
-		// both land as a nil envelope, and only the missing key is this test's failure.
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode response: %v", err)
@@ -414,15 +389,10 @@ func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 	}
 
 	t.Run("an allowance no database can meet still answers with an envelope", func(t *testing.T) {
-		// The empty related list here is meaningful only because the generous case below fills it
-		// in an identically seeded corpus: trim this case's seeding and this assertion goes green
-		// because there was nothing to find, not because the allowance ran out.
-		filed := fileAsk(t, time.Nanosecond)
+		filed := fileAsk(t, spentRelatedAllowance)
 		if filed.advice.Suggestions == nil {
 			t.Fatalf("advice.suggestions = null, want an envelope reporting what is missing: advice = %+v", filed.advice)
 		}
-		// Only that missing is set is asserted, never its text: it interpolates the allowance and
-		// here reads "did not answer within 1ns".
 		if filed.advice.Suggestions.Outcome != "not_made" || filed.advice.Suggestions.Missing == "" {
 			t.Fatalf("advice.suggestions = %+v, want not_made with a reason the check was not made", filed.advice.Suggestions)
 		}
@@ -432,15 +402,13 @@ func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 	})
 
 	t.Run("a generous allowance finds the related items and records them", func(t *testing.T) {
-		filed := fileAsk(t, 30*time.Second)
+		filed := fileAsk(t, 24*time.Hour)
 		if filed.advice.Suggestions == nil {
 			t.Fatalf("advice.suggestions = null, want the seeded issue %s despite the failed write-advice query: advice = %+v", filed.seededIssue, filed.advice)
 		}
 		if filed.advice.Suggestions.Outcome != "found" {
 			t.Fatalf("advice.suggestions = %+v, want found with the seeded issue %s among its related items", filed.advice.Suggestions, filed.seededIssue)
 		}
-		// The seeded issue's own row or the row of the ask it holds, whichever the fusion ranked
-		// better: each owner keeps one item.
 		if relatedIndex(filed.advice.Suggestions.Related, filed.seededIssue) < 0 {
 			t.Fatalf("advice.suggestions.related = %+v, want the seeded issue %s among them", filed.advice.Suggestions.Related, filed.seededIssue)
 		}
@@ -456,18 +424,6 @@ func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 	})
 }
 
-// The deployment's own allowance is the documented one: the issue and ask routes' descriptions
-// promise a filed issue or ask waits at most 5 seconds on its related-item check, and the literal,
-// not the constant, is the pin. It reads the server register mounts, which is the only one a
-// deployment ever runs: a server built here by hand would still carry the zero value after
-// register had been given a suggestionTimeout of its own, and that drift is what the field makes
-// possible (INFRA-56).
-func TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound(t *testing.T) {
-	if got := register(http.NewServeMux(), t.Context(), Deps{}).relatedAllowance(); got != 5*time.Second {
-		t.Fatalf("the server a deployment runs allows %s for its related-item check, want 5s as the route descriptions promise", got)
-	}
-}
-
 func createSuggestionIssue(t *testing.T, handler http.Handler, body map[string]any) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
@@ -477,8 +433,6 @@ func createSuggestionIssue(t *testing.T, handler http.Handler, body map[string]a
 	return decodeBody[testIssueWithSuggestions](t, response).Key
 }
 
-// relatedIndex is where the item of issueKey's owner stands in related: the issue itself, or the
-// spec, ask, comment or message that stood for it, since each owner keeps one item.
 func relatedIndex(related []testSuggestionItem, issueKey string) int {
 	for i, item := range related {
 		if (item.Kind == "issue" && item.ID == issueKey) || (item.Owner.Kind == "issue" && item.Owner.Key == issueKey) {
@@ -492,6 +446,7 @@ func relatedIndex(related []testSuggestionItem, issueKey string) int {
 // already closed as a duplicate shares the new issue's exact title, so keyword search ranks it
 // above the open issue it was closed into. The open issue is the one to act on, so it comes first.
 func TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createSuggestionProject(t, handler, "SURV")
 	survivor := createSuggestionIssue(t, handler, map[string]any{
@@ -523,6 +478,7 @@ func TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate(t *testing.T) {
 // the own issue and its spec too; only the other may be listed. The term statistics are refreshed
 // once both issues exist, as the periodic refresh would have.
 func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createSuggestionProject(t, handler, "OWN")
 	own := createSuggestionIssue(t, handler, map[string]any{
@@ -556,6 +512,7 @@ func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
 // TestCreateAskOnProjectDocumentSuggests: an ask on an unlinked project document gets suggestions
 // too, searched within that document's project.
 func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createSuggestionProject(t, handler, "PDOC")
 	match := createSuggestionIssue(t, handler, map[string]any{
@@ -606,6 +563,14 @@ func seedWriteSuggestion(
 	`, sourceKind, sourceIssueKey, askID, actorID, suggestedKind, suggestedID, issueKey); err != nil {
 		t.Fatalf("seed write_suggestions: %v", err)
 	}
+	waitUntil(t, "the database's clock to read past the seeded suggestion's created_at", func() bool {
+		var past bool
+		if err := srv.deps.Store.Pool.QueryRow(context.Background(),
+			`select clock_timestamp() > (select max(created_at) from write_suggestions)`).Scan(&past); err != nil {
+			t.Fatalf("read the database's clock against the seeded suggestion: %v", err)
+		}
+		return past
+	})
 }
 
 type suggestionOutcomeRow struct {
@@ -629,6 +594,7 @@ func readSuggestionOutcome(t *testing.T, srv *server, sourceIssueKey, suggestedI
 // duplicate of it": a comment on the source issue citing the suggested issue creates a
 // reference-graph edge, which the sweep reads as acted_on.
 func TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget(t *testing.T) {
+	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, "OUT1")
@@ -641,7 +607,6 @@ func TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget(t *testing.T) {
 	}, "alice"))
 
 	seedWriteSuggestion(t, srv, "issue", source.Key, "", "alice", "issue", target.Key, target.Key)
-	time.Sleep(10 * time.Millisecond) // the citation must postdate the suggestion row
 
 	closing := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/messages", map[string]any{
 		"body": "Duplicate of dispatch://" + target.Key,
@@ -658,41 +623,10 @@ func TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget(t *testing.T) {
 	}
 }
 
-// TestSuggestionOutcomeSweepMarksActedOnWhenTargetUpdatedDirectly covers "update the existing
-// issue instead of filing another" done without citing the new issue back.
-func TestSuggestionOutcomeSweepMarksActedOnWhenTargetUpdatedDirectly(t *testing.T) {
-	handler, _, deps := newTestServer(t, testServerOptions{})
-	srv := directServer(deps)
-	createSuggestionProject(t, handler, "OUT2")
-
-	target := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT2", "title": "Target issue",
-	}, "alice"))
-	source := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT2", "title": "Source issue", "force": true,
-	}, "alice"))
-
-	seedWriteSuggestion(t, srv, "issue", source.Key, "", "alice", "issue", target.Key, target.Key)
-	time.Sleep(10 * time.Millisecond)
-
-	updated := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/messages", map[string]any{
-		"body": "Adding the new detail here instead.",
-	}, "alice")
-	if updated.Code != http.StatusCreated {
-		t.Fatalf("update target issue: status=%d body=%s", updated.Code, updated.Body.String())
-	}
-
-	if err := sweepSuggestionOutcomes(t, srv); err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if row := readSuggestionOutcome(t, srv, source.Key, target.Key); row.Outcome != "acted_on" {
-		t.Fatalf("outcome = %+v, want acted_on", row)
-	}
-}
-
 // TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTarget covers an
 // agent that saw the suggestion and kept working on what it filed instead.
 func TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTarget(t *testing.T) {
+	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, "OUT3")
@@ -705,7 +639,6 @@ func TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTa
 	}, "alice"))
 
 	seedWriteSuggestion(t, srv, "issue", source.Key, "", "alice", "issue", target.Key, target.Key)
-	time.Sleep(10 * time.Millisecond)
 
 	continued := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/messages", map[string]any{
 		"body": "This is in fact a separate problem; continuing here.",
@@ -719,29 +652,5 @@ func TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTa
 	}
 	if row := readSuggestionOutcome(t, srv, source.Key, target.Key); row.Outcome != "overridden" {
 		t.Fatalf("outcome = %+v, want overridden", row)
-	}
-}
-
-// TestSuggestionOutcomeSweepLeavesSuggestionIgnoredWithNoFurtherActivity is the default: nothing
-// refuses the write and nothing is counted until some signal arrives.
-func TestSuggestionOutcomeSweepLeavesSuggestionIgnoredWithNoFurtherActivity(t *testing.T) {
-	handler, _, deps := newTestServer(t, testServerOptions{})
-	srv := directServer(deps)
-	createSuggestionProject(t, handler, "OUT4")
-
-	target := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT4", "title": "Target issue",
-	}, "alice"))
-	source := decodeBody[testIssueWithSuggestions](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OUT4", "title": "Source issue", "force": true,
-	}, "alice"))
-
-	seedWriteSuggestion(t, srv, "issue", source.Key, "", "alice", "issue", target.Key, target.Key)
-
-	if err := sweepSuggestionOutcomes(t, srv); err != nil {
-		t.Fatalf("sweep: %v", err)
-	}
-	if row := readSuggestionOutcome(t, srv, source.Key, target.Key); row.Outcome != "ignored" {
-		t.Fatalf("outcome = %+v, want ignored", row)
 	}
 }

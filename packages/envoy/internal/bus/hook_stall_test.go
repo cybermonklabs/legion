@@ -3,6 +3,7 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,19 +11,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The acceptance clause this holds: a hook failure the recovery repairs by itself logs no ERROR.
-// The retry itself is not what it pins - that is
-// TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent's - but the report of
-// it. The regression it catches: a rewatch that fails once after a server restart and succeeds a
-// second later pages as an ERROR, which is the level a stall nothing repairs must have for
-// itself. So the failed run reports at WARN, the whole restart logs no ERROR at all, and
-// HookStall, which /healthz reads, is back to no stall and no error once the retry has covered
-// the reconnect.
 func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	clientLogs := captureBusLogs()
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithReconnectWait(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -32,25 +28,21 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
 		defer func() { hooked <- struct{}{} }()
 		if runs.Add(1) == 1 {
-			// The first run times out on a server that is still coming back, as a watcher's
-			// rewatch does when its ordered consumer is not created in time.
 			return context.DeadlineExceeded
 		}
 		return nil
 	})
 
-	logs := captureBusLogs(t)
+	logs := clientLogs.fromHere()
 	srv.Stop(t)
+	waitFor(t, "the client to read the server's stop as a lost connection", client.Conn.IsReconnecting)
 	srv.Start(t)
-	for run := 1; run <= 2; run++ {
-		select {
-		case <-hooked:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the reconnect hooks ran %d time(s); want the failed run and the retry", run-1)
-		}
+	if err := client.Conn.ForceReconnect(); err != nil {
+		t.Fatalf("end the reconnect's back-off: %v", err)
 	}
-	// The retry clears the stall as it records the events it covered, just after the hook returned.
-	waitFor(t, 15*time.Second, "the retry that covered the reconnect", func() bool {
+	testwait.Receive(t, "the reconnect hooks' failed run", hooked)
+	testwait.Receive(t, "the reconnect hooks' retry", hooked)
+	waitFor(t, "the retry that covered the reconnect", func() bool {
 		stall, hookErr := client.HookStall()
 		return stall == 0 && hookErr == nil
 	})
@@ -65,17 +57,11 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 	}
 }
 
-// The acceptance clause this holds: the stall is exposed so cmd/listener can answer 200
-// "degraded" on /healthz. A rewatch that keeps failing ends no watcher, so nothing else tells the
-// listener its caches are off their buckets: before HookStall, hooks that never succeeded were
-// invisible to /healthz, which is the regression this catches. HookStall reports the time since
-// the connection event they have not covered, measured on the client's own clock
-// (bus.WithReconnectErrClock, so the test moves bus.RepairGrace rather than waiting it out), and
-// the error of the last run that failed, so the answer names what is broken and for how long.
 func TestHookStallReportsTheStallAndTheLastHookError(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	clock := &reconnectErrClock{now: time.Now()}
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReconnectErrClock(clock.Now))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReconnectErrClock(clock.Now), bus.WithLogger(slog.New(slog.DiscardHandler)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -83,17 +69,14 @@ func TestHookStallReportsTheStallAndTheLastHookError(t *testing.T) {
 	errRewatch := errors.New("rewatch interest cache: nats: no responders available for request")
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error { return errRewatch })
 
-	captureBusLogs(t)
 	if err := client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	waitFor(t, 30*time.Second, "the failed run of the hooks to be recorded", func() bool {
+	waitFor(t, "the failed run of the hooks to be recorded", func() bool {
 		_, hookErr := client.HookStall()
 		return hookErr != nil
 	})
 
-	// The clock has not moved since the reconnect it timed, so there is no stall yet: the recovery
-	// is retrying, and the error alone does not make /healthz answer degraded.
 	stall, hookErr := client.HookStall()
 	if stall != 0 || !errors.Is(hookErr, errRewatch) {
 		t.Fatalf("HookStall() = (%v, %v) before the clock moved; want (0, %v)", stall, hookErr, errRewatch)

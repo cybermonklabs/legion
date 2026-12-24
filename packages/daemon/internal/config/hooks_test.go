@@ -1,18 +1,18 @@
 package config
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A file that names `hooks:` runs the hooks it names and no default beside them, read whole and
-// in file order: the first over every move back (`moves: any`) with its words in the key, the
-// second over two named moves with the file they are read from. The file the second names is
-// never written here, because this loader reads no file it names: the path is resolved against
-// the configuration's directory and kept (boot reads the words, ReadHookPrompt).
 func TestLoadReadsTheHooks(t *testing.T) {
 	path := writeConfigFile(t, minimalFile+`hooks:
   - name: stuck
@@ -51,10 +51,6 @@ func TestLoadReadsTheHooks(t *testing.T) {
 	}
 }
 
-// A file that names no `hooks:` key runs the one hook the daemon ships (DefaultHooks), and one
-// that writes the empty list runs none: the empty list is the operator switching the shipped hook
-// off, which is why the key is read as a pointer. The default's words are pinned here, since they
-// are what a deployment that configures nothing puts in front of its workers.
 func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
@@ -63,10 +59,13 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 	want := []Hook{{
 		Name: "work-back", On: "work_back", Every: 5,
 		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer},
-		Prompt: "We read no progress on this issue: its work has gone back the number of times recorded below. Report to the architect what is in your way, in your own words. The architect takes a step back, reads what each of you says, and decides the path. Carry on with the work while you wait, and say so if you read it as on track.",
+		Prompt: DefaultWorkBackPrompt,
 	}}
 	if !reflect.DeepEqual(cfg.Hooks, want) {
 		t.Errorf("Hooks without the key = %+v, want the shipped hook %+v", cfg.Hooks, want)
+	}
+	if DefaultWorkBackPrompt == "" {
+		t.Error("the shipped hook carries no words, so it would put nothing in front of its roles")
 	}
 
 	off, err := Load(writeConfigFile(t, minimalFile+"hooks: []\n"), noEnv)
@@ -78,6 +77,102 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 	}
 }
 
-// aHook is minimalFile carrying the hooks the row writes, as a flow sequence so one row of
-// TestLoadRefuses is one line: every refusal of a single hook names it `hooks[0]`.
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
+
+func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
+	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step"} {
+		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
+		if err != nil {
+			t.Fatalf("Load(moves: [%s]): %v", move, err)
+		}
+		if len(cfg.Hooks) != 1 || !reflect.DeepEqual(cfg.Hooks[0].Moves, []string{move}) {
+			t.Fatalf("Hooks of moves: [%s] = %+v, want the one move", move, cfg.Hooks)
+		}
+	}
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [testing-testing], roles: [tester], prompt: Words.}")), noEnv)
+	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`
+	if err == nil || err.Error() != want {
+		t.Fatalf("Load(moves: [testing-testing]) error = %v, want %q", err, want)
+	}
+}
+
+func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
+	noLine := []string{
+		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
+		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
+		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
+		"step-retro", "step-merging",
+	}
+	loaded := 0
+	for _, move := range phase.MovePairs() {
+		_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
+		if !slices.Contains(noLine, move) {
+			if err != nil {
+				t.Errorf("Load(moves: [%s]): %v, want the move back loaded", move, err)
+			}
+			loaded++
+			continue
+		}
+		why := "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
+		if err == nil || err.Error() != want {
+			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
+		}
+	}
+	if loaded != 41 {
+		t.Errorf("%d pairs were read as moves back, want 41", loaded)
+	}
+}
+
+func TestReadHookPromptNamesTheHookAndThePathWhereEachHasItsShape(t *testing.T) {
+	for _, tc := range []struct {
+		name, hook, promptFile string
+		blank                  bool
+		want                   func(path string) string
+	}{
+		{name: "a name and a path of their shapes", hook: "stuck", promptFile: "prompts/missing.md",
+			want: func(path string) string {
+				return "hook stuck prompt_file " + path + " could not be read: open " + path + ": no such file or directory"
+			}},
+		{name: "a name of the role grammar", hook: "back-to-implementing", promptFile: "prompts/missing.md",
+			want: func(path string) string {
+				return "hook back-to-implementing prompt_file " + path + " could not be read: open " + path + ": no such file or directory"
+			}},
+		{name: "a name of no name's shape", hook: "Stuck", promptFile: "prompts/missing.md",
+			want: func(path string) string {
+				return "hooks[0].prompt_file " + path + " could not be read: open " + path + ": no such file or directory"
+			}},
+		{name: "a path of no path's shape", hook: "stuck", promptFile: "Prompts/Missing.md",
+			want: func(string) string {
+				return "hook stuck prompt_file names a file that could not be read: it does not exist"
+			}},
+		{name: "a blank file named in a path's shape", hook: "stuck", promptFile: "prompts/blank.md", blank: true,
+			want: func(path string) string { return "hook stuck prompt_file " + path + " is empty" }},
+		{name: "a blank file named in no path's shape", hook: "stuck", promptFile: "Prompts/Blank.md", blank: true,
+			want: func(string) string { return "hook stuck prompt_file names a file that is empty" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := writeConfigFile(t, aHook("{name: "+tc.hook+", on: work_back, every: 1, roles: [implementer], prompt_file: "+tc.promptFile+"}"))
+			path := filepath.Join(filepath.Dir(config), tc.promptFile)
+			if tc.blank {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(" \n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := Load(config, noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			_, err = ReadHookPrompt(0, cfg.Hooks[0])
+			if want := tc.want(path); err == nil || err.Error() != want {
+				t.Fatalf("ReadHookPrompt = %v, want %q", err, want)
+			}
+			if strings.Contains(tc.promptFile, "P") && strings.Contains(err.Error(), filepath.Base(path)) {
+				t.Fatalf("ReadHookPrompt = %v names the path written in no path's shape", err)
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 )
 
 func TestIsSummaryOrGuardJob(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		want bool
@@ -20,8 +21,8 @@ func TestIsSummaryOrGuardJob(t *testing.T) {
 		{"Notify-Slack", true},
 		{"flow / build-recovered", true},
 		{"flow / rerun-refusal", true},
-		{"notify", false},             // no trailing hyphen: the prototype's rule is a prefix match on "notify-"
-		{"ci-verdict-summary", false}, // contains "verdict" but does not end with it -- a suffix match, not substring
+		{"notify", false},
+		{"ci-verdict-summary", false},
 		{"build", false},
 		{"widgets-release / widgets-release", false},
 	}
@@ -35,6 +36,7 @@ func TestIsSummaryOrGuardJob(t *testing.T) {
 }
 
 func TestRootFailingJob(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	t.Run("picks earliest-finishing non-guard failed job over a later one", func(t *testing.T) {
@@ -89,12 +91,8 @@ func jobNames(jobs []DeliveryRunJob) []string {
 	return names
 }
 
-// TestAFailedRunReadsTheSameInEveryListingOrder: a run's failed jobs come by when each started (a
-// job that never started last, then by name), and its root failing job among jobs that finished
-// together is the first by name, in every order its jobs are listed in. GitHub's listing order, and
-// the order a store read answers rows tied on its order in, are neither of them the run's: whatever
-// a run's jobs show must not move with them, or the live Delivery hub sends the run again.
 func TestAFailedRunReadsTheSameInEveryListingOrder(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
 	t.Run("failed jobs started and finished together", func(t *testing.T) {
 		jobs := []DeliveryRunJob{
@@ -127,4 +125,19 @@ func TestAFailedRunReadsTheSameInEveryListingOrder(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestFailedJobsKeepsATimedOutJob(t *testing.T) {
+	t.Parallel()
+	jobs := []DeliveryRunJob{
+		{Name: "compile", Conclusion: new(DeliveryJobConclusionTimedOut)},
+		{Name: "test", Conclusion: new(DeliveryJobConclusionFailure)},
+		{Name: "upload", Conclusion: new(DeliveryJobConclusionSuccess)},
+	}
+	if got, want := jobNames(FailedJobs(jobs)), []string{"compile", "test"}; !slices.Equal(got, want) {
+		t.Errorf("failed jobs = %q, want %q: timed_out is in the contract's failure class", got, want)
+	}
+	if got := RootFailingJob(jobs[:1]); got == nil || got.Name != "compile" {
+		t.Errorf("root failing job of a timed-out compile = %+v, want compile", got)
+	}
 }

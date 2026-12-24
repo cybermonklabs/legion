@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -13,12 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// appendOutOfOrder appends two events through broker so they commit out of id order: tx A
-// appends on issue first (the lower id, low) and stays open, then tx B appends on issue second
-// (high) and commits. commitLow commits A; until it runs, low is an id below a committed one that
-// is not yet visible. A that the test never commits rolls back when the test ends.
 func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker, first, second string) (low, high int64, commitLow func()) {
 	t.Helper()
 	ctx := t.Context()
@@ -26,7 +23,7 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	if err != nil {
 		t.Fatalf("begin the lower id's transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	lowEvent, err := broker.Append(ctx, open, model.Event{
 		IssueKey: new(first),
 		Type:     "test.concurrent",
@@ -64,50 +61,98 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	}
 }
 
-// holdClusterTransactionID opens a transaction in the test cluster's postgres database and takes
-// a transaction id, as a job in another database or another package's test does. Snapshots are
-// instance-wide, so until it ends no horizon on the cluster proves an observation taken after it
-// began. It commits when release runs or after hold, whichever comes first, and by the time the
-// test ends; release returns once it has.
-func holdClusterTransactionID(t *testing.T, hold time.Duration) (release func()) {
+func holdClusterTransactionID(t *testing.T) (release func()) {
 	t.Helper()
-	config, err := pgx.ParseConfig(os.Getenv(storetest.DatabaseURLEnv))
+	other := storetest.Empty(t)
+	ctx := testwait.Context(t)
+	conn, err := pgx.Connect(ctx, other)
 	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
+		t.Fatalf("connect to the other database of the instance: %v", err)
 	}
-	config.Database = "postgres"
-	conn, err := pgx.ConnectConfig(t.Context(), config)
-	if err != nil {
-		t.Fatalf("connect to the cluster's postgres database: %v", err)
-	}
-	tx, err := conn.Begin(t.Context())
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		_ = conn.Close(context.Background())
-		t.Fatalf("begin the transaction that holds the horizon: %v", err)
+		t.Fatalf("begin the transaction in the other database of the instance: %v", err)
 	}
 	var xid string
-	if err := tx.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
 		_ = conn.Close(context.Background())
 		t.Fatalf("take a transaction id: %v", err)
 	}
-	released := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		timer := time.NewTimer(hold)
-		defer timer.Stop()
-		select {
-		case <-released:
-		case <-timer.C:
-		}
+	return endHold(t, func() {
 		_ = tx.Commit(context.Background())
 		_ = conn.Close(context.Background())
-	}()
+	})
+}
+
+func endHold(t *testing.T, end func()) (release func()) {
 	var once sync.Once
+	released := make(chan struct{})
 	release = func() {
-		once.Do(func() { close(released) })
-		<-done
+		once.Do(func() {
+			close(released)
+			end()
+		})
 	}
-	t.Cleanup(release)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		poll := time.NewTicker(testwait.Poll)
+		defer poll.Stop()
+		for {
+			select {
+			case <-released:
+				return
+			case <-t.Context().Done():
+				release()
+				return
+			case <-poll.C:
+				if t.Failed() {
+					release()
+					return
+				}
+			}
+		}
+	}()
+	testcleanup.Add(t, func() {
+		release()
+		<-watched
+	})
 	return release
+}
+
+func holdEventWrite(t *testing.T, database *store.Store) (release func()) {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the event write that holds the horizon: %v", err)
+	}
+	for _, statement := range []string{
+		`select pg_current_xact_id()`,
+		`insert into events (seq, type, actor, payload, notify) values (0, 'test.held', '{"kind":"system","id":"test"}', '{}', false)`,
+	} {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	return endHold(t, func() { _ = tx.Rollback(context.Background()) })
+}
+
+func holdTransactionIDWithoutAnEvent(t *testing.T, database *store.Store) {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that writes no event: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	for _, statement := range []string{
+		`select pg_current_xact_id()`,
+		`create temporary table no_event (id int) on commit drop`,
+		`insert into no_event values (1)`,
+	} {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
 }

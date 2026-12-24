@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A Clear on the Agents page is a per-viewer cutoff the server keeps, so it follows the human
-// across devices: written per session, read back as one map, invisible to other users and to
-// sessions.
 func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	cutoff := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	cutoff := databaseNow(t, database.Pool).UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	saved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
 		"cleared_before": cutoff.Format(time.RFC3339Nano),
 	}, "alice")
@@ -34,7 +34,6 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 		t.Fatalf("Alice agent state = %#v, want planner-session cleared before %s", state, cutoff.Format(time.RFC3339Nano))
 	}
 
-	// A second Clear moves the cutoff forward for the same session; it does not add a row.
 	later := cutoff.Add(30 * time.Second)
 	moved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
 		"cleared_before": later.Format(time.RFC3339Nano),
@@ -55,8 +54,6 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 		t.Fatalf("Bob agent state = %q, want an empty object (not null)", bob.Body.String())
 	}
 
-	// The deployment's shared token holds no scope, so both routes refuse it by naming the one
-	// they need; Alice's own token holds that scope and reads the map her browser reads.
 	for _, probe := range []struct {
 		method string
 		path   string
@@ -68,10 +65,10 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 		}},
 	} {
 		session := agentRequest(t, handler, probe.method, probe.path, probe.body, "agent-token")
-		if session.Code != http.StatusForbidden || !strings.Contains(session.Body.String(), `"code":"`+codeScopeRequired+`"`) ||
+		if session.Code != http.StatusForbidden || !strings.Contains(session.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) ||
 			!strings.Contains(session.Body.String(), model.ScopePerson) {
 			t.Fatalf("%s %s as the shared token: status=%d body=%s, want 403 %s naming the %s scope",
-				probe.method, probe.path, session.Code, session.Body.String(), codeScopeRequired, model.ScopePerson)
+				probe.method, probe.path, session.Code, session.Body.String(), apicode.OAuthScopeRequired.V1Name(), model.ScopePerson)
 		}
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil,
@@ -86,11 +83,13 @@ func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 }
 
 func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	for name, body := range map[string]map[string]any{
 		"missing":    {},
 		"not a time": {"cleared_before": "yesterday"},
-		"future":     {"cleared_before": time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)},
+		"future":     {"cleared_before": fake.Now().Add(agentStateCutoffSkew + time.Microsecond).Format(time.RFC3339Nano)},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", body, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
@@ -101,9 +100,8 @@ func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 	if len(state) != 0 {
 		t.Fatalf("a rejected cutoff was stored: %#v", state)
 	}
-	// A cutoff that is "now" by a client clock a few seconds ahead of the server's still lands.
 	ahead := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
-		"cleared_before": time.Now().UTC().Add(5 * time.Second).Format(time.RFC3339Nano),
+		"cleared_before": fake.Now().Add(5 * time.Second).Format(time.RFC3339Nano),
 	}, "alice")
 	if ahead.Code != http.StatusOK {
 		t.Fatalf("cutoff seconds ahead of the server clock: status=%d body=%s", ahead.Code, ahead.Body.String())

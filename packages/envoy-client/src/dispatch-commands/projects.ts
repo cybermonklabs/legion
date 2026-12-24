@@ -9,10 +9,8 @@ import {
 import { refusalWithCode } from "./failures";
 import { linkFor } from "./links";
 import { namedPerson } from "./render-item";
+import { withWriteRecipients } from "./results";
 
-/** One source's answer to `dispatch architecture-sync`: its imported commit, or the recorded
- *  failure and what of that source's model stays up. A source re-saved on another branch has no
- *  recorded commit yet but keeps its earlier components until an import replaces them. */
 function architectureSyncLines(project: string, source: ArchitectureSource): string {
   if (source.last_error === null) {
     return `Synced ${project} architecture from ${source.repo}@${source.branch}: commit ${source.last_commit ?? "unknown"} (${source.last_sync_at ?? "unknown time"}).`;
@@ -31,7 +29,6 @@ function architectureSyncLines(project: string, source: ArchitectureSource): str
   ].join("\n");
 }
 
-/** `dispatch project`: open a project. */
 export async function projectCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, linkBase } = context;
   let project: CreatedProject;
@@ -43,68 +40,70 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
       actor,
     });
   } catch (error) {
-    // PROJECT_EXISTS and INVALID_PROJECT ask for different things, and the description names
-    // both by code. The INVALID_PROJECT that names default_assignee says what the call must
-    // carry, so the server's own words reach the agent unchanged.
     throw refusalWithCode(error);
   }
   const href = linkFor(`/projects/${encodeURIComponent(project.key)}`, linkBase);
-  // Every project names a default assignee and the create answers it, so it is absent only from
-  // a Dispatch older than that answer, and the output then names nobody rather than a person it
-  // was not given.
   const projectDefault = namedPerson(project.default_assignee);
-  return {
-    // The default assignee is on the create's own line: the project's unowned work lands on
-    // that person, and every question on an issue nobody holds reaches them, so the agent
-    // reads who that is without a second command.
-    text:
-      `Created project ${project.key} (${project.name}) at ${project.created_at}: ${href}` +
-      (projectDefault === undefined
-        ? ""
-        : `\nIts unowned work lands on ${projectDefault}: a question on an issue nobody holds reaches them.`),
-    details: {
-      project: project.key,
-      name: project.name,
-      created_at: project.created_at,
-      ...defined("default_assignee", projectDefault),
+  return withWriteRecipients(
+    {
+      text:
+        `Created project ${project.key} (${project.name}) at ${project.created_at}: ${href}` +
+        (projectDefault === undefined
+          ? ""
+          : `\nIts unowned work lands on ${projectDefault}: a question without an explicit recipient on an issue nobody holds reaches them.`),
+      details: {
+        project: project.key,
+        name: project.name,
+        created_at: project.created_at,
+        ...defined("default_assignee", projectDefault),
+      },
     },
-  };
+    project
+  );
 }
 
-/** `dispatch projects`: every project Dispatch holds, by key. */
 export async function projectsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client } = context;
-  const projects = (await client.listProjects()).map(({ key, name }) => ({ key, name }));
+  const rows = await client.listProjects();
+  const projects = rows.map(({ key, name }) => ({ key, name }));
   return {
     text:
-      projects.length === 0
+      rows.length === 0
         ? "No projects."
-        : projects.map(({ key, name }) => `${key} ${name}`).join("\n"),
+        : rows
+            .map(
+              ({ key, name, proven_sessions }) =>
+                `${key} ${name}${proven_sessions ? " proven sessions on" : ""}`
+            )
+            .join("\n"),
     details: { projects },
   };
 }
 
-/** `dispatch architecture-sync`: import one project's architecture model from its sources. */
 export async function architectureSyncCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = stringArg(args, "project");
   const repo = optionalString(args, "repo");
-  const sources =
+  const answer =
     repo === undefined
       ? await client.syncArchitectureSources(project)
-      : [await client.syncArchitectureSource(project, repo)];
-  return {
-    text: sources.map((source) => architectureSyncLines(project, source)).join("\n"),
-    details: {
-      project,
-      sources: sources.map((source) => ({
-        repo: source.repo,
-        branch: source.branch,
-        commit: source.last_commit,
-        error: source.last_error,
-      })),
+      : await client.syncArchitectureSource(project, repo);
+  const sources = Array.isArray(answer) ? answer : "value" in answer ? answer.value : [answer];
+  return withWriteRecipients(
+    {
+      text: sources.map((source) => architectureSyncLines(project, source)).join("\n"),
+      details: {
+        project,
+        sources: sources.map((source) => ({
+          repo: source.repo,
+          branch: source.branch,
+          commit: source.last_commit,
+          error: source.last_error,
+        })),
+      },
     },
-  };
+    answer
+  );
 }

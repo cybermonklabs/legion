@@ -2,7 +2,9 @@
 # transport's close of an HTTP/1.1 request body the command is still sending reads on from the
 # command, the reset that ends the call at the service waits for that close, and the service goes
 # on reading the upload.
+# Under HTTP/2 the cut ends the upload's stream without that read deadline, so the h2 run passes.
 # must fail: TestACallStillUploadingIsCutWhenItsGrantEnds
+# fails in: http/1.1
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go

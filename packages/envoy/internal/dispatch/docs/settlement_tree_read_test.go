@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The settlement's read of a room hands back the tree the room's replica holds, read under the
-// replica's lock (Service.treePoint), where a replica holding no state leaves it the copy taken
-// from the room itself, decoded and read (stateTree). These tests hold that read to the read
-// point's state decoded and read (Service.readPoint) on the same room at the same moment: the
-// same tree, the same commit position and the same error.
-
-// settlementTreeReads takes both reads of the room at one point - the read point's state decoded
-// and read, and the tree read - and fails the test where their trees, their commit positions or
-// their errors differ. Nothing commits between the two: the first read classifies everything the
-// room's log has handed over, so the second drains nothing and stands where the first did. It
-// returns the error both gave, which a room outside the schema holds to the refusal it expects.
 func settlementTreeReads(t *testing.T, at corpusRoom) error {
 	t.Helper()
 	state, point, _, err := at.service.readPoint(at.room, at.live)
@@ -45,9 +34,6 @@ func settlementTreeReads(t *testing.T, at corpusRoom) error {
 	return gotErr
 }
 
-// describeError names an error by its type and its text, so two errors stand for each other only
-// where a caller that classifies them (documentSchemaError's OutsideSchemaError) and one that
-// reads them both see the same thing.
 func describeError(err error) string {
 	if err == nil {
 		return "no error"
@@ -55,12 +41,9 @@ func describeError(err error) string {
 	return fmt.Sprintf("%T: %v", err, err)
 }
 
-// A room is driven through the corpus (driveCorpusRooms), read at each point the driver compares
-// at: before the room's first transaction, when the replica holds no state and the read point
-// takes its copy from the room itself and starts the replica from it, which the tree read then
-// walks, and after each of its browser edits.
 func TestTheSettlementTreeReadMatchesTheReadPointsTreeAcrossTheCorpus(t *testing.T) {
-	reads, documents := driveCorpusRooms(t, func(at corpusRoom) {
+	t.Parallel()
+	reads, documents := driveCorpusRooms(t, func(t *testing.T, at corpusRoom) {
 		if err := settlementTreeReads(t, at); err != nil {
 			t.Fatalf("%s: both reads of a corpus document answered %s, want the tree", at.stage, describeError(err))
 		}
@@ -68,40 +51,63 @@ func TestTheSettlementTreeReadMatchesTheReadPointsTreeAcrossTheCorpus(t *testing
 	t.Logf("%d reads compared over %d corpus documents", reads, documents)
 }
 
-// A room whose document is outside the schema: the element a crafted client can write, which the
-// tree reader refuses (appendSchemaInvalidUpdate). The walk of the replica and the decode of the
-// read point's state refuse it alike, with the error a read of the document answers
-// (OutsideSchemaError), so the two reads agree on the refusal as well as on the tree.
 func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes(t *testing.T) {
-	service := &Service{}
-	live := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(live, newProofHistory(t, 1).write("## Heading\n\nA paragraph.\n"), nil); err != nil {
-		t.Fatalf("load the room: %v", err)
-	}
-	log := live.OpenUpdateLog()
-	defer log.Close()
-	replica := service.keepReplica(live, log, nil)
-	// The log records its base as of just before this commit, so the replica starts from the
-	// room and takes the crafted element: the tree read walks a replica, not a copy of the room.
-	// The fragment is taken before the transaction, which holds the document's lock.
-	fragment := live.GetXmlFragment(fragmentName)
-	live.Transact(func(txn *crdt.Transaction) {
-		fragment.InsertElement(txn, 0, crdt.NewYXmlElement("callout"))
-	})
-	replica.observe("room")
-	if replica.doc == nil {
-		t.Fatal("the replica holds no state, so the tree read took its copy from the room instead of walking it")
-	}
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		element string
+		check   func(t *testing.T, what string, err error)
+	}{
+		{
+			name:    "outside the schema",
+			element: "callout",
+			check: func(t *testing.T, what string, err error) {
+				var outside *OutsideSchemaError
+				if !errors.As(err, &outside) {
+					t.Fatalf("%s answered %s, want OutsideSchemaError", what, describeError(err))
+				}
+			},
+		},
+		{
+			name:    "newer content",
+			element: UnknownElementForTest,
+			check: func(t *testing.T, what string, err error) {
+				var newer *NewerContentError
+				if !errors.As(err, &newer) {
+					t.Fatalf("%s answered %s, want NewerContentError", what, describeError(err))
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := &Service{}
+			live := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(live, newProofHistory(t, 1).write("## Heading\n\nA paragraph.\n"), nil); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			rendering := benchmarkRendering(t, service, "room", live)
+			fragment := live.GetXmlFragment(fragmentName)
+			live.Transact(func(txn *crdt.Transaction) {
+				fragment.InsertElement(txn, 0, crdt.NewYXmlElement(row.element))
+			})
+			rendering.observe()
 
-	err := settlementTreeReads(t, corpusRoom{service, replica, "room", live, "a room outside the schema"})
-	var outside *OutsideSchemaError
-	if !errors.As(err, &outside) {
-		t.Fatalf("both reads answered %s, want the document's own OutsideSchemaError", describeError(err))
+			err := settlementTreeReads(t, corpusRoom{service, rendering, "room", live, "a room " + row.name})
+			row.check(t, "treePoint and readPoint", err)
+
+			tree, liveErr := service.liveTree(live)
+			if tree != nil {
+				t.Fatalf("liveTree returned a tree for a room %s, want a refusal", row.name)
+			}
+			row.check(t, "liveTree", liveErr)
+			if describeError(liveErr) != describeError(err) {
+				t.Fatalf("liveTree answered %s, want treePoint's %s", describeError(liveErr), describeError(err))
+			}
+		})
 	}
 }
 
-// editRoomDocument writes edit's tree into live in one transaction, as a browser's edit reaches
-// the room (editLiveTree), on a room held outside the service.
 func editRoomDocument(t *testing.T, live *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	fragment := live.GetXmlFragment(fragmentName)
@@ -117,15 +123,12 @@ func editRoomDocument(t *testing.T, live *crdt.Doc, edit func(*pmdoc.Node) *pmdo
 	})
 }
 
-// typeIntoLastParagraph types text at the start of the room's last top-level paragraph, the way a
-// browser's keystroke reaches the room: into the Yjs text itself, outside any tree write.
 func typeIntoLastParagraph(t *testing.T, live *crdt.Doc, text string) {
 	t.Helper()
 	target := lastParagraphText(t, live)
 	live.Transact(func(txn *crdt.Transaction) { target.Insert(txn, 0, text, nil) })
 }
 
-// deleteFromLastParagraph deletes the first character of the room's last top-level paragraph.
 func deleteFromLastParagraph(t *testing.T, live *crdt.Doc) {
 	t.Helper()
 	target := lastParagraphText(t, live)
@@ -141,10 +144,8 @@ func lastParagraphText(t *testing.T, live *crdt.Doc) *crdt.YXmlText {
 	return texts[len(texts)-1]
 }
 
-// A resident room the service serves, with the marks, the anchor and the table a real document
-// carries: the service's settlement read (treePoint) is the read point's state decoded and read
-// (atPoint, stateTree), at the same point in the same room instance.
 func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# Settlement read\n\n"+
@@ -164,17 +165,12 @@ func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing
 	if live == nil {
 		t.Fatal("the room is not resident")
 	}
-	// The read point without the arming readPoint does, so the comparison arms no settlement of
-	// the room and moves no room generation, as the settlement's own read arms none.
 	var encoded []byte
-	copied, point, _, _, err := service.atPoint(artifactID, live, func(_ roomPoint, doc *crdt.Doc) {
-		encoded = crdt.EncodeStateAsUpdateV1(doc, nil)
+	point, _, _, err := service.atPoint(artifactID, live, func(_ roomPoint, view *crdt.ApplyView) {
+		encoded = view.EncodeStateAsUpdateV1()
 	})
 	if err != nil {
 		t.Fatalf("read the room's point: %v", err)
-	}
-	if copied != nil {
-		encoded = copied
 	}
 	want, wantErr := stateTree(encoded)
 	got, gotPoint, _, gotErr := service.treePoint(artifactID, live)
@@ -201,7 +197,6 @@ func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing
 	}
 }
 
-// marksOfType counts the text nodes of tree carrying a mark of type name.
 func marksOfType(tree *pmdoc.Node, name string) int {
 	if tree == nil {
 		return 0

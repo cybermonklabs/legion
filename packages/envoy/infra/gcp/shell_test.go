@@ -1,22 +1,83 @@
-package gcp_test
+package gcp
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
-// shellCommand is the command that runs the golden's shell scripts and bootcmd entries in these
-// tests, with args after it: /bin/sh, the shell cloud-init and systemd run them with, or the words
-// of ENVOY_TEST_SHELL, as "bash", to run the same rows under another shell. Container-Optimized OS
-// ships both dash and bash (COS 133's cos-package-info.json lists app-shells/dash 0.5.13.5 and
-// app-shells/bash 5.3_p3-r3), so the rows run under both.
-func shellCommand(t *testing.T, args ...string) *exec.Cmd {
+const scriptTimeout = 2 * time.Minute
+
+func scriptContext(t testing.TB) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(untilTheTestDeadline(t), scriptTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+const deadlineMargin = 30 * time.Second
+
+func untilTheTestDeadline(t testing.TB) context.Context {
+	t.Helper()
+	deadline, ok := t.(interface{ Deadline() (time.Time, bool) })
+	if !ok {
+		return t.Context()
+	}
+	at, set := deadline.Deadline()
+	if !set {
+		return t.Context()
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), at.Add(-deadlineMargin))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func shellCommand(t testing.TB, args ...string) *exec.Cmd {
+	t.Helper()
+	return shellCommandIn(t, scriptContext(t), scriptTimeout.String()+", or "+deadlineMargin.String()+" before go test's -timeout", args...)
+}
+
+func shellCommandUntilTheTestDeadline(t testing.TB, args ...string) *exec.Cmd {
+	t.Helper()
+	return shellCommandIn(t, untilTheTestDeadline(t), deadlineMargin.String()+" before go test's -timeout", args...)
+}
+
+func shellCommandIn(t testing.TB, ctx context.Context, bound string, args ...string) *exec.Cmd {
 	t.Helper()
 	shell := strings.Fields(os.Getenv("ENVOY_TEST_SHELL"))
 	if len(shell) == 0 {
 		shell = []string{"/bin/sh"}
 	}
-	return exec.Command(shell[0], append(shell[1:], args...)...)
+	cmd := exec.CommandContext(ctx, shell[0], append(shell[1:], args...)...)
+	cmd.Cancel = func() error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Errorf("%s ran past its deadline (%s) and was killed: %s", shell[0], bound, scriptHead(args))
+		}
+		return cmd.Process.Kill()
+	}
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
+}
+
+func scriptHead(args []string) string {
+	words := make([]string, len(args))
+	for i, arg := range args {
+		line, _, cut := strings.Cut(arg, "\n")
+		if len(line) > 120 {
+			line, cut = line[:120], true
+		}
+		if cut {
+			line += " …"
+		}
+		words[i] = line
+	}
+	return strings.Join(words, " ")
+}
+
+func killedBySignal(cmd *exec.Cmd) bool {
+	return cmd.ProcessState != nil && !cmd.ProcessState.Exited()
 }

@@ -1,23 +1,26 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// blockIndexHandler is a test server whose documents never settle during the test, so every
-// version a test reads is one its own requests wrote.
 func blockIndexHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -33,8 +36,6 @@ func createSpecIssue(t *testing.T, handler http.Handler, project, spec string) m
 	return decodeBody[model.Issue](t, response)
 }
 
-// blockIDsByText is, for each block GET …/blocks lists, its id keyed by its text: the document's
-// markdown over the block's range.
 func blockIDsByText(t *testing.T, handler http.Handler, artifactID string) map[string]string {
 	t.Helper()
 	markdown := decodeBody[struct {
@@ -47,21 +48,16 @@ func blockIDsByText(t *testing.T, handler http.Handler, artifactID string) map[s
 	return ids
 }
 
-// editSpec applies ops to an issue's spec as a named version and returns the version it wrote.
 func editSpec(t *testing.T, handler http.Handler, key string, ops []map[string]any) model.Version {
 	t.Helper()
 	return editIssueDocument(t, handler, key, "spec", ops)
 }
 
-// editIssueDocument applies ops to the issue document slug as a named version and returns the
-// version it wrote.
 func editIssueDocument(t *testing.T, handler http.Handler, key, slug string, ops []map[string]any) model.Version {
 	t.Helper()
 	return editIssueDocumentAs(t, handler, key, slug, "alice", ops)
 }
 
-// editIssueDocumentAs applies ops to the issue document slug as a named version written by the
-// person login and returns the version it wrote.
 func editIssueDocumentAs(t *testing.T, handler http.Handler, key, slug, login string, ops []map[string]any) model.Version {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/"+slug+"/edits", map[string]any{
@@ -85,7 +81,6 @@ type indexedBlock struct {
 	ChangedVersion int
 }
 
-// readIndexedBlocks is the document's block nodes by block id, and each one's changed_at.
 func readIndexedBlocks(t *testing.T, database *store.Store, artifactID string) (map[string]indexedBlock, map[string]time.Time) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -115,7 +110,6 @@ func readIndexedBlocks(t *testing.T, database *store.Store, artifactID string) (
 	return blocks, changedAt
 }
 
-// readBlockTexts is the text each block's row at version records: nil for a block it deleted.
 func readBlockTexts(t *testing.T, database *store.Store, artifactID string, version int) map[string]*string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -171,8 +165,6 @@ func readBlockRefs(t *testing.T, database *store.Store, artifactID string) []blo
 	return result
 }
 
-// requireIndexedAt fails unless the document's blocks are indexed at version: its
-// document_block_versions row names it, and document_indexed_versions records it.
 func requireIndexedAt(t *testing.T, database *store.Store, artifactID string, version int) {
 	t.Helper()
 	var indexed *int
@@ -188,7 +180,7 @@ func requireIndexedAt(t *testing.T, database *store.Store, artifactID string, ve
 	}
 }
 
-func latestVersion(t *testing.T, database *store.Store, artifactID string) model.Version {
+func latestVersion(t testing.TB, database *store.Store, artifactID string) model.Version {
 	t.Helper()
 	var version model.Version
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -199,10 +191,8 @@ func latestVersion(t *testing.T, database *store.Store, artifactID string) model
 	return version
 }
 
-// A version records each block GET …/blocks lists as a node with its text, and a mention written
-// inside a block as an edge out of the innermost block holding it, dated by the version that wrote
-// it and the event that recorded that version.
 func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
@@ -244,8 +234,6 @@ func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
 		t.Fatalf("read the event of version %d: %v", version.Number, err)
 	}
 	pairs := readBlockRefs(t, database, spec)
-	// The callout holds the paragraph that cites the issue, but the paragraph is the innermost
-	// block holding the mention: the callout itself writes no edge.
 	wantPairs := []blockRefRow{
 		{BlockID: inner, FromNode: issue.Key + "/spec#" + inner, ToKind: "issue", ToID: target.Key, Kind: "mentions"},
 		{BlockID: other, FromNode: issue.Key + "/spec#" + other, ToKind: "issue", ToID: target.Key, Kind: "mentions"},
@@ -272,11 +260,8 @@ func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
 	requireIndexedAt(t, database, spec, version.Number)
 }
 
-// A5: a block's changed version moves only when its own text (its markdown, children included)
-// changes. Editing the paragraph inside the callout moves the paragraph and the callout; editing
-// another paragraph moves only that one. Deleting the callout records both texts as gone, and
-// restoring the callout's id records it anew.
 func TestABlocksChangedVersionMovesOnlyWithItsText(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	callout := func(body string) string { return ":::callout{#ship_it kind=\"note\" title=\"\"}\n" + body + "\n:::" }
@@ -333,11 +318,8 @@ func TestABlocksChangedVersionMovesOnlyWithItsText(t *testing.T) {
 	requireIndexedAt(t, database, spec, restored.Number)
 }
 
-// A node one document cites from two blocks is cited twice, so a version that moves a citation
-// from one citing block to two, or back, moves the node's count even though the document cites it
-// throughout: each such version's event names it, and the count reads one per citing block plus
-// the target's own spec, attached_to it: 2, 3, 2.
 func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -370,11 +352,8 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	requireCitations("one citing block again", 1, 2)
 }
 
-// Migration 0122's trigger marks a document owed on every version insert; each path a block-aware
-// build writes a version through indexes that version's blocks in the same transaction, so none
-// leaves its document owed: issue creation, the edit route, the upload route (a new document and
-// a replacement) and an accepted suggestion.
 func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	requireWritten := func(path, artifactID, text string) {
@@ -424,21 +403,16 @@ func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 	requireWritten("accepted suggestion", spec, "Suggested paragraph.")
 }
 
-// shipIt is a callout written with its id, ship_it, whose `_` a block reference encodes.
 func shipIt(body string) string {
 	return ":::callout{#ship_it kind=\"note\" title=\"\"}\n" + body + "\n:::"
 }
 
-// createShipItSpec creates an issue in project whose spec is the callout ship_it holding "Ship it."
-// and a paragraph after it, and returns the issue with the reference to the callout.
 func createShipItSpec(t *testing.T, handler http.Handler, project string) (model.Issue, string) {
 	t.Helper()
 	issue := createSpecIssue(t, handler, project, shipIt("Ship it.")+"\n\nOther paragraph.\n")
 	return issue, "dispatch://" + issue.Key + "/spec#b-ship%5Fit"
 }
 
-// requireReferenceNotFound fails unless the references read of query answers 404 NOT_FOUND
-// saying message.
 func requireReferenceNotFound(t *testing.T, handler http.Handler, query url.Values, message string) {
 	t.Helper()
 	response := graphRequest(t, handler, query)
@@ -450,11 +424,8 @@ func requireReferenceNotFound(t *testing.T, handler http.Handler, query url.Valu
 	}
 }
 
-// A1: a comment that cites a block is listed on the block alone, and on its document as a link
-// at that block; read from the comment, its one link is the block. Each is listed from the
-// comment's block holding the link (R7). The document's blocks are part_of it, an edge its read
-// lists only when asked for.
 func TestReferencesToABlockListOnlyLinksNamingIt(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
@@ -472,8 +443,8 @@ func TestReferencesToABlockListOnlyLinksNamingIt(t *testing.T) {
 		Document: specRef, ChangedVersion: 1, Text: shipIt("Ship it."),
 		MadeBy: alice, MadeAt: &changedAt, ChangedBy: alice, ChangedAt: &changedAt,
 		Parent: &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef}, ParentVersion: new(1),
+		State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
-	// Version 1 made the block and last changed it: both times are its.
 	normalizeAt(t, "block node made_at", &toBlock.Node.MadeAt, &changedAt)
 	normalizeAt(t, "block node changed_at", &toBlock.Node.ChangedAt, &changedAt)
 	if !reflect.DeepEqual(toBlock.Node, wantNode) {
@@ -512,27 +483,8 @@ func TestReferencesToABlockListOnlyLinksNamingIt(t *testing.T) {
 	}
 }
 
-// A2: deleting a block takes it out of the graph, so its reference answers 404 naming it; a
-// version that holds its id again brings back every link written to it.
-func TestReferencesToADeletedBlockAnswer404AndReturnWithTheBlock(t *testing.T) {
-	handler, _ := blockIndexHandler(t)
-	createReferenceAPIProject(t, handler, "CORE")
-	issue, blockRef := createShipItSpec(t, handler, "CORE")
-	comment := createReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+".")
-
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "ship_it"}})
-	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef}}, `no block "ship_it" in dispatch://`+issue.Key+`/spec`)
-	requireReferenceNotFound(t, handler, url.Values{"from": {blockRef}}, `no block "ship_it" in dispatch://`+issue.Key+`/spec`)
-
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "markdown": shipIt("Ship it."), "before": "Other paragraph."}})
-	edges := graphEdges(t, handler, url.Values{"to": {blockRef}}).Edges
-	if len(edges) != 1 || !blockOf(edges[0].Node, "comment", comment.ID) {
-		t.Fatalf("links to the restored block = %#v, want comment %s's mention again, from its block", edges, comment.ID)
-	}
-}
-
-// R7: a document's own links are listed once each, from the block holding it.
 func TestReferencesFromADocumentNameTheBlockHoldingEachLink(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
@@ -549,9 +501,8 @@ func TestReferencesFromADocumentNameTheBlockHoldingEachLink(t *testing.T) {
 	}
 }
 
-// R7: a mention a document's block holds is listed from that block, with the block's text as its
-// excerpt: the excerpt the document's own row showed before.
 func TestAMentionABlockHoldsIsListedFromTheBlock(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
@@ -568,9 +519,8 @@ func TestAMentionABlockHoldsIsListedFromTheBlock(t *testing.T) {
 	}
 }
 
-// A node one document cites from two blocks is cited twice: its count and its list each hold
-// both blocks' mentions, beside the target's own spec, attached_to it.
 func TestBacklinkCountsCountEachCitingBlock(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
@@ -590,10 +540,8 @@ func TestBacklinkCountsCountEachCitingBlock(t *testing.T) {
 	}
 }
 
-// Contract item 11: the older references route loses no source. A document that cites only a
-// block of the spec, and a comment that cites the block and the spec, each reference the spec
-// once; the citing document's outgoing link is the block, carrying the spec as its document.
 func TestArtifactReferencesKeepADocumentThatCitesOnlyABlock(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
@@ -615,8 +563,8 @@ func TestArtifactReferencesKeepADocumentThatCitesOnlyABlock(t *testing.T) {
 	}
 }
 
-// R6, A10: every block GET …/blocks lists is a node part_of its document, and no other is.
 func TestEveryBlockIsPartOfItsDocument(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "# Plan\n\n"+shipIt("Ship it.")+"\n\n- First item\n- Second item\n\nClosing paragraph.\n")
@@ -638,9 +586,8 @@ func TestEveryBlockIsPartOfItsDocument(t *testing.T) {
 	}
 }
 
-// R7, contract item 2: list items and table cells are not nodes, so a link in a list item starts
-// at the item's paragraph and one in a table cell starts at the table.
 func TestALinkInAListItemStartsAtTheItemsParagraph(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -668,11 +615,8 @@ func TestALinkInAListItemStartsAtTheItemsParagraph(t *testing.T) {
 	}
 }
 
-// A2, design 4: a link to a block counts only while a current version holds the block. Deleting it
-// takes the link out of the document's list, the block's own read, the citing document's links
-// and outgoing list, the citing issue's closure and the block links between the two documents;
-// restoring the block with its id brings every one back.
 func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
@@ -710,6 +654,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 			}
 		} else {
 			requireReferenceNotFound(t, handler, url.Values{"to": {blockRef}}, `no block "ship_it" in `+specRef)
+			requireReferenceNotFound(t, handler, url.Values{"from": {blockRef}}, `no block "ship_it" in `+specRef)
 		}
 		toBlock := 0
 		for _, edge := range graphEdges(t, handler, url.Values{"from": {notesRef}}).Edges {
@@ -751,16 +696,12 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 	requireListed("block restored", true)
 }
 
-// pinnedParagraph is a 600-rune paragraph whose runes 500-520 are middle, so a version that
-// rewrites only those runes changes the paragraph past the 480 runes an excerpt shows.
 func pinnedParagraph(middle string) string {
 	return strings.Repeat("abcé ", 100) + middle + strings.Repeat(" tail", 16)
 }
 
-// A15: a reference pinned to a version shows the block's whole text at that version and says it
-// changed since; the unpinned reference shows the whole current text. An edge's end at the block
-// carries only the excerpt.
 func TestAPinnedReferenceShowsItsVersionsText(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	original, changed := pinnedParagraph("ORIGINALMIDDLETEXT20"), pinnedParagraph("REPLACEDMIDDLETEXT20")
@@ -781,8 +722,6 @@ func TestAPinnedReferenceShowsItsVersionsText(t *testing.T) {
 		t.Fatalf("unpinned node = %#v, want version %d's whole text and no pin", unpinned.Node, version.Number)
 	}
 	pinned := graphEdges(t, handler, url.Values{"to": {paragraphRef + "@v1"}})
-	// A pin carries the display tree of its text for a caller that asked for one, which this
-	// read did not; the tree makes the struct uncomparable, so the pin is compared deeply.
 	if want := (model.BlockPin{Version: 1, Ref: paragraphRef + "@v1", Text: original, State: "changed"}); pinned.Node.Pin == nil ||
 		!reflect.DeepEqual(*pinned.Node.Pin, want) {
 		t.Fatalf("pin = %#v, want %#v", pinned.Node.Pin, want)
@@ -797,14 +736,408 @@ func TestAPinnedReferenceShowsItsVersionsText(t *testing.T) {
 	}
 
 	cited := graphEdges(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}).Edges
-	if len(cited) != 1 || cited[0].Node.Text != "" || cited[0].Excerpt == nil || *cited[0].Excerpt != (model.GraphExcerpt{BlockID: paragraphID, Text: text.HeadRunes(changed, refs.BlockExcerptRunes)}) {
+	if len(cited) != 1 || cited[0].Node.Text != "" || cited[0].Excerpt == nil || *cited[0].Excerpt != (model.GraphExcerpt{BlockID: paragraphID, Text: refs.BlockExcerpt(changed, testOrigins)}) {
 		t.Fatalf("the comment's link = %#v, want the block with its 480-rune excerpt", cited)
 	}
 }
 
-// "Changed" compares the current text with the pinned version's, not the history between: a text
-// that changed and went back reads unchanged.
+func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	const paragraph = "A plain paragraph reads the note[^k1] too."
+	code := "```\nThe call [^k1] in code.\n" + strings.Repeat("Then ship it.\n", 40) + "```"
+	notes := uploadIssueDocument(t, handler, issue.Key, "notes.md",
+		"Intro paragraph.\n\n"+paragraph+"\n\n"+code+"\n\n"+footnoteDefinedOutside)
+	blocks := blockIDsByText(t, handler, notes.ID)
+	paragraphID, codeID := blocks[paragraph], blocks[code]
+	if paragraphID == "" || codeID == "" {
+		t.Fatalf("the notes list the blocks %v, want their paragraph %q and their code block", blocks, paragraph)
+	}
+	if stored := storedBlockText(t, database, notes.ID, paragraphID); strings.Contains(stored, "]:") {
+		t.Fatalf("the paragraph's stored text %q holds a footnote definition, want the call alone", stored)
+	}
+	notesRef := "dispatch://" + issue.Key + "/artifact/" + notes.Slug
+	paragraphRef := refs.BlockRef(notesRef, paragraphID)
+	comment := createReferenceAPIComment(t, handler, issue.Key, "Read "+paragraphRef+".")
+	reference := &footnotedReference{label: "k1", follows: "A plain paragraph reads the note"}
+	around := []string{"A plain paragraph reads the note", " too."}
+
+	requireFootnotedTree(t, "the node's text_tree",
+		treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {paragraphRef}}.Encode(), "node.text_tree"),
+		reference, around...)
+	requireFootnotedTree(t, "the comment's edge's excerpt",
+		treeAt(t, handler, "/api/v1/references?"+url.Values{
+			"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}, "kind": {"mentions"},
+		}.Encode(), "edges.0.excerpt.text_tree"),
+		reference, around...)
+
+	cutter := createReferenceAPIComment(t, handler, issue.Key, "Read "+refs.BlockRef(notesRef, codeID)+".")
+	cutRead := "/api/v1/references?" + url.Values{
+		"from": {"dispatch://" + issue.Key + "/comment/" + cutter.ID}, "kind": {"mentions"},
+	}.Encode()
+	cut := decodeBody[struct {
+		Edges []struct {
+			Excerpt *graphExcerptRead `json:"excerpt"`
+		} `json:"edges"`
+	}](t, treesRequest(t, handler, cutRead, true)).Edges
+	if len(cut) != 1 || cut[0].Excerpt == nil || !strings.Contains(cut[0].Excerpt.Text, "[^k1]") ||
+		strings.HasSuffix(cut[0].Excerpt.Text, "```") {
+		t.Fatalf("the code block's edges = %#v, want one whose excerpt writes the call and stops before the closing fence", cut)
+	}
+	requireDisplayTree(t, handler, cutRead, "edges.0.excerpt.text", "edges.0.excerpt.text_tree")
+
+	uploadIssueDocument(t, handler, issue.Key, "notes.md", "Intro paragraph.\n\n"+paragraph+"\n")
+	requireFootnotedTree(t, "the pin's text_tree",
+		treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {paragraphRef + "@v1"}}.Encode(), "node.pin.text_tree"),
+		reference, around...)
+}
+
+func TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	const words, olderWords = "shearwater", "fulmar"
+	placed := uploadBlocksInContainers(t, handler, database, issue.Key, words, blocksInContainers(words))
+	requireAmbiguousBlocks(t, handler, database, placed)
+	node := func(t *testing.T, reference string) graphNodeRead {
+		t.Helper()
+		return decodeBody[graphReferencesRead](t, treesRequest(t, handler,
+			"/api/v1/references?"+url.Values{"to": {reference}}.Encode(), true)).Node
+	}
+	twinTrees := func(t *testing.T, placed placedBlocks) []json.RawMessage {
+		t.Helper()
+		twins := make([]json.RawMessage, len(placed.rows))
+		for index, row := range placed.rows {
+			twin := node(t, placed.twins[index])
+			if twin.Text != row.bare || twin.TextTree == nil {
+				t.Fatalf("%s: the twin's node is %#v, want its text %q with its text_tree", row.name, twin.GraphNode, row.bare)
+			}
+			twins[index] = json.RawMessage(twin.TextTree)
+		}
+		return twins
+	}
+	pinned := func(t *testing.T, row blockInContainers, block string, twin json.RawMessage) json.RawMessage {
+		t.Helper()
+		pin := node(t, block+"@v1").Pin
+		if pin == nil || pin.Version != 1 || pin.Text != row.stored() || pin.State != "unchanged" || pin.TextTree == nil {
+			t.Fatalf("the node of %s@v1 carries the pin %#v, want version 1's stored text %q, unchanged since, with its text_tree",
+				block, pin, row.stored())
+		}
+		requireTreeWithoutPrefix(t, "the pin's text_tree", row, json.RawMessage(pin.TextTree), twin, false)
+		return json.RawMessage(pin.TextTree)
+	}
+
+	twins := twinTrees(t, placed)
+	for index, row := range placed.rows {
+		t.Run(row.name, func(t *testing.T) {
+			read := node(t, placed.blocks[index])
+			if read.Text != row.stored() || read.TextTree == nil {
+				t.Fatalf("the node is %#v, want the block's stored text %q with its text_tree", read.GraphNode, row.stored())
+			}
+			requireTreeWithoutPrefix(t, "the node's text_tree", row, json.RawMessage(read.TextTree), twins[index], false)
+		})
+	}
+
+	if version := editIssueDocument(t, handler, issue.Key, placed.document.Slug, []map[string]any{
+		{"op": "replace", "find": words + " paragraph opens with these words", "with": words + " paragraph opens with other words"},
+	}); version.Number != 2 {
+		t.Fatalf("the edit wrote version %d, want 2", version.Number)
+	}
+	first, seventh, twelfth := placed.rows[0], placed.rows[6], placed.rows[8]
+	t.Run("row 1 at @v1: the pin of "+strings.TrimPrefix(first.name, "row 1: "), func(t *testing.T) {
+		pinned(t, first, placed.blocks[0], twins[0])
+	})
+	t.Run("row 9: the pin at @v1 of "+strings.TrimPrefix(seventh.name, "row 7: "), func(t *testing.T) {
+		pinned(t, seventh, placed.blocks[6], twins[6])
+	})
+	t.Run("row 13: the pin at @v1 of "+strings.TrimPrefix(twelfth.name, "row 12: "), func(t *testing.T) {
+		pinned(t, twelfth, placed.blocks[8], twins[8])
+	})
+
+	older := uploadBlocksInContainers(t, handler, database, issue.Key, olderWords, []blockInContainers{
+		listInAListItem(olderWords, "row 10", "row 10: the pin of a list nested in a list item at a version older than the parent tuples' history"),
+	})
+	olderTwins := twinTrees(t, older)
+	putBlocksBeforeTheStore(t, database, older.document.ID)
+	if version := editIssueDocument(t, handler, issue.Key, older.document.Slug, []map[string]any{
+		{"op": "replace", "find": olderWords + " outer item of row 10", "with": olderWords + " outer item of row 10 once more"},
+	}); version.Number != 2 {
+		t.Fatalf("the edit of row 10's document wrote version %d, want 2", version.Number)
+	}
+	requireParentsAfterVersionOne(t, database, older.document.ID)
+	tenth := older.rows[0]
+	t.Run(tenth.name, func(t *testing.T) {
+		pinned(t, tenth, older.blocks[0], olderTwins[0])
+	})
+
+	const latestWords = "razorbill"
+	latest := uploadBlocksInContainers(t, handler, database, issue.Key, latestWords, []blockInContainers{
+		listCallingTheNoteInAListItem(latestWords, "row 11",
+			"row 11: the pin at the latest version, older than the parent tuples' history, of a list nested in a list item, read after the block at version 0"),
+	})
+	latestTwins := twinTrees(t, latest)
+	putBlocksBeforeTheStore(t, database, latest.document.ID)
+	requireLatestVersionOneWithNoParents(t, database, latest.document.ID)
+	eleventh := latest.rows[0]
+	t.Run(eleventh.name, func(t *testing.T) {
+		if read := node(t, latest.blocks[0]); read.Text != eleventh.stored() || read.Pin != nil {
+			t.Fatalf("the node of %s is %#v, want the block's stored text %q with no pin", latest.blocks[0], read.GraphNode, eleventh.stored())
+		}
+		tree := pinned(t, eleventh, latest.blocks[0], latestTwins[0])
+		want := make([]footnotedReference, len(eleventh.items))
+		for index, item := range eleventh.items {
+			want[index] = footnotedReference{label: "1", follows: strings.TrimSuffix(item, " the note.")}
+		}
+		if read := readFootnotedTree(t, tree); !slices.Equal(read.references, want) || read.definitions != 0 || read.standIns != 0 {
+			t.Errorf("the pin's text_tree holds the footnote references %+v, %d footnote definitions and %d texts of the stand-in's x, want %+v and none:\n\t%s",
+				read.references, read.definitions, read.standIns, want, tree)
+		}
+	})
+}
+
+func putBlocksBeforeTheStore(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	ctx := context.Background()
+	var refKey string
+	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
+		t.Fatalf("read the ref_key of %s: %v", artifactID, err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin taking the store's rows of the blocks of %s away: %v", refKey, err)
+	}
+	defer tx.Rollback(ctx)
+	for _, statement := range []string{
+		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null where artifact_id = $1`,
+		`update block_refs set node_kind = null, node_address = null where artifact_id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, statement, artifactID); err != nil {
+			t.Fatalf("take the node columns off the rows of %s: %v", refKey, err)
+		}
+	}
+	for _, statement := range []string{
+		`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,
+		`delete from graph_nodes where kind = $1 and starts_with(id, $2)`,
+	} {
+		if _, err := tx.Exec(ctx, statement, refs.BlockNodeKind, refKey+"#"); err != nil {
+			t.Fatalf("take the store's rows of the blocks of %s away: %v", refKey, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit taking the store's rows of the blocks of %s away: %v", refKey, err)
+	}
+}
+
+func requireParentsAfterVersionOne(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	var before, all int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) filter (where t.at <= v.created_at), count(*)
+		from artifacts a
+		join artifact_versions v on v.artifact_id = a.id and v.number = 1
+		join graph_tuples t on t.from_kind = $2 and starts_with(t.from_id, a.ref_key || '#') and t.kind = $3
+		where a.id = $1
+	`, artifactID, refs.BlockNodeKind, graphstore.TuplePartOf).Scan(&before, &all); err != nil {
+		t.Fatalf("count the part_of tuples of the blocks of %s: %v", artifactID, err)
+	}
+	if before != 0 || all == 0 {
+		t.Fatalf("the store holds %d part_of tuples of the blocks of %s, %d of them dated at or before version 1's time, want some and none so dated",
+			all, artifactID, before)
+	}
+}
+
+func listCallingTheNoteInAListItem(words, row, name string) blockInContainers {
+	read, written := make([]string, 2), make([]string, 2)
+	for index, item := range []string{"b", "c"} {
+		calls := "The " + words + " item " + item + " of " + row + " calls"
+		read[index], written[index] = calls+" the note.", calls+"[^1] the note."
+	}
+	return blockInContainers{name: name, opener: "- The " + words + " outer item of " + row + ".\n  ", prefix: "  ",
+		items: read, bare: "- " + strings.Join(written, "\n- ")}
+}
+
+func requireLatestVersionOneWithNoParents(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	var latest, parents int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select max(v.number) from artifact_versions v where v.artifact_id = a.id),
+		       (select count(*) from graph_tuples t
+		        where t.from_kind = $2 and starts_with(t.from_id, a.ref_key || '#') and t.kind = $3)
+		from artifacts a
+		where a.id = $1
+	`, artifactID, refs.BlockNodeKind, graphstore.TuplePartOf).Scan(&latest, &parents); err != nil {
+		t.Fatalf("read the latest version and the part_of tuples of the blocks of %s: %v", artifactID, err)
+	}
+	if latest != 1 || parents != 0 {
+		t.Fatalf("the latest version of %s is %d and the store holds %d part_of tuples of its blocks, want version 1 and none",
+			artifactID, latest, parents)
+	}
+}
+
+func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	const paragraph = "The pinned paragraph reads the note[^k1] too."
+	pinned := uploadIssueDocument(t, handler, issue.Key, "pinned.md",
+		"The pinned intro.\n\n"+paragraph+"\n\n[^k1]: The pinned note.\n")
+	paragraphID := blockIDsByText(t, handler, pinned.ID)[paragraph]
+	if paragraphID == "" {
+		t.Fatalf("the pinned document lists no block for its paragraph %q", paragraph)
+	}
+	paragraphRef := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+pinned.Slug, paragraphID)
+	if version := editIssueDocument(t, handler, issue.Key, pinned.Slug, []map[string]any{
+		{"op": "replace", "find": "The pinned intro.", "with": "The pinned intro, rewritten."},
+	}); version.Number != 2 {
+		t.Fatalf("the edit wrote version %d, want 2", version.Number)
+	}
+	mentions := map[string]bool{}
+	for index := 1; index <= 15; index++ {
+		words := "Mention " + strconv.Itoa(index) + " reads the note"
+		mentions[words] = false
+		uploadIssueDocument(t, handler, issue.Key, "mention-"+strconv.Itoa(index)+".md",
+			words+"[^k1] and cites "+paragraphRef+".\n\n[^k1]: The note of mention "+strconv.Itoa(index)+".\n")
+	}
+
+	read := decodeBody[graphReferencesRead](t, treesRequest(t, handler,
+		"/api/v1/references?"+url.Values{"to": {paragraphRef + "@v1"}}.Encode(), true))
+	if read.Node.Text != paragraph || read.Node.TextTree == nil {
+		t.Fatalf("the node = %#v, want the paragraph %q with its text_tree", read.Node, paragraph)
+	}
+	requireFootnotedTree(t, "the node's text_tree", json.RawMessage(read.Node.TextTree),
+		&footnotedReference{label: "k1", follows: "The pinned paragraph reads the note"}, "The pinned paragraph reads the note", " too.")
+	if len(read.Edges) != len(mentions) {
+		t.Fatalf("the read answered %d edges, want the %d mentions", len(read.Edges), len(mentions))
+	}
+	for index, edge := range read.Edges {
+		excerpt := edge.Excerpt
+		if excerpt == nil || excerpt.TextTree == nil || strings.Contains(excerpt.Text, "]:") {
+			t.Fatalf("edge %d's excerpt = %#v, want a mention's paragraph with no footnote definition, with its text_tree", index, excerpt)
+		}
+		words, _, called := strings.Cut(excerpt.Text, "[^k1]")
+		if seen, mention := mentions[words]; !called || !mention || seen {
+			t.Fatalf("edge %d's excerpt %q calls k1 after no mention's words, or after those of a mention an earlier edge answered", index, excerpt.Text)
+		}
+		mentions[words] = true
+		requireFootnotedTree(t, "edge "+strconv.Itoa(index)+"'s excerpt "+strconv.Quote(excerpt.Text), json.RawMessage(excerpt.TextTree),
+			&footnotedReference{label: "k1", follows: words}, words, " and cites ")
+	}
+
+	pin := read.Node.Pin
+	if pin == nil || pin.Version != 1 || !strings.Contains(pin.Text, "[^k1]") || pin.TextTree == nil {
+		t.Fatalf("the node's pin = %#v, want version 1's text, which calls k1, with its text_tree", pin)
+	}
+	firstVersion := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+pinned.ID+"/versions/1", nil, "alice")
+	if firstVersion.Code != http.StatusOK {
+		t.Fatalf("read version 1: status=%d body=%s", firstVersion.Code, firstVersion.Body.String())
+	}
+	if markdown := decodeBody[versionBlocksAnswer](t, firstVersion).Markdown; !strings.Contains(markdown, "[^k1]: ") {
+		t.Fatalf("version 1 is %q, which defines no k1, so its pin would read the call as text however many documents a read reads", markdown)
+	}
+	requireFootnotedTree(t, "the pin's text_tree, the seventeenth document's", json.RawMessage(pin.TextTree), nil, paragraph)
+}
+
+func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	const (
+		firstLine  = "The first code line of the petrel item."
+		secondLine = "The second code line of the petrel item."
+		prefix     = "  "
+	)
+	code := prefix + firstLine + "\n" + prefix + secondLine
+	stored := "```\n" + code + "\n" + prefix + "```"
+	pinned := uploadIssueDocument(t, handler, issue.Key, "petrel-pinned.md",
+		"- The petrel item holds code.\n\n"+prefix+stored+"\n\n[^k1]: The note of the petrel item.\n")
+	codeID := blockIDsByText(t, handler, pinned.ID)[stored]
+	if codeID == "" {
+		t.Fatalf("the pinned document lists no block whose text is the code block %q", stored)
+	}
+	if text := storedBlockText(t, database, pinned.ID, codeID); text != stored {
+		t.Fatalf("the code block's stored text is %q, want %q, its lines after the first carrying the list item's %q", text, stored, prefix)
+	}
+	codeRef := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+pinned.Slug, codeID)
+
+	putBlocksBeforeTheStore(t, database, pinned.ID)
+	calling := strings.TrimSuffix(firstLine, ".") + "[^k1]."
+	if version := editIssueDocument(t, handler, issue.Key, pinned.Slug, []map[string]any{
+		{"op": "replace", "find": firstLine, "with": calling},
+	}); version.Number != 2 {
+		t.Fatalf("the edit wrote version %d, want 2", version.Number)
+	}
+	requireParentsAfterVersionOne(t, database, pinned.ID)
+	latest := strings.Replace(stored, firstLine, calling, 1)
+	if text := storedBlockText(t, database, pinned.ID, codeID); text != latest {
+		t.Fatalf("the code block %s's stored text after the edit is %q, want %q", codeID, text, latest)
+	}
+	if text := readBlockTexts(t, database, pinned.ID, 1)[codeID]; text == nil || *text != stored || strings.Contains(*text, "[^") {
+		t.Fatalf("version 1 records another text than %q for the code block %s, or none, want that text, which calls no note", stored, codeID)
+	}
+
+	mentions := map[string]bool{}
+	for index := 1; index <= 15; index++ {
+		words := "The petrel mention " + strconv.Itoa(index) + " reads the note"
+		mentions[words] = false
+		uploadIssueDocument(t, handler, issue.Key, "petrel-mention-"+strconv.Itoa(index)+".md",
+			words+"[^k1] and cites "+codeRef+".\n\n[^k1]: The note of the petrel mention "+strconv.Itoa(index)+".\n")
+	}
+
+	read := decodeBody[graphReferencesRead](t, treesRequest(t, handler,
+		"/api/v1/references?"+url.Values{"to": {codeRef + "@v1"}}.Encode(), true))
+	if read.Node.Text != latest || read.Node.TextTree == nil {
+		t.Fatalf("the node = %#v, want the code block's stored text %q, which writes the call in its code, with its text_tree",
+			read.Node.GraphNode, latest)
+	}
+	if len(read.Edges) != len(mentions) {
+		t.Fatalf("the read answered %d edges, want the %d mentions", len(read.Edges), len(mentions))
+	}
+	for index, edge := range read.Edges {
+		excerpt := edge.Excerpt
+		if excerpt == nil || excerpt.TextTree == nil || strings.Contains(excerpt.Text, "]:") {
+			t.Fatalf("edge %d's excerpt = %#v, want a mention's paragraph with no footnote definition, with its text_tree", index, excerpt)
+		}
+		words, _, called := strings.Cut(excerpt.Text, "[^k1]")
+		if seen, mention := mentions[words]; !called || !mention || seen {
+			t.Fatalf("edge %d's excerpt %q calls k1 after no mention's words, or after those of a mention an earlier edge answered", index, excerpt.Text)
+		}
+		mentions[words] = true
+		requireFootnotedTree(t, "edge "+strconv.Itoa(index)+"'s excerpt "+strconv.Quote(excerpt.Text), json.RawMessage(excerpt.TextTree),
+			&footnotedReference{label: "k1", follows: words}, words, " and cites ")
+	}
+
+	pin := read.Node.Pin
+	if pin == nil || pin.Version != 1 || pin.Text != stored || strings.Contains(pin.Text, "[^") || pin.TextTree == nil {
+		t.Fatalf("the node's pin = %#v, want version 1's stored text %q, which calls no note, with its text_tree", pin, stored)
+	}
+	got := sameShape(t, json.RawMessage(pin.TextTree))
+	alone := sameShape(t, pmdoc.DisplayJSON(pin.Text, pmdoc.DisplayLatest))
+	unprefixed := sameShape(t, pmdoc.DisplayJSON(withoutPrefix(pin.Text, prefix), pmdoc.DisplayLatest))
+	if !bytes.Equal(got, alone) {
+		t.Errorf("the pin's text_tree, the seventeenth document's, is\n\t%s\nwant the tree of its stored text %q alone, as a block whose containers the block index does not record\n\t%s",
+			got, pin.Text, alone)
+	}
+	var root footnotedTreeNode
+	if err := json.Unmarshal(got, &root); err != nil {
+		t.Fatalf("decode the pin's text_tree %s: %v", got, err)
+	}
+	if held := readFootnotedTree(t, got).text; len(root.Content) != 1 || root.Content[0].Type != "code_block" || held != code {
+		t.Errorf("the pin's text_tree holds the text %q, want one code block whose code is %q, each line keeping the list item's %q:\n\t%s",
+			held, code, prefix, got)
+	}
+	if bytes.Equal(got, unprefixed) {
+		t.Errorf("the pin's text_tree is\n\t%s\nthe tree of its stored text with the list item's %q taken off, which a seventeenth parse, of version 1's markdown, draws; want the tree of its stored text alone\n\t%s",
+			got, prefix, alone)
+	}
+}
+
 func TestAPinnedReferenceWhoseTextReturnedIsUnchanged(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "Intro paragraph.\n\nP says one thing.\n")
@@ -825,11 +1158,8 @@ func TestAPinnedReferenceWhoseTextReturnedIsUnchanged(t *testing.T) {
 	}
 }
 
-// A2, pinned: a reference pinned to a version that held a block deleted since still shows that
-// version's text and says which version removed it, with no link, since the graph lists none to a
-// deleted block; the unpinned reference answers 404. Restored with its id, the block reads as its
-// text compares again.
 func TestAPinnedReferenceToADeletedBlockSaysItWasRemoved(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
@@ -845,12 +1175,11 @@ func TestAPinnedReferenceToADeletedBlockSaysItWasRemoved(t *testing.T) {
 	issueKey := issue.Key
 	alice := []model.Actor{{Kind: "user", ID: "alice", Proven: true}}
 	madeAt, removedAt := versionOf(t, database, issue.PrimaryArtifactID, 1).CreatedAt, versionOf(t, database, issue.PrimaryArtifactID, deleted.Number).CreatedAt
-	// Version 1 made the block, the deletion is its last change, and version 2, the latest indexed
-	// before it, is the last that held it.
 	want := model.GraphNode{
 		Kind: "block", ID: issue.Key + "/spec#ship_it", BlockID: "ship_it", IssueKey: &issueKey, Project: "CORE", Ref: blockRef, Document: specRef,
 		MadeBy: alice, MadeAt: &madeAt, ChangedBy: alice, ChangedAt: &removedAt,
 		Parent: &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef}, ParentVersion: new(deleted.Number - 1),
+		State: graphstore.StateGone, Visibility: graphstore.VisibilityProject,
 		Pin: &model.BlockPin{Version: 2, Ref: blockRef + "@v2", Text: shipIt("Ship it now."), State: "removed", RemovedVersion: deleted.Number},
 	}
 	got := decodeBody[model.GraphReferences](t, response).Node
@@ -870,9 +1199,8 @@ func TestAPinnedReferenceToADeletedBlockSaysItWasRemoved(t *testing.T) {
 	}
 }
 
-// A pin the index cannot read answers 404 saying why: a version the document lacks, a version an
-// older build wrote and no block-aware build indexed, and a version that did not hold the block.
 func TestAPinnedReferenceAnswers404ForAVersionItCannotRead(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "Intro paragraph.\n")
@@ -896,10 +1224,8 @@ func TestAPinnedReferenceAnswers404ForAVersionItCannotRead(t *testing.T) {
 	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef + "@v1"}}, `no block "ship_it" in `+specRef+` at version 1`)
 }
 
-// A pin whose number no document version can reach - past the largest version number Postgres
-// stores, or past what fits in 64 bits but still a well-formed `@v<N>` - names a version the
-// document lacks: 404 saying so, as for any other missing version, never a server error.
 func TestAPinPastEveryVersionNumberAnswers404(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
@@ -911,15 +1237,10 @@ func TestAPinPastEveryVersionNumberAnswers404(t *testing.T) {
 	}
 }
 
-// A block reference whose target id, `<KEY>/<slug>#<block id>`, is exactly text.MaxTargetBytes
-// long is a reference the graph holds: a comment citing it and a document citing it are written,
-// and the block lists both. The name is incompressible, so no index holds it by compressing it.
-// One byte more names no indexed target in text, but a route reads the block it names whatever
-// its length: the document holds no block `xy`, so that is 404 NOT_FOUND.
 func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
+	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Cites a block at the target bound", "Context paragraph.\n")
-	// The slug of `<hex>.md` is `<hex>-md`, so the target id `<key>/<hex>-md#x` is the bound.
 	name := randomBlockID(t, text.MaxTargetBytes-len(issue.Key+"/-md#x")) + ".md"
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": boundCallout("x"),

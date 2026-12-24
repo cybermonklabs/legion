@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly project_root
+readonly script="${project_root}/scripts/daemon-contract-order.sh"
+temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/daemon-contract-order-test.XXXXXX")"
+readonly temporary_dir
+trap 'rm -rf -- "$temporary_dir"' EXIT
+
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME='Order test' GIT_AUTHOR_EMAIL=order-test@example.invalid
+export GIT_COMMITTER_NAME='Order test' GIT_COMMITTER_EMAIL=order-test@example.invalid
+
+export GIT_CEILING_DIRECTORIES="$temporary_dir"
+
+readonly api=packages/daemon/internal/api
+readonly B=20261102000000 A=20261101000000 C=20261103000000 D=20261104000000
+readonly Y=20261105000000 Z=20261106000000
+
+readonly origin="${temporary_dir}/origin"
+git init -q -b main "$origin"
+
+commit() {
+  local message=$1 file
+  shift
+  for file in "$@"; do
+    mkdir -p "$origin/$api"
+    printf 'package api\n' >"$origin/$api/$file"
+    git -C "$origin" add "$api/$file"
+  done
+  git -C "$origin" commit -q --allow-empty -m "$message"
+}
+
+commit 'the package' contracts.go contract_shapes_test.go
+root=$(git -C "$origin" rev-parse HEAD)
+commit 'entry B' "contract_${B}_bravo.go" "contract_${B}_bravo_test.go"
+git -C "$origin" branch feature
+commit 'entry A' "contract_${A}_alpha.go" contract_20261101_short.go contract_2026110100000x_alpha.go
+
+git -C "$origin" checkout -q feature
+commit 'entry C' "contract_${C}_charlie.go"
+git -C "$origin" merge -q --no-ff -m 'merge main into feature' main
+
+git -C "$origin" checkout -q -b merge-group main
+commit 'entry D' "contract_${D}_delta.go"
+commit 'entry C, squashed' "contract_${C}_charlie.go"
+
+git -C "$origin" checkout -q -b two-in-one main
+commit 'entries Y and Z' "contract_${Z}_yankee.go" "contract_${Y}_zulu.go"
+git -C "$origin" checkout -q main
+
+readonly clone="${temporary_dir}/clone"
+git clone -q --no-local "$origin" "$clone"
+
+failures=0
+case_name=''
+status=0
+output=''
+errors=''
+
+run() {
+  run_in "$clone" "$@"
+}
+
+run_in() {
+  local directory=$1
+  shift
+  status=0
+  output="$(cd "$directory" && bash "$script" "$@" 2>"$temporary_dir/stderr")" || status=$?
+  errors="$(cat "$temporary_dir/stderr")"
+}
+
+fail() {
+  echo "FAIL ${case_name}: $*"
+  echo "  exit ${status}; stdout:"
+  printf '    %s\n' "$output"
+  echo "  stderr:"
+  printf '    %s\n' "$errors"
+  failures=$((failures + 1))
+}
+
+expect() {
+  local want
+  want="$(printf '%s\n' "$@")"
+  if [[ $status != 0 ]]; then
+    fail "expected exit 0 and $(printf '%s' "$want" | tr '\n' ' ')"
+  elif [[ $output != "$want" ]]; then
+    fail "expected $(printf '%s' "$want" | tr '\n' ' ')"
+  else
+    echo "ok ${case_name}"
+  fi
+}
+
+case_name='main prints B, then A, whose id is earlier: the order main added them'
+run origin/main
+expect "$B" "$A"
+
+case_name="main's commit before A prints B alone, though main holds A now"
+run origin/main~1
+expect "$B"
+
+case_name='a branch that adds C and forward-merges main prints B, A, C'
+run origin/feature
+expect "$B" "$A" "$C"
+
+case_name="a merge group's line that adds D, then C with an earlier id, prints B, A, D, C"
+run origin/merge-group
+expect "$B" "$A" "$D" "$C"
+
+case_name='two entries one commit adds print in id order'
+run origin/two-in-one
+expect "$B" "$A" "$Y" "$Z"
+
+case_name='--stamp prints the list in the stamp form'
+run --stamp origin/merge-group
+expect "v1:$B,$A,$D,$C"
+
+case_name='--stamp of a commit of no entry prints v1: alone'
+run --stamp "$root"
+expect 'v1:'
+
+case_name='--stamp HEAD run from packages/daemon prints the list the root prints'
+run_in "$clone/packages/daemon" --stamp HEAD
+expect "v1:$B,$A"
+
+case_name='--main names the ref whose first-parent line is read as main'
+run --main refs/remotes/origin/feature origin/feature
+expect "$B" "$C" "$A"
+
+case_name="a clone that holds main's history and not the merge group's fails, naming the commit it lacks"
+readonly lacking="${temporary_dir}/lacking"
+git clone -q --no-local --single-branch --branch main "$origin" "$lacking"
+git -C "$lacking" fetch -q --depth=1 origin refs/heads/merge-group:refs/remotes/origin/merge-group
+lacked=$(git -C "$origin" rev-parse merge-group~1)
+run_in "$lacking" origin/merge-group
+if [[ $status == 0 ]]; then
+  fail 'expected a failure'
+elif [[ $errors != *"$lacked"* ]]; then
+  fail "expected the error to name ${lacked}"
+else
+  echo "ok ${case_name}"
+fi
+
+readonly adapter=bazel/go/contract-order-status.sh
+readonly key=STABLE_DAEMON_CONTRACT_ORDER
+
+fixture() {
+  mkdir -p "$1/bazel/go" "$1/scripts"
+  cp "${project_root}/${adapter}" "$1/${adapter}"
+  cp "$script" "$1/scripts/"
+}
+
+run_adapter() {
+  status=0
+  output="$(cd "$1" && bash "$adapter" 2>"$temporary_dir/stderr")" || status=$?
+  errors="$(cat "$temporary_dir/stderr")"
+}
+
+refused() {
+  if [[ $status == 0 ]]; then
+    fail 'expected a failure'
+  elif [[ $output == *"$key"* ]]; then
+    fail "expected no ${key} line"
+  else
+    echo "ok ${case_name}"
+  fi
+}
+
+case_name='the adapter in a clone prints its key and the stamp the script prints there, then a fixed host and user'
+readonly full="${temporary_dir}/full"
+git clone -q --no-local "$origin" "$full"
+fixture "$full"
+run_in "$full" --stamp HEAD
+if [[ $status != 0 || $output != v1:* ]]; then
+  fail 'expected the script to print a v1: stamp'
+else
+  stamp=$output
+  run_adapter "$full"
+  expect "${key} ${stamp}" 'BUILD_HOST ci' 'BUILD_USER ci'
+fi
+
+case_name='the adapter outside a git checkout fails and prints no line of its key'
+readonly no_checkout="${temporary_dir}/no-checkout"
+fixture "$no_checkout"
+run_adapter "$no_checkout"
+refused
+
+case_name="the adapter in a clone that lacks main's ref fails and prints no line of its key"
+readonly no_main="${temporary_dir}/no-main"
+git clone -q --no-local --single-branch --branch feature "$origin" "$no_main"
+fixture "$no_main"
+run_adapter "$no_main"
+refused
+
+case_name='the adapter in a shallow clone fails and prints no line of its key'
+readonly shallow="${temporary_dir}/shallow"
+git clone -q --no-local --depth=1 "$origin" "$shallow"
+fixture "$shallow"
+run_adapter "$shallow"
+refused
+
+if [[ $failures -gt 0 ]]; then
+  echo "FAIL daemon-contract-order.test.sh: ${failures} case(s) failed"
+  exit 1
+fi
+echo 'ok daemon-contract-order.test.sh: every case passed'

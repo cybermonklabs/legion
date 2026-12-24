@@ -1,14 +1,3 @@
-// Package machine implements machine logins. A person's machine (an operator's box) logs in
-// through an OAuth device grant (LoginDevice) whose typed-code approval mints a key-bound launcher
-// credential: it signs a credential-request object carrying a single launcher_credential
-// authorization detail, naming the operator it logs in as in its login_hint, and that person
-// approves the user code the device authorization minted. Machine-login records are decided here,
-// not in requests.Machine: ApplyDecision takes the deciding human's Dispatch login and the typed
-// code and, on approval, mints the credential directly — there is no Dispatch ask anywhere in this
-// flow, and no bearer token in any response. A service (the Legion daemon, whose pods it
-// enrolls) logs in with its own projected Kubernetes ServiceAccount token instead (TokenLogin),
-// and no person approves it. A machine holding a Google identity token logs in nowhere here: the
-// RFC 8693 token exchange mints its launcher credential when it trades that token.
 package machine
 
 import (
@@ -16,86 +5,103 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 var (
-	// ErrNotFound is returned by ApplyDecision and LookupByCode when no record matches the given
-	// record id or code.
-	ErrNotFound = errors.New("machine login not found")
-	// ErrCodeMismatch is ApplyDecision's refusal when the caller's code does not match the
-	// record's own: the human is deciding a different login than the one their terminal or
-	// dashboard actually shows, refused before the approver is even checked.
-	ErrCodeMismatch = errors.New("confirmation code does not match")
-	// ErrAlreadyDecided is ApplyDecision's refusal for a record that already carries its one
-	// decision: a second approve or deny, or one that lost the race to a concurrent one.
-	ErrAlreadyDecided = errors.New("this machine login has already been decided")
-	// ErrLoginExpired is ApplyDecision's refusal for a login that expired undecided: the sweeper
-	// recorded it expired, or its expires_at has passed before the sweeper got to it.
-	ErrLoginExpired = errors.New("this machine login expired before its approver acted on it")
-	// ErrKeyHoldsLiveCredential is ApplyDecision's refusal to approve a pending login whose key
-	// already holds a live launcher credential under another record: a machine signed two logins
-	// with one key and the first was approved. The record stays pending.
-	ErrKeyHoldsLiveCredential = errors.New("this machine login's key already holds a live launcher credential")
-	// ErrNotLive is Refreshed's and Live's refusal for a launcher credential that is revoked or
-	// past its expiry: a refresh never revives a login that has ended. It is an
-	// oauth.ErrLoginEnded, so the token endpoint refuses it invalid_grant.
-	ErrNotLive = fmt.Errorf("%w: this machine login's credential is revoked or expired", oauth.ErrLoginEnded)
+	ErrNotFound                         = errors.New("machine login not found")
+	ErrCodeMismatch                     = errors.New("confirmation code does not match")
+	ErrAlreadyDecided                   = errors.New("this machine login has already been decided")
+	ErrLoginExpired                     = errors.New("this machine login expired before its approver acted on it")
+	ErrKeyHoldsLiveCredential           = errors.New("this machine login's key already holds a live launcher credential")
+	ErrApproverReplaced                 = errors.New("the account approving this machine login no longer holds its approver's address: another account holds it now")
+	ErrApprovalNamesNoAccount           = fmt.Errorf("%w: this approval names no account, and another account has held the address since, so approve it again from Dispatch, which names the account that holds it now", ErrApproverReplaced)
+	ErrApprovalCheckedBeforeReplacement = fmt.Errorf("%w: Dispatch checked this approval before another account took the address, so approve it again from Dispatch", ErrApproverReplaced)
+	ErrKeyBindsReadToken                = errors.New("a live read token is bound to this machine login's key, and a key that signs launcher proofs is bound to no read token: make a new key and log in with it")
+	ErrScopesRequired                   = errors.New("a Dispatch sign-in approval requires scopes")
+	ErrScopeNotAsked                    = errors.New("the decision names a scope the sign-in did not ask for")
+	ErrMachineLoginTakesNoScopes        = errors.New("a machine login takes no scopes")
+	ErrDenialTakesNoScopes              = errors.New("a denial takes no scopes")
+	ErrNotLive                          = fmt.Errorf("%w: this machine login's credential is revoked or expired", oauth.ErrLoginEnded)
 )
+
+const ApprovalInFlightWindow = 50 * time.Second
+
+func NewApprovalsWithoutGeneration(r *metrics.Registry) *metrics.Counter {
+	return r.NewCounter("broker_machine_login_approvals_without_generation_total",
+		"Machine-login approves that carried no approver_session_generation, from a Dispatch that sends no approver fields; the no-generation fallback (machine.ApprovalInFlightWindow) comes out once it stays at zero.")
+}
+
+type RecordWriter interface {
+	CreateLogin(ctx context.Context, tx pgx.Tx, body record.Body, dispatchScopes *[]string) error
+	DecideLogin(ctx context.Context, tx pgx.Tx, recordID, event, login string, credentialID *string) error
+	ExpireLogins(ctx context.Context, tx pgx.Tx, now time.Time) error
+}
+
+var errNoRecordWriter = errors.New("machine: a Service writes every machine-login record through a RecordWriter, and none was given")
+
+func New(s Service, records RecordWriter) (*Service, error) {
+	if records == nil {
+		return nil, errNoRecordWriter
+	}
+	s.records = records
+	return &s, nil
+}
 
 type Service struct {
 	Store  *store.Store
 	Enroll *enroll.Service
-	// Policy is the secret policy, whose version a machine-login record carries.
 	Policy *policy.Current
 
-	Audience   string
-	Skew       time.Duration
-	PendingTTL time.Duration
-	// CredentialLifetime is how long a minted credential lasts, and how far each refresh of its
-	// device login moves its expiry.
+	Audience           string
+	EdgeAudience       string
+	Skew               time.Duration
+	PendingTTL         time.Duration
 	CredentialLifetime time.Duration
+	Clock              clock.Clock
 
-	// OAuth is the device grant a person's machine logs in through; nil when the broker runs none.
-	// ApplyDecision records each decision on it, so the machine's token poll learns the outcome.
 	OAuth *oauth.Provider
 
-	// Replay records a request object's jti (the proof_jtis table), answering false when it was
-	// already seen, in the transaction ctx carries (oauthstore.TxFrom) and on the pool when it
-	// carries none. Wired to enroll.Service.Replay in production, exactly like
-	// requests.Machine.Replay: without it a captured signed machine-login request object could be
-	// resubmitted repeatedly within its freshness window, each call minting a fresh pending record
-	// and confirmation code — a confirmation-fatigue/notification-spam vector against the named
-	// operator.
 	Replay func(ctx context.Context, jti string, expires time.Time) (fresh bool, err error)
+
+	ApprovalsWithoutGeneration *metrics.Counter
+
+	records RecordWriter
 }
 
-// jtiRetentionMargin is how long past a request object's expiry its jti is remembered, mirroring
-// proof.Verifier's and requests.Machine's own retention margin.
 const jtiRetentionMargin = time.Minute
 
-// embeddedJWK extracts the raw JWK embedded in a request object's JWS header. It is called only
-// after record.VerifyRequestObject already checked that JWS's signature and structure, so
-// ApplyDecision can store the exact public key material a launcher credential is bound to.
 func embeddedJWK(compact string) (json.RawMessage, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 || sig.Signatures[0].Protected.JSONWebKey == nil {
-		return nil, fmt.Errorf("%w: no embedded key", record.ErrRequestInvalid)
+	var c struct {
+		JTI string `json:"jti"`
 	}
-	return sig.Signatures[0].Protected.JSONWebKey.MarshalJSON()
+	key, err := jws.Verify(jws.StripSpaces(compact), record.RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", record.ErrRequestInvalid, err)
+	}
+	raw, err := key.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("%w: public key does not encode", record.ErrRequestInvalid)
+	}
+	return raw, nil
 }
 
 func deref(s *string) string {
@@ -105,19 +111,18 @@ func deref(s *string) string {
 	return *s
 }
 
-// verifyLauncherRequest verifies a machine request object for a launcher credential at now: its
-// signature and freshness (record.VerifyRequestObject), exactly one launcher_credential detail,
-// then the caller's own check, then its jti, which it records, so a replayed request is refused.
-// Every refusal but check's own is record.ErrRequestInvalid.
+func (s *Service) AtEdge() *Service {
+	if s.EdgeAudience == "" {
+		return nil
+	}
+	edge := *s
+	edge.Audience = s.EdgeAudience
+	return &edge
+}
+
 func (s *Service) verifyLauncherRequest(ctx context.Context, compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
-	obj, err := record.VerifyRequestObject(compact, s.Audience, s.Skew, now)
+	obj, err := s.checkLauncherRequest(compact, now, check)
 	if err != nil {
-		return record.RequestObject{}, err
-	}
-	if len(obj.Details) != 1 || obj.Details[0].Type != record.KindLauncherCredential {
-		return record.RequestObject{}, fmt.Errorf("%w: exactly one launcher_credential detail is required", record.ErrRequestInvalid)
-	}
-	if err := check(obj); err != nil {
 		return record.RequestObject{}, err
 	}
 	fresh, err := s.Replay(ctx, obj.JTI, obj.Expires.Add(s.Skew+jtiRetentionMargin))
@@ -130,106 +135,130 @@ func (s *Service) verifyLauncherRequest(ctx context.Context, compact string, now
 	return obj, nil
 }
 
-// LoginDevice opens a person's machine login as an OAuth device authorization: the provider's
-// onRequest, run in the transaction ctx carries (oauthstore.TxFrom) with the device request's form
-// and the user code the provider minted. form's request is the machine's signed request object
-// (verifyPersonLogin, its jti recorded, so a replay is refused), and its dpop_jkt must be that
-// object's key thumbprint, so the tokens the login is issued are bound to the key its credential
-// is (record.ErrRequestInvalid otherwise). The jti, like the record, is written in that
-// transaction (Replay reads it from ctx), so a login holds the one pooled connection its
-// transaction took and never waits for another, and a refused login leaves no jti behind. The
-// record's code is the user code; the machine polls with its device code. The record also carries
-// the request object, its approver, the credential lifetime an approval mints (CredentialLifetime),
-// the policy version, and an expiry PendingTTL after now.
+func (s *Service) checkLauncherRequest(compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
+	obj, err := record.VerifyRequestObject(compact, s.Audience, s.Skew, now)
+	if err != nil {
+		return record.RequestObject{}, err
+	}
+	if len(obj.Details) != 1 || obj.Details[0].Type != record.KindLauncherCredential {
+		return record.RequestObject{}, fmt.Errorf("%w: exactly one launcher_credential detail is required", record.ErrRequestInvalid)
+	}
+	if s.Enroll.Projects != nil {
+		if err := record.CheckReasonProjects(obj.Reason); err != nil {
+			return record.RequestObject{}, err
+		}
+	}
+	if err := check(obj); err != nil {
+		return record.RequestObject{}, err
+	}
+	return obj, nil
+}
+
+func (s *Service) CheckPersonLogin(compact, dpopJKT, scope string, now time.Time) error {
+	served, err := s.servedScope(scope)
+	if err != nil {
+		return err
+	}
+	_, err = s.checkLauncherRequest(compact, now, personLoginCheck(dpopJKT, served))
+	return err
+}
+
 func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode string) error {
 	tx, ok := oauthstore.TxFrom(ctx)
 	if !ok {
 		return errors.New("machine: LoginDevice runs in the provider's transaction")
 	}
-	now := time.Now()
-	compact := form.Get("request")
-	approver, err := s.verifyPersonLogin(ctx, compact, now, form.Get("dpop_jkt"))
+	scope, err := DeviceScope(form)
 	if err != nil {
 		return err
 	}
+	if scope, err = s.servedScope(scope); err != nil {
+		return err
+	}
+	now := time.Now()
+	compact := form.Get("request")
+	obj, err := s.verifyPersonLogin(ctx, compact, now, form.Get("dpop_jkt"), scope)
+	if err != nil {
+		return err
+	}
+	var asked *[]string
+	if scope == oauthwire.ScopeDispatch {
+		actions := slices.Clone(obj.Details[0].Actions)
+		if actions == nil {
+			actions = []string{}
+		}
+		asked = &actions
+	}
 	body := record.Body{
 		Request:         compact,
-		Approver:        approver,
+		Approver:        record.CanonicalLogin(obj.LoginHint),
 		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-", Operator: ""},
 		LifetimeSeconds: new(int(s.CredentialLifetime.Seconds())),
 		RulesVersion:    s.Policy.Get().Version,
-		ExpiresAt:       now.Add(s.PendingTTL).UTC().Truncate(time.Second),
+		ExpiresAt:       s.clock().Now().Add(s.PendingTTL).UTC().Truncate(time.Second),
 		Code:            userCode,
 	}
-	_, err = tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, code, expires_at) values ($1,$2,'launcher_credential',$3,$4,$5)`,
-		body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt)
-	return err
+	return s.records.CreateLogin(ctx, tx, body, asked)
 }
 
-// verifyPersonLogin verifies a person's machine login request object at now (verifyLauncherRequest)
-// and answers the approver its login_hint names. A request naming a service is
-// ErrServiceLogsInWithToken, and one naming no person, or record.AnyoneApprover, or whose key
-// thumbprint is not dpopJKT, is record.ErrRequestInvalid, each checked before the jti is recorded.
-func (s *Service) verifyPersonLogin(ctx context.Context, compact string, now time.Time, dpopJKT string) (approver string, err error) {
-	_, err = s.verifyLauncherRequest(ctx, compact, now, func(obj record.RequestObject) error {
+func (s *Service) verifyPersonLogin(ctx context.Context, compact string, now time.Time, dpopJKT, scope string) (record.RequestObject, error) {
+	return s.verifyLauncherRequest(ctx, compact, now, personLoginCheck(dpopJKT, scope))
+}
+
+func personLoginCheck(dpopJKT, scope string) func(record.RequestObject) error {
+	return func(obj record.RequestObject) error {
 		if obj.Service() != "" {
 			return ErrServiceLogsInWithToken
 		}
-		approver = record.CanonicalLogin(obj.LoginHint)
-		if approver == "" {
+		switch record.CanonicalLogin(obj.LoginHint) {
+		case "":
 			return fmt.Errorf("%w: login_hint is required for a person's machine login", record.ErrRequestInvalid)
-		}
-		if approver == record.AnyoneApprover {
+		case record.AnyoneApprover:
 			return fmt.Errorf("%w: a person's machine login's login_hint names its operator, never %q", record.ErrRequestInvalid, record.AnyoneApprover)
 		}
 		if dpopJKT != obj.Thumbprint {
 			return fmt.Errorf("%w: dpop_jkt is not the request object's key thumbprint", record.ErrRequestInvalid)
 		}
-		return nil
-	})
-	return approver, err
+		actions := obj.Details[0].Actions
+		switch scope {
+		case oauthwire.Scope:
+			if actions != nil {
+				return &oauth.Refusal{Status: http.StatusBadRequest, Code: "ACTIONS_ON_MACHINE_LOGIN",
+					Message: "a machine login's launcher_credential detail carries no actions member, not even an empty list"}
+			}
+			return nil
+		case oauthwire.ScopeDispatch:
+			for _, action := range actions {
+				if !oauthwire.Consentable(action) {
+					return scopeNotConsentable(action)
+				}
+			}
+			return nil
+		}
+		return scopeInvalid()
+	}
 }
 
-// ApplyDecision decides a pending machine login. code must match the record's own — a wrong code
-// means the human is looking at a different login than the one they're deciding, refused before
-// anything else is checked (CODE_MISMATCH). login, the deciding human's Dispatch login, must be one
-// the record's rule admits (record.ErrNotApprover), checked next against the request object its
-// record embeds, re-verified as of the record's creation: a person's machine login is decided by
-// that person alone, and a service's login, which a broker before TokenLogin opened, is approved by
-// no one (a service logs in with its token now), though it may still be denied. So another login is
-// refused the same way whatever the record's state. A record that already carries a decision is
-// ErrAlreadyDecided, and one that expired undecided — recorded expired by the sweeper, or past its
-// expires_at before the sweeper got to it — is ErrLoginExpired, both checked under the record's
-// row lock before anything is minted, so a second decision, one racing the first and one after
-// expiry all answer the same way. Approval mints the
-// credential — bound to the request object's own key (thumbprint and embedded JWK), with the lifetime
-// its record names (LoginDevice) counted from the decision — in the same transaction that records the
-// decision, so a crash between the two never orphans a credential no decision names. A key that
-// already holds a live credential under another record is ErrKeyHoldsLiveCredential, and the
-// record stays pending.
-func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bool, login, code string) (state, credentialID string, err error) {
+func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bool, login, code string, account store.IssuerSubject, generation *int64, scopes *[]string) (state, credentialID string, err error) {
+	if approve && generation == nil {
+		s.ApprovalsWithoutGeneration.Inc()
+	}
+	var denier serviceDenier
+	if !approve {
+		denier = s.readServiceDenier(ctx, recordID, login)
+	}
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return "", "", err
 	}
 	defer tx.Rollback(ctx)
 
-	// The row lock serializes every decision of this record; a lock fires no update trigger, so
-	// the append-only record allows it. It is `for no key update`, not `for update`: the foreign
-	// key check of another transaction's event insert (the sweeper's 'expired') takes `for key
-	// share` on this row, which `for update` would block while this transaction then waited on
-	// that insert's unique-index entry, a deadlock; the weaker lock lets that insert commit, and
-	// this decision's own insert then hits that same unique index. Decisions of one record
-	// serialize on this lock, so the only other writer that can win that index while this
-	// transaction holds it is the sweeper's ExpirePending — a concurrent decision never reaches
-	// the insert at all; it queues on this same lock and reads the sweeper's event from the
-	// switch below instead. So that collision always means the login expired while this decision
-	// was in flight, and the insert answers ErrLoginExpired, never ErrAlreadyDecided.
 	var canonical, storedCode string
 	var createdAt time.Time
 	var expired bool
-	err = tx.QueryRow(ctx, `select body, code, created_at, expires_at <= now() from credential_requests where id=$1 and kind='launcher_credential' for no key update`, recordID).
-		Scan(&canonical, &storedCode, &createdAt, &expired)
+	var asked *[]string
+	err = tx.QueryRow(ctx, `select body, code, created_at, expires_at <= now(), dispatch_scopes from credential_requests where id=$1 and kind='launcher_credential' for no key update`, recordID).
+		Scan(&canonical, &storedCode, &createdAt, &expired, &asked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -248,15 +277,21 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		return "", "", err
 	}
 
-	// now is the record's own creation time: the request object's iat and exp bound how fresh it
-	// had to be when its login was opened, never how long the login may wait for its decision.
-	obj, err := record.VerifyRequestObject(body.Request, s.Audience, s.Skew, createdAt)
+	obj, err := record.VerifyStoredRequestObject(body.Request, s.Audience, s.EdgeAudience, s.Skew, createdAt)
 	if err != nil {
 		return "", "", err
 	}
-	login, err = body.ApproverLogin(record.KindLauncherCredential, obj.Service(), login)
+	login, err = body.ApproverLogin(record.KindLauncherCredential, obj.Service(), login, nil)
 	if err != nil {
 		return "", "", err
+	}
+	if !approve && obj.Service() != "" {
+		switch {
+		case denier.err != nil:
+			return "", "", denier.err
+		case denier.restricted:
+			return "", "", errRestrictedDenier
+		}
 	}
 	var decided string
 	if err := tx.QueryRow(ctx, `select coalesce((select event from credential_request_events where record_id=$1 and event = any($2)), '')`, recordID, record.TerminalEventNames()).
@@ -269,6 +304,15 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 	case decided != "":
 		return "", "", ErrAlreadyDecided
 	}
+
+	if approve && asked != nil && !s.servesDispatchSignIn() {
+		return "", "", oauth.DispatchSignInOff()
+	}
+	approvedScopes, err := decisionScopes(asked, approve, scopes)
+	if err != nil {
+		return "", "", err
+	}
+
 	event := "denied"
 	if approve {
 		event = "approved"
@@ -287,10 +331,37 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		if body.LifetimeSeconds == nil {
 			return "", "", fmt.Errorf("machine login record has no credential lifetime")
 		}
+		switch err := store.LockPersonAs(ctx, tx, login, account); {
+		case errors.Is(err, store.ErrSubjectReplaced):
+			return "", "", ErrApproverReplaced
+		case err != nil:
+			return "", "", err
+		}
+		switch {
+		case generation != nil:
+			checkedBefore, err := store.SubjectReplacedAfter(ctx, tx, login, *generation)
+			if err != nil {
+				return "", "", err
+			}
+			if checkedBefore {
+				return "", "", ErrApprovalCheckedBeforeReplacement
+			}
+		case !account.Recorded():
+			recent, err := store.SubjectReplacedWithin(ctx, tx, login, ApprovalInFlightWindow)
+			if err != nil {
+				return "", "", err
+			}
+			if recent {
+				return "", "", ErrApprovalNamesNoAccount
+			}
+		}
 		id, err := s.Enroll.MintLauncherCredentialTx(ctx, tx, login, detail.Identifier, obj.Thumbprint, jwk, recordID,
-			time.Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second))
-		if store.IsUniqueViolation(err) {
+			s.clock().Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second), account, approvedScopes)
+		if enroll.KeyHeld(err) {
 			return "", "", ErrKeyHoldsLiveCredential
+		}
+		if errors.Is(err, enroll.ErrKeyBindsReadToken) {
+			return "", "", ErrKeyBindsReadToken
 		}
 		if err != nil {
 			return "", "", err
@@ -299,14 +370,12 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		credID = &idStr
 	}
 
-	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id, event, login, credential_id, actor) values ($1,$2,$3,$4,$5)`,
-		recordID, event, login, credID, record.HumanActor(login)); store.IsUniqueViolation(err) {
-		// Only ExpirePending can win this race: see the row-lock comment above.
+	if err := s.records.DecideLogin(ctx, tx, recordID, event, login, credID); store.IsUniqueViolation(err) {
 		return "", "", ErrLoginExpired
 	} else if err != nil {
 		return "", "", err
 	}
-	if err := s.decideDevice(ctx, tx, body.Code, approve, recordID, credID, login, obj.Details[0].Identifier); err != nil {
+	if err := s.decideDevice(ctx, tx, body.Code, approve, recordID, credID, approvedScopes, login, obj.Details[0].Identifier); err != nil {
 		return "", "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -318,21 +387,50 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 	return "denied", "", nil
 }
 
-// decideDevice records a decision on the device login whose user code is code, in tx: an
-// approval's session names the record, the minted credential, the operator and the host. A record
-// with no device code (oauth2.ErrNotFound: one an earlier broker's POST /v1/launcher-credentials
-// opened, still pending at the deploy) has nothing to record; a device code past its lifetime
-// (oauth2.ErrInvalidGrant) is ErrLoginExpired, and the decision rolls back. A broker with no OAuth
-// provider records nothing.
-func (s *Service) decideDevice(ctx context.Context, tx pgx.Tx, code string, approve bool, recordID string, credID *string, login, host string) error {
+var errRestrictedDenier = projectaccess.NoApprover(record.ErrNotApprover, "a secret or of a service's machine login, so they deny no service's machine login")
+
+type serviceDenier struct {
+	restricted bool
+	err        error
+}
+
+func (s *Service) readServiceDenier(ctx context.Context, recordID, login string) serviceDenier {
+	if s.Enroll == nil || s.Enroll.Projects == nil {
+		return serviceDenier{}
+	}
+	var canonical string
+	var createdAt time.Time
+	err := s.Store.Pool.QueryRow(ctx, `select body, created_at from credential_requests where id=$1 and kind='launcher_credential'`, recordID).
+		Scan(&canonical, &createdAt)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return serviceDenier{}
+	case err != nil:
+		return serviceDenier{err: err}
+	}
+	body, err := record.ParseBody(canonical)
+	if err != nil {
+		return serviceDenier{}
+	}
+	obj, err := record.VerifyStoredRequestObject(body.Request, s.Audience, s.EdgeAudience, s.Skew, createdAt)
+	if err != nil || obj.Service() == "" {
+		return serviceDenier{}
+	}
+	ctx, cancel := s.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
+	defer cancel()
+	restricted, err := projectaccess.Restricted(ctx, s.Enroll.Projects, record.CanonicalLogin(login))
+	return serviceDenier{restricted: restricted, err: err}
+}
+
+func (s *Service) decideDevice(ctx context.Context, tx pgx.Tx, code string, approve bool, recordID string, credID *string, scopes *[]string, login, host string) error {
 	if s.OAuth == nil {
 		return nil
 	}
-	extra := map[string]any{"record_id": recordID, "operator": login, "host": host}
+	claims := oauthwire.Claims{RecordID: recordID, Operator: login, Host: host, DispatchScopes: scopes}
 	if credID != nil {
-		extra[oauthwire.ExtraCredentialID] = *credID
+		claims.CredentialID = *credID
 	}
-	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, extra)
+	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, claims)
 	switch {
 	case errors.Is(err, oauth2.ErrNotFound):
 		return nil
@@ -342,15 +440,6 @@ func (s *Service) decideDevice(ctx context.Context, tx pgx.Tx, code string, appr
 	return err
 }
 
-// Refreshed moves a live launcher credential's expiry to CredentialLifetime from now, as its
-// device login refreshes, and answers the new expiry. A credential revoked or already past its
-// expiry is ErrNotLive and is left as it is. Expiry is compared with clock_timestamp(), the
-// statement's own moment, not now(), the transaction's start, so a retire (expires_at set to its
-// now) that commits after the token request's transaction began still ends the login for it. It
-// runs only in the transaction ctx carries (oauthstore.TxFrom), and its update holds the
-// credential's row lock until that transaction ends: a revoke (enroll.Service.RevokeCredential
-// locks the same row) either commits first, so the update finds no live row, or waits for the
-// refresh's tokens to commit and then ends them.
 func (s *Service) Refreshed(ctx context.Context, credentialID string) (time.Time, error) {
 	tx, err := tokenTx(ctx)
 	if err != nil {
@@ -365,16 +454,13 @@ func (s *Service) Refreshed(ctx context.Context, credentialID string) (time.Time
 	return expires, err
 }
 
-// Live holds a launcher credential's row lock until the transaction ctx carries
-// (oauthstore.TxFrom) ends, leaving its expiry as it is; a credential revoked or past its expiry
-// (against clock_timestamp(), as in Refreshed) is ErrNotLive. A revoke
-// (enroll.Service.RevokeCredential locks the same row) either commits first, so Live finds no live
-// row, or waits for the device code grant's tokens to commit and then ends them.
-//
-// The lock itself is oauthstore.LockCredential, which the RFC 8693 exchange of a machine access
-// token takes too: one statement decides what a live credential is, so the device grant and the
-// exchange cannot drift apart on the question a revoke turns on. Only the sentinel differs, since
-// this service's callers read ErrNotLive.
+func (s *Service) clock() clock.Clock {
+	if s.Clock == nil {
+		return clock.Real()
+	}
+	return s.Clock
+}
+
 func (s *Service) Live(ctx context.Context, credentialID string) error {
 	if _, err := tokenTx(ctx); err != nil {
 		return err
@@ -388,8 +474,6 @@ func (s *Service) Live(ctx context.Context, credentialID string) error {
 	return nil
 }
 
-// tokenTx is the token request's transaction ctx carries (oauthstore.TxFrom): the row locks the
-// token hooks take hold only within it, so there is no running without one.
 func tokenTx(ctx context.Context) (pgx.Tx, error) {
 	tx, ok := oauthstore.TxFrom(ctx)
 	if !ok {
@@ -398,19 +482,17 @@ func tokenTx(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// TokenHooks are the device login's token hooks, run in the token request's transaction: a
-// refresh moves its credential's expiry first (Refreshed), the device code grant locks the
-// credential's row as it is (Live), and either is refused when the credential has ended; every
-// answer carries credential_id and credential_expires_at (RFC 3339) as the credential's row holds
-// it in that transaction: the minted expiry on the device code grant, the one Refreshed moved it
-// to on a refresh.
 func (s *Service) TokenHooks() oauth.TokenHooks {
 	var hooks oauth.TokenHooks
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return err
 		}
+		if login.DispatchScopes != nil && !s.servesDispatchSignIn() {
+			return oauth.DispatchSignInOff()
+		}
+		id := login.CredentialID
 		switch grant {
 		case oauth2.GrantTypeRefreshToken:
 			_, err = s.Refreshed(ctx, id)
@@ -422,35 +504,44 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 		}
 	}
 	hooks.After = func(ctx context.Context, _ oauth2.GrantType, extra map[string]any) (map[string]any, error) {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return nil, err
 		}
+		id := login.CredentialID
 		tx, err := tokenTx(ctx)
 		if err != nil {
 			return nil, err
 		}
 		var expires time.Time
-		if err := tx.QueryRow(ctx, `select expires_at from launcher_credentials where id=$1`, id).Scan(&expires); err != nil {
+		var dispatchScopes *[]string
+		if err := tx.QueryRow(ctx, `select expires_at, dispatch_scopes from launcher_credentials where id=$1`, id).Scan(&expires, &dispatchScopes); err != nil {
 			return nil, err
 		}
-		return map[string]any{oauthwire.ExtraCredentialID: id, oauthwire.ExtraCredentialExpiresAt: expires.UTC().Format(time.RFC3339)}, nil
+		fields := map[string]any{oauthwire.ExtraCredentialID: id, oauthwire.ExtraCredentialExpiresAt: expires.UTC().Format(time.RFC3339)}
+		if dispatchScopes != nil {
+			fields[oauthwire.ExtraDispatchScopes] = *dispatchScopes
+		}
+		return fields, nil
 	}
 	return hooks
 }
 
-// credentialOf is the launcher credential a device login's session extra names. A session naming
-// none has no login to refresh, so it is an oauth.ErrLoginEnded.
-func credentialOf(extra map[string]any) (string, error) {
-	id, ok := extra[oauthwire.ExtraCredentialID].(string)
-	if !ok || id == "" {
-		return "", fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+func loginOf(extra map[string]any) (oauthwire.Claims, error) {
+	login, err := oauthwire.ReadClaims(extra)
+	if err != nil {
+		var malformed *oauthwire.ClaimsError
+		if errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimCredentialID) {
+			return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential: %w", oauth.ErrLoginEnded, err)
+		}
+		return oauthwire.Claims{}, fmt.Errorf("machine: the login's session claims: %w", err)
 	}
-	return id, nil
+	if login.CredentialID == "" {
+		return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+	}
+	return login, nil
 }
 
-// recordState answers a record's current state ("pending" absent any terminal event, else the
-// event's own name) and, once issued, its minted credential's id.
 func (s *Service) recordState(ctx context.Context, recordID string) (state, credentialID string, err error) {
 	var event string
 	var credID *string
@@ -468,29 +559,32 @@ func (s *Service) recordState(ctx context.Context, recordID string) (state, cred
 	return event, "", nil
 }
 
-// RecordView is a machine login record as the operator's UI sees it, resolved by its
-// human-readable confirmation code: enough to show what is being decided.
 type RecordView struct {
-	RecordID     string
-	Host         string
-	Service      string // "" for a personal (non-service) login
-	Approver     string
-	State        string
-	CredentialID string
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
+	RecordID       string
+	Kind           string
+	Host           string
+	Service        string
+	Approver       string
+	State          string
+	CredentialID   string
+	DispatchScopes *[]string
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	MachineAccount string
+	Thumbprint     string
+	DecidedAt      *time.Time
 }
 
-// LookupByCode resolves a pending machine login by its confirmation code, for the operator's own
-// UI: the code its terminal or dashboard shows.
 func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, error) {
+	code = oauth.NormalizeUserCode(code)
 	var id, canonical, approver string
 	var createdAt, expiresAt time.Time
-	err := s.Store.Pool.QueryRow(ctx, `select id, body, approver, created_at, expires_at from credential_requests
-		where code=$1 and kind='launcher_credential' order by created_at desc limit 1`, oauth.NormalizeUserCode(code)).
-		Scan(&id, &canonical, &approver, &createdAt, &expiresAt)
+	var asked *[]string
+	err := s.Store.Pool.QueryRow(ctx, `select id, body, approver, created_at, expires_at, dispatch_scopes from credential_requests
+		where code=$1 and kind='launcher_credential' order by created_at desc limit 1`, code).
+		Scan(&id, &canonical, &approver, &createdAt, &expiresAt, &asked)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return RecordView{}, ErrNotFound
+		return s.lookupSignInApprove(ctx, code)
 	}
 	if err != nil {
 		return RecordView{}, err
@@ -499,7 +593,7 @@ func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, er
 	if err != nil {
 		return RecordView{}, err
 	}
-	obj, err := record.VerifyRequestObject(body.Request, s.Audience, s.Skew, createdAt)
+	obj, err := record.VerifyStoredRequestObject(body.Request, s.Audience, s.EdgeAudience, s.Skew, createdAt)
 	if err != nil {
 		return RecordView{}, err
 	}
@@ -509,22 +603,14 @@ func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, er
 		return RecordView{}, err
 	}
 	return RecordView{
+		Kind:     record.KindLauncherCredential,
 		RecordID: id, Host: detail.Identifier, Service: detail.Service, Approver: approver,
-		State: state, CredentialID: credentialID, CreatedAt: createdAt, ExpiresAt: expiresAt,
+		State: state, CredentialID: credentialID, DispatchScopes: asked, CreatedAt: createdAt, ExpiresAt: expiresAt,
 	}, nil
 }
 
-// ExpirePending writes an 'expired' event for every launcher_credential record whose own
-// expires_at has passed now and that has no terminal event yet. The insert's own ON CONFLICT
-// target is credential_request_events' partial unique index on (record_id) where event names a
-// decision, so a record a concurrent ApplyDecision just decided is silently left alone rather
-// than raising a constraint violation. That target spells the index's own predicate literally,
-// not record.TerminalEventNames(): Postgres infers a partial index only from a predicate it can
-// prove implies the index's, and a bound parameter proves nothing.
 func (s *Service) ExpirePending(ctx context.Context, now time.Time) error {
-	_, err := s.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, actor)
-		select id, 'expired', 'broker' from credential_requests
-		where kind='launcher_credential' and expires_at < $1
-		on conflict (record_id) where event in ('approved','denied','expired','cancelled') do nothing`, now)
-	return err
+	return pgx.BeginFunc(ctx, s.Store.Pool, func(tx pgx.Tx) error {
+		return s.records.ExpireLogins(ctx, tx, now)
+	})
 }

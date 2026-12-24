@@ -14,9 +14,6 @@ import (
 	"testing"
 )
 
-// modelTokenCognito is a fake Cognito for `legion model-token` that counts the requests it gets. It
-// signs the pod in, or, with refuse, refuses the custom challenge echoing the answer back in its
-// message and request id, as a hostile endpoint could.
 func modelTokenCognito(t *testing.T, refuse bool) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var calls atomic.Int32
@@ -46,8 +43,6 @@ func modelTokenCognito(t *testing.T, refuse bool) (*httptest.Server, *atomic.Int
 	return server, &calls
 }
 
-// rawModelTokenCognito returns a Cognito fake that sends malformed bytes containing a request's
-// own challenge answer after its valid InitiateAuth response.
 func rawModelTokenCognito(t *testing.T, malformed func(answer string) string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -85,7 +80,6 @@ func rawModelTokenCognito(t *testing.T, malformed func(answer string) string) st
 	return "http://" + listener.Addr().String()
 }
 
-// modelTokenFlags is every flag `legion model-token` needs, with a valid value.
 func modelTokenFlags(t *testing.T, endpoint string) [][2]string {
 	return [][2]string{
 		{"region", "example-region-1"}, {"client-id", "client-id"}, {"username", "machine-user"},
@@ -93,10 +87,17 @@ func modelTokenFlags(t *testing.T, endpoint string) [][2]string {
 	}
 }
 
-// `legion model-token` is what Oh My Pi runs as the model apiKey: it prints the access token alone
-// on success, and on a refused sign-in prints nothing to stdout and exits 1 with Cognito's error
-// code, never the endpoint's own text, which can echo the pod's token.
+func modelToken(t *testing.T, flags [][2]string) (code int, stdout, stderr string) {
+	t.Helper()
+	args := []string{"model-token"}
+	for _, flag := range flags {
+		args = append(args, "--"+flag[0], flag[1])
+	}
+	return legionIn(t, t.TempDir(), nil, "", args...)
+}
+
 func TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		refuse bool
@@ -108,27 +109,21 @@ func TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason(t *testing.T) {
 		{name: "refused", refuse: true, code: 1, stderr: "NotAuthorizedException"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			server, _ := modelTokenCognito(t, tc.refuse)
-			args := []string{"legion", "model-token"}
-			for _, flag := range modelTokenFlags(t, server.URL) {
-				args = append(args, "--"+flag[0], flag[1])
+			code, stdout, stderr := modelToken(t, modelTokenFlags(t, server.URL))
+			if code != tc.code || stdout != tc.stdout || !strings.Contains(stderr, tc.stderr) {
+				t.Fatalf("exit %d stdout %q stderr %q; want %d, %q, and %q", code, stdout, stderr, tc.code, tc.stdout, tc.stderr)
 			}
-
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), args, &stdout, &stderr)
-			if code != tc.code || stdout.String() != tc.stdout || !strings.Contains(stderr.String(), tc.stderr) {
-				t.Fatalf("exit %d stdout %q stderr %q; want %d, %q, and %q", code, stdout.String(), stderr.String(), tc.code, tc.stdout, tc.stderr)
-			}
-			if strings.Contains(stderr.String(), "pod-token") {
-				t.Fatalf("stderr %q repeats the endpoint's echo of the pod's token", stderr.String())
+			if strings.Contains(stderr, "pod-token") {
+				t.Fatalf("stderr %q repeats the endpoint's echo of the pod's token", stderr)
 			}
 		})
 	}
 }
 
-// A malformed HTTP answer can quote the challenge answer in net/http's error, so the command must
-// replace it with its own fixed error before it reaches stderr.
 func TestModelTokenHidesTokenFromMalformedHTTPAnswer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		malformed func(answer string) string
@@ -144,28 +139,23 @@ func TestModelTokenHidesTokenFromMalformedHTTPAnswer(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"legion", "model-token"}
-			for _, flag := range modelTokenFlags(t, rawModelTokenCognito(t, tc.malformed)) {
-				args = append(args, "--"+flag[0], flag[1])
+			t.Parallel()
+			code, stdout, stderr := modelToken(t, modelTokenFlags(t, rawModelTokenCognito(t, tc.malformed)))
+			if code != 1 || stdout != "" {
+				t.Fatalf("exit %d stdout %q; want 1 and nothing on stdout", code, stdout)
 			}
-
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), args, &stdout, &stderr)
-			if code != 1 || stdout.String() != "" {
-				t.Fatalf("exit %d stdout %q; want 1 and nothing on stdout", code, stdout.String())
+			if !strings.Contains(stderr, "the endpoint's answer is not an HTTP response") {
+				t.Fatalf("stderr %q; want the fixed malformed-response error", stderr)
 			}
-			if !strings.Contains(stderr.String(), "the endpoint's answer is not an HTTP response") {
-				t.Fatalf("stderr %q; want the fixed malformed-response error", stderr.String())
-			}
-			if strings.Contains(stderr.String(), "pod-token") {
-				t.Fatalf("stderr %q repeats the endpoint's malformed answer", stderr.String())
+			if strings.Contains(stderr, "pod-token") {
+				t.Fatalf("stderr %q repeats the endpoint's malformed answer", stderr)
 			}
 		})
 	}
 }
 
-// A required flag left out, or given empty, is refused by name before Cognito is called.
 func TestModelTokenRefusesAMissingFlagBeforeCallingCognito(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []string{"region", "client-id", "username", "service-account-token-file"} {
 		for _, form := range []string{"absent", "empty"} {
 			t.Run(missing+"/"+form, func(t *testing.T) {

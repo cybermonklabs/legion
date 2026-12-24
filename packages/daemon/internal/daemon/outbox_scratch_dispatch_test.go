@@ -3,12 +3,16 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,12 +21,15 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,6 +39,7 @@ import (
 )
 
 func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -41,8 +49,9 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	first := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, token),
-		now: func() time.Time { return now },
+		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first delivery = %v; a failed finish leaves the row leased and is not the tick's error", err)
@@ -53,8 +62,9 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	restarted := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, dispatch: dispatch.New(baseURL, token),
-		now: func() time.Time { return now.Add(outboxLease + time.Second) },
+		pool:            pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("restart recovery: %v", err)
@@ -63,7 +73,7 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 		t.Fatalf("outbox rows after recovery = %d, want finished row", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, token).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
 		t.Fatalf("read real Dispatch messages: %v", err)
 	}
@@ -78,39 +88,34 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 	}
 }
 
-// A long READY packet posts whole and reads back byte for byte. Dispatch bounds a message body
-// block by block, so a 40,000-unit packet of ordinary paragraphs is taken; its message.created
-// event carries only the first part of it and says so (body_truncated), which leaves the outbox's
-// marker off the end of the event's body. The runner reads such a body from the message itself,
-// so the row run again after a crash before its finish finds its own marker and posts nothing,
-// and the issue holds exactly one message.
 func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	now := time.Now().UTC()
-	// Six paragraphs of 6,665 characters, 40,000 units in all: every block is far under
-	// Dispatch's own block bound and the body is far over the units one event carries.
 	packet := record.MessagePost{Body: strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 6665)+"\n\n", 6), "\n\n")}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, packet, now))
 	var id int64
-	if err := pool.QueryRow(context.Background(), "select id from outbox").Scan(&id); err != nil {
+	if err := pool.QueryRow(context.Background(), "select id from outbox where "+notStateRows).Scan(&id); err != nil {
 		t.Fatalf("read the queued row: %v", err)
 	}
 
 	first := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, token),
-		now: func() time.Time { return now },
+		pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first delivery = %v; a failed finish leaves the row leased and is not the tick's error", err)
 	}
 	restarted := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, token),
-		now: func() time.Time { return now.Add(outboxLease + time.Second) },
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("restart recovery: %v", err)
@@ -119,7 +124,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 		t.Fatalf("outbox rows after recovery = %d, want the row posted and finished", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, token).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
 		t.Fatalf("read real Dispatch messages: %v", err)
 	}
@@ -133,10 +138,8 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 }
 
-// A post Dispatch refuses the same way on every attempt — one block of the body over Dispatch's
-// own block bound — is no retry's to repair. The row finishes and its issue's architect is told
-// Dispatch's own refusal, rather than the row climbing its backoff for ever and telling nobody.
 func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -146,14 +149,15 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, over, now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, token),
-		now: func() time.Time { return now },
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := dispatch.New(baseURL, token).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
 		t.Fatalf("read real Dispatch messages: %v", err)
 	}
@@ -162,7 +166,7 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	}
 	var kind string
 	var payload []byte
-	if err := pool.QueryRow(context.Background(), "select kind, payload from outbox").Scan(&kind, &payload); err != nil {
+	if err := pool.QueryRow(context.Background(), "select kind, payload from outbox where "+notStateRows).Scan(&kind, &payload); err != nil {
 		t.Fatalf("read the row left behind: %v", err)
 	}
 	if kind != string(record.OutboxKindNotice) {
@@ -179,18 +183,14 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	}
 }
 
-// A done write posts its reason on the issue before it writes the status, and the reason here is
-// one block over Dispatch's own block bound, which Dispatch refuses on every attempt. Against the
-// real server: no message is on the issue, the status is set all the same, and the issue's
-// architect is told what was refused and that the status stands. Without that, the daemon's
-// record would read done while the Dispatch issue kept the status it had, and nobody would know.
 func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	client := dispatch.New(baseURL, token)
-	before, err := client.GetIssue(context.Background(), issue)
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	before, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue: %v", err)
 	}
@@ -200,8 +200,9 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 		record.OrdinaryStatusWrite("done", before.Status, reason), now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, token),
-		now: func() time.Time { return now },
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -214,7 +215,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	if len(bodies) != 0 {
 		t.Fatalf("Dispatch messages = %#v, want the refused reason on no issue", bodies)
 	}
-	after, err := client.GetIssue(context.Background(), issue)
+	after, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue after the run: %v", err)
 	}
@@ -223,7 +224,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	}
 	var kind string
 	var payload []byte
-	if err := pool.QueryRow(context.Background(), "select kind, payload from outbox").Scan(&kind, &payload); err != nil {
+	if err := pool.QueryRow(context.Background(), "select kind, payload from outbox where "+notStateRows).Scan(&kind, &payload); err != nil {
 		t.Fatalf("read the row left behind: %v", err)
 	}
 	if kind != string(record.OutboxKindNotice) {
@@ -240,47 +241,73 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	}
 }
 
-// The daemon's board lane publishes an issue's role sessions to a real Dispatch built from this
-// tree, and the route stores them: the tester's ready claim is the one holder Dispatch lists. Once
-// the claim retires, the next publication sends the empty set and the tester's session leaves the
-// list. The first read is made before the lane runs, so the holder Dispatch lists after it is the
-// publication's own and not a set something else wrote.
+func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
+	t.Parallel()
+	served := &syncBuffer{}
+	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
+	issue := createScratchDispatchIssue(t, d.base)
+	if _, err := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
+		t.Fatalf("read %s through the daemon's client: %v", issue, err)
+	}
+
+	path := "/api/v2/issues/" + issue
+	var line string
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		line = accessLogLine(served.String(), http.MethodGet, path)
+		return line != ""
+	}) {
+		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
+	}
+	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
+		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
+	}
+}
+
+func accessLogLine(output, method, path string) string {
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
+			return strings.TrimRight(line, "\n")
+		}
+	}
+	return ""
+}
+
+func textLogValue(line, key string) string {
+	at := strings.Index(line, " "+key+"=")
+	if at < 0 {
+		return ""
+	}
+	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
+	if strings.HasPrefix(rest, `"`) {
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return ""
+		}
+		value, err := strconv.Unquote(quoted)
+		if err != nil {
+			return ""
+		}
+		return value
+	}
+	if end := strings.IndexByte(rest, ' '); end >= 0 {
+		return rest[:end]
+	}
+	return rest
+}
+
 func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
+	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
 	r := newRoleHoldersRig(t)
-	r.runner.dispatch = dispatch.New(baseURL, token)
+	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	logs := &syncBuffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
 
 	holders := func() []dispatch.RoleHolder {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil)
-		if err != nil {
-			t.Fatalf("build the role-holder read: %v", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		response, err := pollClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the role holders of %s: %v", issue, err)
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(response.Body)
-			t.Fatalf("read the role holders of %s = %s %s", issue, response.Status, body)
-		}
-		var read struct {
-			Issue   string                `json:"issue"`
-			Holders []dispatch.RoleHolder `json:"holders"`
-		}
-		if err := json.NewDecoder(response.Body).Decode(&read); err != nil {
-			t.Fatalf("decode the role holders of %s: %v", issue, err)
-		}
-		if read.Issue != issue {
-			t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
-		}
-		return read.Holders
+		return scratchRoleHolders(t, baseURL, token, issue)
 	}
 	run := func() {
 		t.Helper()
@@ -297,7 +324,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("before the lane ran, Dispatch lists %+v, want no holder", got)
 	}
 	run()
-	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester"}}; !reflect.DeepEqual(got, want) {
+	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester", Claim: string(tester), WorksStep: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
@@ -308,10 +335,6 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("after the tester retired, Dispatch lists %+v, want no holder", got)
 	}
 
-	// A set the route refuses ends the row on the first answer, rather than being sent for as long
-	// as the issue lives: a claim whose session is no session id, which the route answers 400
-	// INVALID_ROLE_HOLDER. The daemon logs one ERROR line naming the issue and the code, and
-	// Dispatch keeps the set it holds.
 	r.seedClaim(issue, claim.RoleReviewer, "ses reviewer", "ready", time.Minute)
 	r.enqueue(issue)
 	run()
@@ -330,16 +353,99 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	}
 }
 
-// messageCreatedEvent is the issue's message.created event as Dispatch serves it: the body the
-// event carries, and whether Dispatch says that body is only the first part of the message's.
+func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
+	t.Helper()
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/role-holder-session-set", nil, bearing(token))
+	if status != http.StatusOK {
+		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
+	}
+	var read struct {
+		Issue   string                `json:"issue"`
+		Holders []dispatch.RoleHolder `json:"holders"`
+	}
+	if err := json.Unmarshal(body, &read); err != nil {
+		t.Fatalf("decode the role holders of %s %s: %v", issue, body, err)
+	}
+	if read.Issue != issue {
+		t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
+	}
+	return read.Holders
+}
+
+func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, baseURL)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+		"name": "verification.md",
+		"content": ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
+			"The scratch Dispatch records a result against the check.\n:::\n",
+	}, nil)
+	r := newRoleHoldersRig(t)
+	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
+
+	publish := func() {
+		t.Helper()
+		r.enqueue(issue)
+		if err := r.runner.RunOnce(r.ctx); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+		if rows := outboxRows(t, r.pool); rows != 0 {
+			t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
+		}
+	}
+	recordPass := func(when string) (string, string) {
+		t.Helper()
+		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+			"check": "k1", "verdict": "pass", "commit": "1111111111111111111111111111111111111111",
+			"negative_control": "Break it and watch it fail.",
+			"actor":            map[string]string{"kind": "session", "id": "ses-tester"},
+		}, bearing(token))
+		if status != http.StatusCreated {
+			t.Fatalf("%s: record a pass as ses-tester = %d: %s", when, status, answer)
+		}
+		var recorded struct {
+			Line   string `json:"line"`
+			Result struct {
+				Role    string `json:"role"`
+				Session string `json:"session"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(answer, &recorded); err != nil {
+			t.Fatalf("%s: decode the answer %s: %v", when, answer, err)
+		}
+		if recorded.Result.Session != "ses-tester" {
+			t.Fatalf("%s: the pass was recorded as session %q, want ses-tester", when, recorded.Result.Session)
+		}
+		return recorded.Result.Role, recorded.Line
+	}
+
+	publish()
+	if role, _ := recordPass("while the claim holds its role"); role != "tester" {
+		t.Fatalf("while the tester's ready claim is published, the pass was stored with role %q, want tester", role)
+	}
+	r.moveClaim(tester, "retired")
+	if role, _ := recordPass("after the retirement, before its publication"); role != "tester" {
+		t.Fatalf("control: before the retirement was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
+	}
+	publish()
+	role, line := recordPass("after the retirement was published")
+	if role != "" || !strings.Contains(line, "recorded with no role of the issue.") {
+		t.Fatalf("after the retirement was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
+	}
+}
+
 func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
 	if err != nil {
 		t.Fatalf("create the events request: %v", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := scratchDispatchClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET the issue's events: %v", err)
 	}
@@ -372,20 +478,12 @@ func (crashAfterPostStore) FinishOutbox(context.Context, pgx.Tx, int64, string) 
 	return errors.New("simulated crash before finish")
 }
 
-// startScratchDispatch starts the real Dispatch server against a scratch Postgres database of its
-// own with no NATS at all, and returns its base URL and agent token. Nothing it does reaches a
-// bus: a test that only drives the outbox against it wants no events.
 func startScratchDispatch(t *testing.T) (string, string) {
 	t.Helper()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
 	return d.base, d.token
 }
 
-// startScratchDispatchWithNATS is startScratchDispatch with its events turned on: the same server,
-// publishing every issue event on natsURL, which is the NATS server the test holds
-// (testnats.URL). Dispatch reconciles the ENVOY_NOTIFICATIONS stream there on its first
-// connection, which it makes in the background once it starts, so the caller creates none — and
-// must take the NATS server before this call, since testnats.URL empties it of every stream.
 func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string) {
 	t.Helper()
 	if natsURL == "" {
@@ -395,46 +493,50 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 	return d.base, d.token
 }
 
-// scratchDispatchOptions are what a scratch Dispatch server's callers vary.
 type scratchDispatchOptions struct {
-	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
 	natsURL string
-	// root is the checkout whose packages/envoy the server runs in and whose
-	// packages/dispatch/web/dist it serves; empty is this one, four directories above the
-	// package's. The binary is not built from it: testbuild.EnvoyBinary builds the checkout
-	// testbuild.RootEnv names, else the one holding the working directory.
-	root string
-	// log, when set, receives the server's output as well.
-	log io.Writer
+	root    string
+	binary  string
+	log     io.Writer
+	env     []string
+	github  string
 }
 
-// scratchDispatch is a real Dispatch server a test builds and runs: its binary, its own database,
-// the port it serves on (kept across a restart, since whatever the test pointed at the server
-// names it), and the running process. stop and start take it down and bring it back on the same
-// port and database; the test's end stops it and drops the database.
 type scratchDispatch struct {
-	t        *testing.T
-	binary   string
-	dir      string
-	webDist  string
-	database string
-	natsURL  string
-	token    string
-	home     string
-	log      io.Writer
-	port     int
-	base     string
-	command  *exec.Cmd
-	exited   chan error
-	output   *syncBuffer
+	t            *testing.T
+	binary       string
+	dir          string
+	webDist      string
+	database     string
+	natsURL      string
+	token        string
+	home         string
+	log          io.Writer
+	env          []string
+	socket       *os.File
+	port         int
+	base         string
+	command      *exec.Cmd
+	exited       chan error
+	output       *syncBuffer
+	github       string
+	proofOrigins []string
 }
 
-// startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
-// Postgres (testdb.Database) and starts the cmd/dispatch this process built.
+func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
+	return &scratchDispatch{
+		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
+		token: scratchAgentToken, home: home,
+	}
+}
+
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
-	database := testdb.Database(t, "dispatch_scratch_test")
 	root := options.root
+	if root == "" {
+		root = os.Getenv(testbuild.RootEnv)
+	}
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
 	}
@@ -442,53 +544,61 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	d := &scratchDispatch{
-		t: t, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"), dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log,
+	binary, database := options.binary, ""
+	if binary == "" {
+		binary, database = scratchDispatchClone(t, root)
+	} else {
+		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
+	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
+	if d.github != "" {
+		d.env = append([]string{
+			"DISPATCH_GITHUB_API_BASE=" + d.github,
+			"DISPATCH_APP_CLIENT_ID=Iv1.scratch",
+			"DISPATCH_APP_PEM_B64=" + scratchAppKey(t),
+		}, options.env...)
+	}
+	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
-	t.Cleanup(d.stop)
+	if d.natsURL != "" {
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
+			t.Fatalf("provision scratch Dispatch's bus: %v", err)
+		}
+	}
+	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
 
-// start runs the server and returns once GET /api/v1 answers 200. The first start serves on a port
-// the kernel chooses; a restart serves on the same one again.
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	// Readiness is a server process starting and migrating a fresh database, whose time is the
-	// machine's load: bounded by the test binary's own deadline rather than a fixed span, so a
-	// slow start is not read as a server that will never answer.
 	deadline := time.Now().Add(2 * time.Minute)
 	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
 		deadline = testDeadline.Add(-10 * time.Second)
 	}
-	// Dispatch serves on a socket held here (DISPATCH_LISTEN_FD), so no other process can take the
-	// port before Dispatch serves it: the first start on a port the kernel chose (heldSocket), a
-	// restart on the port it served before (holdPortAgain).
-	var held *os.File
-	if d.port == 0 {
-		held, d.port = heldSocket(t)
+	if d.socket == nil {
+		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
-	} else {
-		held = d.holdPortAgain(deadline)
 	}
+	fd := int(d.socket.Fd())
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		t.Fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
+	}
+	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
+		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
+	}
+	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
-	// Nothing of the caller's Dispatch, Envoy or NATS settings reaches the scratch server, as
-	// run-server.sh drops them: a Legion pane exports DISPATCH_URL and friends.
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") {
+		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
 			command.Env = append(command.Env, entry)
 		}
 	}
-	// The bus is the one difference between the two forms: NATS off, or the test's own server,
-	// whose ENVOY_NOTIFICATIONS stream this process reconciles as it starts.
 	bus := "DISPATCH_NATS_DISABLED=1"
 	if d.natsURL != "" {
 		bus = "NATS_URLS=" + d.natsURL
@@ -499,7 +609,6 @@ func (d *scratchDispatch) start() {
 		"DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		bus,
-		// ExtraFiles' first entry is descriptor 3 in Dispatch.
 		"DISPATCH_LISTEN_FD=3",
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
 		fmt.Sprintf("DISPATCH_PORT=%d", d.port),
@@ -507,17 +616,15 @@ func (d *scratchDispatch) start() {
 		"DISPATCH_WEB_DIST="+d.webDist,
 		"HOME="+d.home,
 	)
-	command.ExtraFiles = []*os.File{held}
+	command.Env = append(command.Env, d.env...)
+	command.ExtraFiles = []*os.File{d.socket}
 	output := &syncBuffer{}
 	command.Stdout = output
 	if d.log != nil {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
-	// From here Dispatch's is the only copy of the socket, so a Dispatch that exits releases the
-	// port and nothing of the test's answers on it.
 	err := command.Start()
-	_ = held.Close()
 	if err != nil {
 		t.Fatalf("start scratch Dispatch: %v", err)
 	}
@@ -531,8 +638,9 @@ func (d *scratchDispatch) start() {
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
-		// Each poll is bounded (pollClient): until Dispatch serves, the held socket queues the
-		// connection unanswered.
+		if !strings.Contains(output.String(), listening) {
+			return false
+		}
 		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -545,71 +653,134 @@ func (d *scratchDispatch) start() {
 	}
 }
 
-// holdPortAgain takes the socket of the port the server served on before its stop (takeSocket), as
-// heldSocket takes one of a port the kernel chooses. From the stop until here the port is any
-// process's, so a run that finds it still held by another process (EADDRINUSE) binds it again
-// until deadline. Every other failure of takeSocket, such as the descriptor the listener could not
-// give, is this run's own and fails the test at once: binding again would never clear it.
-func (d *scratchDispatch) holdPortAgain(deadline time.Time) *os.File {
-	d.t.Helper()
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(d.port))
-	var held *os.File
-	var last error
-	if !testwait.Holds(time.Until(deadline), 500*time.Millisecond, func() bool {
-		file, _, err := takeSocket(address)
-		switch {
-		case err == nil:
-			held = file
-			return true
-		case !errors.Is(err, syscall.EADDRINUSE):
-			d.t.Fatalf("hold scratch Dispatch's port %d again: %v", d.port, err)
-		}
-		last = err
-		d.t.Logf("scratch Dispatch's port %d is still taken (%v); binding it again", d.port, err)
-		return false
-	}) {
-		d.t.Fatalf("scratch Dispatch's port %d was still taken at the deadline: %v", d.port, last)
+func scratchAppKey(t *testing.T) string {
+	t.Helper()
+	key, err := scratchAppKeyOnce()
+	if err != nil {
+		t.Fatalf("make the scratch Dispatch App's key: %v", err)
 	}
-	return held
+	return key
 }
 
-// stop interrupts the running server and waits for it to exit, killing it after ten seconds. A
-// server that is not running is left as it is.
-func (d *scratchDispatch) stop() {
+var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return base64.StdEncoding.EncodeToString(block), nil
+})
+
+func ownPort(t *testing.T) (*os.File, int) {
+	t.Helper()
+	var lost []int
+	for range ownPortAttempts {
+		probe := ownPortSocket(t, "the probe of scratch Dispatch's port")
+		if err := syscall.Bind(int(probe.Fd()), &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+			t.Fatalf("take a loopback port for scratch Dispatch: %v", err)
+		}
+		name, err := syscall.Getsockname(int(probe.Fd()))
+		if err != nil {
+			t.Fatalf("read scratch Dispatch's port: %v", err)
+		}
+		port := name.(*syscall.SockaddrInet4).Port
+		if err := probe.Close(); err != nil {
+			t.Fatalf("close the probe of scratch Dispatch's port: %v", err)
+		}
+		owner := ownPortSocket(t, "scratch Dispatch's port")
+		err = syscall.Bind(int(owner.Fd()), &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
+		if err == nil {
+			return owner, port
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("bind scratch Dispatch's socket to port %d: %v", port, err)
+		}
+		_ = owner.Close()
+		lost = append(lost, port)
+	}
+	t.Fatalf("scratch Dispatch's socket bound none of the %d ports its probes chose, each held by another socket at its bind: %v",
+		ownPortAttempts, lost)
+	return nil, 0
+}
+
+const ownPortAttempts = 32
+
+func ownPortSocket(t *testing.T, what string) *os.File {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatalf("make %s: %v", what, err)
+	}
+	file := os.NewFile(uintptr(fd), what)
+	t.Cleanup(func() { _ = file.Close() })
+	return file
+}
+
+func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
-		return
+		return true
 	}
 	command := d.command
 	d.command = nil
+	clean := true
 	_ = command.Process.Signal(os.Interrupt)
+	giveUp, cancel := replyContext(d.t)
+	defer cancel()
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+			clean = false
 		}
-	case <-time.After(10 * time.Second):
+	case <-giveUp.Done():
 		_ = command.Process.Kill()
 		<-d.exited
-		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		end, _ := giveUp.Deadline()
+		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s, its replyContext's end, and was killed:\n%s", end.UTC().Format(time.RFC3339Nano), d.output.String())
+		clean = false
 	}
+	fd := int(d.socket.Fd())
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
+		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)
+		clean = false
+	}
+	if err := syscall.Shutdown(fd, syscall.SHUT_RD); err != nil && !errors.Is(err, syscall.EBADF) {
+		d.t.Errorf("stop listening on scratch Dispatch's port %d: %v", d.port, err)
+		clean = false
+	}
+	return clean
 }
 
-func createScratchDispatchIssue(t *testing.T, baseURL string) string {
+func (d *scratchDispatch) acceptProofsAt(origin string) {
+	d.t.Helper()
+	d.proofOrigins = append(d.proofOrigins, origin)
+	d.env = append(d.env, "DISPATCH_PROOF_ORIGINS="+strings.Join(d.proofOrigins, ","))
+	d.stop()
+	d.start()
+}
+
+func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second}
+	replies, cancel := replyContext(t)
+	defer cancel()
 	request := func(path string, body any) *http.Response {
 		t.Helper()
 		encoded, err := json.Marshal(body)
 		if err != nil {
 			t.Fatalf("encode %s: %v", path, err)
 		}
-		req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(encoded))
+		req, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+path, bytes.NewReader(encoded))
 		if err != nil {
 			t.Fatalf("create %s request: %v", path, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dispatch-User", "smoke")
-		response, err := client.Do(req)
+		response, err := scratchDispatchClient.Do(req)
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
 		}
@@ -621,7 +792,11 @@ func createScratchDispatchIssue(t *testing.T, baseURL string) string {
 		t.Fatalf("create scratch project = %s", project.Status)
 	}
 	project.Body.Close()
-	issue := request("/api/v1/issues", map[string]string{"project": "LEGION", "title": "Crash-safe outbox message"})
+	fields := map[string]any{"project": "LEGION", "title": "Crash-safe outbox message"}
+	if len(labels) > 0 {
+		fields["labels"] = labels
+	}
+	issue := request("/api/v1/issues", fields)
 	defer issue.Body.Close()
 	if issue.StatusCode != http.StatusCreated {
 		t.Fatalf("create scratch issue = %s", issue.Status)

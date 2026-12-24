@@ -1,27 +1,13 @@
 import { messageFor } from "@legion/envoy-client/errors";
 import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import { assistantRefusal } from "@legion/pi-shared/phase-stall";
-import type { AgentEndEvent } from "@legion/pi-shared/pi-types";
+import { assistantRanTool, assistantRefusal } from "@legion/pi-shared/phase-stall";
+import type { AgentEndEvent, AgentEndMessage, InputEvent } from "@legion/pi-shared/pi-types";
+import { lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
+import { createRunEnds, turnGoesOn } from "./turn-end";
 
-/**
- * The Oh My Pi half of the turn-outcome report (INFRA-714). Every turn this pane ends — one the
- * model answered, and one the provider refused — is reported to the daemon over HTTP, under a
- * sequence this plugin counts itself, so the daemon can fail a claim whose provider refuses turn
- * after turn instead of leaving it to be reminded for ever (dispatch://INFRA-264).
- *
- * The count is this producer's alone. It is not the daemon's turn ordinal and not
- * `supervise.StreamTurnEnd`'s: two counters would drift the moment one of them missed an end, and
- * only one of them can own the number a report is keyed by. It starts at 1 within a claim's
- * launch generation, which a pane holds for its whole life, and is taken before the report is
- * sent, so reports that overlap keep the order their turns ended in whatever order they arrive —
- * the daemon keys each outcome by `(generation, sequence)` and derives the trailing run of
- * refusals afresh, so a late report lands in its own place and nothing is ever recounted.
- *
- * Claude Code's half of the same report is `packages/daemon/internal/claudebridge`: neither half
- * is a shimwire frame, because a plugin cannot put one on the shim stream and `shimwire.AgentEnd`
- * carries the whole chunked transcript.
- */
+export const STOPPED_BEFORE_REQUEST =
+  "Oh My Pi ended this run with no reply and sent no provider request for it";
 
 export interface TurnOutcomeLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
@@ -29,47 +15,117 @@ export interface TurnOutcomeLog {
 }
 
 export interface TurnOutcomeReporterDeps {
-  /** The pane's daemon client, built lazily by the entry that owns it. */
   readonly daemon: () => LegionDaemonClient;
-  /** The claim the session with that id registered, or undefined: a session before its
-   * registration, the controller, a person's own pane, and a `task` subagent, which loads an
-   * instance of its own and registers nothing. */
   readonly claim: (sessionID: string) => ClaimCapability | undefined;
   readonly log: TurnOutcomeLog;
+  readonly cyberPolicyRefusal: (message: unknown) => Promise<boolean>;
+  readonly carried?: () => string | undefined;
 }
 
 export interface TurnOutcomeReporter {
-  /**
-   * Reports the turn that `agent_end` just ended, for the claim the session holds. Never rejects:
-   * Oh My Pi does not await an `agent_end` handler, so a rejection here would be an unhandled one,
-   * and nothing of the turn waits on the report either way.
-   */
+  readonly inputArrived: (sessionID: string, event: InputEvent) => void;
+  readonly runStarted: (sessionID: string) => void;
+  readonly stopPassed: (sessionID: string, lastAssistantMessage: unknown) => void;
+  readonly requestSent: (sessionID: string) => void;
   readonly report: (sessionID: string, event: AgentEndEvent) => Promise<void>;
+  readonly runReply: () => AgentEndMessage | undefined;
 }
 
 export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOutcomeReporter {
-  /** The generation the sequence below counts within, and the last number it gave out. */
   let counting: number | undefined;
   let sequence = 0;
+  let promptOwed = false;
+  let prompted = false;
+  const runEnds = createRunEnds();
+  let lastRunReported = false;
+  let lastReply: AgentEndMessage | undefined;
+  let requested = false;
+  let passed = false;
+  const classify = async (message: unknown): Promise<boolean> => {
+    try {
+      return await deps.cyberPolicyRefusal(message);
+    } catch (error) {
+      deps.log.warn(
+        "legion: the host could not class a refused turn; it is reported with no code",
+        {
+          error: messageFor(error),
+        }
+      );
+      return false;
+    }
+  };
 
   return {
+    inputArrived: (sessionID, event) => {
+      if (deps.claim(sessionID) === undefined) return;
+      if (event.source === "rpc") promptOwed = true;
+    },
+    runStarted: (sessionID) => {
+      if (deps.claim(sessionID) === undefined) return;
+      runEnds.started();
+      requested = false;
+      passed = false;
+      if (promptOwed) {
+        prompted = true;
+        promptOwed = false;
+      }
+    },
+    stopPassed: (sessionID, lastAssistantMessage) => {
+      if (deps.claim(sessionID) === undefined) return;
+      runEnds.stopPassed(lastAssistantMessage);
+      passed = true;
+    },
+    requestSent: (sessionID) => {
+      if (deps.claim(sessionID) === undefined) return;
+      requested = true;
+    },
     report: async (sessionID, event) => {
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
-      // Taken before the first await, so two turns can never take the same number nor take them
-      // out of the order they ended in. A generation this producer has not counted within starts
-      // the count again, as a fresh launch's does.
+      const end = runEnds.ended(event);
+      const passCame = passed;
+      passed = false;
+      const goesOn = turnGoesOn(event);
+      const unprompted = !prompted;
+      const taken = goesOn ? undefined : deps.carried?.();
+      const carried = unprompted ? taken : undefined;
+      if (!goesOn) prompted = false;
+      if (end === "republished" && lastRunReported) {
+        deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
+        return;
+      }
+      const last = end === "no-reply" ? undefined : lastAssistantMessage(event);
+      lastReply = last;
+      const tail = event.messages?.at(-1);
+      const stopWithToolCall = tail?.stopReason === "stop" && assistantRanTool(tail);
+      const owed =
+        event.messages === undefined ||
+        (tail !== undefined &&
+          (tail.role !== "assistant" || tail.stopReason === "toolUse" || stopWithToolCall));
+      const stoppedBeforeRequest =
+        last === undefined &&
+        !goesOn &&
+        !requested &&
+        owed &&
+        (passCame || event.awaitingAsyncWork === true);
+      const refusal = stoppedBeforeRequest ? STOPPED_BEFORE_REQUEST : assistantRefusal(last);
+      lastRunReported = refusal === undefined || !goesOn;
+      if (!lastRunReported) return;
       if (claim.generation !== counting) {
         counting = claim.generation;
         sequence = 0;
       }
       sequence += 1;
-      // The number this report owns: `sequence` moves on as the next turn ends, and the lines
-      // below are written after an await.
       const mine = sequence;
-      const refusal = assistantRefusal(
-        event.messages?.findLast((message) => message.role === "assistant")
-      );
+      const recorded = refusal === undefined ? undefined : last?.errorStatus;
+      const status =
+        typeof recorded === "number" &&
+        Number.isInteger(recorded) &&
+        recorded >= 100 &&
+        recorded <= 599
+          ? recorded
+          : undefined;
+      const cyberPolicy = refusal !== undefined && last !== undefined && (await classify(last));
       const request = {
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
@@ -78,22 +134,24 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         sequence: mine,
         outcome: refusal === undefined ? ("clean" as const) : ("refused" as const),
         ...(refusal === undefined ? {} : { message: refusal }),
+        ...(status === undefined ? {} : { httpStatus: status }),
+        ...(unprompted ? { unprompted: true } : {}),
+        ...(cyberPolicy ? { code: "cyber_policy" as const } : {}),
+        ...(carried === undefined ? {} : { carried }),
       };
       try {
-        // A send that fails on nothing but a restarting daemon is retried until it lands: the
-        // daemon stores one outcome per `(generation, sequence)`, so a repeat of this report
-        // writes the same cell and changes no count, and a turn that goes unreported is a turn
-        // the daemon counts neither way — a refusal silently dropped is a claim that never
-        // fails. A refusal the daemon itself gives (a 4xx) will not pass on retry: it is warned
-        // about once and the turn goes uncounted, since nothing this pane can do fixes it.
         const outcome = await retryWhileDaemonRestarts("claims/turn-outcome", () =>
           deps.daemon().turnOutcome(request)
         );
+        if (outcome === undefined) return;
         deps.log.debug("legion: reported a turn's outcome", {
           issue: claim.issue,
           role: claim.role,
           sequence: mine,
           outcome: request.outcome,
+          httpStatus: status,
+          code: request.code,
+          unprompted,
           refusedRun: outcome.refusedRun,
           failed: outcome.failed,
         });
@@ -107,5 +165,6 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         });
       }
     },
+    runReply: () => lastReply,
   };
 }

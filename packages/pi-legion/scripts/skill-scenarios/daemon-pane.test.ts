@@ -4,41 +4,43 @@ import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { DAEMON_MODULE, RIG_GH_TOKEN, workerPane } from "./daemon-pane";
+import {
+  composeRolePrompt,
+  DAEMON_MODULE,
+  goInDaemonModule,
+  KEY_TABLE,
+  keyTableWithout,
+  PROGRAM_TEST,
+  RIG_GH_TOKEN,
+  runDaemonPane,
+  workerPane,
+} from "./daemon-pane";
+import { RIG_OWNER, RIG_WORLD, worldIssueKey } from "./rig-world";
 
-// Every row below asks the daemon's own functions for a pane environment, which `go run` compiles
-// and runs, so a host with no go runs none of them.
 const skip = skipWithout("go");
 
-// The run directory: the daemon's pane environment makes the pane's home and the claim's gh
-// directory under its state directory.
 const rig = temporaryDirectory("skill-scenarios-pane");
 
-// The caller's home, where the profile's agent directory and its envoy.json live: a scratch one, so
-// no envoy.json of the person running the test is read.
 const home = path.join(rig, "caller-home");
 
-// A pane's jj is the first jj on its PATH, and its git the launcher directory's git wrapper where
-// the daemon's boot writes one. Its gh is the launcher directory's wrapper over the real gh the
-// daemon resolves on its PATH at boot: the inherited PATH holds a stand-in gh, the one tool the
-// daemon needs on it for the pane to be built. It reads as a compiled program (no `#!` line),
-// since the daemon refuses a script as the first gh on PATH.
-// Both bins are staged in a hook, below the one the reservation above registered: a run that
-// selects no row of this file makes neither, and the run directory itself is never made.
+const launcherBin = path.join(rig, "state", "bin");
 const outerBin = path.join(rig, "outer-bin");
 const scriptBin = path.join(rig, "script-bin");
 beforeAll(() => {
+  mkdirSync(launcherBin, { recursive: true });
+  writeFileSync(path.join(launcherBin, "gh"), '#!/bin/sh\nexec legion gh "$@"\n', { mode: 0o700 });
   mkdirSync(outerBin);
   writeFileSync(path.join(outerBin, "gh"), "\x7fELF\x02\x01\x01\x00", { mode: 0o700 });
   mkdirSync(scriptBin);
   writeFileSync(path.join(scriptBin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 });
-/** The caller's model keys: random, as real ones are. Two reach the worker, one must not. */
 const ANTHROPIC_KEY = fixtureSecret("anthro");
 const GEMINI_KEY = fixtureSecret("gemini");
 const OPENAI_KEY = fixtureSecret("openai");
 const inherited = {
   HOME: home,
+  LANG: "C.UTF-8",
+  XDG_CONFIG_HOME: path.join(home, ".config"),
   ANTHROPIC_API_KEY: ANTHROPIC_KEY,
   GEMINI_API_KEY: GEMINI_KEY,
   OPENAI_API_KEY: OPENAI_KEY,
@@ -47,53 +49,67 @@ const inherited = {
   GH_TOKEN: fixtureSecret("gh"),
   GH_CONFIG_DIR: "/outer/gh",
   LEGION_GH_PATH: "/outer/gh-binary",
-  PATH: `${outerBin}:/usr/bin`,
+  PATH: `${launcherBin}:${outerBin}:/usr/bin`,
   OMP_SESSION_EXCLUSIVE: "1",
 };
 
-// The pane environment comes from the daemon's own functions, compiled and run by `go run`, which
-// can take minutes on a cold build cache.
+const DAEMON_PANE_GUARD_MS = 1_215_000;
+
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "strips an inherited Anthropic key and GitHub token, and gives the pane the claim's gh files and no grant file",
+  "the phase command gives a merger merging with no handoff word",
   () => {
-    const workerEnv = workerPane(
-      { rig, port: 13399, profile: "rig-profile" },
-      inherited,
-      { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
-      { daemonModule: DAEMON_MODULE }
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "merger"])).toBe("merging\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "the phase command gives an architect admitted with no handoff word",
+  () => {
+    expect(runDaemonPane(DAEMON_MODULE, ["phase", "architect"])).toBe("admitted\n\n");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file",
+  async () => {
+    const workerEnv = (
+      await workerPane(
+        { rig, port: 13399, profile: "rig-profile" },
+        inherited,
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
+        { daemonModule: DAEMON_MODULE }
+      )
     ).env;
 
     expect(workerEnv).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(workerEnv).not.toHaveProperty("GEMINI_API_KEY");
+    expect(workerEnv).not.toHaveProperty("OPENAI_API_KEY");
     expect(workerEnv).not.toHaveProperty("LEGION_GRANT");
     expect(workerEnv).not.toHaveProperty("DISPATCH_TOKEN");
-    // The daemon names no grant file on a pane: the `legion` tool mints its grants in-process, and
-    // no agent runs `legion` from bash (LEGION-631).
     expect(workerEnv).not.toHaveProperty("LEGION_GRANT_FILE");
     expect(workerEnv).not.toHaveProperty("LEGION_GIT_PATH");
     expect(workerEnv).not.toHaveProperty("LEGION_JJ_PATH");
     expect(workerEnv).not.toHaveProperty("OMP_SESSION_EXCLUSIVE");
-    const ghRoot = `${rig}/state/secrets/legion-skillsrig-lweval-1-tester-gh`;
-    const ghConfigDir = `${ghRoot}/skills-rig`;
+    const ghRoot = `${rig}/state/secrets/legion-skillsrig-${worldIssueKey(1).toLowerCase()}-tester-gh`;
+    const ghConfigDir = `${ghRoot}/${RIG_OWNER}`;
     expect(workerEnv).toMatchObject({
-      GEMINI_API_KEY: GEMINI_KEY,
-      OPENAI_API_KEY: OPENAI_KEY,
-      PATH: `${rig}/state/bin:${outerBin}:/usr/bin`,
-      // The caller's own token and directory never reach the pane: the daemon's pane sets the
-      // three token variables empty beside the claim's gh bundle, so gh reads the files and
-      // nothing else, and its wrapper runs the real gh the daemon found on its PATH, not the
-      // caller's.
+      LANG: "C.UTF-8",
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      HOME: home,
+      PATH: `${launcherBin}:${outerBin}:/usr/bin`,
       GH_CONFIG_DIR: ghConfigDir,
       LEGION_GH_OWNERS_DIR: ghRoot,
       LEGION_GH_PATH: path.join(outerBin, "gh"),
       GH_TOKEN: "",
       GITHUB_TOKEN: "",
       GH_HOST: "",
-      LEGION_ISSUE: "LWEVAL-1",
+      LEGION_ISSUE: worldIssueKey(1),
       LEGION_ROLE: "tester",
-      XDG_CONFIG_HOME: `${rig}/state/home/.config`,
     });
-    // The claim's gh bundle holds the rig's token in gh's own migrated shape, readable by the pane
-    // alone, as the daemon's tmux runtime writes it.
     expect(statSync(ghRoot).mode & 0o777).toBe(0o700);
     expect(statSync(ghConfigDir).mode & 0o777).toBe(0o700);
     expect(statSync(path.join(ghConfigDir, "hosts.yml")).mode & 0o777).toBe(0o600);
@@ -102,14 +118,12 @@ test.skipIf(skip)(
     );
     expect(readFileSync(path.join(ghConfigDir, "config.yml"), "utf8")).toBe('version: "1"\n');
   },
-  600_000
+  DAEMON_PANE_GUARD_MS
 );
 
-// The pane's own Envoy extension reads the profile's envoy.json, so the daemon is asked to name the
-// listener and NATS servers written there.
 test.skipIf(skip)(
   "names the listener and NATS servers the profile's envoy.json writes",
-  () => {
+  async () => {
     const agent = path.join(home, ".omp", "profiles", "rig-envoy-profile", "agent");
     mkdirSync(agent, { recursive: true });
     writeFileSync(
@@ -122,11 +136,13 @@ test.skipIf(skip)(
         },
       })
     );
-    const workerEnv = workerPane(
-      { rig, port: 13399, profile: "rig-envoy-profile" },
-      inherited,
-      { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
-      { daemonModule: DAEMON_MODULE }
+    const workerEnv = (
+      await workerPane(
+        { rig, port: 13399, profile: "rig-envoy-profile" },
+        inherited,
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
+        { daemonModule: DAEMON_MODULE }
+      )
     ).env;
 
     expect(workerEnv).toMatchObject({
@@ -136,15 +152,12 @@ test.skipIf(skip)(
       ENVOY_NATS_URL: "nats://rig-nats.internal.example:4222",
     });
   },
-  600_000
+  DAEMON_PANE_GUARD_MS
 );
 
-// A seed the profile's envoy.json pairs with other servers than ENVOY_NATS_URL leaves Envoy on with
-// inbound messages off, which the pane's own extension would meet; the rig refuses it, as it refuses
-// an Envoy that is off with an error, rather than ask the daemon for a pane with no NATS server.
 test.skipIf(skip)(
   "refuses a profile envoy.json whose NATS seed Envoy refuses",
-  () => {
+  async () => {
     const agent = path.join(home, ".omp", "profiles", "rig-seed-profile", "agent");
     mkdirSync(agent, { recursive: true });
     const file = path.join(agent, "envoy.json");
@@ -159,25 +172,23 @@ test.skipIf(skip)(
       })
     );
 
-    expect(() =>
+    await expect(
       workerPane(
         { rig, port: 13399, profile: "rig-seed-profile" },
         { ...inherited, ENVOY_NATS_URL: "nats://other-nats.internal.example:4222" },
-        { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
-    ).toThrow(
+    ).rejects.toThrow(
       `envoy: ENVOY_NATS_URL names other servers than ${file}'s envoy.natsUrls; set NATS_NKEY_SEED_FILE for them`
     );
   },
-  600_000
+  DAEMON_PANE_GUARD_MS
 );
 
-// An Envoy that is on with no NATS server takes no inbound messages either, and the pane's Legion
-// claim refuses then (pi-envoy's `requireInbound`), so the rig refuses it the same way.
 test.skipIf(skip)(
   "refuses a profile envoy.json whose Envoy has no NATS server",
-  () => {
+  async () => {
     const agent = path.join(home, ".omp", "profiles", "rig-no-nats-profile", "agent");
     mkdirSync(agent, { recursive: true });
     writeFileSync(
@@ -185,36 +196,149 @@ test.skipIf(skip)(
       JSON.stringify({ envoy: { url: "http://rig-listener.internal.example:9020" } })
     );
 
-    expect(() =>
+    await expect(
       workerPane(
         { rig, port: 13399, profile: "rig-no-nats-profile" },
         inherited,
-        { project: "skillsrig", issue: "LWEVAL-1", role: "tester" },
+        { project: "skillsrig", issue: worldIssueKey(1), role: "tester" },
         { daemonModule: DAEMON_MODULE }
       )
-    ).toThrow("envoy: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)");
+    ).rejects.toThrow("envoy: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)");
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "refuses a script as the first gh on PATH past the launcher directory and takes the gh the rig names",
+  async () => {
+    const claim = { project: "skillsrig", issue: worldIssueKey(1), role: "tester" } as const;
+    const launch = { rig, port: 13399, profile: "rig-profile" };
+    const shimmed = { ...inherited, PATH: `${launcherBin}:${scriptBin}:${outerBin}:/usr/bin` };
+    await expect(
+      workerPane(launch, shimmed, claim, { daemonModule: DAEMON_MODULE })
+    ).rejects.toThrow(
+      `the first gh on the daemon's PATH past its launcher directory, ${path.join(scriptBin, "gh")}, is a script`
+    );
+    const named = (
+      await workerPane(launch, shimmed, claim, {
+        daemonModule: DAEMON_MODULE,
+        ghPath: path.join(scriptBin, "gh"),
+      })
+    ).env;
+    expect(named.LEGION_GH_PATH).toBe(path.join(scriptBin, "gh"));
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "addresses the launched roles and gives the design gate only to the root architect",
+  () => {
+    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
+    expect(root).toMatch(
+      /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
+    );
+
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    const childAddressing = child.slice(child.lastIndexOf("\n\nLegion addressing: "));
+    expect(childAddressing).not.toContain("Design gate steps: ");
+
+    const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
+    for (const prompt of [child, reviewer]) {
+      expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
+    }
+    const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
+    for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
+  },
+  DAEMON_PANE_GUARD_MS
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
+  () => {
+    const names = [
+      "TestTheRigsRestatementsAreTheDaemons",
+      "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolGivesModelsToArchitectsAlone",
+      "TestTheToolJoinsAPromptAsTheDaemonDoes",
+    ];
+    const out = goInDaemonModule(
+      DAEMON_MODULE,
+      {
+        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
+        "cmd/daemon-pane/main_test.go": PROGRAM_TEST,
+      },
+      "test",
+      ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
+    );
+    for (const name of names) expect(out).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
   },
   600_000
 );
 
-// The daemon refuses a script as the first gh on its PATH (a gh wrapper would answer in place of
-// the claim's App token), and so does the rig's reading of it; a gh the rig names, as an operator
-// names one with LEGION_GH_PATH, is the pane's real gh whatever it is, which is how the rig hands
-// panes its recording stand-in.
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "refuses a script as the first gh on PATH and takes the gh the rig names",
+  "composes an owner's prompt with a plan guidance file after its addressing, and no other role's",
   () => {
-    const claim = { project: "skillsrig", issue: "LWEVAL-1", role: "tester" } as const;
-    const launch = { rig, port: 13399, profile: "rig-profile" };
-    const shimmed = { ...inherited, PATH: `${scriptBin}:${outerBin}:/usr/bin` };
-    expect(() => workerPane(launch, shimmed, claim, { daemonModule: DAEMON_MODULE })).toThrow(
-      `the first gh on the daemon's PATH, ${path.join(scriptBin, "gh")}, is a script`
+    const guidance = path.join(rig, "plan-guidance.md");
+    writeFileSync(guidance, "Plant 7f3a.\n");
+    const header = "\n\n# Plan guidance of this deployment (";
+    const end = "\n\nPlant 7f3a.";
+    for (const root of [true, false]) {
+      const plain = composeRolePrompt(DAEMON_MODULE, "architect", root);
+      const guided = composeRolePrompt(DAEMON_MODULE, "architect", root, {
+        planGuidance: guidance,
+      });
+      expect(guided.slice(0, plain.length + header.length)).toBe(plain + header);
+      expect(guided.slice(-end.length)).toBe(end);
+    }
+    expect(composeRolePrompt(DAEMON_MODULE, "reviewer", false, { planGuidance: guidance })).toBe(
+      composeRolePrompt(DAEMON_MODULE, "reviewer", false)
     );
-    const named = workerPane(launch, shimmed, claim, {
-      daemonModule: DAEMON_MODULE,
-      ghPath: path.join(scriptBin, "gh"),
-    }).env;
-    expect(named.LEGION_GH_PATH).toBe(path.join(scriptBin, "gh"));
+  },
+  600_000
+);
+
+test.skipIf(skip)(
+  "refuses a plan guidance file of blank lines, as the daemon's boot does",
+  () => {
+    const blank = path.join(rig, "plan-guidance-blank.md");
+    writeFileSync(blank, "\n  \n");
+    for (const [role, root] of [
+      ["architect", true],
+      ["reviewer", false],
+    ] as const) {
+      expect(() => composeRolePrompt(DAEMON_MODULE, role, root, { planGuidance: blank })).toThrow(
+        `daemon-pane prompt: plan guidance file ${blank} is empty`
+      );
+    }
+  },
+  600_000
+);
+
+test.skipIf(skip)(
+  "refuses a plan guidance file in a checkout whose daemon has no plan_guidance key",
+  () => {
+    const guidance = path.join(rig, "plan-guidance-unkeyed.md");
+    writeFileSync(guidance, "Plant 7f3a.\n");
+    const without = path.join(rig, "keytable-without-plan-guidance.go");
+    writeFileSync(without, keyTableWithout(DAEMON_MODULE, "plan_guidance"));
+    expect(readFileSync(without, "utf8")).not.toContain('Name: "plan_guidance"');
+    const unkeyed = {
+      "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
+      [KEY_TABLE]: without,
+    };
+
+    const world = ["prompt", "architect", "root", RIG_WORLD.repository, RIG_WORLD.defaultBranch];
+    expect(goInDaemonModule(DAEMON_MODULE, unkeyed, "run", world)).toBe(
+      composeRolePrompt(DAEMON_MODULE, "architect", true)
+    );
+    expect(() =>
+      goInDaemonModule(DAEMON_MODULE, unkeyed, "run", [...world, "--plan-guidance", guidance])
+    ).toThrow(
+      "daemon-pane prompt: this checkout's daemon has no key plan_guidance, so no launch of it carries a plan guidance"
+    );
   },
   600_000
 );

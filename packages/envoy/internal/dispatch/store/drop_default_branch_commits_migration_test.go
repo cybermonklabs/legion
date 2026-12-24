@@ -5,22 +5,13 @@ import (
 	"testing"
 )
 
-// dropDefaultBranchCommitsVersion drops default_branch_commits, the per-repository commit cache
-// 20261107234701_branch_commits replaced with one keyed by the branch as well (INFRA-1700).
 const dropDefaultBranchCommitsVersion = 20261110004829
 
-// TestMigrationDropsTheDefaultBranchCommits runs the shipped files: the replaced cache's table is
-// gone after the migration, and branch_commits, the table that took its work, keeps its rows.
 func TestMigrationDropsTheDefaultBranchCommits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, dropDefaultBranchCommitsVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", dropDefaultBranchCommitsVersion-1, err)
-	}
+	store := openMigratedTestStore(t, dropDefaultBranchCommitsVersion-1)
 
-	// The negative control of the check below, inside this one run: the table is here at the
-	// schema the release before this one carried, so its absence after the migration is the
-	// migration's doing and not a table that never existed.
 	var presentBefore bool
 	if err := store.Pool.QueryRow(ctx, `select to_regclass('default_branch_commits') is not null`).Scan(&presentBefore); err != nil {
 		t.Fatalf("read the catalog at %d: %v", dropDefaultBranchCommitsVersion-1, err)

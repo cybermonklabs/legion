@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/secret_aws_printed_test.go
-//
-// What the AWS store forms print about the web identity token file AWS_WEB_IDENTITY_TOKEN_FILE
-// names: the file holds a token, and the variable is where a person who pasted the token itself
-// puts it, so a file the forms cannot read is refused naming the variable and the system's reason,
-// never the path the AWS SDK's own error quotes.
 package main
 
 import (
@@ -17,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials/ssocreds"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
@@ -26,12 +22,10 @@ import (
 	"github.com/aws/smithy-go"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// refusingWith is the address of an STS that refuses every call with code and message, both of
-// which whoever answers there chooses.
 func refusingWith(t *testing.T, code, message string) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/xml")
@@ -42,11 +36,6 @@ func refusingWith(t *testing.T, code, message string) string {
 	return srv.URL
 }
 
-// useAWSWebIdentity leaves the rest of t with the real awsClients, signing in with a web identity:
-// AWS_ROLE_ARN set and AWS_WEB_IDENTITY_TOKEN_FILE naming tokenFile, with no other source the SDK
-// could take (no keys, no profile, empty shared config and credentials files, no instance
-// metadata), and every STS call sent to a local stand-in that refuses AssumeRoleWithWebIdentity,
-// so nothing reaches AWS. It answers the tokens the stand-in was sent.
 func useAWSWebIdentity(t *testing.T, tokenFile string) func() []string {
 	t.Helper()
 	for _, name := range []string{
@@ -86,11 +75,20 @@ func useAWSWebIdentity(t *testing.T, tokenFile string) func() []string {
 	}
 }
 
+func runOnTheSDKsSignIn(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	stores := newTestStores(t)
+	awstest.UseSDKLoading(&stores.aws)
+	return runSecretOn(t, stores, args...)
+}
+
 // TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath: a web identity token file the forms
 // cannot read - none at the path, a directory there - is refused, before any STS call, naming
 // AWS_WEB_IDENTITY_TOKEN_FILE and the system's reason, never the path, which the AWS SDK's own
 // error quotes ("unable to read file at <path>: open <path>: ..."). A file that holds a token is
 // still read and its token sent to STS (the control: the stand-in is the endpoint the form reached).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.useAWSWebIdentity, its t.Setenv of HOME and the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 	const secret = "hunter2pw-webidentity-6d1f08"
 	for _, row := range []struct {
@@ -113,11 +111,11 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 		}, "read the web identity token file AWS_WEB_IDENTITY_TOKEN_FILE names: read: is a directory"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			local := secrets.NewLocal(policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+			local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			startSecretBroker(t, servedBy(local))
 			sent := useAWSWebIdentity(t, row.place(t))
 
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runOnTheSDKsSignIn(t, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
@@ -128,7 +126,7 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 		})
 	}
 	t.Run("control: a file that holds a token", func(t *testing.T) {
-		local := secrets.NewLocal(policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+		local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		startSecretBroker(t, servedBy(local))
 		file := filepath.Join(t.TempDir(), "token")
 		if err := os.WriteFile(file, []byte("not-a-secret-web-identity-token"), 0o600); err != nil {
@@ -136,7 +134,7 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 		}
 		sent := useAWSWebIdentity(t, file)
 
-		_, stderr, code := runSecret("list")
+		_, stderr, code := runOnTheSDKsSignIn(t, "list")
 		if code != 1 || !strings.Contains(stderr, "InvalidIdentityToken") {
 			t.Fatalf("exit %d, stderr %q; want 1 with the stand-in's InvalidIdentityToken", code, stderr)
 		}
@@ -144,9 +142,6 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 			t.Fatalf("STS was sent %q, want the file's token", got)
 		}
 	})
-	// A token file a long form read at its start and that is gone when the SDK reads it again, as
-	// it does at each refresh of the credentials: that read is the SDK's, through the retriever
-	// awsClients gives it, and it too names the variable alone.
 	t.Run("a later read of the file, by the SDK", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), secret, "token")
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
@@ -156,7 +151,7 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 			t.Fatal(err)
 		}
 		useAWSWebIdentity(t, file)
-		_, st, _, err := awsClients(context.Background(), "us-east-1")
+		_, st, _, err := awsstore.Options{}.WithDefaults().Clients(context.Background(), "us-east-1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,12 +166,8 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted: AWS_PROFILE or AWS_DEFAULT_PROFILE naming a
-// profile the shared config and credentials files do not hold is refused naming the variable,
-// never the profile, which the AWS SDK's own error quotes: the variable is where a person who
-// pasted a credential in the wrong place puts it. A profile the files hold still loads (the
-// control).
 func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (useProfiles, its t.Setenv of HOME and the AWS_ variables; t.Setenv of AWS_PROFILE and AWS_DEFAULT_PROFILE); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	const secret = "hunter2pw-awsprofile-3d90c4"
 	useProfiles := func(t *testing.T) {
 		t.Helper()
@@ -202,52 +193,25 @@ func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
 	}
 	for _, variable := range []string{"AWS_PROFILE", "AWS_DEFAULT_PROFILE"} {
 		t.Run(variable, func(t *testing.T) {
-			local := secrets.NewLocal(policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+			local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			startSecretBroker(t, servedBy(local))
 			useProfiles(t)
 			t.Setenv(variable, secret)
 
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runOnTheSDKsSignIn(t, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
-			// The refusal lists the profiles the files hold, as the GCP refusals list theirs.
 			wantNamedNotPrinted(t, "stderr", stderr, []string{"load your AWS sign-in: " + variable + " names a profile the shared config and credentials files do not hold (not printed); they hold: work"}, []string{secret}...)
 		})
 		t.Run("control: "+variable+" naming a profile the files hold", func(t *testing.T) {
 			useProfiles(t)
 			t.Setenv(variable, "work")
-			if _, _, _, err := awsClients(context.Background(), "us-east-1"); err != nil {
-				t.Fatalf("awsClients refused a profile the files hold: %v", err)
+			if _, _, _, err := (awsstore.Options{}).WithDefaults().Clients(context.Background(), "us-east-1"); err != nil {
+				t.Fatalf("the AWS clients refused a profile the files hold: %v", err)
 			}
 		})
 	}
-}
-
-// awsSignInOnly leaves t with no AWS source but static keys and no address setting, and one
-// attempt per call: each row of TestTheAWSSDKsSignInFailurePrintsNoSetting sets what it tests.
-func awsSignInOnly(t *testing.T) {
-	t.Helper()
-	for _, name := range []string{
-		"AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
-		"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS",
-		"AWS_ENDPOINT_URL_SECRETS_MANAGER", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN",
-		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
-	} {
-		t.Setenv(name, "")
-	}
-	empty := filepath.Join(t.TempDir(), "empty")
-	if err := os.WriteFile(empty, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("AWS_CONFIG_FILE", empty)
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", empty)
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	t.Setenv("AWS_MAX_ATTEMPTS", "1")
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKIA"+"EXAMPLEKEY")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "not-a-"+"secret")
 }
 
 // TestTheAWSSDKsSignInFailurePrintsNoSetting: the AWS SDK's failure to load or to read the
@@ -257,6 +221,8 @@ func awsSignInOnly(t *testing.T) {
 // person or a server could put one, and the form names the setting, the file call's reason, the
 // request's class or AWS's error code. The STS row is the control: AWS's code, which the server
 // wrote beside the echoed secret, still prints, so the check sees what AWS answered.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.SignInOnly; each row's t.Setenv of the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 	secret := "hunter2pw-" + "awssignin-" + "5c2e"
 	user := "tokuser" + "7d2a"
@@ -272,12 +238,9 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		_, _ = w.Write([]byte(`<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>echo: ` + secret + `</Message></Error><RequestId>r1</RequestId></ErrorResponse>`))
 	}))
 	t.Cleanup(refusing.Close)
-	// refusingAs is an STS that refuses with code, which whoever answers there chooses.
 	refusingAs := func(t *testing.T, code string) string {
 		return refusingWith(t, code, "no")
 	}
-	// roleProfile signs in with the profile AWS_PROFILE=role, whose role_arn the SDK assumes with
-	// STS's AssumeRole under the static keys of its source_profile.
 	roleProfile := func(t *testing.T) {
 		dir := t.TempDir()
 		config, credentials := filepath.Join(dir, "config"), filepath.Join(dir, "credentials")
@@ -293,9 +256,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
 		t.Setenv("AWS_PROFILE", "role")
 	}
-	// expiredSSOSession is an sso_session profile, AWS_PROFILE=sso, whose cached token has expired
-	// and whose refresh IAM Identity Center refuses with InvalidGrantException at
-	// AWS_ENDPOINT_URL_SSO_OIDC, writing a made-up secret in its description.
 	expiredSSOSession := func(t *testing.T) {
 		oidc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -317,8 +277,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		// The cached token's fields, the credential-looking names built from parts, so no line of
-		// this file reads as a token beside its value.
 		token, err := json.Marshal(map[string]string{
 			"access" + "Token": "expired-access", "expiresAt": "2020-01-01T00:00:00Z",
 			"refresh" + "Token": "made-up-refresh-1", "clientId": "made-up-client-1", "client" + "Secret": "made-up-registration-1",
@@ -343,9 +301,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		}
 		return dir
 	}
-	// unparseable is an address with a user and a password that url.Parse refuses (its path holds
-	// the escape %zz), built with url.UserPassword so no line of this file spells a credentialed
-	// URL.
 	unparseable := func(host string) string {
 		return (&url.URL{Scheme: "http", User: url.UserPassword(user, secret), Host: host}).String() + "/%zz"
 	}
@@ -365,9 +320,22 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 			t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", filepath.Join(t.TempDir(), secret))
 		}, "read the file AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE names: open: no such file or directory"},
 		{"AWS_CONTAINER_CREDENTIALS_FULL_URI with a token in its query", func(t *testing.T) {
+			var requests atomic.Int64
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}))
+			t.Cleanup(func() {
+				endpoint.Close()
+				if got := int(requests.Load()); got != retry.DefaultMaxAttempts {
+					t.Errorf("the container-credentials endpoint took %d requests, want %d (retry.DefaultMaxAttempts)", got, retry.DefaultMaxAttempts)
+				}
+			})
 			t.Setenv("AWS_ACCESS_KEY_ID", "")
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-			t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", closing.URL+"/creds?token="+secret)
+			t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", endpoint.URL+"/creds?token="+secret)
 		}, "read your AWS sign-in: a request the AWS SDK made failed: the request failed (the address is not printed; AWS_CONTAINER_CREDENTIALS_FULL_URI is set)"},
 		{"AWS_CONTAINER_CREDENTIALS_FULL_URI that does not parse", func(t *testing.T) {
 			t.Setenv("AWS_ACCESS_KEY_ID", "")
@@ -416,11 +384,11 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		}, "read your AWS sign-in: AWS refused it: AccessDenied (missing permission: sts:AssumeRoleWithWebIdentity; AWS's message is not printed)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			local := secrets.NewLocal(policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+			local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			startSecretBroker(t, servedBy(local))
-			awsSignInOnly(t)
+			awstest.SignInOnly(t)
 			row.set(t)
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runOnTheSDKsSignIn(t, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
@@ -429,9 +397,8 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 	}
 }
 
-// failingList is a Secrets Manager whose ListSecrets fails with err, as the SDK's call returns it.
 type failingList struct {
-	*secrets.Local
+	*awstest.Local
 	err error
 }
 
@@ -439,9 +406,6 @@ func (f failingList) ListSecrets(context.Context, *secretsmanager.ListSecretsInp
 	return nil, f.err
 }
 
-// useSSOProfile signs in with the IAM Identity Center profile AWS_PROFILE=sso: a legacy one
-// (sso_start_url in the profile) with no cached token, or an sso_session one whose cached token
-// has the fields token gives, its SSO calls sent to ssoURL where it is set.
 func useSSOProfile(t *testing.T, legacy bool, token map[string]string, ssoURL string) {
 	t.Helper()
 	profile := "[profile sso]\nsso_session = corp\nsso_account_id = 111122223333\nsso_role_name = Agent\nregion = us-east-1\n" +
@@ -486,6 +450,8 @@ func useSSOProfile(t *testing.T, legacy bool, token map[string]string, ssoURL st
 // STS's message, which whoever answers there writes, read as STS's refusal, neither as an expired
 // session nor as a sign-in with no role. Each server writes a made-up secret in its message. The
 // expired rows are the controls: the check sees an expired session where there is one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.SignInOnly, main.useSSOProfile, and stsRefusing's t.Setenv of AWS_ENDPOINT_URL_STS); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 func TestAnIAMIdentityCenterFailureIsSaidOnlyWhereTheSDKOrIAMIdentityCenterSaysIt(t *testing.T) {
 	planted := "hunter2pw-" + "ssoecho-" + "2b7e"
 	const expired = "the IAM Identity Center (SSO) session has expired or is invalid"
@@ -533,18 +499,17 @@ func TestAnIAMIdentityCenterFailureIsSaidOnlyWhereTheSDKOrIAMIdentityCenterSaysI
 			"read your AWS sign-in: AWS refused it: AccessDenied (AWS's message is not printed)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			local := secrets.NewLocal(policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+			local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			startSecretBroker(t, servedBy(local))
-			awsSignInOnly(t)
+			awstest.SignInOnly(t)
 			row.set(t)
-			_, stderr, code := runSecret("list")
+			_, stderr, code := runOnTheSDKsSignIn(t, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
 			wantNamedNotPrinted(t, "stderr", stderr, []string{row.want}, planted)
 		})
 	}
-	// A store call's credential refresh that IAM Identity Center refused, as the SDK chains it.
 	refresh := func(code string) error {
 		sso := &smithy.OperationError{ServiceID: sso.ServiceID, OperationName: "GetRoleCredentials", Err: &smithy.GenericAPIError{Code: code, Message: "echo: " + planted}}
 		return &smithy.OperationError{ServiceID: secretsmanager.ServiceID, OperationName: "ListSecrets", Err: fmt.Errorf("failed to refresh cached credentials, %w", sso)}
@@ -556,46 +521,15 @@ func TestAnIAMIdentityCenterFailureIsSaidOnlyWhereTheSDKOrIAMIdentityCenterSaysI
 			"Secrets Manager ListSecrets: IAM Identity Center refused it: ResourceNotFoundException (its message is not printed); check the profile's sso_account_id and sso_role_name"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			local := secrets.NewLocal(policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+			local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			startSecretBroker(t, servedBy(local))
-			useAWS(t, failingList{Local: local, err: refresh(row.code)}, testAccount, adaSignIn)
-			_, stderr, code := runSecret("list")
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, failingList{Local: local, err: refresh(row.code)}, testAccount, adaSignIn)
+			_, stderr, code := runSecretOn(t, stores, "list")
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
 			wantNamedNotPrinted(t, "stderr", stderr, []string{row.want}, planted)
 		})
 	}
-}
-
-// TestTheWebIdentityTokenFileIsNamedByItsVariable: the web identity token file holds a token, so
-// the using line and a store's refusal name it by AWS_WEB_IDENTITY_TOKEN_FILE, never by its path,
-// which here carries a made-up credential, and so does a later failed read of it (awsFileName),
-// in a store call whose credential refresh reads it again as well as in the sign-in. Control: the
-// command a person pastes to run again still names the file, which signed in.
-func TestTheWebIdentityTokenFileIsNamedByItsVariable(t *testing.T) {
-	planted := "hunter2pw-" + "webidpath-" + "31d0"
-	file := filepath.Join(t.TempDir(), planted, "token")
-	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"} {
-		t.Setenv(name, "")
-	}
-	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", file)
-	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::111122223333:role/agent")
-	source := awsSourceOf(nil)
-	wantNamedNotPrinted(t, "the source's words", source.phrase+"; "+source.another, []string{"the web identity token file AWS_WEB_IDENTITY_TOKEN_FILE names"}, planted)
-	wantNamedNotPrinted(t, "a later read's words", awsFileName(file), []string{"the file AWS_WEB_IDENTITY_TOKEN_FILE names"}, planted)
-	if !strings.Contains(source.prefix, file) {
-		t.Errorf("the command to paste %q does not name the file that signed in", source.prefix)
-	}
-	t.Run("a store call whose credential refresh cannot read the file again", func(t *testing.T) {
-		_, read := webIdentityToken(file).GetIdentityToken()
-		if read == nil {
-			t.Fatal("control: the token file was read, so the row is blind")
-		}
-		// The SDK's chain for a store call whose credential refresh failed to read the token.
-		failed := &smithy.OperationError{ServiceID: secretsmanager.ServiceID, OperationName: "ListSecrets",
-			Err: fmt.Errorf("failed to refresh cached credentials, %w", fmt.Errorf("failed to retrieve jwt from provide source, %w", read))}
-		wantNamedNotPrinted(t, "the store call's words", awsStoreFailure("ListSecrets", failed).Error(),
-			[]string{"Secrets Manager ListSecrets: read the file AWS_WEB_IDENTITY_TOKEN_FILE names: open: no such file or directory"}, planted)
-	})
 }

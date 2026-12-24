@@ -1,49 +1,36 @@
-// Package record implements the credential-request record: its canonical body and content-addressed
-// id, who may decide it, and verification of the requester's signed request object (the shared
-// broker contract).
 package record
 
 import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/go-jose/go-jose/v4"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// RequestTyp is the JWS "typ" header for a credential-request object. It is disjoint from
-// proof's "agent-secrets-proof+jwt": each verifier refuses the other's typ.
 const RequestTyp = "agent-secrets-request+jwt"
 
-// canonicalHeader is the first line of every canonical body.
 const canonicalHeader = "agent-secrets-record/v1"
 
-// maxRequestLifetime bounds how far past iat a request object's exp may sit.
 const maxRequestLifetime = 600 * time.Second
 
-// ErrRequestInvalid is wrapped around every request-object verification failure. The wrapped
-// reason never quotes the JWS.
 var ErrRequestInvalid = errors.New("request object invalid")
 
-// ErrAudienceMismatch is the one reason of ErrRequestInvalid a caller tells from the others: the
-// object's aud is not the audience it is verified for, which is a request signed for another
-// broker address (another BROKER_PUBLIC_URL). VerifyRequestObject wraps both, so its text stays
-// "request object invalid: aud does not match". requests.Machine.Create reads it to end a
-// pending request its session made on another broker that shares this database, which no person
-// and no judge on this broker can decide; a bad signature or a time outside the skew is no such
-// request, and is never this error.
 var ErrAudienceMismatch = errors.New("aud does not match")
 
 var (
@@ -53,110 +40,277 @@ var (
 	idPattern       = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// ValidSlot reports whether slot may name a pod enrollment's slot: one of several independent
-// identities in one pod, such as a Legion role and its generation. The empty slot is the
-// enrollment's one identity and is not a slot value.
 func ValidSlot(slot string) bool {
 	return slotPattern.MatchString(slot)
 }
 
-// ValidService reports whether service may name a service: lowercase letters, digits and hyphens,
-// at most 64, the form a machine login's launcher_credential detail names its service in.
 func ValidService(service string) bool {
 	return servicePattern.MatchString(service)
 }
 
-// ValidID reports whether id has a credential-request record id's form, the lowercase-hex SHA-256
-// Body.ID answers, so a caller can refuse anything else before it reads the database with it.
 func ValidID(id string) bool {
 	return idPattern.MatchString(id)
 }
 
-// CanonicalLogin trims the name Dispatch signs a person in with, their email (a record created
-// before people were named by email keeps the GitHub login it was decided under), and lowers its
-// ASCII letters (fold.ASCII) and nothing else. Every login comparison in the module goes through
-// this form on both sides.
 func CanonicalLogin(login string) string {
-	return fold.ASCII(strings.TrimSpace(login))
+	return fold.Login(login)
 }
 
-// HumanActor is the audit actor of a change a person made: "human:" and their canonical login,
-// the person signed in to the broker's own approval page, or, for a machine login's decision or a
-// revoke, the person Dispatch's server vouches for from its own signed-in session.
 func HumanActor(login string) string {
 	return "human:" + CanonicalLogin(login)
 }
 
-// LauncherActor is the audit actor of a change a machine login's own launcher proof made:
-// "launcher:" and that launcher credential's id, whose own row names its operator.
 func LauncherActor(credentialID string) string {
 	return "launcher:" + credentialID
 }
 
-// judgePrefix opens the audit actor of a decision the model judge made. JudgeActor writes it and
-// JudgeLogin reads it, and they are the only two places it is spelled.
 const judgePrefix = "judge:"
 
-// JudgeActor is the audit actor of a decision the model judge made: "judge:" and the id of the
-// model that decided it, which is what the audit row names in place of a person. It is no
-// person's login: a judge's approval is the broker's own, taken inside the bound the airlock
-// rules allow the judge, and the person who would otherwise have decided is named nowhere in it.
 func JudgeActor(modelID string) string {
 	return judgePrefix + modelID
 }
 
-// JudgeLogin reads a judge actor back: the model id JudgeActor made it from, and whether actor is
-// one at all. It is the one reader of the prefix, so every place that must tell the judge's
-// decision from a person's asks it rather than comparing the string for itself. An actor with no
-// "judge:" prefix is no judge, and neither is the bare prefix, which names no model.
 func JudgeLogin(actor string) (modelID string, ok bool) {
 	modelID, ok = strings.CutPrefix(actor, judgePrefix)
 	return modelID, ok && modelID != ""
 }
 
-// AnyoneApprover is the approver of a record anyone signed in to Dispatch may decide: a request
-// for a shared human-tier secret. It is never a person's login, and no login is it.
 const AnyoneApprover = "anyone"
 
-// The two kinds of credential-request record: a session's request for agent secrets, and a
-// machine login, which mints a launcher credential.
 const (
 	KindAgentSecret        = "agent_secret"
 	KindLauncherCredential = "launcher_credential"
 )
 
 // AuthorizationDetail is one entry of a request object's RFC 9396 authorization_details.
+// Locations is RFC 9396's field of the resources the request is for: on an agent_secret detail
+// naming a GitHub profile, the target that narrows it (validateLocations, Target), and nil for
+// every other request.
 type AuthorizationDetail struct {
 	Type       string   `json:"type"` // "agent_secret" | "launcher_credential"
 	Identifier string   `json:"identifier"`
 	Actions    []string `json:"actions,omitempty"` // ["inject"] for agent_secret
 	Service    string   `json:"service,omitempty"`
+	Locations  []string `json:"locations,omitempty"`
 }
 
-// RequestObject is the verified claims of a credential-request object plus the verbatim compact
-// JWS it came from.
+type Target struct {
+	Account      string
+	Repositories []string
+}
+
+func (d AuthorizationDetail) Target() Target {
+	var target Target
+	for _, location := range d.Locations {
+		owner, repository, _ := parseLocation(location)
+		target.Account = owner
+		if repository != "" {
+			target.Repositories = append(target.Repositories, repository)
+		}
+	}
+	slices.Sort(target.Repositories)
+	target.Repositories = slices.Compact(target.Repositories)
+	return target
+}
+
+func (t Target) Locations() []string {
+	if t.Account == "" {
+		return nil
+	}
+	if len(t.Repositories) == 0 {
+		return []string{gitHubLocationPrefix + t.Account}
+	}
+	sorted := slices.Sorted(slices.Values(t.Repositories))
+	locations := make([]string, 0, len(sorted))
+	for _, repository := range slices.Compact(sorted) {
+		locations = append(locations, gitHubLocationPrefix+githubname.Entry(t.Account, repository))
+	}
+	return locations
+}
+
+func (t Target) Entries() []string {
+	if len(t.Repositories) == 0 {
+		return nil
+	}
+	entries := make([]string, len(t.Repositories))
+	for i, repository := range t.Repositories {
+		entries[i] = githubname.Entry(t.Account, repository)
+	}
+	return entries
+}
+
+func (t Target) String() string {
+	if len(t.Repositories) == 0 {
+		return t.Account
+	}
+	return strings.Join(t.Entries(), ", ")
+}
+
+func (t Target) Equal(other Target) bool {
+	return t.Account == other.Account && slices.Equal(t.Repositories, other.Repositories)
+}
+
+const MaxTargetLocations = githubname.MaxNarrowedRepositories
+
+const gitHubLocationPrefix = "https://github.com/"
+
+func parseLocation(location string) (account, repository string, ok bool) {
+	rest, found := strings.CutPrefix(location, gitHubLocationPrefix)
+	if !found {
+		return "", "", false
+	}
+	account, repository, named := githubname.SplitEntry(rest)
+	switch {
+	case !githubname.ValidLogin(account) || strings.ToLower(account) != account:
+		return "", "", false
+	case !named:
+		return account, "", true
+	case !githubname.ValidRepositoryName(repository):
+		return "", "", false
+	}
+	return account, repository, true
+}
+
+func validateLocations(locations []string) error {
+	if len(locations) > MaxTargetLocations {
+		return fmt.Errorf("locations hold %d entries, more than %d", len(locations), MaxTargetLocations)
+	}
+	var account string
+	accountForm := false
+	for i, location := range locations {
+		owner, repository, ok := parseLocation(location)
+		if !ok {
+			return fmt.Errorf("location %q is no GitHub target: a target is %s<account> or %s<account>/<repository>, the account in lowercase", location, gitHubLocationPrefix, gitHubLocationPrefix)
+		}
+		if i > 0 && owner != account {
+			return fmt.Errorf("locations name two accounts, %s and %s; a target is one account's", account, owner)
+		}
+		account = owner
+		accountForm = accountForm || repository == ""
+	}
+	if accountForm && len(locations) > 1 {
+		return fmt.Errorf("locations mix the account form %s<account> with other entries", gitHubLocationPrefix)
+	}
+	return nil
+}
+
+func TargetLocations(names, targets []string) ([]string, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	if len(names) != 1 {
+		return nil, fmt.Errorf("--target narrows a run of one secret name, and this run names %d: %s", len(names), strings.Join(names, ", "))
+	}
+	var account string
+	accountForm := false
+	locations := make([]string, 0, len(targets))
+	for i, target := range targets {
+		owner, repository, named := githubname.SplitEntry(target)
+		owner = fold.ASCII(owner)
+		location := gitHubLocationPrefix + owner
+		if named {
+			location = gitHubLocationPrefix + githubname.Entry(owner, repository)
+		}
+		_, _, ok := parseLocation(location)
+		switch {
+		case !ok && !githubname.ValidLogin(owner):
+			return nil, errors.New("--target names no GitHub login as its account: 1 to 39 letters, digits, '-' and '_', the first a letter or a digit (the value is not printed)")
+		case !ok:
+			return nil, errors.New("--target names no repository name GitHub can hold: 1 to 100 letters, digits, '.', '-' and '_', neither . nor .. (the value is not printed)")
+		case i > 0 && owner != account:
+			return nil, fmt.Errorf("--target names two accounts, %s and %s: all targets of one run name one account", account, owner)
+		}
+		account = owner
+		accountForm = accountForm || !named
+		locations = append(locations, location)
+	}
+	slices.Sort(locations)
+	locations = slices.Compact(locations)
+	if accountForm && len(locations) > 1 {
+		return nil, fmt.Errorf("--target mixes the account form %s with repository forms of it: give ACCOUNT alone, or ACCOUNT/REPOSITORY for each repository", account)
+	}
+	if len(locations) > MaxTargetLocations {
+		return nil, fmt.Errorf("--target names %d targets, more than %d", len(locations), MaxTargetLocations)
+	}
+	return locations, nil
+}
+
+func SecretDetails(names, locations []string) []AuthorizationDetail {
+	details := make([]AuthorizationDetail, len(names))
+	for i, name := range names {
+		details[i] = AuthorizationDetail{Type: KindAgentSecret, Identifier: name, Actions: []string{"inject"}}
+	}
+	if len(details) > 0 {
+		details[0].Locations = locations
+	}
+	return details
+}
+
+func SignedLocations(compact string) ([]string, error) {
+	c, _, err := verifiedRequest(compact)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
+	}
+	if len(c.AuthorizationDetails) != 1 {
+		return nil, nil
+	}
+	return c.AuthorizationDetails[0].Locations, nil
+}
+
 type RequestObject struct {
-	Compact    string
-	Thumbprint string // iss, equal to the embedded JWK's RFC 7638 thumbprint
-	Audience   string
-	JTI        string
-	IssuedAt   time.Time
-	Expires    time.Time
-	Details    []AuthorizationDetail
-	Reason     string
-	LoginHint  string // machine logins only
-	// LifetimeSeconds is the lifetime the request object signed; nil when it named none, and the
-	// broker then applies its 12-hour default or default-grant=session.
+	Compact         string
+	Thumbprint      string
+	Audience        string
+	JTI             string
+	IssuedAt        time.Time
+	Expires         time.Time
+	Details         []AuthorizationDetail
+	Reason          string
+	LoginHint       string
 	LifetimeSeconds *int
+	SessionLabel    *SessionLabel
 }
 
-// Service is the service a machine login is for: its one launcher_credential detail's service, ""
-// for a person's machine and for every request for agent secrets.
+// SessionLabel is a title the requester reported, not a registry lookup or proof it owns the ID.
+type SessionLabel struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+const MaxSessionTitleBytes = 200
+
+// TitleFor returns a printable title only for the session the broker actually matched.
+func (label *SessionLabel) TitleFor(sessionID string) string {
+	if label == nil || sessionID == "" || label.ID != sessionID {
+		return ""
+	}
+	title := strings.TrimSpace(label.Title)
+	if len(title) > MaxSessionTitleBytes || strings.IndexFunc(title, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return ""
+	}
+	return title
+}
+
 func (o RequestObject) Service() string {
 	if len(o.Details) == 1 && o.Details[0].Type == KindLauncherCredential {
 		return o.Details[0].Service
 	}
 	return ""
+}
+
+// verifiedRequest is a request object's claims and the public key that signed it, once its
+// compact JWS, every unicode space stripped (jws.StripSpaces), verifies in full (jws.Verify): one
+// ES256 signature, which verifies under the embedded key, the protected typ RequestTyp, an
+// embedded public P-256 key and a string jti. SignedLocations and verifyRequestObject read the
+// object here. ClaimedLoginHint reads it with the same grammar and the same requestClaims
+// decoder through the compact parse alone (jws.Parse), so the three decode its claims alike.
+func verifiedRequest(compact string) (requestClaims, *ecdsa.PublicKey, error) {
+	var c requestClaims
+	key, err := jws.Verify(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return requestClaims{}, nil, err
+	}
+	return c, key.Key.(*ecdsa.PublicKey), nil
 }
 
 // requestClaims is the JSON payload of a credential-request object (RFC 9101 §4 shape, RAR
@@ -175,52 +329,42 @@ type requestClaims struct {
 	Reason               string                `json:"reason,omitempty"`
 	LoginHint            string                `json:"login_hint,omitempty"`
 	LifetimeSeconds      *int                  `json:"lifetime_seconds,omitempty"`
+	SessionLabel         *SessionLabel         `json:"session_label,omitempty"`
 }
 
-// ValidLifetime reports whether seconds may be a grant's lifetime: a whole number of seconds from
-// one up to the largest the requests table's integer column holds. There is no other cap.
 func ValidLifetime(seconds int) bool {
 	return seconds >= 1 && seconds <= math.MaxInt32
 }
 
-// VerifyRequestObject enforces the contract: single ES256 JWS, typ RequestTyp, embedded P-256 JWK,
-// iss == thumbprint(jwk), aud == audience, iat within skew, exp in (now, iat+10m], reason ≤400 runes
-// with categories Cc/Cf/Cs/Co/Zl/Zp refused, details non-empty and single-typed, launcher identifiers
-// matching the contract hostname pattern, service matching [a-z0-9-]{1,64}, and a lifetime, when
-// named, on a request for agent secrets alone and ValidLifetime. Replay (jti) is the caller's (it
-// needs the store). Every failure wraps ErrRequestInvalid with a reason that never quotes the JWS;
-// an aud that is not audience wraps ErrAudienceMismatch as well. The aud is checked after the
-// signature and before the times, so an object that is ErrAudienceMismatch was really signed by
-// its embedded key.
 func VerifyRequestObject(compact, audience string, skew time.Duration, now time.Time) (RequestObject, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 {
-		return RequestObject{}, fmt.Errorf("%w: not a single ES256 JWS", ErrRequestInvalid)
-	}
-	header := sig.Signatures[0].Protected
-	if typ, _ := header.ExtraHeaders[jose.HeaderType].(string); typ != RequestTyp {
-		return RequestObject{}, fmt.Errorf("%w: typ is not %s", ErrRequestInvalid, RequestTyp)
-	}
-	if header.JSONWebKey == nil {
-		return RequestObject{}, fmt.Errorf("%w: no embedded key", ErrRequestInvalid)
-	}
-	pub, ok := header.JSONWebKey.Key.(*ecdsa.PublicKey)
-	if !ok || pub.Curve.Params().Name != "P-256" {
-		return RequestObject{}, fmt.Errorf("%w: key is not EC P-256", ErrRequestInvalid)
-	}
-	payload, err := sig.Verify(pub)
+	obj, err := verifyRequestObject(compact, func(aud string, _ []AuthorizationDetail) bool { return aud == audience }, skew, now)
 	if err != nil {
-		return RequestObject{}, fmt.Errorf("%w: signature", ErrRequestInvalid)
+		return RequestObject{}, err
 	}
+	if err := validateStoredText(obj.LoginHint, obj.JTI, obj.Details); err != nil {
+		return RequestObject{}, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
+	}
+	return obj, nil
+}
+
+func ClaimedLoginHint(compact string) string {
 	var c requestClaims
-	if err := json.Unmarshal(payload, &c); err != nil || c.JTI == "" {
-		return RequestObject{}, fmt.Errorf("%w: claims", ErrRequestInvalid)
+	if err := jws.Parse(jws.StripSpaces(compact), RequestTyp, &c, &c.JTI); err != nil {
+		return ""
 	}
-	thumbprint, err := proof.Thumbprint(pub)
+	return c.LoginHint
+}
+
+func verifyRequestObject(compact string, ours func(aud string, details []AuthorizationDetail) bool, skew time.Duration, now time.Time) (RequestObject, error) {
+	c, key, err := verifiedRequest(compact)
+	if err != nil {
+		return RequestObject{}, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
+	}
+	thumbprint, err := proof.Thumbprint(key)
 	if err != nil || c.Issuer == "" || c.Issuer != thumbprint {
 		return RequestObject{}, fmt.Errorf("%w: iss is not the embedded key's thumbprint", ErrRequestInvalid)
 	}
-	if c.Audience == "" || c.Audience != audience {
+	if c.Audience == "" || !ours(c.Audience, c.AuthorizationDetails) {
 		return RequestObject{}, fmt.Errorf("%w: %w", ErrRequestInvalid, ErrAudienceMismatch)
 	}
 	issued := time.Unix(c.IssuedAt, 0)
@@ -256,12 +400,10 @@ func VerifyRequestObject(compact, audience string, skew time.Duration, now time.
 		Reason:          c.Reason,
 		LoginHint:       c.LoginHint,
 		LifetimeSeconds: c.LifetimeSeconds,
+		SessionLabel:    c.SessionLabel,
 	}, nil
 }
 
-// validateDetails enforces: non-empty, and single-typed — every entry "agent_secret", or exactly
-// one "launcher_credential" entry whose identifier is a valid hostname and whose optional service
-// matches [a-z0-9-]{1,64}.
 func validateDetails(details []AuthorizationDetail) error {
 	if len(details) == 0 {
 		return errors.New("authorization_details is empty")
@@ -278,6 +420,15 @@ func validateDetails(details []AuthorizationDetail) error {
 			if d.Identifier == "" {
 				return errors.New("agent_secret detail has no identifier")
 			}
+			if len(d.Locations) == 0 {
+				continue
+			}
+			if len(details) > 1 {
+				return errors.New("locations narrow a request for one agent secret, and this one names more than one")
+			}
+			if err := validateLocations(d.Locations); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -291,26 +442,23 @@ func validateDetails(details []AuthorizationDetail) error {
 	if d.Service != "" && !ValidService(d.Service) {
 		return errors.New("launcher_credential service does not match [a-z0-9-]{1,64}")
 	}
+	if len(d.Locations) > 0 {
+		return errors.New("a launcher_credential detail carries no locations")
+	}
+	for i, action := range d.Actions {
+		if action == "" || i > 0 && action <= d.Actions[i-1] {
+			return errors.New("launcher_credential actions are sorted, unique, non-empty words")
+		}
+	}
 	return nil
 }
 
-// MaxReasonRunes is the longest reason a request may sign, and ReasonRefuses the runes it may
-// not carry: Unicode categories Cc, Cf, Cs, Co, Zl and Zp (bidi overrides and zero-width
-// characters are Cf). validateReason refuses a reason that breaks either rule. Text the broker
-// records with nobody to refuse it to is held to the same rules by Sanitize, which drops those
-// runes and cuts the rest: what a model judge wrote (judge/model.go, judge/judge.go) and the
-// reason a session's call gave a release (requests.callReasonOf). One definition here keeps a
-// reason a person reads in the grant log and a reason a requester signed to one rule.
-const MaxReasonRunes = 400
+const MaxReasonRunes = contracts.BrokerRequestReasonMax
 
-// ReasonRefuses reports whether r is a rune no reason may carry.
 func ReasonRefuses(r rune) bool {
 	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Cs, unicode.Co, unicode.Zl, unicode.Zp)
 }
 
-// Sanitize is s with every rune ReasonRefuses dropped and what is left cut to its first limit
-// runes by ClampRunes: the reason rules applied to text that is already in hand, where
-// validateReason would refuse it.
 func Sanitize(s string, limit int) string {
 	return ClampRunes(strings.Map(func(r rune) rune {
 		if ReasonRefuses(r) {
@@ -320,8 +468,6 @@ func Sanitize(s string, limit int) string {
 	}, s), limit)
 }
 
-// ClampRunes is s cut to at most n runes. It cuts on a rune boundary, so what it answers is
-// still the UTF-8 the caller handed it, and it walks s once without allocating.
 func ClampRunes(s string, n int) string {
 	count := 0
 	for i := range s {
@@ -333,29 +479,13 @@ func ClampRunes(s string, n int) string {
 	return s
 }
 
-// MaxCommandArguments and MaxCommandArgumentBytes bound the command a release of a grant records
-// (requests.loggedCommand): its first 32 arguments, each cut to 256 bytes. The agent-secrets
-// client sends no more than that (ClipCommand), which keeps a release's body far under the
-// broker's 1 MiB cap whatever the command, and the broker holds every body to the same bounds
-// again, since a session may send any body.
 const (
 	MaxCommandArguments     = 32
 	MaxCommandArgumentBytes = 256
 )
 
-// MaxRequestWaitSeconds is the longest wait GET /v1/requests/{id}?wait= takes, in whole seconds:
-// the broker refuses a longer one 400 REQUEST_WAIT_INPUT, and agent-secrets asks for no longer
-// one, so a client and a broker of one build agree on it. A held read of this length must end
-// inside cmd/cipherd's requestDeadline and the agent-secrets client's whole-call timeout,
-// leasetime.RenewClientTimeout, so neither cuts it short; a test beside each holds that order
-// (TestTheWaitLimitEndsInsideTheRequestDeadline, TestTheWaitLimitEndsInsideTheClientsCallTimeout).
-// A client that waits longer asks again.
 const MaxRequestWaitSeconds = 20
 
-// ClipArgument is arg cut to its first MaxCommandArgumentBytes bytes on a character's boundary:
-// it backs up over the continuation bytes of the one character the cut would split, and over no
-// more than a character holds, so a run of stray continuation bytes does not pull the cut back.
-// What it answers from a longer argument therefore always ReachesTheCut.
 func ClipArgument(arg string) string {
 	if len(arg) <= MaxCommandArgumentBytes {
 		return arg
@@ -367,15 +497,10 @@ func ClipArgument(arg string) string {
 	return arg[:cut]
 }
 
-// ReachesTheCut reports whether arg is as long as an argument ClipArgument cut, so that its end
-// may be where a secret was cut through: the rule a release's redaction applies to such an end
-// (requests.redactArgument).
 func ReachesTheCut(arg string) bool {
 	return len(arg) > MaxCommandArgumentBytes-utf8.UTFMax
 }
 
-// ClipCommand is command's first MaxCommandArguments arguments, each cut by ClipArgument: what a
-// client sends of the command a release starts. It answers nil for no command.
 func ClipCommand(command []string) []string {
 	if len(command) == 0 {
 		return nil
@@ -387,7 +512,6 @@ func ClipCommand(command []string) []string {
 	return clipped
 }
 
-// validateReason enforces: at most MaxReasonRunes runes, none a rune ReasonRefuses.
 func validateReason(reason string) error {
 	if utf8.RuneCountInString(reason) > MaxReasonRunes {
 		return fmt.Errorf("reason is over %d runes", MaxReasonRunes)
@@ -400,30 +524,36 @@ func validateReason(reason string) error {
 	return nil
 }
 
-// Enrollment identifies the enrollment a credential request came from. A machine login (no
-// enrollment) carries "-", "-", "-". Slot is a pod enrollment's slot, "" for every enrollment
-// without one.
-type Enrollment struct{ Kind, RuntimeID, Operator, Slot string }
-
-// Body is the credential-request record's decision fields, fixed at creation, plus the verbatim
-// signed request object. It is never updated after creation.
-type Body struct {
-	Request  string // compact JWS
-	Approver string // canonical login, or AnyoneApprover
-	// Enrollment is the requesting session, "-" in every field for a machine login.
-	Enrollment Enrollment
-	// LifetimeSeconds is how long the grant or launcher credential lasts once approved; nil for a
-	// grant that lasts until its session ends, rendered "-".
-	LifetimeSeconds *int
-	RulesVersion    string
-	ExpiresAt       time.Time // UTC, seconds precision
-	Code            string    // "" for agent_secret records
+func validateStoredText(loginHint, jti string, details []AuthorizationDetail) error {
+	type field struct{ name, value string }
+	fields := []field{{"login_hint", loginHint}, {"jti", jti}}
+	for _, d := range details {
+		fields = append(fields, field{"an authorization detail's type", d.Type}, field{"an authorization detail's identifier", d.Identifier},
+			field{"an authorization detail's service", d.Service})
+		for _, action := range d.Actions {
+			fields = append(fields, field{"an authorization detail's action", action})
+		}
+	}
+	for _, f := range fields {
+		if strings.IndexFunc(f.value, ReasonRefuses) >= 0 {
+			return fmt.Errorf("%s contains a refused rune category", f.name)
+		}
+	}
+	return nil
 }
 
-// Canonical renders the body in the contract's exact line format. Every line is "\n"-terminated;
-// an empty operator or code, and a nil lifetime, render as "-". The enrollment line carries a
-// pod's slot as a fourth tab-separated field only when there is one: a body with no slot keeps the
-// three-field line, the bytes and record id every slotless record is stored under.
+type Enrollment struct{ Kind, RuntimeID, Operator, Slot string }
+
+type Body struct {
+	Request         string
+	Approver        string
+	Enrollment      Enrollment
+	LifetimeSeconds *int
+	RulesVersion    string
+	ExpiresAt       time.Time
+	Code            string
+}
+
 func (b Body) Canonical() string {
 	operator := b.Enrollment.Operator
 	if operator == "" {
@@ -472,18 +602,13 @@ func (b Body) Canonical() string {
 	return sb.String()
 }
 
-// ID is the lowercase-hex SHA-256 of the body's canonical form.
 func (b Body) ID() string {
 	sum := sha256.Sum256([]byte(b.Canonical()))
 	return hex.EncodeToString(sum[:])
 }
 
-// canonicalLines is the fixed number of "\n"-terminated lines Canonical produces (the trailing
-// split element after the last "\n" is the ninth, empty, element).
 const canonicalLines = 9
 
-// ParseBody is the exact inverse of Canonical: it refuses any deviation from the fixed line
-// format, including a value that would still parse but not reproduce the input byte-for-byte.
 func ParseBody(canonical string) (Body, error) {
 	lines := strings.Split(canonical, "\n")
 	if len(lines) != canonicalLines || lines[canonicalLines-1] != "" {
@@ -566,89 +691,40 @@ func ParseBody(canonical string) (Body, error) {
 	return b, nil
 }
 
-// ApproverLogin canonicalizes login and returns it when it may decide this record, a record of
-// kind whose verified request object names service (RequestObject.Service), and ErrNotApprover
-// otherwise (MayDecide). A record's approver is resolved when it is created — a secret's owner,
-// AnyoneApprover for a shared human-tier secret, a person's machine login's login_hint, or
-// AnyoneApprover for a service's login — and a service's login is decided by the service its
-// signed request names whatever approver its record stored, so this one comparison is every
-// decision's and every chain re-check's approver rule, and the login it returns is the one a
-// decision records.
-func (b Body) ApproverLogin(kind, service, login string) (string, error) {
+func (b Body) ApproverLogin(kind, service, login string, groups Groups) (string, error) {
 	login = CanonicalLogin(login)
-	if !MayDecide(kind, b.Approver, service, login) {
+	if !MayDecide(kind, b.Approver, service, login, groups) {
 		return "", ErrNotApprover
 	}
 	return login, nil
 }
 
-// MayDecide reports whether login may decide a record of kind whose approver is approver and whose
-// signed request names service: for a machine login that names a service, any login at all, since
-// its credential acts as that service and as no person; for an agent_secret record whose approver
-// is AnyoneApprover, any login; and otherwise the person the approver names. No login is
-// AnyoneApprover itself, and no empty login decides anything. A person's machine login's approver
-// is the person whose machine it becomes, so AnyoneApprover there admits no one, whatever binary
-// opened the record. Nor is a judge actor (JudgeLogin) ever a login that decides: the judge's own
-// approval is recorded under JudgeActor and never as a person, so an owner tag or a login_hint
-// spelled "judge:..." makes no record the judge's to approve as a person.
-func MayDecide(kind, approver, service, login string) bool {
-	login, approver = CanonicalLogin(login), CanonicalLogin(approver)
-	_, judge := JudgeLogin(login)
-	switch {
-	case login == "" || login == AnyoneApprover:
-		return false
-	case judge:
-		return false
-	case kind == KindLauncherCredential && service != "":
-		return true
-	case kind == KindAgentSecret && approver == AnyoneApprover:
-		return true
-	}
-	return login == approver
+func MayDecide(kind, approver, service, login string, groups Groups) bool {
+	return CheckDecider(kind, approver, service, login, groups) == nil
 }
 
-// ErrNotJudgeable is wrapped around every reason the model judge may not decide a record: the
-// request names other than one agent secret, the airlock rules allow the judge no lifetime for
-// that secret or less than the record asks for, or the request's signed reason names no Dispatch
-// issue. A caller that only asks "is this the judge's to decide" collapses them with
-// errors.Is(err, ErrNotJudgeable); one that must say why keeps the wrapped reason.
 var ErrNotJudgeable = errors.New("not a request the model judge may decide")
 
-// JudgeAllowsLifetime reports whether a signed lifetime in seconds is within the seconds the
-// airlock rules give the judge for one secret, which proxyrules.Rules.JudgeSeconds answers as
-// bound. It is the one comparison three callers make — the judge's own check before the model
-// (judge.lifetimeAllowed), MayJudge below, which holds a judged approval at decision time and
-// again on every release, and requests.judgeStillDecides, which re-reads the rules for a grant
-// already made — and it is written once here, so a judge that approves and a state machine
-// that then refuses cannot drift apart. Each caller keeps its own refusal wording, which is
-// what a person reads; only the comparison is shared.
-//
-// It lives in this package rather than beside JudgeSeconds in airlock because MayJudge must
-// reach it and this package must not import airlock; the other two callers already import
-// this one. Both sides are widened to int64, the bound being a uint32 and the lifetime an int,
-// so neither is ever cut to the other's range.
+type JudgeTagRefusal struct {
+	Name     string
+	Tagged   bool
+	Bound    uint32
+	Lifetime int
+}
+
+func (e JudgeTagRefusal) Error() string {
+	if !e.Tagged {
+		return fmt.Sprintf("%s: %q carries no judge tag, so the judge decides nothing of it", ErrNotJudgeable, e.Name)
+	}
+	return fmt.Sprintf("%s: the record asks for %d seconds of %q, past the %d its judge tag lets the judge decide", ErrNotJudgeable, e.Lifetime, e.Name, e.Bound)
+}
+
+func (e JudgeTagRefusal) Unwrap() error { return ErrNotJudgeable }
+
 func JudgeAllowsLifetime(bound uint32, lifetimeSeconds int) bool {
 	return int64(lifetimeSeconds) <= int64(bound)
 }
 
-// MayJudge reports whether the model judge may grant this record at all: the airlock rules' own
-// bound on what a judge decides, read here so one rule answers for every caller. The record names
-// agent secrets alone; every key the judge decided is one the rules give the judge seconds of;
-// and the lifetime is within every one of those seconds. The error names the first that does
-// not hold. What the reason says is the judge's to read against each key's guidance, and no
-// condition of this.
-//
-// decided answers which of the record's keys needed a decision when the request was written —
-// the keys the judge decided. A key it answers false for is one the session got at once beside
-// them: the grant releases it too, and no bound of the judge's holds it, since the judge decided
-// nothing of it. A record none of whose keys needed a decision is no record the judge decided. A
-// nil decided is every key decided.
-//
-// judgeSeconds is the rules file's answer for one secret (proxyrules.Rules.JudgeSeconds); both
-// funcs are injected because this package must not import airlock or read the request rows. A
-// nil judgeSeconds is no bound at all and refuses, as a record with no lifetime does: an
-// unbounded grant is exactly what the judge's seconds are there to bound, so nothing the rules
-// say can admit it.
 func MayJudge(body Body, obj RequestObject, judgeSeconds func(secret string) (uint32, bool), decided func(secret string) bool) error {
 	if len(obj.Details) == 0 {
 		return fmt.Errorf("%w: the request names no authorization detail", ErrNotJudgeable)
@@ -672,10 +748,10 @@ func MayJudge(body Body, obj RequestObject, judgeSeconds func(secret string) (ui
 		judged++
 		bound, ok := judgeSeconds(d.Identifier)
 		if !ok {
-			return fmt.Errorf("%w: the rules let the judge decide nothing for %q", ErrNotJudgeable, d.Identifier)
+			return JudgeTagRefusal{Name: d.Identifier}
 		}
 		if !JudgeAllowsLifetime(bound, *body.LifetimeSeconds) {
-			return fmt.Errorf("%w: the record asks for %d seconds of %q, past the %d the rules let the judge decide", ErrNotJudgeable, *body.LifetimeSeconds, d.Identifier, bound)
+			return JudgeTagRefusal{Name: d.Identifier, Tagged: true, Bound: bound, Lifetime: *body.LifetimeSeconds}
 		}
 	}
 	if judged == 0 {
@@ -684,32 +760,38 @@ func MayJudge(body Body, obj RequestObject, judgeSeconds func(secret string) (ui
 	return nil
 }
 
-// issueKeyPattern is a Dispatch issue key: a project key — an uppercase letter and then uppercase
-// letters or digits, as contracts.ProjectKeyPattern spells it — a hyphen, and the issue's number.
-// The word boundaries keep a key out of the middle of a longer word, so a reason that names no
-// key cannot be read as naming one.
 var issueKeyPattern = regexp.MustCompile(`\b[A-Z][A-Z0-9]+-[0-9]+\b`)
 
-// IssueKeyInReason is the first Dispatch issue key in a request's own signed reason, and "" when
-// it names none. The proxy puts it in the line it logs for each request it carries a secret on,
-// so an operator reading that line can open the issue the session said it was working on, and
-// the judge reads it to find the issue it shows the model as data. It lives here, beside the
-// reason the record signs, so the log line and the judge read one definition of an issue key.
 func IssueKeyInReason(reason string) string {
 	return issueKeyPattern.FindString(reason)
 }
 
-// askRefPattern is a reference to one ask of a Dispatch issue, in the one form Dispatch writes:
-// dispatch://KEY/ask/<uuid>, the key read as issueKeyPattern reads one and the id a lower-case
-// version-agnostic uuid, which is how Dispatch spells every ask id. An upper-case id, a
-// shortened one and a key with no ask path after it name no ask at all.
+func IssueKeysInReason(reason string) []string {
+	return issueKeyPattern.FindAllString(reason, -1)
+}
+
+const MaxReasonProjects = oauthwire.MaxProjects
+
+func ReasonProjects(reason string) []string {
+	var projects []string
+	for _, key := range IssueKeysInReason(reason) {
+		project, _, _ := strings.Cut(key, "-")
+		if !slices.Contains(projects, project) {
+			projects = append(projects, project)
+		}
+	}
+	return projects
+}
+
+func CheckReasonProjects(reason string) error {
+	if n := len(ReasonProjects(reason)); n > MaxReasonProjects {
+		return fmt.Errorf("%w: the reason names issue keys of %d projects; a request may name at most %d", ErrRequestInvalid, n, MaxReasonProjects)
+	}
+	return nil
+}
+
 var askRefPattern = regexp.MustCompile(`dispatch://([A-Z][A-Z0-9]+-[0-9]+)/ask/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)
 
-// AskRefInReason is the first ask a request's signed reason cites, as the issue key it belongs to
-// and the ask's own id, and "", "" when the reason cites none. The judge reads that ask from
-// Dispatch and shows it to the model as data, beside the issue a reason names, so a key's
-// guidance can ask for an answer the key's person gave; nothing requires a reason to cite one. It
-// lives beside IssueKeyInReason, so one definition of a Dispatch reference serves both reads.
 func AskRefInReason(reason string) (issueKey, askID string) {
 	match := askRefPattern.FindStringSubmatch(reason)
 	if match == nil {

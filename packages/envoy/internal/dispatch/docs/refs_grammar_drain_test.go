@@ -8,14 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// refsGrammarWritten is the time every source of these tests was written at, the time an edge a
-// drain inserts for it takes.
 var refsGrammarWritten = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-// createRawSpec writes the primary document of CORE-1 as a build with no block index writes it:
-// an artifacts row and one markdown version, with nothing indexed from either. Its markdown
-// declares the question block q1, which is what a `#q1` written anywhere in its scope resolves
-// against once that question has an ask.
 func createRawSpec(t *testing.T, database *store.Store, markdown string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -36,8 +30,6 @@ func createRawSpec(t *testing.T, database *store.Store, markdown string) string 
 	return id
 }
 
-// settleQuestion writes the ask one question block of a document is settled by, as a build that
-// knows nothing of this queue does: the asks row alone.
 func settleQuestion(t *testing.T, database *store.Store, artifactID, blockID, question string) string {
 	t.Helper()
 	var id string
@@ -77,7 +69,6 @@ func createRawMessage(t *testing.T, database *store.Store, body string) string {
 	return id
 }
 
-// owedTexts is every row of the re-index queue as "kind id".
 func owedTexts(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -101,8 +92,6 @@ func owedTexts(t *testing.T, database *store.Store) []string {
 	return owed
 }
 
-// assertRef fails unless the source's edges hold one to target, written at the time that source's
-// text was written.
 func assertRef(t *testing.T, database *store.Store, fromKind, fromID, toKind, toID string, writtenAt time.Time) {
 	t.Helper()
 	for _, ref := range refsFrom(t, database, fromKind, fromID) {
@@ -118,12 +107,8 @@ func assertRef(t *testing.T, database *store.Store, fromKind, fromID, toKind, to
 	t.Fatalf("%s %s has edges %#v, want one to %s %s", fromKind, fromID, refsFrom(t, database, fromKind, fromID), toKind, toID)
 }
 
-// Every text a build without the whole grammar stored is re-indexed by one tick of the block-index
-// reconciliation, with no edit and no command run: the bare issue key a comment, an ask and a
-// document write, the `#id` a message writes for a settled question block, and the short id a
-// comment writes, each stored as an edge dated the time that source's text was written, and the
-// document mention keeping the excerpt its block is cut to. The queue is empty after it.
 func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	spec := createRawSpec(t, database, ":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
@@ -131,8 +116,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	comment := createRawComment(t, database, "Blocked on CORE-2, see dispatch://CORE-1/ask/"+ask[:8]+".")
 	message := createRawMessage(t, database, "See #q1.")
 
-	// A document whose live text the server serves, so its mention has a block to be cut to, with
-	// its version written as a build without the block index writes one.
 	var notes string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -154,10 +137,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	}
 	settle(t, database, notes)
 	settle(t, database, spec)
-	// The block grammar's queue and the item blocks are settled, so the edges of the comment, the
-	// ask and the message this tick writes are the whole grammar's own drain. The documents, which
-	// an older build's version write leaves owed a block index, are indexed by the batch that owns
-	// that index, which the drain owes them to.
 	if _, err := database.Pool.Exec(ctx, `
 		delete from block_grammar_owed;
 		update comment_block_state set owed_at = null;
@@ -201,12 +180,8 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	}
 }
 
-// A `#id` written before its question settles names nothing at its own write: the question block
-// has no ask yet, so the text is stored with no edge. The settlement is a write of the ask's row,
-// which owes that document's scope, and the drain re-reads every source whose text belongs to the
-// document, so the comment, the message and the document itself list under that question from then
-// on, with no edit of their text.
 func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	spec := createRawSpec(t, database, ":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nAnd see #q1.\n")
 	comment := createRawComment(t, database, "Answered by #q1.")
@@ -230,19 +205,14 @@ func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
 		t.Fatalf("tick = %#v, want the settlement's scope drained", tick)
 	}
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
-	// The document's own `#q1` is re-indexed by the batch that owns a document's index, which the
-	// scope drain owed it to.
 	if next := reconcileBlockIndex(t, service, ""); next.Documents != 1 {
 		t.Fatalf("the tick after the scope drain = %#v, want the document it owed an index indexed", next)
 	}
 	assertRef(t, database, "artifact", spec, "ask", ask, refsGrammarWritten)
 }
 
-// A document the release before this one indexed is stored at its latest version with that
-// release's grammar, so its row of the queue is all it has: the drain owes it a block index, which
-// is the re-index of its whole text, and the batch that owns a document's index writes it on the
-// next tick, with the bare key its text writes and the excerpt the block holding it is cut to.
 func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	var notes string
@@ -265,8 +235,6 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 		t.Fatalf("write version 1 of the notes: %v", err)
 	}
 	settle(t, database, notes)
-	// The earlier release indexed that version: its blocks are recorded, and the bare key its text
-	// writes is no edge, since its grammar read none.
 	if _, err := database.Pool.Exec(ctx, `
 		update document_block_versions set version = 1 where artifact_id = $1
 	`, notes); err != nil {

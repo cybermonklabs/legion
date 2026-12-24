@@ -4,8 +4,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
 // accessSlot is one slot the proxy encodes an exchange into, in the shape proxy's
@@ -23,10 +21,12 @@ var accessSlot = SlotAzureAccessPrefix + base64.RawURLEncoding.EncodeToString([]
 //
 // The name here is the fixture's ordinary one: what this answers is about the grant's row and
 // the slot, and nothing of it reads the secret's type.
+// If this test fails because it is brittle, delete it.
 func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
-	m, enr, key, _ := newPlaceholderFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule("AUTO_TOKEN", "")}})
+	t.Parallel()
+	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
-	release, err := m.Values(t.Context(), grantID, enr, nil, ReleaseCall{})
+	release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
 	if err != nil {
 		t.Fatalf("the release: %v", err)
 	}
@@ -53,9 +53,6 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 		t.Fatalf("the grant holds %d rows; want the release's %d and the one access row", len(rows), len(released))
 	}
 
-	// The row goes with the grant: it opens a connection of that grant, and the name it opens
-	// carries the slot the exchange was encoded into, which is what lets another pod serve a
-	// request that carries this placeholder.
 	conn, err := m.AirlockConnection(t.Context(), first)
 	if err != nil {
 		t.Fatalf("AirlockConnection with the access placeholder: %v", err)
@@ -67,16 +64,14 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 		t.Fatalf("the connection's AUTO_TOKEN slots = %v; want %s holding %q", conn.Names["AUTO_TOKEN"].Slots, accessSlot, first)
 	}
 
-	// A slot that is no access slot is refused: every other slot of a name is the broker's own
-	// to mint, and this is the one the proxy writes.
 	if _, err := m.AirlockAccessPlaceholder(t.Context(), grantID, "AUTO_TOKEN", SlotValue); err == nil {
 		t.Fatalf("AirlockAccessPlaceholder minted a %q slot; want a refusal", SlotValue)
 	}
 
-	// And it ends with the grant, as every placeholder of it does.
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}
+	endedLongAgo(t, m, grantID)
 	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != int64(len(rows)) {
 		t.Fatalf("the sweep deleted %d rows of the revoked grant, %v; want its %d", deleted, err, len(rows))
 	}
@@ -87,8 +82,10 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 
 // TestAnAccessPlaceholderOfAGrantThatIsGoneIsRefused: the proxy mints one while it serves a
 // request, and a grant revoked in the middle of that is no grant to write a row for.
+// If this test fails because it is brittle, delete it.
 func TestAnAccessPlaceholderOfAGrantThatIsGoneIsRefused(t *testing.T) {
-	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule("AUTO_TOKEN", "")}})
+	t.Parallel()
+	m, _, _, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	if _, err := m.AirlockAccessPlaceholder(t.Context(), "00000000-0000-0000-0000-000000000000", "AUTO_TOKEN", accessSlot); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("AirlockAccessPlaceholder for no grant = %v; want ErrGrantNotLive", err)
 	}

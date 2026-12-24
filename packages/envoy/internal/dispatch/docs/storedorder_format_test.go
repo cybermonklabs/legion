@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The stored history of a room that formatted text, through its own commits and a browser's,
-// replays to every version and every class. The room runs no format cleanup for its own commits,
-// and a fold of its stored updates must not run one either (newDocumentCopy): a fold that did held
-// formatting the room never held, and a version the room rendered as *x*y read back from the
-// store as *xy*. Each version is named after a commit, so the check compares the fold with the
-// room at every step of the edits, not only at their end.
 func TestStoredOrderFormattedWritesReplayToEveryVersion(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "seed")

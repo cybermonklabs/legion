@@ -6,22 +6,10 @@ import (
 	"time"
 )
 
-// updateAskMarksAtDeliveryVersion is the version of the migration this file tests, so the test
-// can migrate through everything before it whatever lands beside it.
 const updateAskMarksAtDeliveryVersion = 20261117200337
 
-// 20261117200337 clears the ask mark the earlier release wrote when it queued an update ask, on
-// every claim whose ask of its round still waits in the outbox. This release marks a claim when
-// the ask's publish reached a session, and its row publishes nothing to a claim already marked, so
-// an earlier release's mark over a queued ask would drop that ask unsent.
-//
-// The implementer is that case: marked, in a pod round, with an update_ask row of its issue, its
-// role and that round queued. Its mark goes, and its round, its opening and its row stay. The
-// controls are every mark the migration must keep: the tester's, whose ask has no queued row (its
-// row finished, and nothing says whether it was delivered); the reviewer's, whose queued row asks
-// another round than the one the claim records; and the planner's, whose queued row is for another
-// issue. The negative control is the implementer's mark itself, read before the migration.
 func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, updateAskMarksAtDeliveryVersion-1)
@@ -78,7 +66,7 @@ func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *te
 			t.Errorf("the %s holds ask mark %v after the migration, want %s kept: no ask of its own round waits for it", role, at, marked)
 		}
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims with this release's claim read after the migration: %v", err)
 	}

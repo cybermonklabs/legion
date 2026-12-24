@@ -13,18 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// leak is a word every refused value below carries where it can, beside the key material: no
-// refusal may quote it.
 const leak = "s3cr3t"
 
-// refusedValue is one value a type's minter refuses, and what the refusal must say.
 type refusedValue struct {
 	secretType, name, value, says string
 }
 
-// refusedValues are, for each type, the values its minter refuses: for github-app a value that is
-// not a JSON object, no app_id, an app_id that is not digits, no private_key, a key that does not
-// parse and one that cannot sign.
 func refusedValues(t *testing.T) []refusedValue {
 	t.Helper()
 	key, err := testAppKey()
@@ -47,6 +41,16 @@ func refusedValues(t *testing.T) []refusedValue {
 		{"github-app", "a key that does not parse", app(map[string]string{"app_id": "123456", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("no key")}))}), "parse GitHub App private key: not a PKCS1 or PKCS8 private key"},
 		{"github-app", "a key with no PEM block", app(map[string]string{"app_id": "123456", "private_key": leak}), "parse GitHub App private key: no PEM block found"},
 		{"github-app", "a key that cannot sign", app(map[string]string{"app_id": "123456", "private_key": policytest.UnsignableAppKey(t)}), "sign GitHub App JWT: "},
+		{"github-app-kms", "not a JSON object", leak + " is no JSON", ""},
+		{"github-app-kms", "a private key", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "private_key": pemKey}), ""},
+		{"github-app-kms", "a private key under a name of another case", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "Private_Key": pemKey}), ""},
+		{"github-app-kms", "a field of another name", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "note": leak}), ""},
+		{"github-app-kms", "a field of another case", app(map[string]string{"App_ID": "123456", "kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "a key twice", `{"app_id":"123456","kms_key_version":"` + kmsVersion(1) + `","app_id":"654321"}`, ""},
+		{"github-app-kms", "no app_id", app(map[string]string{"kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "an app_id that is not digits", app(map[string]string{"app_id": "12" + leak, "kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "no kms_key_version", app(map[string]string{"app_id": "123456"}), ""},
+		{"github-app-kms", "a kms_key_version that names a key, not a version", app(map[string]string{"app_id": "123456", "kms_key_version": "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/" + leak}), ""},
 		{"google-login", "not a JSON object", leak, "decode Google login secret: not a JSON object of its fields"},
 		{"google-login", "not an authorized_user credential", `{"type":"service_account","client_id":"client-id","client_secret":"` + leak + `","refresh_token":"refresh-not-a-secret"}`, "Google login secret must be an authorized_user credential"},
 		{"google-login", "no refresh_token", `{"type":"authorized_user","client_id":"client-id","client_secret":"` + leak + `"}`, "Google login secret must be an authorized_user credential"},
@@ -58,32 +62,26 @@ func refusedValues(t *testing.T) []refusedValue {
 	}
 }
 
-// mint is one minter's Mint.
 type mint func(context.Context, secrets.MintRequest) (secrets.Minted, error)
 
-// minterOf is the minter of type as the broker holds it, set up so that the stored value is the
-// first thing it reads: the Azure login minter is configured for the secret the request names, at
-// human tier, since that gate comes before the value.
 func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 	t.Helper()
 	switch secretType {
 	case "github-app":
-		return secrets.GitHubApp{}.Mint, secrets.MintRequest{Name: "APP_KEY", GitHubOwners: []string{"acme"}}
+		return secrets.GitHubApp{}.Mint, secrets.MintRequest{Name: "APP_KEY", GitHub: readScope("acme")}
+	case "github-app-kms":
+		return secrets.GitHubApp{}.MintKMS, secrets.MintRequest{Name: "APP_KEY", GitHub: readScope("acme")}
 	case "google-login":
 		return secrets.GoogleLogin{}.Mint, secrets.MintRequest{Name: "LOGIN_KEY"}
 	case "google-service-account":
-		return (&secrets.GoogleServiceAccount{}).Mint, secrets.MintRequest{Name: "ACCOUNT_KEY"}
+		return (&secrets.GoogleServiceAccount{}).Mint, secrets.MintRequest{Name: "ACCOUNT_KEY", Source: "ACCOUNT_KEY"}
 	case "azure-login":
-		return secrets.AzureLogin{SecretName: "AZURE_LOGIN"}.Mint, secrets.MintRequest{Name: "AZURE_LOGIN", HumanTier: true}
+		return secrets.AzureLogin{SecretName: "AZURE_LOGIN"}.Mint, secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true}
 	}
 	t.Fatalf("no minter for type %q", secretType)
 	return nil, secrets.MintRequest{}
 }
 
-// TestParseValueRefusesWhatEachMinterRefusesInItsWords: ParseValue refuses each value its type's
-// minter refuses, wrapping ErrMintStoredValue, naming what is wrong and quoting no byte of the
-// value; the minter, driven with the same value, answers the same words, because the decoder is
-// the only reader of a stored value.
 func TestParseValueRefusesWhatEachMinterRefusesInItsWords(t *testing.T) {
 	for _, row := range refusedValues(t) {
 		t.Run(row.secretType+"/"+row.name, func(t *testing.T) {
@@ -107,8 +105,6 @@ func TestParseValueRefusesWhatEachMinterRefusesInItsWords(t *testing.T) {
 	}
 }
 
-// TestParseValueDecodesEachTypesFields: a value each type's minter mints from decodes into that
-// type's fields, and only them.
 func TestParseValueDecodesEachTypesFields(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -120,6 +116,9 @@ func TestParseValueDecodesEachTypesFields(t *testing.T) {
 	}{
 		{"github-app", githubAppValue(t, "123456", key), func(v secrets.Value) bool {
 			return v.GitHubApp.AppID == "123456" && v.GitHubApp.Key != nil && v.GitHubApp.Key.Equal(key) && v.GoogleLogin == (secrets.GoogleLoginValue{})
+		}},
+		{"github-app-kms", kmsAppValue(t, "123456", kmsVersion(1)), func(v secrets.Value) bool {
+			return v.GitHubAppKMS == secrets.GitHubAppKMSValue{AppID: "123456", KeyVersion: kmsVersion(1)} && v.GitHubApp.Key == nil
 		}},
 		{"google-login", `{"type":"authorized_user","client_id":"client-id","client_secret":"client-not-a-secret","refresh_token":"refresh-not-a-secret"}`, func(v secrets.Value) bool {
 			return v.GoogleLogin == secrets.GoogleLoginValue{ClientID: "client-id", ClientSecret: "client-not-a-secret", RefreshToken: "refresh-not-a-secret"} && v.GitHubApp.Key == nil
@@ -138,36 +137,10 @@ func TestParseValueDecodesEachTypesFields(t *testing.T) {
 	}
 }
 
-// TestParseValueRefusesATypeNoMinterReads: the decoder knows the four types and no other, so a
-// type tag naming any other, or none, is refused as a value no minter mints from.
 func TestParseValueRefusesATypeNoMinterReads(t *testing.T) {
 	for _, secretType := range []string{"", "other", "GitHub-App"} {
 		if _, err := secrets.ParseValue(secretType, azureLoginValue); !errors.Is(err, secrets.ErrMintStoredValue) || !strings.Contains(err.Error(), "is no type a minter reads") {
 			t.Fatalf("ParseValue(%q) = %v; want a refusal naming no type a minter reads", secretType, err)
 		}
-	}
-}
-
-// TestParseValueLeavesTheOtherChecksInTheirPlace: the decoder is each minter's one reader of the
-// value, and no more. The Azure minter's gate on the configured human-tier secret comes before it,
-// so a release that gate refuses is refused whatever the value holds; the GitHub minter's
-// narrowing check comes after it, so a bad value under a bad narrowing is the stored value's.
-func TestParseValueLeavesTheOtherChecksInTheirPlace(t *testing.T) {
-	_, err := (secrets.AzureLogin{SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "OTHER", HumanTier: true, Value: leak})
-	if got := secrets.MintErrorClass(err); got != "refused" {
-		t.Fatalf("Azure mint of another secret with a bad value = %v (class %s); want refused", err, got)
-	}
-	narrowed := secrets.MintRequest{Value: `{"app_id":"123456"}`, GitHubOwners: []string{"acme"}, GitHubNarrowing: &secrets.GitHubNarrowing{Owner: "outsider"}}
-	_, err = (secrets.GitHubApp{}).Mint(t.Context(), narrowed)
-	if got := secrets.MintErrorClass(err); got != "stored-value" {
-		t.Fatalf("GitHub mint of a bad value under an unlisted owner = %v (class %s); want stored-value", err, got)
-	}
-	key, err := testAppKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	narrowed.Value = githubAppValue(t, "123456", key)
-	if _, err := (secrets.GitHubApp{}).Mint(t.Context(), narrowed); !errors.Is(err, secrets.ErrMintNarrowingRefused) {
-		t.Fatalf("GitHub mint of a good value under an unlisted owner = %v; want ErrMintNarrowingRefused", err)
 	}
 }

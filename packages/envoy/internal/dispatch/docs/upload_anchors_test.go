@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,25 +13,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// uploadAnchor is one open anchor a test places before an upload: a comment, or the one ask a
-// document may hold in these tests (insertAnchoredAsk's fixed id).
 type uploadAnchor struct {
 	kind  MarkKind
 	quote string
 }
 
-// placedAnchor is an open anchor as the room held it before the upload: its row, its mark's range
-// and its mark's attributes.
 type placedAnchor struct {
 	uploadAnchor
 	id     string
 	table  string
 	range_ pmdoc.Range
-	attrs  pmdoc.Attrs
+	attrs  pmdoc.MarkAttrs
 }
 
-// placeUploadAnchors marks each of anchors in the room with an open row behind it, as a comment or
-// an ask anchors itself, and returns them as the room then holds them.
+func uploadCommentID(index int) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+index)
+}
+
 func placeUploadAnchors(t *testing.T, service *Service, artifactID string, anchors []uploadAnchor) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(anchors))
@@ -40,13 +39,19 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 		case MarkAsk:
 			id, table = insertAnchoredAsk(t, service, artifactID, anchor.quote), "asks"
 		case MarkComment:
-			id = insertAnchoredCommentWithID(t, service, artifactID, fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+index), anchor.quote)
+			id = insertAnchoredCommentWithID(t, service, artifactID, uploadCommentID(index), anchor.quote)
 			table = "comments"
 		default:
 			t.Fatalf("no row anchors a %s mark", anchor.kind)
 		}
 		placed = append(placed, placedAnchor{uploadAnchor: anchor, id: id, table: table})
 	}
+	readPlacedUploadAnchors(t, service, artifactID, placed)
+	return placed
+}
+
+func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, placed []placedAnchor) {
+	t.Helper()
 	before := liveTree(t, service, artifactID)
 	for index := range placed {
 		anchor := &placed[index]
@@ -54,16 +59,52 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 		if !found || quote != anchor.quote {
 			t.Fatalf("%s %s before the upload covers %q found=%t, want %q", anchor.kind, anchor.id, quote, found, anchor.quote)
 		}
-		attrs, found := pmdoc.MarkAttrs(before, string(anchor.kind), anchor.id)
+		attrs, found := pmdoc.FindMarkAttrs(before, string(anchor.kind), anchor.id)
 		if !found {
 			t.Fatalf("%s %s before the upload has no attributes", anchor.kind, anchor.id)
 		}
 		anchor.range_, anchor.attrs = range_, attrs
 	}
+}
+
+func placeUploadComments(t *testing.T, service *Service, artifactID string, quotes []string) []placedAnchor {
+	t.Helper()
+	placed := make([]placedAnchor, 0, len(quotes))
+	for index, quote := range quotes {
+		placed = append(placed, placedAnchor{
+			uploadAnchor: uploadAnchor{kind: MarkComment, quote: quote},
+			id:           uploadCommentID(index),
+			table:        "comments",
+		})
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		for _, anchor := range placed {
+			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: anchor.id, By: alice}, anchor.quote, nil); err != nil {
+				return fmt.Errorf("mark %q with comment %s: %w", anchor.quote, anchor.id, err)
+			}
+		}
+		tx, _ := txFromContext(ctx)
+		for _, anchor := range placed {
+			encoded, err := json.Marshal(storedAnchor{ArtifactID: artifactID, MarkID: anchor.id, Version: 1, Quote: anchor.quote})
+			if err != nil {
+				return fmt.Errorf("encode comment anchor %s: %w", anchor.id, err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into comments (id, issue_key, author, body, anchor)
+				values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+			`, anchor.id, encoded); err != nil {
+				return fmt.Errorf("insert anchored comment %s: %w", anchor.id, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("place upload comments: %v", err)
+	}
+	readPlacedUploadAnchors(t, service, artifactID, placed)
 	return placed
 }
 
-// treeMarkdown is tree rendered for a failure message, or why it does not render.
 func treeMarkdown(tree *pmdoc.Node) string {
 	markdown, err := pmdoc.Render(tree)
 	if err != nil {
@@ -72,24 +113,21 @@ func treeMarkdown(tree *pmdoc.Node) string {
 	return markdown
 }
 
-func sameAttrs(t *testing.T, got, want pmdoc.Attrs) bool {
+func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) bool {
 	t.Helper()
-	gotJSON, err := json.Marshal(got)
-	if err != nil {
-		t.Fatalf("encode attributes: %v", err)
+	encoded := func(attrs pmdoc.MarkAttrs) string {
+		node := pmdoc.Node{Type: "text", Marks: []pmdoc.Mark{{Type: markType, Attrs: attrs}}}
+		raw, err := node.JSON()
+		if err != nil {
+			t.Fatalf("encode mark attributes: %v", err)
+		}
+		return string(raw)
 	}
-	wantJSON, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("encode attributes: %v", err)
-	}
-	return string(gotJSON) == string(wantJSON)
+	return encoded(got) == encoded(want)
 }
 
-// An upload over open anchors leaves the room the text it uploaded with each anchor on the text
-// it re-anchors to: the quote's occurrence nearest where the anchor stood, under the attributes
-// the anchor had. An anchor whose quote the upload deleted leaves the document, and its row
-// orphans at settlement.
 func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, seed, upload string
 		anchors            []uploadAnchor
@@ -186,7 +224,7 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 				if !found || got != want {
 					t.Errorf("%s %s over %q after the upload = %+v found=%t, want %+v", anchor.kind, anchor.id, anchor.quote, got, found, want)
 				}
-				if attrs, found := pmdoc.MarkAttrs(after, string(anchor.kind), anchor.id); !found || !sameAttrs(t, attrs, anchor.attrs) {
+				if attrs, found := pmdoc.FindMarkAttrs(after, string(anchor.kind), anchor.id); !found || !sameMarkAttrs(t, string(anchor.kind), attrs, anchor.attrs) {
 					t.Errorf("%s %s attributes after the upload = %v, want %v", anchor.kind, anchor.id, attrs, anchor.attrs)
 				}
 			}
@@ -201,14 +239,8 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 	}
 }
 
-// An upload that moves an open anchor's quote where its mark is not allowed - an ask's into a code
-// block, a comment's into the front matter, which allows no anchor - and leaves it nowhere else is
-// refused as the caller's markdown (ErrInvalidMarkdown, which the routes answer 400), naming the
-// anchor and each kind of place its text landed in with how many such places, the kinds
-// ordered by their first occurrence, nearest to where the anchor stood rather than in document
-// order, so one pass over the markdown resolves it, never as a document outside its schema (a 500
-// or a repair), and the room keeps the tree it held.
 func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, seed, upload, quote, want string
 		kind                            MarkKind
@@ -270,11 +302,8 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 	}
 }
 
-// An upload that copies an open anchor's quote where its mark is not allowed - into the front
-// matter, into a code block - and keeps the original text is taken, and the anchor stays on the
-// original: its nearest occurrence that may carry the mark, even where a copy stands nearer to
-// where the anchor stood.
 func TestAnUploadCopyingAnAnchorsQuoteWhereItsMarkIsNotAllowedKeepsTheAnchorOnTheOriginal(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, seed, upload, quote, holder string
 		kind                              MarkKind
@@ -319,14 +348,8 @@ func holderType(at pmdoc.TextblockAt) string {
 	return at.Node.Type
 }
 
-// Only marks the schema allows nowhere their quote stands are the caller's, and the refusal names
-// each kind of place it stands in with how many such places, the kinds in the order they were
-// tried, so one pass over the markdown resolves the upload; any other refusal to re-anchor -
-// one among places the schema allows no mark, and a mark type no open anchor carries - is the
-// server's or the stored anchor's: a plain ErrDocSchema, which the routes answer 500 and log, never
-// a document outside its schema that a route would offer to repair, and never an invalid-markdown
-// answer.
 func TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed(t *testing.T) {
+	t.Parallel()
 	ask := anchoredMark{markType: string(MarkAsk), anchor: model.Anchor{Quote: "run the tests"}}
 	notAllowed := &pmdoc.MarkNotAllowedError{Mark: string(MarkAsk), Textblock: "code_block", At: 40}
 	inAnotherCodeBlock := &pmdoc.MarkNotAllowedError{Mark: string(MarkAsk), Textblock: "code_block", At: 70}
@@ -387,33 +410,28 @@ func TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed(t *testing.T) {
 	}
 }
 
-// durableHistory is the document's stored history once every update its room applied is durable:
-// its rows and their bytes, each update kept as the room applied it until a fold.
 func durableHistory(t *testing.T, service *Service, artifactID string) (rows, bytes int) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)
 	return storedUpdateCount(t, service.store, artifactID), storedUpdateBytes(t, service.store, artifactID)
 }
 
-// An upload that changes one token far from every open anchor writes the room an update little
-// larger than that token: the anchored text it leaves unchanged keeps its anchors as they were,
-// rather than losing and regaining each, a re-formatting per anchor that the room and its stored
-// history would keep for the document's life.
 func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T) {
+	t.Parallel()
 	const anchors, uploads, perUploadBound = 20, 3, 2048
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	paragraphs := make([]string, 0, anchors)
-	placing := make([]uploadAnchor, 0, anchors)
+	quotes := make([]string, 0, anchors)
 	for index := range anchors {
 		paragraphs = append(paragraphs, fmt.Sprintf("Paragraph %d says topic%02d plainly and moves on.", index, index))
-		placing = append(placing, uploadAnchor{kind: MarkComment, quote: fmt.Sprintf("topic%02d plainly", index)})
+		quotes = append(quotes, fmt.Sprintf("topic%02d plainly", index))
 	}
 	document := func(revision int) string {
 		return fmt.Sprintf("Revision token r%d\n\n%s\n", revision, strings.Join(paragraphs, "\n\n"))
 	}
 	seedServiceText(t, service, artifactID, document(0))
-	placed := placeUploadAnchors(t, service, artifactID, placing)
+	placed := placeUploadComments(t, service, artifactID, quotes)
 
 	rowsBefore, bytesBefore := durableHistory(t, service, artifactID)
 	for revision := 1; revision <= uploads; revision++ {

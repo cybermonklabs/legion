@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// environment is the environment Load reads holding exactly values: a key present is set, even
-// when its value is empty, as os.LookupEnv answers.
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, set := values[key]
@@ -18,12 +16,10 @@ func environment(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// userFile is the user envoy.json under home when XDG_CONFIG_HOME is unset.
 func userFile(home string) string {
 	return filepath.Join(home, ".config", "legion", "envoy.json")
 }
 
-// checkoutFile is the checkout's envoy.json under cwd.
 func checkoutFile(cwd string) string {
 	return filepath.Join(cwd, ".envoy", "envoy.json")
 }
@@ -53,7 +49,6 @@ func TestLoadMergesUserAndCheckout(t *testing.T) {
 	}
 }
 
-// The server ignores the session's askgate section: it is the plugin's switch alone.
 func TestLoadIgnoresTheAskgateSection(t *testing.T) {
 	load := func(body string) string {
 		home := t.TempDir()
@@ -68,7 +63,7 @@ func TestLoadIgnoresTheAskgateSection(t *testing.T) {
 		return cfg.Dispatch.ServerURL
 	}
 	dispatch := `"dispatch": {"enabled": true, "serverUrl": "https://user.dispatch.example"}`
-	with := load(`{` + dispatch + `, "askgate": {"enabled": false}}`)
+	with := load(`{` + dispatch + `, "askgate": {"enabled": true}}`)
 	without := load(`{` + dispatch + `}`)
 	if with != without || with != "https://user.dispatch.example" {
 		t.Errorf("serverUrl with askgate %q, without %q", with, without)
@@ -102,9 +97,6 @@ func TestLoadReadsTheUserFileUnderXDGConfigHome(t *testing.T) {
 	}
 }
 
-// A relative XDG_CONFIG_HOME names no directory the XDG spec lets anything use, so Load refuses it
-// rather than read a user file found from wherever the process started, even when that file is
-// there to read.
 func TestLoadRefusesARelativeXDGConfigHome(t *testing.T) {
 	cwd := t.TempDir()
 	mustWrite(t, filepath.Join(cwd, "relative", "legion", "envoy.json"), `{"envoy": {"natsUrls": ["nats://relative:4222"]}}`)
@@ -166,6 +158,9 @@ func TestLoadEnvironmentOverridesMergedConfig(t *testing.T) {
 }
 
 func TestLoadRejectsInvalidEnvironmentOverrides(t *testing.T) {
+	const madeUp = "madeUpDispatchPassword"
+	withPassword := "https://legion:" + madeUp + "@dispatch.example"
+	natsWithPassword := "nats://legion:" + madeUp + "@127.0.0.1:4222"
 	for _, tc := range []struct {
 		name        string
 		environment map[string]string
@@ -174,11 +169,14 @@ func TestLoadRejectsInvalidEnvironmentOverrides(t *testing.T) {
 		{name: "empty server URL", environment: map[string]string{"DISPATCH_SERVER_URL": ""}, variable: "DISPATCH_SERVER_URL"},
 		{name: "non-http scheme", environment: map[string]string{"DISPATCH_SERVER_URL": "ftp://dispatch.example"}, variable: "DISPATCH_SERVER_URL"},
 		{name: "userinfo", environment: map[string]string{"DISPATCH_SERVER_URL": "https://user@dispatch.example"}, variable: "DISPATCH_SERVER_URL"},
+		{name: "userinfo with a password", environment: map[string]string{"DISPATCH_SERVER_URL": withPassword}, variable: "DISPATCH_SERVER_URL"},
 		{name: "query", environment: map[string]string{"DISPATCH_SERVER_URL": "https://dispatch.example?next=oauth"}, variable: "DISPATCH_SERVER_URL"},
 		{name: "fragment", environment: map[string]string{"DISPATCH_SERVER_URL": "https://dispatch.example#oauth"}, variable: "DISPATCH_SERVER_URL"},
 		{name: "path", environment: map[string]string{"DISPATCH_SERVER_URL": "https://dispatch.example/auth/callback"}, variable: "DISPATCH_SERVER_URL"},
-		{name: "empty NATS URLs", environment: map[string]string{"NATS_URLS": ""}, variable: "NATS_URLS"},
-		{name: "empty NATS URL element", environment: map[string]string{"NATS_URLS": "nats://one:4222, "}, variable: "NATS_URLS"},
+		{name: "empty NATS URLs", environment: map[string]string{"NATS_URLS": ""}, variable: "NATS_URLS entry 1 of 1 is empty"},
+		{name: "empty NATS URL element", environment: map[string]string{"NATS_URLS": "nats://one:4222, "}, variable: "NATS_URLS entry 2 of 2 is empty"},
+		{name: "a trailing comma after a URL with a password", environment: map[string]string{"NATS_URLS": natsWithPassword + ","},
+			variable: "NATS_URLS entry 2 of 2 is empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(environment(tc.environment), LoadOptions{CWD: t.TempDir(), HomeDir: t.TempDir()})
@@ -188,13 +186,15 @@ func TestLoadRejectsInvalidEnvironmentOverrides(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.variable) {
 				t.Fatalf("error: got %q, want %s", err, tc.variable)
 			}
+			for _, value := range tc.environment {
+				if len(value) >= 10 && strings.Contains(err.Error(), value) || strings.Contains(err.Error(), madeUp) {
+					t.Fatalf("error %q holds the value it refuses", err)
+				}
+			}
 		})
 	}
 }
 
-// The NATS URLs live in the envoy section now, so a file that still carries the top-level key is
-// refused, in either file: the user file's naming where they go, the checkout's saying it holds
-// only Dispatch.
 func TestLoadRefusesTopLevelNatsURLs(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -223,10 +223,6 @@ func TestLoadRefusesTopLevelNatsURLs(t *testing.T) {
 	}
 }
 
-// The OpenCode-era user file is not read. While it is the only user file beside the current one's
-// directory, Load refuses, naming both paths and the move, whatever the environment overrides; once
-// the new file exists, the old one is ignored. An XDG_CONFIG_HOME naming another directory is not
-// where the old file belongs, so nothing refuses there.
 func TestLoadRefusesTheOldUserFile(t *testing.T) {
 	home := t.TempDir()
 	oldPath := filepath.Join(home, ".config", "opencode", "envoy.json")
@@ -274,9 +270,6 @@ func TestLoadRefusesTheOldUserFile(t *testing.T) {
 	}
 }
 
-// A checkout's file is the repository's: it may configure Dispatch, never the NATS servers the
-// process connects to, so any envoy section in it is refused, naming the user file it goes in,
-// whatever the environment overrides.
 func TestLoadRefusesAnEnvoySectionInTheCheckoutFile(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -309,8 +302,6 @@ func TestLoadRefusesAnEnvoySectionInTheCheckoutFile(t *testing.T) {
 	}
 }
 
-// envoy.enabled switches a session's Envoy, not the server's, so the server reads envoy.natsUrls
-// from a section that is off.
 func TestLoadReadsNatsURLsFromAnEnvoySectionThatIsOff(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, userFile(home), `{"envoy": {"enabled": false, "natsUrls": ["nats://user:4222"]}}`)
@@ -323,8 +314,6 @@ func TestLoadReadsNatsURLsFromAnEnvoySectionThatIsOff(t *testing.T) {
 	}
 }
 
-// The OpenCode-era checkout file is not read, whatever it holds, and nothing in it is refused: while
-// the checkout has no .envoy/envoy.json, one Warning names the rename.
 func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 	cwd := t.TempDir()
 	oldPath := filepath.Join(cwd, ".opencode", "envoy.json")
@@ -346,7 +335,6 @@ func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 		t.Errorf("warnings: got %+v, want only %+v", cfg.Warnings, want)
 	}
 
-	// A .envoy/envoy.json beside it is read, and the old file is not named.
 	mustWrite(t, checkoutFile(cwd), `{"dispatch": {"serverUrl": "https://new.dispatch.example"}}`)
 	cfg, err = Load(environment(nil), LoadOptions{CWD: cwd, HomeDir: t.TempDir()})
 	if err != nil {
@@ -357,10 +345,6 @@ func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 	}
 }
 
-// An agent box bind-mounts the host's ~/.config/opencode: a mv inside it would move the host's file
-// into the box's own throwaway filesystem. Where the old file's directory and the nearest existing
-// ancestor of the new file's directory are on different devices, the refusal and the warning name
-// the file to create and say to move the old one on the machine that owns it, with no mv.
 func TestLoadNamesNoMoveAcrossFilesystems(t *testing.T) {
 	home := t.TempDir()
 	cwd := t.TempDir()
@@ -406,7 +390,6 @@ func TestLoadNamesNoMoveAcrossFilesystems(t *testing.T) {
 	}
 }
 
-// A repository may hold a regular file named .envoy: no checkout file is there to read.
 func TestLoadReadsNoCheckoutFileThroughARegularFile(t *testing.T) {
 	home := t.TempDir()
 	cwd := t.TempDir()
@@ -421,7 +404,6 @@ func TestLoadReadsNoCheckoutFileThroughARegularFile(t *testing.T) {
 	}
 }
 
-// The clients read envoy.natsUrls trimmed, so the server does too.
 func TestLoadTrimsNatsURLs(t *testing.T) {
 	home := t.TempDir()
 	mustWrite(t, userFile(home), `{"envoy": {"natsUrls": [" nats://one:4222 ", "nats://two:4222\n"]}}`)
@@ -434,8 +416,6 @@ func TestLoadTrimsNatsURLs(t *testing.T) {
 	}
 }
 
-// A file that is not JSON is refused by its line and column, and the error quotes none of it: the
-// decoder's own message names the character it stopped at, the start of an unquoted token.
 func TestLoadRefusesMalformedJSONWithoutQuotingIt(t *testing.T) {
 	home := t.TempDir()
 	path := userFile(home)
@@ -450,8 +430,6 @@ func TestLoadRefusesMalformedJSONWithoutQuotingIt(t *testing.T) {
 	}
 }
 
-// JSON null is no value for any key of envoy.json, as the clients' schema reads it: a file the
-// server starts on is one every client reads.
 func TestLoadRefusesNull(t *testing.T) {
 	for _, tc := range []struct {
 		contents string
@@ -497,7 +475,8 @@ func TestLoadAcceptsEveryEnvoyKey(t *testing.T) {
 			"natsUrls": ["nats://envoy-nats.internal.example:4222"],
 			"token": "envoy-token",
 			"natsSeed": "!secrets get NATS_NKEY_SEED",
-			"natsAuth": "broker"
+			"natsAuth": "broker",
+			"inbound": "listener"
 		}
 	}`)
 	cfg, err := Load(environment(nil), LoadOptions{CWD: t.TempDir(), HomeDir: home})
@@ -530,6 +509,7 @@ func TestLoadRejectsAMalformedEnvoySection(t *testing.T) {
 		{name: "token", envoy: `{"token": 1}`, issue: "envoy.token: Expected string"},
 		{name: "natsSeed", envoy: `{"natsSeed": false}`, issue: "envoy.natsSeed: Expected string"},
 		{name: "natsAuth", envoy: `{"natsAuth": true}`, issue: "envoy.natsAuth: Expected string"},
+		{name: "inbound", envoy: `{"inbound": 1}`, issue: "envoy.inbound: Expected string"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

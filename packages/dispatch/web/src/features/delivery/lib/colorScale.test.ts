@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import { buildColorScale, COLOR_PALETTE, OTHER_COLOR, PLACEHOLDER_COLOR } from "./colorScale";
 import { NO_SESSION } from "./facets";
 
-/** `n` values, busiest first: v0 has `n` PRs, v1 `n - 1`, and so on. */
 function counts(n: number): Record<string, number> {
   return Object.fromEntries(Array.from({ length: n }, (_, i) => [`v${i}`, n - i]));
 }
@@ -14,7 +13,7 @@ test("with nothing chosen, up to ten values take ten different palette colours a
     const colours = [...scale.values()];
     expect(new Set(colours).size).toBe(n);
     expect(colours).not.toContain(OTHER_COLOR);
-    expect(colours.every((colour) => COLOR_PALETTE.includes(colour))).toBe(true);
+    expect(colours.every((colour) => COLOR_PALETTE.some((token) => token === colour))).toBe(true);
   }
 });
 

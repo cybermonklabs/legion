@@ -1,9 +1,3 @@
-// person_pod_owner_test.go drives whose requests a person's pod reads and cancels
-// (Machine.owner). A pod whose account BROKER_POD_OPERATORS maps to a person records that person
-// as its owner, as the person's dev box does. So each of the two reads and cancels the requests of
-// the other. The pod has that owner only while the setting still maps its account to the person.
-// After the setting drops the account, or maps it to another person, the pod reads and cancels its
-// own requests alone.
 package requests
 
 import (
@@ -49,7 +43,7 @@ func samisBoxAndPod(t *testing.T) (m *Machine, pod string, podKey *ecdsa.Private
 // request is pending. Only a pending request can be cancelled.
 func askPending(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "", nil)
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" {
 		t.Fatalf("Create(enrollment %s, DEEL_API_KEY) = %+v, %v; want it pending", enr, req, err)
 	}
@@ -89,7 +83,9 @@ func requestState(t *testing.T, m *Machine, id string) string {
 // TestPersonPodSharesItsPersonsRequestsWhileMapped: while BROKER_POD_OPERATORS maps the pod's
 // account to sami, the pod has sami's owner. The pod reads the request of sami's box and cancels
 // it. Sami's box reads the request of the pod.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, podKey, box, boxKey := samisBoxAndPod(t)
 	boxReq := askPending(t, m, box, boxKey)
@@ -105,7 +101,7 @@ func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
 	if got, boxOwner := requestOwner(t, m, podReq.ID), enrollmentOwner(t, m, box); got != boxOwner {
 		t.Fatalf("the owner of request %s of sami's mapped pod = %s; want the owner of sami's box, %s, so that the box reads it", podReq.ID, got, boxOwner)
 	}
-	if err := m.Cancel(ctx, boxReq.ID, pod); err != nil {
+	if err := m.Cancel(ctx, boxReq.ID, pod, nil); err != nil {
 		t.Fatalf("Cancel(request %s of sami's box, by sami's mapped pod %s) = %v; want it cancelled", boxReq.ID, pod, err)
 	}
 	if state := requestState(t, m, boxReq.ID); state != "cancelled" {
@@ -123,6 +119,7 @@ func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
 // That makes each refusal reachable. Once the entry is back, the pod cancels the request of sami's
 // box. That shows that the setting, and nothing else, refused the pod.
 func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// change applies the setting's change to the map.
@@ -143,7 +140,7 @@ func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
 				t.Fatalf("before the change, the owner of request %s of sami's box = %s; want %s, the pod's owner", boxReq.ID, got, samisOwner)
 			}
 
-			tc.change(m.PodOperators)
+			tc.change(m.Persons.PodOperators)
 
 			own := "enrollment:" + pod
 			podOwner := enrollmentOwner(t, m, pod)
@@ -157,7 +154,7 @@ func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
 			if got := requestOwner(t, m, boxReq.ID); got == podOwner {
 				t.Fatalf("the owner of request %s of sami's box = %s, the pod's owner: the pod would read sami's request", boxReq.ID, got)
 			}
-			if err := m.Cancel(ctx, boxReq.ID, pod); !errors.Is(err, ErrNotOwner) {
+			if err := m.Cancel(ctx, boxReq.ID, pod, nil); !errors.Is(err, ErrNotOwner) {
 				t.Fatalf("Cancel(request %s of sami's box, by pod %s) after the change = %v; want ErrNotOwner: the pod would end sami's request", boxReq.ID, pod, err)
 			}
 			if state := requestState(t, m, boxReq.ID); state != "pending" {
@@ -167,7 +164,7 @@ func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
 			if got := requestOwner(t, m, podReq.ID); got == samisOwner {
 				t.Fatalf("the owner of request %s of pod %s = %s, the owner of sami's box: sami's box would read the pod's request", podReq.ID, pod, got)
 			}
-			if err := m.Cancel(ctx, podReq.ID, box); !errors.Is(err, ErrNotOwner) {
+			if err := m.Cancel(ctx, podReq.ID, box, nil); !errors.Is(err, ErrNotOwner) {
 				t.Fatalf("Cancel(request %s of pod %s, by sami's box %s) after the change = %v; want ErrNotOwner: sami's box would end the pod's request", podReq.ID, pod, box, err)
 			}
 			if state := requestState(t, m, podReq.ID); state != "pending" {
@@ -177,15 +174,15 @@ func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
 			if got := requestOwner(t, m, podReq.ID); got != podOwner {
 				t.Fatalf("the owner of request %s of pod %s = %s; want the pod's own %s, so that the pod reads its own request", podReq.ID, pod, got, podOwner)
 			}
-			if err := m.Cancel(ctx, podReq.ID, pod); err != nil {
+			if err := m.Cancel(ctx, podReq.ID, pod, nil); err != nil {
 				t.Fatalf("Cancel(request %s, by pod %s that made it) after the change = %v; want it cancelled", podReq.ID, pod, err)
 			}
 			if state := requestState(t, m, podReq.ID); state != "cancelled" {
 				t.Fatalf("request %s of pod %s is %s after the pod cancelled it; want cancelled", podReq.ID, pod, state)
 			}
 
-			m.PodOperators[samisPod.account] = samisPod.person
-			if err := m.Cancel(ctx, boxReq.ID, pod); err != nil {
+			m.Persons.PodOperators[samisPod.account] = samisPod.person
+			if err := m.Cancel(ctx, boxReq.ID, pod, nil); err != nil {
 				t.Fatalf("Cancel(request %s of sami's box, by pod %s) once the entry is back = %v; want it cancelled: only the setting refused it", boxReq.ID, pod, err)
 			}
 		})

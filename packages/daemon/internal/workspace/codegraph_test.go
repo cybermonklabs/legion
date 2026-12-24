@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,26 +13,26 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stubCodegraph puts a fake `codegraph` executable first on PATH. Its `status --json` reports
-// uninitialized until `init` runs, which creates a `.codegraph/` directory in the directory it is
-// run from — real codegraph's own side effect, which nextCodegraphStep's dirExists check reads —
-// and reports initialized with a complete index from then on. It records every invocation's argv
-// to callLog, one call per line, and each invocation's environment, as env prints it, to a file
-// of its own named callLog.env.<random> (codegraphEnvironments reads them), so the test can see
-// exactly what warmCodegraphIndex ran and with what environment.
 func stubCodegraph(t *testing.T, callLog string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$*" >> '` + callLog + `'
-env >"$(mktemp '` + callLog + `.env.XXXXXX')"
+printf '%s\n' "$*" >> ` + shellprefix.Literal(callLog) + `
+env >"$(mktemp ` + shellprefix.Literal(callLog+".env.XXXXXX") + `)"
 marker=".codegraph/.codegraph-initialized"
 case "$1" in
 status)
@@ -48,17 +49,12 @@ init)
 esac
 `
 	path := filepath.Join(dir, "codegraph")
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// codegraphEnvironments returns the variables of each environment stubCodegraph recorded beside
-// callLog, one map per invocation, read whole by name (envlisting). It lists callLog's directory
-// and keeps the names that start with callLog's own, rather than matching a glob: a temporary
-// directory can hold a glob character, and an unclosed [ stops the pattern from compiling, while
-// a * or ? would make it match other paths too.
 func codegraphEnvironments(t *testing.T, callLog string) []map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Dir(callLog))
@@ -80,12 +76,13 @@ func codegraphEnvironments(t *testing.T, callLog string) []map[string]string {
 	return envs
 }
 
+//nolint:paralleltest // stubCodegraph changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	stubCodegraph(t, callLog)
 	dir := t.TempDir()
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	if _, err := os.Stat(filepath.Join(dir, ".codegraph", ".codegraph-initialized")); err != nil {
 		t.Fatalf("workspace left uninitialized after warming: %v", err)
 	}
@@ -97,10 +94,8 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 		t.Fatalf("codegraph calls = %q, want both status --json and init", calls)
 	}
 
-	// Warming the same directory again is a no-op re-index: codegraph runs status again, but
-	// never a second init, since the marker already reports initialized.
 	before := len(strings.Split(strings.TrimSpace(string(calls)), "\n"))
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err = os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log after the second warm-up: %v", err)
@@ -111,9 +106,6 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 	}
 }
 
-// TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace pins what a launch needs:
-// the call returns while `codegraph init` is still running, and a second call for the same
-// workspace during that build starts no second one.
 func TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace(t *testing.T) {
 	scratch := t.TempDir()
 	callLog := filepath.Join(scratch, "calls.log")
@@ -123,35 +115,27 @@ func TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace(t *te
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
-echo "$1" >> '` + callLog + `'
+echo "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":false}' ;;
-init) while [ ! -f '` + release + `' ] && [ -d '` + scratch + `' ]; do sleep 0.05; done ;;
+init) while [ ! -f ` + shellprefix.Literal(release) + ` ] && [ -d ` + shellprefix.Literal(scratch) + ` ]; do sleep 0.05; done ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "codegraph"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The stub's held `codegraph init` exits once its scratch directory is removed, so no stub
-	// loop is left running past this test regardless of how it ends.
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	dir := t.TempDir()
 
-	returned := make(chan struct{})
-	go func() {
-		WarmCodegraphIndexInBackground(dir)
-		close(returned)
-	}()
-	select {
-	case <-returned:
-	case <-time.After(time.Second):
-		t.Fatal("WarmCodegraphIndexInBackground blocked for over 1s; it must return at once")
-	}
+	testwait.Receive(t, "WarmCodegraphIndexInBackground to return while codegraph init still runs", inFlight(func() struct{} {
+		WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+		return struct{}{}
+	}))
 	waitFor(t, func() bool {
 		calls, _ := os.ReadFile(callLog)
 		return strings.Contains(string(calls), "init")
 	}, "codegraph init to start")
-	WarmCodegraphIndexInBackground(dir)
+	WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -170,50 +154,43 @@ esac
 
 func waitFor(t *testing.T, done func() bool, what string) {
 	t.Helper()
-	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, what, done)
+	testwait.Eventually(t, what, done)
 }
 
-// TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing proves the acceptance criterion directly:
-// warming logs its skip to stderr, so this only has to show nothing panics or leaves an index
-// when codegraph is absent from PATH entirely — including on this devbox, which has a real one.
 func TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing(t *testing.T) {
 	dir := t.TempDir()
-	// Narrowed to a fresh, empty directory so this test proves the missing-CLI path even on a
-	// machine (like this one) that has a real `codegraph` on its ordinary PATH.
 	t.Setenv("PATH", t.TempDir())
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	if _, err := os.Stat(filepath.Join(dir, ".codegraph", ".codegraph-initialized")); !os.IsNotExist(err) {
 		t.Fatalf("stat .codegraph/.codegraph-initialized = %v, want it absent with no codegraph on PATH", err)
 	}
 }
 
-// TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable proves the correctness/security finding
-// directly: a provisioning caller's own process environment may hold a one-shot GitHub token or
-// other secret (GH_TOKEN here, standing in for any of them), and codegraph must never see it —
-// only the minimal PATH/HOME/DO_NOT_TRACK set codegraphEnvironment names.
 func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
-	// The call log sits under a directory whose name holds a glob character, as a machine's
-	// temporary directory can, so the recorded environments must be read without a pattern.
 	logDir := filepath.Join(t.TempDir(), "tmp-glob[x")
 	if err := os.Mkdir(logDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	callLog := filepath.Join(logDir, "calls.log")
 	stubCodegraph(t, callLog)
-	// Unique values, so that only a variable they reached can hold one (envlisting).
 	token, grant := envlisting.Unique("ghs_"), envlisting.Unique("grant-")
 	t.Setenv("GH_TOKEN", token)
 	t.Setenv("LEGION_GRANT", grant)
 	dir := t.TempDir()
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
 	}
 	if len(calls) == 0 {
 		t.Fatal("codegraph was never invoked")
+	}
+	for _, planted := range []string{token, grant} {
+		if strings.Contains(string(calls), planted) {
+			t.Fatalf("codegraph's argv carried a secret: %q", calls)
+		}
 	}
 	envs := codegraphEnvironments(t, callLog)
 	if len(envs) != len(strings.Split(strings.TrimSpace(string(calls)), "\n")) {
@@ -234,11 +211,6 @@ func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
 	}
 }
 
-// TestWarmCodegraphIndexRepairsAPartialIndex: an index an earlier warm-up left partial —
-// `initialized:true` but `index.state` not `"complete"`, as a daemon exit or the 30-minute kill
-// leaves it — is repaired with `codegraph index`, never accepted as built and never re-run
-// through `codegraph init` (which would exit 0 printing "Already initialized" without touching
-// the partial state).
 func TestWarmCodegraphIndexRepairsAPartialIndex(t *testing.T) {
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	dir := t.TempDir()
@@ -247,17 +219,17 @@ func TestWarmCodegraphIndexRepairsAPartialIndex(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -268,12 +240,6 @@ esac
 	}
 }
 
-// TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectory: `.codegraph/` can exist
-// without a database — CodeGraph's own generated `.codegraph/.gitignore` is `*` then
-// `!.gitignore`, so that one file stays tracked, and a fresh workspace of a repository that
-// committed it starts with the directory present and `status` reporting `initialized:false`.
-// That must still run `init`, not `index` (which refuses: "CodeGraph not initialized"), and must
-// not consume the once-per-workspace repair budget.
 func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectory(t *testing.T) {
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	dir := t.TempDir()
@@ -285,18 +251,18 @@ func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectory(t *testing.T
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":false}' ;;
 index) echo 'CodeGraph not initialized' >&2; exit 1 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -307,10 +273,8 @@ esac
 	}
 }
 
-// TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli proves the
-// same case against the real codegraph CLI (not a stub): `.codegraph/` holding only its own
-// generated `.gitignore`, with no database.
 func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("codegraph"); err != nil {
 		t.Skip("no codegraph CLI on PATH")
 	}
@@ -325,26 +289,22 @@ func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRea
 		t.Fatal(err)
 	}
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 
 	codegraphPath, err := exec.LookPath("codegraph")
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := runCodegraph(context.Background(), codegraphPath, dir, "status", "--json")
+	status, err := runCodegraph(context.Background(), clock.Real(), procgroup.NoReaper, true, codegraphPath, dir, "status", "--json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	initialized, complete := codegraphStatus(status.stdout)
-	if !initialized || !complete {
-		t.Fatalf("status after warming = %q, want initialized and complete", status.stdout)
+	initialized, current := codegraphStatus(status.stdout)
+	if !initialized || !current {
+		t.Fatalf("status after warming = %q, want initialized and current", status.stdout)
 	}
 }
 
-// TestWarmCodegraphIndexSkipsRepairWhileABuildIsLive: a status of `"indexing"` is also what a
-// build still in progress reports, and `.codegraph/codegraph.lock` naming a live process whose
-// `/proc/<pid>/cmdline` names codegraph must skip the repair entirely rather than run `codegraph
-// index` alongside it.
 func TestWarmCodegraphIndexSkipsRepairWhileABuildIsLive(t *testing.T) {
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	dir := t.TempDir()
@@ -353,20 +313,18 @@ func TestWarmCodegraphIndexSkipsRepairWhileABuildIsLive(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	// A process actually named "codegraph" in its own argv, so codegraphLockHeldByLiveProcess's
-	// /proc/<pid>/cmdline check — the PID-reuse hardening — sees what a real builder's PID would.
 	builderScript := filepath.Join(binDir, "codegraph-builder")
-	if err := os.WriteFile(builderScript, []byte("#!/bin/bash\nexec -a codegraph sleep 60\n"), 0o700); err != nil {
+	if err := execfile.Write(builderScript, []byte("#!/bin/bash\nexec -a codegraph sleep 86400\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	builder := exec.Command(builderScript)
@@ -374,11 +332,6 @@ esac
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = builder.Process.Kill() })
-	// Start returns once execve has closed the child's close-on-exec pipe, before the kernel has
-	// laid out the new argv: /proc/<pid>/cmdline reads empty until it has, and again across the
-	// script's own `exec -a`, and an empty cmdline reads as not codegraph. A real builder writes its
-	// PID to the lock from its own running code, after its exec has finished, so the lock is written
-	// only once the stand-in is there too: argv[0] is codegraph.
 	waitFor(t, func() bool {
 		cmdline, _ := os.ReadFile("/proc/" + strconv.Itoa(builder.Process.Pid) + "/cmdline")
 		argv0, _, _ := strings.Cut(string(cmdline), "\x00")
@@ -389,7 +342,7 @@ esac
 		t.Fatal(err)
 	}
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -400,18 +353,9 @@ esac
 	}
 }
 
-// TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge: CodeGraph creates `.codegraph/codegraph.lock`
-// before it writes the builder's PID into it, so a build that has only just started shows an
-// empty lock. A fresh empty lock is held, and warming skips the repair rather than start a second
-// writer beside that build. One older than codegraphEmptyLockGrace is what a builder that died
-// between the create and the write leaves behind: stale, so the repair runs. So is one dated
-// further than the grace into the future, which no starting build wrote.
 func TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// age is how old the lock's mtime is when warming reads it; negative is in the future.
-		// Zero means the stub's own `status` creates the lock, as a build taking it while warming
-		// runs would, so the lock is as young as it can be when warming reads it.
 		age  time.Duration
 		want []string
 	}{
@@ -440,17 +384,17 @@ func TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge(t *testing.T) {
 			}
 			binDir := t.TempDir()
 			script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status)` + takeLock + ` echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+			if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-			warmCodegraphIndex(context.Background(), dir, time.Now())
+			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 			calls, err := os.ReadFile(callLog)
 			if err != nil {
 				t.Fatalf("read codegraph call log: %v", err)
@@ -462,8 +406,6 @@ esac
 	}
 }
 
-// TestWarmCodegraphIndexRepairsOncePerWorkspace: a workspace whose index never reaches
-// `"complete"` gets re-indexed at most once per process, not on every call.
 func TestWarmCodegraphIndexRepairsOncePerWorkspace(t *testing.T) {
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	dir := t.TempDir()
@@ -472,18 +414,18 @@ func TestWarmCodegraphIndexRepairsOncePerWorkspace(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -493,8 +435,6 @@ esac
 	}
 }
 
-// stubCalls is the argv of every invocation stubCodegraph recorded, in order; nil when it was
-// never run.
 func stubCalls(t *testing.T, callLog string) []string {
 	t.Helper()
 	calls, err := os.ReadFile(callLog)
@@ -511,13 +451,7 @@ func stubCalls(t *testing.T, callLog string) []string {
 	return argv
 }
 
-// TestWarmCodegraphIndexHoldsACrossProcessLease: the six role shims of one issue pod each warm the
-// one workspace they share, and only one may build. `.codegraph/legion-warm.lock` settles it across
-// processes, where `warming` cannot: a
-// fresh lease (its holder's heartbeat within warmLeaseStale) makes a warm-up skip without even
-// running `status`, and leaves the file to its holder; one older than warmLeaseStale is a dead
-// holder's, taken over and built behind, with nothing of the takeover left in the directory; and a
-// warm-up that ran leaves no lease behind for the next to find.
+//nolint:paralleltest // stubCodegraph changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 	leaseOf := func(t *testing.T, dir string, age time.Duration) string {
 		t.Helper()
@@ -555,7 +489,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		dir := t.TempDir()
 		lease := leaseOf(t, dir, 0)
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		if calls := stubCalls(t, callLog); calls != nil {
 			t.Fatalf("codegraph calls = %v, want none while another process holds the lease", calls)
 		}
@@ -569,7 +503,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		dir := t.TempDir()
 		leaseOf(t, dir, warmLeaseStale+time.Minute)
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status --json", "init"}) {
 			t.Fatalf("codegraph calls = %v, want status --json then init behind the taken-over lease", calls)
 		}
@@ -582,7 +516,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		stubCodegraph(t, callLog)
 		dir := t.TempDir()
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status --json", "init"}) {
 			t.Fatalf("codegraph calls = %v, want status --json then init", calls)
 		}
@@ -592,16 +526,7 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 	})
 }
 
-// TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt drives the interleavings a scheduler
-// rarely produces, through the warmLeaseStep seam: two warm-ups (two roles relaunching
-// into one workspace after a SIGKILLed pod) both read the same stale lease. Whichever order they
-// then act in, exactly one holds the lease afterwards and the other skips, so one build runs:
-// (1) B judges the lease stale, then A takes it over, holds, and starts building before B acts —
-// B's takeover must not touch A's fresh lease, which a rename of "whatever is at the path" did;
-// (2) B is inside its takeover, the marker held, when A judges the same lease stale — A finds the
-// marker and leaves the takeover to B. A dead contender's marker, older than warmLeaseStale, is
-// removed and the takeover proceeds; a lease released between the stat and the takeover gives the
-// contender its retry rather than a skip.
+//nolint:paralleltest // replaces the package's warmLeaseStep hook.
 func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 	staleLease := func(t *testing.T) (dir, lease string) {
 		t.Helper()
@@ -619,8 +544,6 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		}
 		return dir, lease
 	}
-	// at runs f once, when acquireWarmLease reaches step. The seam is cleared before f runs, so the
-	// contender f itself runs — which reaches the same steps — is not caught by it again.
 	at := func(t *testing.T, step string, f func()) {
 		t.Helper()
 		warmLeaseStep = func(s string) {
@@ -715,17 +638,7 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 	})
 }
 
-// TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode: the tree volume a pod's workspace
-// lives on reuses inode numbers (measured in the LEGION-629 tester pod: v9fs over the issue
-// volume gives a file removed and re-created at one path the inode it had; the overlayfs under
-// /tmp does not), and os.SameFile compares device and inode alone. So in the interleaving the
-// first subtest above drives — B judges the lease stale, A takes it over, holds a fresh lease at
-// the same path and starts building, then B acts — B's takeover, finding the path's file to be
-// "the one it judged stale" by inode, removes A's live lease, creates its own, and both build: the
-// SQLite corruption the lease exists to prevent, on exactly the filesystem it runs on. A fresh
-// lease at the path is never the stale one, whatever its inode: the takeover leaves it and B
-// skips. The inode is pinned here with a hard link, so the case runs the same on every filesystem
-// rather than only where the allocator happens to hand the number back.
+//nolint:paralleltest // replaces the package's warmLeaseStep hook.
 func TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode(t *testing.T) {
 	dir := t.TempDir()
 	lease := filepath.Join(dir, ".codegraph", warmLeaseName)
@@ -739,10 +652,6 @@ func TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode(t *testing.T) {
 	if err := os.Chtimes(lease, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	// Once B has judged the lease stale, A's takeover runs to completion: A removes the stale
-	// lease and creates its own fresh one at the path, and the filesystem hands the new file the
-	// freed inode — kept alive through a hard link for the moment between A's remove and A's
-	// create, which is what makes the reuse certain here.
 	warmLeaseStep = func(step string) {
 		if step != "judged stale" {
 			return
@@ -778,16 +687,8 @@ func TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode(t *testing.T) {
 	}
 }
 
-// TestAStalledHoldersReleaseLeavesItsSuccessorsLeaseAtTheSameInode: the other half of the inode
-// hazard above. A holder stalled past warmLeaseStale is taken over, and its successor's fresh
-// lease sits at the same path — on the tree volume (v9fs), with the inode the stalled holder's
-// file had (measured in the LEGION-629 tester pod: the successor's lease read os.SameFile with the
-// one it replaced, and the pre-fix release removed it from under the successor's build). A holder
-// knows its lease by the token it wrote, never by the file's identity: the stalled holder's
-// release leaves a lease carrying another token in place, and the successor's own release removes
-// it. The successor's lease is built here from the stalled holder's by a hard link, so it has the
-// same inode on every filesystem rather than only where the allocator hands the number back.
 func TestAStalledHoldersReleaseLeavesItsSuccessorsLeaseAtTheSameInode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	lease := filepath.Join(dir, ".codegraph", warmLeaseName)
 	if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
@@ -797,8 +698,6 @@ func TestAStalledHoldersReleaseLeavesItsSuccessorsLeaseAtTheSameInode(t *testing
 	if !heldA {
 		t.Fatal("A did not take the free lease")
 	}
-	// A stalls past the stale threshold and B takes over: B's fresh lease at the path, another
-	// token in it, the inode A's file had.
 	kept := lease + ".kept"
 	for _, err := range []error{os.Link(lease, kept), os.Remove(lease), os.Link(kept, lease), os.Remove(kept)} {
 		if err != nil {
@@ -826,135 +725,118 @@ func TestAStalledHoldersReleaseLeavesItsSuccessorsLeaseAtTheSameInode(t *testing
 	}
 }
 
-// TestAStalledHoldersHeartbeatLeavesItsSuccessorsLeaseAtTheSameInode: the heartbeat half of the
-// inode hazard the release test above covers. A holder stalled past warmLeaseStale is taken over,
-// and its successor's fresh lease sits at the same path, with the inode the stalled holder's file
-// had on the tree volume (v9fs). Pre-fix, the stalled holder's tick set the mtime of whatever file
-// was at the path — the successor's lease — so once the successor itself died, its lease was kept
-// fresh forever by a heartbeat that was not its own: a dead holder's lease nothing ever took over.
-// The heartbeat knows its lease by the token it wrote, as the release does: the first tick that
-// reads the successor's token ends it, and the successor's lease ages as if the stalled holder
-// were gone. The control comes first: a heartbeat on its own lease does move the mtime forward.
 func TestAStalledHoldersHeartbeatLeavesItsSuccessorsLeaseAtTheSameInode(t *testing.T) {
-	dir := t.TempDir()
-	lease := filepath.Join(dir, ".codegraph", warmLeaseName)
-	if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const heartbeat = 10 * time.Millisecond
-	past := time.Now().Add(-30 * time.Second)
-	if err := os.WriteFile(lease, []byte("A"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(lease, past, past); err != nil {
-		t.Fatal(err)
-	}
-	release := holdWarmLease(lease, "A", heartbeat)
-	waitFor(t, func() bool {
-		info, err := os.Stat(lease)
-		return err == nil && info.ModTime().After(past)
-	}, "A's heartbeat to refresh its own lease")
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		lease := filepath.Join(dir, ".codegraph", warmLeaseName)
+		if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		past := time.Now().Add(-30 * time.Second)
+		if err := os.WriteFile(lease, []byte("A"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(lease, past, past); err != nil {
+			t.Fatal(err)
+		}
+		release := sync.OnceFunc(holdWarmLease(lease, "A", warmLeaseHeartbeat))
+		t.Cleanup(release)
+		time.Sleep(warmLeaseHeartbeat)
+		synctest.Wait()
+		if info, err := os.Stat(lease); err != nil || !info.ModTime().After(past) {
+			t.Fatalf("A's lease after a tick of its own heartbeat: %v (%v), want its mtime past %s", info, err, past)
+		}
 
-	// A stalls past the stale threshold and B takes over: B's fresh lease at the path, another
-	// token in it, the inode A's file had. Its mtime is then set 30 s back, so the only thing
-	// that could bring it forward is A's heartbeat refreshing a lease that is not its own.
-	kept := lease + ".kept"
-	for _, err := range []error{os.Link(lease, kept), os.Remove(lease), os.Link(kept, lease), os.Remove(kept)} {
+		kept := lease + ".kept"
+		for _, err := range []error{os.Link(lease, kept), os.Remove(lease), os.Link(kept, lease), os.Remove(kept)} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(lease, []byte("the-successors-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(lease, past, past); err != nil {
+			t.Fatal(err)
+		}
+		successor, err := os.Stat(lease)
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(lease, []byte("the-successors-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// A tick that read A's token just before that write may still be about to set the mtime; a
-	// few ticks later every tick has read the successor's token instead and the heartbeat is over.
-	time.Sleep(3 * heartbeat)
-	if err := os.Chtimes(lease, past, past); err != nil {
-		t.Fatal(err)
-	}
-	successor, err := os.Stat(lease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(10 * heartbeat)
-	current, err := os.Stat(lease)
-	if err != nil {
-		t.Fatalf("the successor's lease after ten of the stalled holder's ticks: %v, want it in place", err)
-	}
-	if !os.SameFile(successor, current) {
-		t.Fatal("the lease at the path is not the successor's after the stalled holder's ticks")
-	}
-	if !current.ModTime().Before(time.Now().Add(-20 * time.Second)) {
-		t.Fatalf("the stalled holder's heartbeat refreshed its successor's lease (mtime %s), want it left as old as it was", current.ModTime())
-	}
-	if body, err := os.ReadFile(lease); err != nil || string(body) != "the-successors-token" {
-		t.Fatalf("the successor's lease reads %q (%v) after the stalled holder's ticks, want its token untouched", body, err)
-	}
+		time.Sleep(10 * warmLeaseHeartbeat)
+		synctest.Wait()
+		current, err := os.Stat(lease)
+		if err != nil {
+			t.Fatalf("the successor's lease after ten of the stalled holder's ticks: %v, want it in place", err)
+		}
+		if !os.SameFile(successor, current) {
+			t.Fatal("the lease at the path is not the successor's after the stalled holder's ticks")
+		}
+		if !current.ModTime().Before(past.Add(time.Second)) {
+			t.Fatalf("the stalled holder's heartbeat refreshed its successor's lease (mtime %s), want it left as old as it was, %s", current.ModTime(), past)
+		}
+		if body, err := os.ReadFile(lease); err != nil || string(body) != "the-successors-token" {
+			t.Fatalf("the successor's lease reads %q (%v) after the stalled holder's ticks, want its token untouched", body, err)
+		}
 
-	release()
-	if body, err := os.ReadFile(lease); err != nil || string(body) != "the-successors-token" {
-		t.Fatalf("the successor's lease reads %q (%v) after the stalled holder's release, want it still in place with its token", body, err)
-	}
+		release()
+		if body, err := os.ReadFile(lease); err != nil || string(body) != "the-successors-token" {
+			t.Fatalf("the successor's lease reads %q (%v) after the stalled holder's release, want it still in place with its token", body, err)
+		}
+	})
 }
 
-// TestALiveHoldersHeartbeatOutlivesAnUnreadableLease: a tick that cannot read the lease must not
-// end the heartbeat. A takeover's remove-and-create is two steps, so a tick between them finds no
-// file at the path, and the tree volume's 9p can fail a read outright (EIO); the design budgets
-// six missed heartbeats before a lease is stale (warmLeaseStale). A heartbeat ended for good at
-// the first such tick would let a running build's lease age past the minute, a sibling take it
-// over and a second `codegraph init` run on the same workspace. Here the lease is moved away for
-// three ticks and moved back 30 s old: a heartbeat still alive brings its mtime forward again, and
-// the release that follows removes the lease, which carried this holder's token throughout. The
-// control comes first: the heartbeat does refresh the lease before it is moved away.
 func TestALiveHoldersHeartbeatOutlivesAnUnreadableLease(t *testing.T) {
-	dir := t.TempDir()
-	lease := filepath.Join(dir, ".codegraph", warmLeaseName)
-	if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const heartbeat = 10 * time.Millisecond
-	past := time.Now().Add(-30 * time.Second)
-	if err := os.WriteFile(lease, []byte("A"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(lease, past, past); err != nil {
-		t.Fatal(err)
-	}
-	release := holdWarmLease(lease, "A", heartbeat)
-	refreshed := func() bool {
-		info, err := os.Stat(lease)
-		return err == nil && info.ModTime().After(past)
-	}
-	waitFor(t, refreshed, "A's heartbeat to refresh its own lease")
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		lease := filepath.Join(dir, ".codegraph", warmLeaseName)
+		if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		past := time.Now().Add(-30 * time.Second)
+		if err := os.WriteFile(lease, []byte("A"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(lease, past, past); err != nil {
+			t.Fatal(err)
+		}
+		release := sync.OnceFunc(holdWarmLease(lease, "A", warmLeaseHeartbeat))
+		t.Cleanup(release)
+		refreshedAfterATick := func(what string) {
+			t.Helper()
+			time.Sleep(warmLeaseHeartbeat)
+			synctest.Wait()
+			if info, err := os.Stat(lease); err != nil || !info.ModTime().After(past) {
+				t.Fatalf("%s: the lease is %v (%v), want its mtime past %s", what, info, err, past)
+			}
+		}
+		refreshedAfterATick("A's heartbeat on its own lease")
 
-	// The lease is unreadable for three ticks — each finds no file at the path — and then back,
-	// 30 s old again, so the only thing that could bring its mtime forward is A's heartbeat.
-	away := lease + ".away"
-	if err := os.Rename(lease, away); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(3 * heartbeat)
-	if err := os.Rename(away, lease); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(lease, past, past); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, refreshed, "A's heartbeat to refresh its lease again after three ticks that could not read it")
+		away := lease + ".away"
+		if err := os.Rename(lease, away); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * warmLeaseHeartbeat)
+		synctest.Wait()
+		if err := os.Rename(away, lease); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(lease, past, past); err != nil {
+			t.Fatal(err)
+		}
+		refreshedAfterATick("A's heartbeat after three ticks that could not read the lease")
 
-	release()
-	if _, err := os.Stat(lease); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stat after the release of a lease carrying this holder's token: %v, want it gone", err)
-	}
+		release()
+		if _, err := os.Stat(lease); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stat after the release of a lease carrying this holder's token: %v, want it gone", err)
+		}
+	})
 }
 
-// TestRefreshWarmLease table-tests the heartbeat's one tick: a lease carrying this holder's token
-// is refreshed to now and the heartbeat goes on (true); one carrying another token — a successor's
-// — is left exactly as old as it was and ends the heartbeat (false); one that cannot be read is
-// nothing to refresh, and nothing is created, but the heartbeat goes on to read it again at the
-// next tick (true).
 func TestRefreshWarmLease(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		content string
@@ -1003,28 +885,23 @@ func TestRefreshWarmLease(t *testing.T) {
 	}
 }
 
-// TestWarmCodegraphIndexStillInitializesAFreshWorkspaceWhenStatusFails: the lease lives under
-// `.codegraph/`, so the warm-up makes that directory before `status` runs, and nextCodegraphStep's
-// fallback for a `status` that failed reads an existing directory as an index to repair. A
-// workspace that had no `.codegraph/` before the warm-up must still be judged directory-less
-// there: `init`, never `index`, which refuses on an uninitialized workspace.
 func TestWarmCodegraphIndexStillInitializesAFreshWorkspaceWhenStatusFails(t *testing.T) {
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	dir := t.TempDir()
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo 'database disk image is malformed' >&2; exit 1 ;;
 index) echo 'CodeGraph not initialized' >&2; exit 1 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	warmCodegraphIndex(context.Background(), dir, time.Now())
+	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err := os.ReadFile(callLog)
 	if err != nil {
 		t.Fatalf("read codegraph call log: %v", err)
@@ -1035,10 +912,6 @@ esac
 	}
 }
 
-// captureStderr swaps os.Stderr — which has no seam — for the write end of a pipe, drained into a
-// buffer, until the returned function is called or the test ends; that function restores
-// os.Stderr, closes the pipe and returns everything written meanwhile. No test in this package
-// runs in parallel, so the swap races no other test's lines.
 func captureStderr(t *testing.T) func() string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -1060,7 +933,7 @@ func captureStderr(t *testing.T) func() string {
 			restored = true
 			os.Stderr = saved
 			_ = w.Close()
-			<-drained
+			testwait.Receive(t, "the captured stderr to drain", drained)
 		}
 		return buf.String()
 	}
@@ -1068,11 +941,6 @@ func captureStderr(t *testing.T) func() string {
 	return captured
 }
 
-// TestWarmCodegraphIndexLogsOneSuccessLine: a warm-up whose build ended well logs exactly one line
-// saying so — the subcommand it ran, how long that build took, and how long after the caller's
-// launch the index was ready, what a pod's log needs to say about the role's start. Nothing else
-// in the decision table says it: an index already complete logs no build, and a build that failed
-// keeps its failure line and gets no success line beside it.
 func TestWarmCodegraphIndexLogsOneSuccessLine(t *testing.T) {
 	success := regexp.MustCompile(`(?m)^\[legion\] codegraph warm-up for (.*) built the index: codegraph init took .*, done .* after launch$`)
 	t.Run("a fresh workspace built: one line", func(t *testing.T) {
@@ -1081,7 +949,7 @@ func TestWarmCodegraphIndexLogsOneSuccessLine(t *testing.T) {
 		dir := t.TempDir()
 		captured := captureStderr(t)
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		stderr := captured()
 		lines := success.FindAllStringSubmatch(stderr, -1)
 		if len(lines) != 1 {
@@ -1103,7 +971,7 @@ func TestWarmCodegraphIndexLogsOneSuccessLine(t *testing.T) {
 		}
 		captured := captureStderr(t)
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		if stderr := captured(); success.MatchString(stderr) {
 			t.Fatalf("a warm-up that built nothing logged a success line:\n%s", stderr)
 		}
@@ -1112,6 +980,7 @@ func TestWarmCodegraphIndexLogsOneSuccessLine(t *testing.T) {
 		}
 	})
 	t.Run("an init that failed: no line", func(t *testing.T) {
+		noStopSettle(t)
 		dir := t.TempDir()
 		binDir := t.TempDir()
 		script := `#!/bin/sh
@@ -1120,36 +989,30 @@ status) echo '{"initialized":false}' ;;
 init) echo 'no database could be created' >&2; exit 1 ;;
 esac
 `
-		if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+		if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		captured := captureStderr(t)
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		stderr := captured()
 		if success.MatchString(stderr) {
 			t.Fatalf("a warm-up whose init failed logged a success line:\n%s", stderr)
 		}
-		if want := "[legion] codegraph init failed for " + dir + " (exit 1): no database could be created\n"; !strings.Contains(stderr, want) {
+		if want := "[legion] codegraph init failed for " + dir + " (exit 1; the next warm-up builds once more): no database could be created\n"; !strings.Contains(stderr, want) {
 			t.Fatalf("stderr lacks the failure line %q:\n%s", want, stderr)
 		}
 	})
 }
 
-// TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing: CodeGraph 1.5.0 dies
-// of the warm-up's own SIGTERM rather than exiting, and the kernel's out-of-memory kill ends one the
-// same way, so a signal's death is an ordinary end for a codegraph. A `status` so ended answered
-// nothing, and the warm-up falls back to the directory as for a `status` that exited non-zero: on a
-// workspace whose `.codegraph/` was there, `index`. A build so ended logs the signal and what it
-// printed; one the warm-up's own bound ended logs that it timed out, since the same build would
-// time out again. Read as a status, each was `exit -1`.
+//nolint:paralleltest // changes the process PATH and captures os.Stderr.
 func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t *testing.T) {
 	fake := func(t *testing.T, callLog, cases string) {
 		t.Helper()
 		binDir := t.TempDir()
-		script := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '" + callLog + "'\ncase \"$1\" in\n" + cases + "esac\n"
-		if err := os.WriteFile(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
+		script := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> " + shellprefix.Literal(callLog) + "\ncase \"$1\" in\n" + cases + "esac\n"
+		if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1162,7 +1025,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		}
 		fake(t, callLog, "status) kill -KILL $$ ;;\nindex) exit 0 ;;\n")
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		calls, err := os.ReadFile(callLog)
 		if err != nil {
 			t.Fatalf("read codegraph call log: %v", err)
@@ -1172,79 +1035,155 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		}
 	})
 	t.Run("a build a signal ended: the signal named", func(t *testing.T) {
+		noStopSettle(t)
 		callLog := filepath.Join(t.TempDir(), "calls.log")
 		dir := t.TempDir()
 		fake(t, callLog, "status) echo '{\"initialized\":false}' ;;\ninit) echo 'parsing 512 files' >&2; kill -KILL $$ ;;\n")
 		captured := captureStderr(t)
 
-		warmCodegraphIndex(context.Background(), dir, time.Now())
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		want := "[legion] codegraph init for " + dir + " was ended by signal: killed: parsing 512 files\n"
 		if stderr := captured(); !strings.Contains(stderr, want) {
 			t.Fatalf("stderr lacks the line %q:\n%s", want, stderr)
 		}
 	})
 	t.Run("a build its own bound ended: the timeout named", func(t *testing.T) {
-		bound := codegraphTimeout
-		codegraphTimeout = time.Second
-		t.Cleanup(func() { codegraphTimeout = bound })
-		callLog := filepath.Join(t.TempDir(), "calls.log")
-		dir := t.TempDir()
-		fake(t, callLog, "status) echo '{\"initialized\":false}' ;;\ninit) echo 'parsing 512 files' >&2; exec sleep 30 ;;\n")
-		captured := captureStderr(t)
-
-		warmCodegraphIndex(context.Background(), dir, time.Now())
-		want := "[legion] codegraph init for " + dir + " timed out after 1s: parsing 512 files\n"
-		if stderr := captured(); !strings.Contains(stderr, want) {
-			t.Fatalf("stderr lacks the line %q:\n%s", want, stderr)
-		}
+		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; exec sleep 86400")
+		r.reached("the stub's init to print its line", "printed")
+		r.endTheBound()
+		r.answered("timed out after 1s: parsing 512 files")
 	})
-	// A build killed by some other signal before its bound, whose child then holds its pipes past
-	// the bound, was ended by that signal and not by the bound: the bound's cancel never ran.
 	t.Run("a build a signal ended before its bound, its pipes held past it: the signal named", func(t *testing.T) {
-		bound := codegraphTimeout
-		codegraphTimeout = time.Second
-		t.Cleanup(func() { codegraphTimeout = bound })
-		callLog := filepath.Join(t.TempDir(), "calls.log")
-		dir := t.TempDir()
-		fake(t, callLog, "status) echo '{\"initialized\":false}' ;;\ninit) echo 'parsing 512 files' >&2; sleep 2 & kill -KILL $$ ;;\n")
-		captured := captureStderr(t)
-
-		warmCodegraphIndex(context.Background(), dir, time.Now())
-		want := "[legion] codegraph init for " + dir + " was ended by signal: killed: parsing 512 files\n"
-		if stderr := captured(); !strings.Contains(stderr, want) {
-			t.Fatalf("stderr lacks the line %q:\n%s", want, stderr)
-		}
+		grace := codegraphStopGrace
+		codegraphStopGrace = testwait.Remaining(t)
+		t.Cleanup(func() { codegraphStopGrace = grace })
+		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; while [ -d %[1]s ] && [ ! -f %[1]s/go ]; do sleep 0.01; done; "+
+			"( while kill -0 $$ 2>/dev/null; do sleep 0.01; done; : > %[1]s/gone; while [ -d %[1]s ] && [ ! -f %[1]s/release ]; do sleep 0.01; done; : > %[1]s/left ) & kill -KILL $$")
+		r.reached("the stub's init to print its line", "printed")
+		r.c.AwaitArmed(t, "the init's bound, while the build's shell still runs", 1)
+		r.mark("go")
+		r.reached("the build's shell to be gone with its pipes still held", "gone")
+		r.endTheBound()
+		r.mark("release")
+		r.settle()
+		r.answered("was ended by signal: killed: parsing 512 files")
 	})
 }
 
-// TestNextCodegraphStep table-tests the pure decision warmCodegraphIndex runs on: a parsed
-// status decides outright (its `initialized:false` always means init, even when `.codegraph/`
-// exists); dirExists is consulted only when status failed or didn't parse; and a live lock
-// always wins over an index repair.
+type boundRow struct {
+	t        *testing.T
+	c        *clocktest.Fake
+	dir      string
+	marks    string
+	done     chan struct{}
+	captured func() string
+}
+
+func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), script string) *boundRow {
+	t.Helper()
+	bound := codegraphTimeout
+	codegraphTimeout = time.Second
+	t.Cleanup(func() { codegraphTimeout = bound })
+	r := &boundRow{t: t, c: clocktest.New(time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)), dir: t.TempDir(), marks: t.TempDir(), done: make(chan struct{})}
+	fake(t, filepath.Join(t.TempDir(), "calls.log"), "status) echo '{\"initialized\":false}' ;;\ninit) "+fmt.Sprintf(script, shellprefix.Literal(r.marks))+" ;;\n")
+	r.captured = captureStderr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = os.WriteFile(filepath.Join(r.marks, "release"), nil, 0o600)
+		testwait.Receive(t, "the warm-up to return once its context ended and its stub was released", r.done)
+		if _, err := os.Stat(filepath.Join(r.marks, "go")); err == nil {
+			r.reached("the stub's child to leave once released", "left")
+		}
+	})
+	go func() {
+		defer close(r.done)
+		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now(), "")
+	}()
+	return r
+}
+
+func (r *boundRow) reached(what, name string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, what, func() bool { _, err := os.Stat(filepath.Join(r.marks, name)); return err == nil })
+}
+
+func (r *boundRow) mark(name string) {
+	r.t.Helper()
+	if err := os.WriteFile(filepath.Join(r.marks, name), nil, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *boundRow) endTheBound() {
+	r.t.Helper()
+	r.c.AwaitArmed(r.t, "the build's bound", 1)
+	r.c.Advance(codegraphTimeout)
+}
+
+func (r *boundRow) settle() {
+	r.t.Helper()
+	at := r.c.Now().Add(codegraphStopSettle)
+	testwait.Until(r.t, "the warm-up's wait for its context after the build's signal", func() (struct{}, bool) {
+		return struct{}{}, slices.Contains(r.c.Armed(), at)
+	})
+	r.c.Advance(codegraphStopSettle)
+}
+
+func (r *boundRow) answered(end string) {
+	r.t.Helper()
+	testwait.Receive(r.t, "the warm-up to return", r.done)
+	want := "[legion] codegraph init for " + r.dir + " " + end + "\n"
+	if stderr := r.captured(); !strings.Contains(stderr, want) {
+		r.t.Fatalf("stderr lacks the line %q:\n%s", want, stderr)
+	}
+}
+
 func TestNextCodegraphStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name                string
-		dirExists, lockLive bool
-		statusExitCode      int
-		statusStdout        string
-		want                codegraphStep
+		name                      string
+		dirExists, lockLive, held bool
+		statusExitCode            int
+		statusStdout              string
+		want                      codegraphStep
 	}{
-		{"status valid, not initialized, no directory: init", false, false, 0, `{"initialized":false}`, codegraphStepInit},
-		{"status valid, not initialized, directory exists: init (untracked .codegraph)", true, false, 0, `{"initialized":false}`, codegraphStepInit},
-		{"status valid, complete: none", true, false, 0, `{"initialized":true,"index":{"state":"complete"}}`, codegraphStepNone},
-		{"status valid, complete, lock live: none (complete wins, lock irrelevant)", true, true, 0, `{"initialized":true,"index":{"state":"complete"}}`, codegraphStepNone},
-		{"status valid, partial, no live lock: index", true, false, 0, `{"initialized":true,"index":{"state":"indexing"}}`, codegraphStepIndex},
-		{"status valid, partial, live lock: none", true, true, 0, `{"initialized":true,"index":{"state":"indexing"}}`, codegraphStepNone},
-		{"status failed, directory exists, no live lock: index", true, false, 1, ``, codegraphStepIndex},
-		{"status failed, directory exists, live lock: none", true, true, 1, ``, codegraphStepNone},
-		{"status failed, no directory: init", false, false, 1, ``, codegraphStepInit},
-		{"status unparseable, directory exists: index", true, false, 0, `not json`, codegraphStepIndex},
-		{"status unparseable, no directory: init", false, false, 0, `not json`, codegraphStepInit},
+		{"status valid, not initialized, no directory: init", false, false, false, 0, `{"initialized":false}`, codegraphStepInit},
+		{"status valid, not initialized, directory exists: init (untracked .codegraph)", true, false, false, 0, `{"initialized":false}`, codegraphStepInit},
+		{"status valid, complete: none", true, false, false, 0, `{"initialized":true,"index":{"state":"complete"}}`, codegraphStepNone},
+		{"status valid, complete, lock live: none (complete wins, lock irrelevant)", true, true, false, 0, `{"initialized":true,"index":{"state":"complete"}}`, codegraphStepNone},
+		{"status valid, partial, no live lock: index", true, false, false, 0, `{"initialized":true,"index":{"state":"indexing"}}`, codegraphStepIndex},
+		{"status valid, partial, live lock: none", true, true, false, 0, `{"initialized":true,"index":{"state":"indexing"}}`, codegraphStepNone},
+		{"status valid, complete, built by another version, no live lock: index", true, false, false, 0, `{"initialized":true,"version":"1.6.4","index":{"state":"complete","builtWithVersion":"1.5.0","reindexRecommended":false}}`, codegraphStepIndex},
+		{"status valid, complete, built by another version, live lock: none", true, true, false, 0, `{"initialized":true,"version":"1.6.4","index":{"state":"complete","builtWithVersion":"1.5.0","reindexRecommended":false}}`, codegraphStepNone},
+		{"status valid, complete, built by this version: none", true, false, false, 0, `{"initialized":true,"version":"1.6.4","index":{"state":"complete","builtWithVersion":"1.6.4","reindexRecommended":false}}`, codegraphStepNone},
+		{"status valid, complete, builtWithVersion null (a build that indexed no file), version set: none", true, false, false, 0, `{"initialized":true,"version":"1.6.4","index":{"state":"complete","builtWithVersion":null}}`, codegraphStepNone},
+		{"status failed, directory exists, no live lock: index", true, false, false, 1, ``, codegraphStepIndex},
+		{"status failed, directory exists, live lock: none", true, true, false, 1, ``, codegraphStepNone},
+		{"status failed, no directory: init", false, false, false, 1, ``, codegraphStepInit},
+		{"status unparseable, directory exists: index", true, false, false, 0, `not json`, codegraphStepIndex},
+		{"status unparseable, no directory: init", false, false, false, 0, `not json`, codegraphStepInit},
+		{"record holds, status valid, not initialized: none (no init)", true, false, true, 0, `{"initialized":false}`, codegraphStepNone},
+		{"record holds, status valid, partial, no live lock: none (no repair)", true, false, true, 0, `{"initialized":true,"index":{"state":"indexing"}}`, codegraphStepNone},
+		{"record holds, status valid, complete: none", true, false, true, 0, `{"initialized":true,"index":{"state":"complete"}}`, codegraphStepNone},
+		{"record holds, status valid, complete, built by another version: none (no repair)", true, false, true, 0, `{"initialized":true,"version":"1.6.4","index":{"state":"complete","builtWithVersion":"1.5.0","reindexRecommended":false}}`, codegraphStepNone},
+		{"record holds, status failed, directory exists: none (no repair)", true, false, true, 1, ``, codegraphStepNone},
+		{"record holds, status unparseable, no directory: none (no init)", false, false, true, 0, `not json`, codegraphStepNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := nextCodegraphStep(tc.dirExists, tc.lockLive, tc.statusExitCode, tc.statusStdout); got != tc.want {
-				t.Fatalf("nextCodegraphStep(%v, %v, %d, %q) = %v, want %v", tc.dirExists, tc.lockLive, tc.statusExitCode, tc.statusStdout, got, tc.want)
+			if got := nextCodegraphStep(tc.dirExists, tc.lockLive, tc.held, tc.statusExitCode, tc.statusStdout); got != tc.want {
+				t.Fatalf("nextCodegraphStep(%v, %v, %v, %d, %q) = %v, want %v", tc.dirExists, tc.lockLive, tc.held, tc.statusExitCode, tc.statusStdout, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTheWarmUpLeaseReadsAsStaleAfterOneMinuteAndIsRefreshedBefore(t *testing.T) {
+	t.Parallel()
+	if warmLeaseStale != time.Minute {
+		t.Errorf("warmLeaseStale is %s: `find -mmin -1` reads a file as fresh for under one minute, so the lease must go stale at one minute", warmLeaseStale)
+	}
+	if warmLeaseHeartbeat >= warmLeaseStale {
+		t.Errorf("warmLeaseHeartbeat is %s and warmLeaseStale is %s: a holder must refresh its lease before another process reads it as stale", warmLeaseHeartbeat, warmLeaseStale)
 	}
 }

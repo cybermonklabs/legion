@@ -1,0 +1,101 @@
+package main
+
+import (
+	"log/slog"
+	"net/http"
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type startingGate struct {
+	name     string
+	logger   *logging.Logger
+	mux      atomic.Pointer[http.ServeMux]
+	refusals *registrationRefusals
+}
+
+func newStartingGate(name string, logger *logging.Logger) *startingGate {
+	return &startingGate{name: name, logger: logger}
+}
+
+func (g *startingGate) open(mux *http.ServeMux) { g.mux.Store(mux) }
+
+func (g *startingGate) route(r *http.Request) string {
+	if mux := g.mux.Load(); mux != nil {
+		if _, pattern := mux.Handler(r); pattern != "" {
+			return pattern
+		}
+	}
+	return r.Pattern
+}
+
+func (g *startingGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	mux := g.mux.Load()
+	if mux == nil {
+		g.refuse(w, r)
+		return
+	}
+	mux.ServeHTTP(w, r)
+}
+
+func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
+	g.logger.Warn("request refused while starting",
+		slog.String("gate", g.name),
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
+	)
+	if isListRead(r) {
+		writeListRefilling(w)
+		return
+	}
+	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting", Code: listenerwire.CodeRoleClaimNotWritten})
+	} else {
+		g.refusals.writeError(w, r, refusedNotReady, http.StatusServiceUnavailable, "service starting")
+	}
+	if record := requestRecordOf(r); record != nil {
+		record.write(http.StatusServiceUnavailable, outcomeStarting)
+	}
+}
+
+func (g *startingGate) ahead(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if g.mux.Load() == nil {
+			g.refuse(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isListRead(r *http.Request) bool {
+	return r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/")
+}
+
+func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
+	return recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))
+}
+
+func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		d := served.Load()
+		if gate.mux.Load() == nil || d == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
+			return
+		}
+		if d.ciStore != nil && !d.ciStore.CacheServable() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": "ci cache refilling"})
+			return
+		}
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
+		defer cancel()
+		if err := busAnswers(ctx, d); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "serving"})
+	}
+}

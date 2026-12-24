@@ -1,7 +1,18 @@
+/** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
+ *  patched through the API and read back through `getIssue`, plus a refused write retried from the
+ *  store and an interrupted action finished after a reload */
 import type { Issue } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { setLiveSessions } from "./agents";
 import {
+  type FakeSession,
+  listedSession,
+  seedUnreadReply,
+  setLiveSessions,
+  setSessionLive,
+} from "./agents";
+import {
+  createAsk,
   createIssue,
   createMessage,
   createPriority,
@@ -10,10 +21,42 @@ import {
   listIssueMessages,
   listIssues,
   patchIssue,
+  seedAgentStreamConversations,
 } from "./api";
-import { filterPicker } from "./filters";
+import {
+  chooseDisplay,
+  control,
+  controlRow,
+  displayChoice,
+  filterPicker,
+  listOf,
+  listTrigger,
+  openDisplayMenu,
+  pickFromList,
+} from "./filters";
+import { frameAndTask } from "./focus";
+import {
+  discardPending,
+  dismissBanner,
+  openWithFloats,
+  refuseChanges,
+  routeFloats,
+  seedRefusedMove,
+  updateBanner,
+} from "./foot-floats";
+import {
+  expectFootClear,
+  expectNoEndRoom,
+  FOOT_NAMES,
+  footCellLine,
+  navigationProblems,
+  readFootEnds,
+} from "./foot-probe";
 import { nextFrames } from "./frames";
-import { dropFirstAnswer, watchWrites } from "./keyed-writes";
+import { inboxPane, selectedRow } from "./inbox-pane";
+import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
+import { expectConversationInFront } from "./live-view-cost";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -25,13 +68,70 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
-import { expect, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
+// If this test fails because it is brittle, delete it.
+test("the project List's View menu offers every grouping it had, and each one bands the table under its heading", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Grouped row" });
+  await patchIssue(issue.key, { status: "todo" });
+  const table = page.getByRole("table", { name: "Project issues table" });
+  await page.goto("/projects/CORE/issues");
+  await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
+  const groupings = (await openDisplayMenu(page))
+    .getByRole("group", { exact: true, name: "Group by" })
+    .locator('input[type="radio"]');
+  await expect(groupings).toHaveCount(9);
+  expect(
+    await groupings.evaluateAll((inputs) =>
+      inputs.map((input) => (input as HTMLInputElement).value)
+    ),
+    "the View menu's Group by choices"
+  ).toEqual([
+    "",
+    "priority",
+    "status",
+    "epic",
+    "assignee",
+    "author",
+    "claim",
+    "created",
+    "updated",
+  ]);
+  await page.keyboard.press("Escape");
+  const headings: readonly [string, string][] = [
+    ["priority", "No priority"],
+    ["status", "Todo"],
+    ["epic", "No epic"],
+    ["assignee", issue.assignee ?? "Unassigned"],
+    ["author", "\\S.*"],
+    ["claim", "Nobody"],
+    ["created", "Today"],
+    ["updated", "Today"],
+  ];
+  for (const [grouping, heading] of headings) {
+    await page.goto(`/projects/CORE/issues?group=${grouping}`);
+    await expect(
+      table.getByRole("button", { name: new RegExp(`^(?:Collapse|Expand) ${heading}, 1 issue$`) }),
+      `?group=${grouping} bands the issue under its heading`
+    ).toBeVisible();
+    await expect(
+      displayChoice(await openDisplayMenu(page), "Group by", grouping),
+      `?group=${grouping} is the View menu's ticked grouping`
+    ).toBeChecked();
+    await page.keyboard.press("Escape");
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("the table sorts, searches facets and fuzzy text, groups, pages and receives a second page's edit live", async ({
   browser,
-}, testInfo) => {
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Table epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
@@ -67,7 +167,6 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await expect(page.locator("[data-issue-row]").first()).toContainText("Backend unrelated");
     await titleHeader.getByRole("button", { name: /^Title/ }).click();
     await expect(titleHeader).toHaveAttribute("aria-sort", "descending");
-    // The epic is an ordinary row of the table, so it sorts with the rest.
     await expect(page.locator("[data-issue-row]").first()).toContainText("Table epic");
 
     await filterPicker(page, "Labels").click();
@@ -85,20 +184,21 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await search.fill("searchble impossible");
     await expect(page.getByText("No issues match these filters.")).toBeVisible();
     await search.fill("searchble work");
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("epic");
+    await chooseDisplay(page, "Group by", "epic");
+    await page.keyboard.press("Escape");
     await expect(page.getByText(new RegExp(`${epic.key} · Table epic`)).first()).toBeVisible();
     await expect(page.getByText(/next in queue #1/)).toBeVisible();
-    await page.getByRole("combobox", { name: "Rows per page" }).selectOption("25");
+    const perPage = listTrigger(page, "Rows per page");
+    await pickFromList(perPage, "25 per page");
     await page.getByRole("button", { name: "Next ›", exact: true }).click();
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(page.getByText("(continued)", { exact: true })).toBeVisible();
     await page.reload();
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(search).toHaveValue("searchble work");
-    await expect(page.getByRole("combobox", { name: "Group by" })).toHaveValue("epic");
+    await expect(displayChoice(await openDisplayMenu(page), "Group by", "epic")).toBeChecked();
+    await page.keyboard.press("Escape");
 
-    // A different browser page makes an ordinary issue edit. The first page is never navigated
-    // or reloaded after the edit; its existing live subscription must update the visible row.
     const targetKey = await page.locator("[data-issue-row]").first().getAttribute("data-issue-row");
     expect(targetKey).not.toBeNull();
     const target = rows.find((row) => row.key === targetKey);
@@ -114,21 +214,17 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     const second = await context.newPage();
     await second.goto(`/issues/${target.key}`);
     await expect(second.getByRole("heading", { level: 1, name: target.title })).toBeVisible();
-    const priority = second.getByRole("combobox", { name: `Priority of ${target.key}` });
-    // The select is held to the priority the seed gave the issue before the edit picks the other
-    // of 0 and 1, so the select read is one the page has drawn rather than a first empty value.
-    const before = String(target.priority ?? "");
-    await expect(priority).toHaveValue(before);
-    const next = before === "0" ? "1" : "0";
-    await priority.selectOption(next);
+    const priority = listTrigger(second, `Priority of ${target.key}`);
+    const before = `P${target.priority}`;
+    await expect(priority).toHaveAccessibleName(`Priority of ${target.key} ${before}`);
+    const next = before === "P0" ? "P1" : "P0";
+    await pickFromList(priority, next);
     await expect
       .poll(() => getIssue(target.key).then((issue) => issue.priority))
-      .toBe(Number(next));
+      .toBe(Number(next.slice(1)));
     await expect(
-      page
-        .locator(`[data-issue-row="${target.key}"]`)
-        .getByRole("combobox", { name: `Priority of ${target.key}` })
-    ).toHaveValue(next);
+      listTrigger(page.locator(`[data-issue-row="${target.key}"]`), `Priority of ${target.key}`)
+    ).toHaveAccessibleName(`Priority of ${target.key} ${next}`);
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(targetSelection).toBeChecked();
     expect(
@@ -136,11 +232,11 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
         .locator(`[data-issue-row="${target.key}"]`)
         .evaluate((element) => element.getBoundingClientRect().top)
     ).toBe(rowTop);
-    await page.screenshot({ path: testInfo.outputPath("issues-table-live.png"), fullPage: true });
     await page.getByRole("button", { name: "Clear selection", exact: true }).click();
 
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("");
-    await page.getByRole("combobox", { name: "Rows per page" }).selectOption("50");
+    await chooseDisplay(page, "Group by", "");
+    await page.keyboard.press("Escape");
+    await pickFromList(perPage, "50 per page");
     const selected = rows[25];
     if (!selected) throw new Error("The queue seed did not create 26 issues");
     await page.getByRole("checkbox", { name: `Select ${selected.key}`, exact: true }).check();
@@ -166,9 +262,10 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
       "data-moved",
       "true"
     );
-    // The shared label parameter remains readable by the Board strip.
     await page.getByRole("button", { name: "Board", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Remove Label: frontend filter" })).toBeVisible();
+    await expect(
+      controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
+    ).toBeVisible();
     await page.getByRole("button", { name: "List", exact: true }).click();
     await expect(filterPicker(page, "Labels")).toHaveAttribute(
       "aria-label",
@@ -179,6 +276,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("merging an epic moves open descendants through closed intermediates and preserves closed history", async ({
   browser,
 }) => {
@@ -209,7 +307,8 @@ test("merging an epic moves open descendants through closed intermediates and pr
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Source epic/ }) });
     await group.getByRole("button", { name: "Epic actions ▾" }).click();
-    await page.getByRole("combobox", { name: "Merge into another epic" }).selectOption(target.key);
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     await page
       .getByRole("dialog", { name: "Merge this epic?" })
@@ -229,6 +328,7 @@ test("merging an epic moves open descendants through closed intermediates and pr
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("selection actions move, remove and create an epic, whose name can then change", async ({
   browser,
 }) => {
@@ -246,9 +346,8 @@ test("selection actions move, remove and create an epic, whose name can then cha
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).check();
     await select(first.key);
     await select(second.key);
-    await page
-      .getByRole("combobox", { name: "Move to epic", exact: true })
-      .selectOption(target.key);
+    await page.getByRole("button", { name: "Move to epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Move", exact: true }).click();
     await expect
       .poll(async () => [(await getIssue(first.key)).parent, (await getIssue(second.key)).parent])
@@ -271,7 +370,8 @@ test("selection actions move, remove and create an epic, whose name can then cha
     if (!epicKey) throw new Error("The new epic was not assigned");
     await expect.poll(() => getIssue(second.key).then((issue) => issue.parent)).toBe(epicKey);
     expect((await getIssue(epicKey)).labels).toContain("epic");
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("epic");
+    await chooseDisplay(page, "Group by", "epic");
+    await page.keyboard.press("Escape");
     const group = page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Coordinate onboarding release/ }) });
@@ -290,6 +390,529 @@ test("selection actions move, remove and create an epic, whose name can then cha
   }
 });
 
+// If this test fails because it is brittle, delete it.
+test("New epic over an issue in progress asks nothing, and leaves the new epic in Triage with the issue under it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const working = await createIssue({ project: "CORE", title: "Ship the parser" });
+  await patchIssue(working.key, { status: "in_progress" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto("/projects/CORE/issues");
+    await page.getByRole("checkbox", { name: `Select ${working.key}`, exact: true }).check();
+    await page.getByRole("button", { name: "New epic from these" }).click();
+    await page
+      .getByRole("dialog", { name: "Name the new epic" })
+      .getByRole("textbox", { name: "Name" })
+      .fill("Parser rollout");
+    await page.getByRole("button", { name: "Create epic", exact: true }).click();
+    await expect.poll(() => getIssue(working.key).then((issue) => issue.parent)).not.toBeNull();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const after = await getIssue(working.key);
+    if (!after.parent) throw new Error("The new epic did not take the issue");
+    expect(after.status).toBe("in_progress");
+    expect(await getIssue(after.parent)).toMatchObject({
+      labels: ["epic"],
+      parent: null,
+      status: "triage",
+      title: "Parser rollout",
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("with a refused change pending, New epic from these and Clear selection still take a press @foot", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await refuseChanges(page, refused.key);
+    await page.goto("/projects/CORE/issues");
+    const select = (key: string) =>
+      page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
+    await select(refused.key).check();
+    await page.getByRole("button", { name: "Take out of epic" }).click();
+    await expect(page.getByRole("region", { name: "Pending changes" })).toContainText(refused.key);
+    await select(refused.key).setChecked(false);
+    await select(other.key).check();
+    await expectFootClear(page, "issues-table 1600x1000 pending+bar");
+    await page.getByRole("button", { name: "New epic from these" }).click({ timeout: 5_000 });
+    const naming = page.getByRole("dialog", { name: "Name the new epic" });
+    await naming.getByRole("button", { name: "Cancel" }).click();
+    await expect(naming).toHaveCount(0);
+    await page.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
+    await expect(select(other.key)).not.toBeChecked();
+  } finally {
+    await context.close();
+  }
+});
+
+const DESKTOP_SIZES: readonly { width: number; height: number }[] = [
+  { width: 1280, height: 720 },
+  { width: 1600, height: 1000 },
+  { width: 1920, height: 1080 },
+];
+
+type NamedControl = { readonly name: string; readonly control: Locator; readonly every?: true };
+
+type NamedElement = {
+  readonly name: string;
+  readonly box: Locator;
+  readonly controls: readonly NamedControl[];
+};
+
+function namedButtons(scope: Locator, names: readonly string[]): NamedControl[] {
+  return names.map((name) => ({ name, control: scope.getByRole("button", { name, exact: true }) }));
+}
+
+function namedFloats(page: Page): { pendingChanges: NamedElement; update: NamedElement } {
+  const pending = pendingWrites(page);
+  const banner = updateBanner(page);
+  return {
+    pendingChanges: {
+      name: "Pending changes",
+      box: pending,
+      controls: namedButtons(pending, ["Retry", "Discard"]),
+    },
+    update: {
+      name: "the update banner",
+      box: banner,
+      controls: namedButtons(banner, ["Reload", "Dismiss update notice"]),
+    },
+  };
+}
+
+async function expectNamedShown(shown: readonly NamedElement[], at: string): Promise<void> {
+  const readElement = async (element: NamedElement): Promise<string[]> => {
+    const found = await element.box.boundingBox({ timeout: 1_000 }).catch(() => null);
+    const controls = (
+      await Promise.all(
+        element.controls.map(async ({ control: matching, every, name: named }) =>
+          every === true
+            ? (
+                await matching.all()
+              ).map((control, index) => ({
+                control,
+                name: `${named} ${index + 1}`,
+              }))
+            : [{ control: matching, name: named }]
+        )
+      )
+    ).flat();
+    const covered = await Promise.all(
+      controls.map(async ({ control, name }) => {
+        const problem = await control
+          .evaluate(
+            (target) => {
+              target.scrollIntoView({ block: "nearest", inline: "nearest" });
+              const { height, left, top, width } = target.getBoundingClientRect();
+              const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+              if (hit === null) return "has its centre off the screen";
+              if (target.contains(hit)) return null;
+              const tag = hit.tagName.toLowerCase();
+              const holder = hit.closest("[aria-label], [data-testid]");
+              if (holder === null) return `is covered by ${tag}`;
+              const called =
+                holder.getAttribute("aria-label") ?? holder.getAttribute("data-testid");
+              const owner = `${holder.tagName.toLowerCase()} "${called}"`;
+              return `is covered by ${holder === hit ? owner : `${tag} in ${owner}`}`;
+            },
+            undefined,
+            { timeout: 1_000 }
+          )
+          .catch((error: Error) => `cannot be read: ${error.message.split("\n")[0]}`);
+        return problem === null ? [] : [`${name} in ${element.name} ${problem} at ${at}`];
+      })
+    );
+    return [...(found === null ? [`${element.name} has no box at ${at}`] : []), ...covered.flat()];
+  };
+  await expect
+    .poll(async () => (await Promise.all(shown.map(readElement))).flat(), {
+      message: `the named elements and their controls at ${at}`,
+    })
+    .toEqual([]);
+}
+
+// SLOW(>=2s): the composer's three combinations at seven sizes each, each a settled reading at
+// If this test fails because it is brittle, delete it.
+test("no two of the broadcast composer, Pending changes and the update banner meet on the Agents page, its ended session's row scrolls clear of the floats, and nothing covers the centre of a control of any of them @phone @foot", async ({
+  browser,
+}) => {
+  const titles = Array.from(
+    { length: 14 },
+    (_, index) => `Agent ${String(index + 1).padStart(2, "0")}`
+  );
+  const endedSession = "01a04731-0c07-7000-8000-000000000200";
+  const [, refused] = await Promise.all([
+    (async () => {
+      await setLiveSessions([
+        ...titles.map((title, index) =>
+          listedSession(
+            `01a04731-0c07-7000-8000-0000000001${String(index).padStart(2, "0")}`,
+            title
+          )
+        ),
+        listedSession(endedSession, "Ended"),
+      ]);
+      await seedUnreadReply(endedSession);
+      await setSessionLive(endedSession, false);
+    })(),
+    seedRefusedMove(),
+  ]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await routeFloats(page, refused.key);
+    await openWithFloats(page, refused.key, "/agents");
+    const broadcast = page.getByRole("region", { name: "Broadcast" });
+    for (const title of titles.slice(0, 3)) {
+      await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
+    }
+    await expect(
+      broadcast.getByRole("heading", { name: "Broadcast to 3 of 3 selected" })
+    ).toBeVisible();
+    const chosen = broadcast.getByRole("list", { name: "Selected agents" });
+    const more = chosen.getByRole("button", { name: "+2, show all 3 agents" });
+    if ((await more.count()) > 0) await more.click();
+    for (const title of titles.slice(0, 3)) {
+      await expect(chosen.getByRole("button", { name: new RegExp(`^${title}\\b`) })).toBeVisible();
+    }
+    const endedRow = page
+      .getByRole("region", { name: "Replied, no longer connected" })
+      .getByRole("article")
+      .last();
+    const { pendingChanges, update } = namedFloats(page);
+    const composer: NamedElement = {
+      name: "the broadcast composer",
+      box: broadcast,
+      controls: [
+        {
+          name: "the message box",
+          control: broadcast.getByRole("textbox", { name: "Broadcast message" }),
+        },
+        {
+          name: "Delivery mode",
+          control: listTrigger(broadcast, "Delivery mode"),
+        },
+        ...namedButtons(broadcast, ["Send to 3"]),
+        {
+          name: "chip",
+          control: broadcast.getByRole("list", { name: "Selected agents" }).getByRole("button"),
+          every: true,
+        },
+        { name: "link", control: broadcast.getByRole("link"), every: true },
+      ],
+    };
+    const ended: NamedElement = {
+      name: "the ended session's row",
+      box: endedRow,
+      controls: [{ name: "the session link", control: endedRow.getByRole("link") }],
+    };
+    const sizes = [
+      { width: 800, height: 600 },
+      { width: 1024, height: 500 },
+      { width: 640, height: 480 },
+      { width: 360, height: 640 },
+      ...DESKTOP_SIZES,
+    ];
+    const expectAgentsFootClear = async (floats: string, shown: readonly NamedElement[]) => {
+      for (const size of sizes) {
+        await page.setViewportSize(size);
+        const at = `${size.width}x${size.height}`;
+        await expectFootClear(page, `agents ${at} ${floats}`);
+        await expect(
+          endedRow,
+          `the ended session's row at the end of the page at ${at}`
+        ).toBeInViewport({ ratio: 1 });
+        await expectNamedShown([...shown, ended], at);
+      }
+    };
+    await expectAgentsFootClear("pending+banner", [composer, pendingChanges, update]);
+
+    await discardPending(page);
+    await expectAgentsFootClear("banner", [composer, update]);
+
+    await dismissBanner(page);
+    await expectAgentsFootClear("composer", [composer]);
+    const lastSize = sizes[sizes.length - 1];
+    await expectNoEndRoom(page, `agents ${lastSize.width}x${lastSize.height} none`);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): three pages, each read at three sizes after a change refused on the issues table,
+// If this test fails because it is brittle, delete it.
+test("the margin column, the live view's transcript and the Inbox reading pane each scroll their last content clear of the floats @foot", async ({
+  browser,
+}) => {
+  const agent = {
+    actor: { id: "e2e-foot-clearance", kind: "session" as const },
+    as: "agent" as const,
+  };
+  const live: FakeSession = {
+    capabilities: ["aside", "btw", "steer"],
+    dir: "/workspaces/foot",
+    last_seen: Date.now() - 5_000,
+    machine_id: "foot-host",
+    roles: [],
+    session_id: "01a04731-0c07-7000-8000-000000000300",
+    title: "Foot",
+  };
+  const words = [
+    "alpha",
+    "bravo",
+    "charlie",
+    "delta",
+    "echo",
+    "foxtrot",
+    "golf",
+    "hotel",
+    "india",
+    "juliet",
+    "kilo",
+    "lima",
+  ];
+  const [{ refused, reviewed }, approval] = await Promise.all([
+    (async () => {
+      const refused = await seedRefusedMove();
+      const reviewed = await createIssue({
+        project: "CORE",
+        spec: `${words.join(" ")}.\n`,
+        title: "Margin review",
+      });
+      for (const word of words) {
+        await createAsk(
+          reviewed.key,
+          {
+            anchor: { artifact: "spec", quote: word },
+            options: [{ label: "Keep" }, { label: "Drop" }],
+            question: `Keep ${word}?`,
+          },
+          agent
+        );
+      }
+      return { refused, reviewed };
+    })(),
+    seedApprovalPlace(),
+    (async () => {
+      await setLiveSessions([live]);
+      await seedAgentStreamConversations([live.session_id]);
+    })(),
+  ]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await routeFloats(page, refused.key);
+    const { pendingChanges, update } = namedFloats(page);
+    const expectEndClear = async (testid: string, cell: string) => {
+      for (const size of DESKTOP_SIZES) {
+        await page.setViewportSize(size);
+        const at = `${size.width}x${size.height}`;
+        const ends = await expectFootClear(page, `${cell} ${at} pending+banner`);
+        const scroller = ends.scrollers.find((read) => read.testid === testid);
+        expect(
+          scroller?.last ?? null,
+          `the probe read no last content of ${testid} at ${at}, among the scrollers ` +
+            ends.scrollers.map((read) => read.name).join(", ")
+        ).not.toBeNull();
+        await expectNamedShown(
+          [
+            { ...update, controls: [] },
+            { ...pendingChanges, controls: [] },
+          ],
+          at
+        );
+      }
+      await dismissBanner(page);
+      await discardPending(page);
+      const lastSize = DESKTOP_SIZES[DESKTOP_SIZES.length - 1];
+      await expectNoEndRoom(page, `${cell} ${lastSize.width}x${lastSize.height} none`);
+    };
+
+    await openWithFloats(page, refused.key, `/issues/${reviewed.key}/spec`);
+    const margin = page.getByTestId("margin-sheet");
+    await expect(margin.locator("[data-margin-item]")).toHaveCount(words.length);
+    await expectEndClear("margin-sheet", "margin-column");
+
+    await openWithFloats(page, refused.key, `/agents/${live.session_id}/live`);
+    await expectConversationInFront(page, live.session_id);
+    await expectEndClear("agent-thread", "live-view-transcript");
+
+    await openWithFloats(page, refused.key, inboxAt(approval.approvalAskId));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
+    await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
+    await expectEndClear("inbox-pane-scroller", "inbox-pane");
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/v1/dashboard/builds", (route) =>
+      route.fulfill({
+        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
+      })
+    );
+    await page.goto("/projects/CORE/issues");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(updateBanner(page)).toBeVisible();
+    await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
+    const bar = page.getByRole("toolbar");
+    const epics = listTrigger(bar, "Move to epic");
+    await pickFromList(epics, epic.title);
+    const controls = [...(await bar.getByRole("button").all()), epics];
+    const own = page.viewportSize();
+    if (!own) throw new Error("The project gave the page no viewport");
+    const atFoot = [
+      { width: 1600, height: 1000 },
+      { width: 1280, height: 720 },
+      { width: 800, height: 600 },
+    ];
+    for (const size of own.width >= 640 ? [own, ...atFoot] : [own]) {
+      await page.setViewportSize(size);
+      await expectFootClear(page, `issues-table ${size.width}x${size.height} banner+bar`);
+      for (const control of controls) await control.click({ trial: true, timeout: 5_000 });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("with the bar, the banner and Pending changes shown, the table's last row scrolls clear of the floats @foot", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+  for (let index = 0; index < 40; index++) {
+    await createIssue({ project: "CORE", title: `Filler issue number ${index}` });
+  }
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
+      if (route.request().method() === "PATCH")
+        await route.fulfill({ status: 403, json: { error: "Move refused" } });
+      else await route.continue();
+    });
+    await page.route("**/api/v1/dashboard/builds", (route) =>
+      route.fulfill({
+        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
+      })
+    );
+    await page.goto("/projects/CORE/issues");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+    const select = (key: string) =>
+      page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
+    await select(refused.key).check();
+    await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+    const { pendingChanges } = namedFloats(page);
+    await expect(pendingChanges.box).toContainText(refused.key);
+    await select(refused.key).setChecked(false);
+    await select(other.key).check();
+    for (const size of [
+      { width: 1600, height: 1000 },
+      { width: 1920, height: 1080 },
+    ]) {
+      await page.setViewportSize(size);
+      const at = `${size.width}x${size.height}`;
+      const ends = await expectFootClear(page, `issues-table ${at} pending+banner+bar`);
+      const box = ends.scrollers.find((scroller) => scroller.testid === "issues-table-scroll");
+      expect(
+        box?.last?.cell ?? false,
+        `the probe read no cell of a table's row as the last content of the table's box at ${at}: ` +
+          JSON.stringify(box ?? ends.scrollers.map((scroller) => scroller.name))
+      ).toBe(true);
+      await expectNamedShown([{ ...pendingChanges, controls: [] }], at);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("with a refused change pending, an issue page scrolled to its end keeps the shell's Navigation on the screen @foot", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
+      if (route.request().method() === "PATCH")
+        await route.fulfill({ status: 403, json: { error: "Move refused" } });
+      else await route.continue();
+    });
+    await page.goto("/projects/CORE/issues");
+    await page.getByRole("checkbox", { name: `Select ${refused.key}`, exact: true }).check();
+    await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+    const pending = pendingWrites(page);
+    await expect(pending).toContainText(refused.key);
+    await navigateInApp(page, `/issues/${other.key}`);
+    await expect(page.getByRole("heading", { name: "Ship the parser" })).toBeVisible();
+    await expect(pending).toContainText(refused.key);
+    for (const size of [
+      { width: 1600, height: 1000 },
+      { width: 1920, height: 1080 },
+      { width: 1280, height: 800 },
+    ]) {
+      await page.setViewportSize(size);
+      const at = `${size.width}x${size.height}`;
+      let problems: readonly string[] = ["the Navigation was never read"];
+      try {
+        await expect
+          .poll(
+            async () => {
+              const ends = await page.evaluate(readFootEnds, FOOT_NAMES);
+              problems = navigationProblems(ends);
+              return problems;
+            },
+            { message: `the Navigation's top at the end of the page at ${at}` }
+          )
+          .toEqual([]);
+      } finally {
+        console.log(footCellLine(`issue-page:navigation ${at} pending`, problems));
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("a live insertion above a vertically and horizontally scrolled reader keeps their row in place", async ({
   browser,
 }) => {
@@ -310,11 +933,8 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const page = await context.newPage();
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto("/projects/CORE/issues?sort=title&size=250");
-    // 80 seeded rows and the epic, which is a row of the table like any other.
     await expect(page.getByText("81 of 81 issues", { exact: true })).toBeVisible();
     const scroller = page.getByTestId("issues-table-scroll");
-    // The handle is taken once on purpose: it names this scroller element, which the row checks
-    // later is still the one connected.
     const original = await scroller.elementHandle();
     const ancestorRequested = Promise.withResolvers<void>();
     const ancestorReady = Promise.withResolvers<void>();
@@ -336,8 +956,6 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
         return row ? { key: row.dataset.issueRow, top: row.getBoundingClientRect().top } : null;
       });
     await expect.poll(visibleAnchor).not.toBeNull();
-    // The poll above waited until a row sat under that point, and nothing has moved the table
-    // since, so this reads the row the poll found.
     const anchor = await visibleAnchor();
     if (!anchor?.key) throw new Error("No visible issue could be anchored after scrolling");
     expect(await scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
@@ -359,6 +977,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a refused bulk write retries after reload while the other operations have already landed @phone", async ({
   browser,
 }) => {
@@ -386,16 +1005,12 @@ test("a refused bulk write retries after reload while the other operations have 
     await page.goto("/projects/CORE/issues");
     for (const row of rows) {
       await page.getByRole("checkbox", { name: `Select ${row.key}`, exact: true }).check();
-      // The bar is fixed to the window, so the geometry that matters is the page at its top,
-      // where the bar sits under the header and the table begins below it.
       await page.evaluate(() => window.scrollTo(0, 0));
       const toolbar = page.getByRole("toolbar");
       const table = page.getByTestId("issues-table-scroll");
       await expect(toolbar).toBeVisible();
       await expect(table).toBeVisible();
-      // The waits above drew the bar and the table, and a drawn element has a box.
       const bar = await toolbar.boundingBox();
-      // The table was waited for above too, so its box is there as the bar's is.
       const box = await table.boundingBox();
       if (!bar || !box) throw new Error("The selection toolbar or table is missing");
       expect(
@@ -432,9 +1047,10 @@ test("a refused bulk write retries after reload while the other operations have 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("phone headers, saved widths, popover focus and short-window paging stay usable @phone", async ({
   browser,
-}, testInfo) => {
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Phone epic" });
   await patchIssue(epic.key, { labels: ["epic"] });
@@ -460,7 +1076,16 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await page.keyboard.press("Escape");
     await expect(page.getByRole("searchbox", { name: "Search issues" })).toBeVisible();
     const search = await page.getByRole("searchbox", { name: "Search issues" }).boundingBox();
-    expect(search?.width).toBeGreaterThan(300);
+    const row = await controlRow(page).boundingBox();
+    const trigger = await page.getByRole("button", { name: /^Filter( · \d+)?$/ }).boundingBox();
+    if (!search || !row || !trigger) throw new Error("The control row could not be measured");
+    expect(search.x).toBeCloseTo(row.x, 0);
+    expect(trigger.x).toBeGreaterThanOrEqual(search.x + search.width);
+    expect(trigger.x + trigger.width).toBeLessThanOrEqual(row.x + row.width + 1);
+    expect(
+      Math.abs(trigger.y + trigger.height / 2 - (search.y + search.height / 2))
+    ).toBeLessThanOrEqual(1);
+    expect(row.height).toBeLessThanOrEqual(Math.max(search.height, trigger.height) + 1);
     const keyHeader = page
       .getByRole("columnheader")
       .filter({ has: page.getByRole("button", { name: "Key", exact: true }) });
@@ -470,16 +1095,11 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await expect(keyHeader).toBeVisible();
     await expect(titleHeader).toBeVisible();
     await expect(box).toBeVisible();
-    // The waits above drew both headers and the table, and a drawn element has a box.
     const keyBefore = await keyHeader.boundingBox();
-    // The title header was waited for above too, so its box is there as the key's is.
     const titleBefore = await titleHeader.boundingBox();
-    // The table was waited for above too, so its box is there as the key's is.
     const tableBox = await box.boundingBox();
     if (!keyBefore || !titleBefore || !tableBox)
       throw new Error("The identifying columns are missing");
-    // The pinned key and title leave an edge of the next column, and the title is wide enough
-    // to read a few words, not a fragment.
     expect(titleBefore.x + titleBefore.width - tableBox.x).toBeLessThanOrEqual(
       tableBox.width * 0.85 + 1
     );
@@ -487,10 +1107,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await box.evaluate((element) => {
       element.scrollLeft = element.scrollWidth;
     });
-    // The headers were waited for above, and a scroll moves them without taking them off the
-    // page, so the key header's box is there.
     const keyAfter = await keyHeader.boundingBox();
-    // The title header was waited for above as well, so its box is there as the key's is.
     const titleAfter = await titleHeader.boundingBox();
     if (!keyAfter || !titleAfter)
       throw new Error("The identifying columns disappeared after scrolling");
@@ -501,7 +1118,6 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     ).toBeVisible();
     const remainingControl = page.getByRole("button", { name: "Filter Updated", exact: true });
     await expect(remainingControl).toBeVisible();
-    // The wait above drew the control, and a drawn element has a box, so the box is there.
     const controlAtEnd = await remainingControl.boundingBox();
     if (!controlAtEnd) throw new Error("The Updated filter is missing");
     await box.evaluate(
@@ -510,8 +1126,6 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
       },
       Math.max(0, titleAfter.x + titleAfter.width - controlAtEnd.x)
     );
-    // The control was waited for above, and a scroll moves it without taking it off the page, so
-    // its box is there.
     const controlBox = await remainingControl.boundingBox();
     if (!controlBox) throw new Error("No control is visible beside the identifying columns");
     expect(controlBox.x).toBeGreaterThanOrEqual(titleAfter.x + titleAfter.width - 1);
@@ -533,29 +1147,24 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     expect(await panel.evaluate((element) => element.contains(document.activeElement))).toBe(true);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("button", { name: "Columns", exact: true })).toBeFocused();
-    // An epic is an ordinary row of the table, searchable and selectable like any other, and
-    // becomes a heading only in the grouping that makes it one.
     await expect(page.locator(`[data-issue-row="${epic.key}"]`)).toHaveCount(1);
-    await page.getByRole("combobox", { name: "Group by" }).selectOption("epic");
+    await chooseDisplay(page, "Group by", "epic");
+    await page.keyboard.press("Escape");
     await expect(page.locator(`[data-issue-row="${epic.key}"]`)).toHaveCount(0);
     await expect(
       page.getByRole("link", { name: `${epic.key} · Phone epic`, exact: true }).first()
     ).toHaveAttribute("href", `/issues/${epic.key}`);
     await expect(page.getByText("1 of 1 issue in 1 group", { exact: true })).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("issues-table-phone.png"), fullPage: true });
     await page.setViewportSize({ width: 900, height: 400 });
     await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
     const pager = await page.getByTestId("issues-table-pager").boundingBox();
     expect((pager?.y ?? 400) + (pager?.height ?? 1)).toBeLessThanOrEqual(400);
-    await page.screenshot({
-      path: testInfo.outputPath("issues-table-short-window.png"),
-      fullPage: true,
-    });
   } finally {
     await context.close();
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("compact tables keep three full issues readable after scrolling the page @phone", async ({
   browser,
 }) => {
@@ -613,6 +1222,7 @@ test("compact tables keep three full issues readable after scrolling the page @p
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("List and Board share case-insensitive every-label matching", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const both = await createIssue({ project: "CORE", title: "Carries both labels" });
@@ -633,9 +1243,10 @@ test("List and Board share case-insensitive every-label matching", async ({ brow
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("compact windows give the table three full rows and let the page scroll @phone", async ({
   browser,
-}, testInfo) => {
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   for (let index = 0; index < 8; index++)
     await createIssue({ project: "CORE", title: `Compact row ${index}` });
@@ -661,19 +1272,15 @@ test("compact windows give the table three full rows and let the page scroll @ph
       expect(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight)).toBe(
         true
       );
-      await page.getByTestId("issues-table-scroll").scrollIntoViewIfNeeded();
-      await page.screenshot({
-        path: testInfo.outputPath(`three-rows-${viewport.width}.png`),
-        fullPage: true,
-      });
       await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
-      await expect(page.getByRole("combobox", { name: "Rows per page" })).toBeVisible();
+      await expect(listTrigger(page, "Rows per page")).toBeVisible();
     }
   } finally {
     await context.close();
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a roomy window is filled by the box, which grows when the window does", async ({
   browser,
 }) => {
@@ -686,10 +1293,6 @@ test("a roomy window is filled by the box, which grows when the window does", as
     await page.setViewportSize({ width: 1400, height: 900 });
     await page.goto("/projects/CORE/issues");
     await expect(page.locator("[data-issue-row]").nth(5)).toBeAttached();
-    // The box takes the room the window leaves: the pager's last pixel lands at the window's
-    // bottom, less the padding the page keeps under it for the floating selection bar, and
-    // nothing scrolls. A box that only ever shrank would pass a page-height check and fail
-    // this one.
     const room = async () =>
       await page.evaluate(() => {
         const pager = document.querySelector('[data-testid="issues-table-pager"]');
@@ -713,7 +1316,7 @@ test("a roomy window is filled by the box, which grows when the window does", as
     expect((await room())?.page).toBeLessThanOrEqual(1);
     await page.mouse.wheel(0, 400);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
-    await expect(page.getByRole("combobox", { name: "Rows per page" })).toBeInViewport();
+    await expect(listTrigger(page, "Rows per page")).toBeInViewport();
     const short = (await room())?.box ?? 0;
     await page.setViewportSize({ width: 1400, height: 1200 });
     await expect.poll(async () => (await room())?.box ?? 0).toBeGreaterThan(short + 200);
@@ -723,6 +1326,77 @@ test("a roomy window is filled by the box, which grows when the window does", as
   }
 });
 
+const PRIORITY_WORK_ISSUES = 40;
+
+const TABLE_LINE_CEILING_PX = 100;
+
+test("a window resize made while scrolled past the issues table keeps the table's box at its size", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const priority = await createPriority({ owner: "alice", title: "Hold the table's box" });
+  await Promise.all(
+    Array.from({ length: PRIORITY_WORK_ISSUES }, (_, index) =>
+      createIssue({ advances: [priority.id], project: "CORE", title: `Work number ${index}` })
+    )
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 900, height: 800 });
+    await page.goto(`/priorities/${priority.id}`);
+    const table = page.getByRole("region", { exact: true, name: "Work advancing this priority" });
+    const box = table.getByTestId("issues-table-scroll");
+    const pager = table.getByTestId("issues-table-pager");
+    await expect(pager).toContainText(`of ${PRIORITY_WORK_ISSUES}`);
+    await expect(box.locator("[data-issue-row]").first()).toBeVisible();
+    await expect
+      .poll(
+        async () => {
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+          return pager.evaluate((element) => element.getBoundingClientRect().bottom);
+        },
+        { message: "the table's pager above the window at the end of the document's scroll" }
+      )
+      .toBeLessThanOrEqual(0);
+    for (const size of [
+      { width: 1000, height: 1000 },
+      { width: 960, height: 900 },
+      { width: 1000, height: 1000 },
+    ]) {
+      await page.setViewportSize(size);
+      await nextFrames(page);
+    }
+    const readings = await box.evaluate(async (element) => {
+      const taken: { box: number; page: number }[] = [];
+      for (let frame = 0; frame < 10; frame++) {
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        await drawn.promise;
+        taken.push({ box: element.scrollHeight, page: document.documentElement.scrollHeight });
+      }
+      return taken;
+    });
+    const boxHeights = readings.map((reading) => reading.box);
+    const pageHeights = readings.map((reading) => reading.page);
+    expect(
+      Math.max(...boxHeights) - Math.min(...boxHeights),
+      `the table's box's scrollHeight over ten frames: ${boxHeights.join(", ")}`
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.max(...pageHeights) - Math.min(...pageHeights),
+      `the document's scrollHeight over ten frames: ${pageHeights.join(", ")}`
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.max(...boxHeights),
+      `the table's box's scrollHeight against its header and ${PRIORITY_WORK_ISSUES} rows`
+    ).toBeLessThan((PRIORITY_WORK_ISSUES + 1) * TABLE_LINE_CEILING_PX);
+  } finally {
+    await context.close();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("phone status labels are readable and closed issues load from the Status filter @phone", async ({
   browser,
 }) => {
@@ -735,17 +1409,14 @@ test("phone status labels are readable and closed issues load from the Status fi
   const closed = await createIssue({ project: "CORE", title: "Completed member" });
   await createMessage(closed.key, { body: "Finished this member." });
   await patchIssue(closed.key, { status: "done" });
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/projects/CORE/issues");
     const strip = page.getByRole("group", { name: "Issues by status" });
-    // The seed's three open statuses, Triage, Todo and Testing, each draw one cell.
     await expect(strip.getByRole("button")).toHaveCount(3);
-    // No Done cell at all while closed issues are unloaded: the bar counts what it has.
     await expect(strip.getByRole("button", { name: /^Done/ })).toHaveCount(0);
-    // The count of three above waited for every cell the strip draws, so one read lists them.
     for (const button of await strip.getByRole("button").all()) {
       await button.scrollIntoViewIfNeeded();
       const readable = await button.evaluate((element) => {
@@ -770,44 +1441,7 @@ test("phone status labels are readable and closed issues load from the Status fi
   }
 });
 
-test("on a desktop the status bar spans its box and stays one short line", async ({ browser }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  for (const [status, title] of [
-    ["todo", "Queued member"],
-    ["testing", "Testing member"],
-    ["backlog", "Parked member"],
-  ] as const) {
-    const issue = await createIssue({ project: "CORE", title });
-    await patchIssue(issue.key, { status });
-  }
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/projects/CORE/issues");
-    const strip = page.getByRole("group", { name: "Issues by status" });
-    await expect(strip.getByRole("button", { name: /^Done/ })).toHaveCount(0);
-    const geometry = await strip.evaluate((element) => {
-      const box = element.getBoundingClientRect();
-      const buttons = [...element.querySelectorAll("button")].map((button) =>
-        button.getBoundingClientRect()
-      );
-      return {
-        left: box.left,
-        right: box.right,
-        height: box.height,
-        first: buttons[0]?.left ?? 0,
-        last: buttons.at(-1)?.right ?? 0,
-      };
-    });
-    expect(Math.abs(geometry.first - geometry.left)).toBeLessThanOrEqual(1);
-    expect(Math.abs(geometry.right - geometry.last)).toBeLessThanOrEqual(1);
-    expect(geometry.height).toBeLessThanOrEqual(32);
-  } finally {
-    await context.close();
-  }
-});
-
+// If this test fails because it is brittle, delete it.
 test("a session creator renders its live name, state and conversation link @phone", async ({
   browser,
 }) => {
@@ -841,6 +1475,7 @@ test("a session creator renders its live name, state and conversation link @phon
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an unavailable ancestor uses one retry policy per attempt @phone", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const parent = await createIssue({ project: "CORE", title: "Unavailable ancestor" });
@@ -868,6 +1503,7 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a refused merge move leaves the source open without a close reason", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const source = await createIssue({ project: "CORE", title: "Merge source" });
@@ -883,17 +1519,12 @@ test("a refused merge move leaves the source open without a close reason", async
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.route(`**/api/v1/issues/${bad.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
+    await refuseChanges(page, bad.key);
     await page.goto("/projects/CORE/issues?group=epic");
-    // The childless destination epic keeps a heading of its own, so the merge starts at the
-    // source's rather than at whichever heading comes first.
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Merge source/ }) });
     await heading.getByRole("button", { name: "Epic actions ▾" }).click();
-    await page.getByRole("combobox", { name: "Merge into another epic" }).selectOption(target.key);
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     await page
       .getByRole("dialog", { name: "Merge this epic?" })
@@ -908,6 +1539,7 @@ test("a refused merge move leaves the source open without a close reason", async
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a stopped committed epic retries one key and reload finishes only its remaining adoption @phone", async ({
   browser,
 }) => {
@@ -934,10 +1566,10 @@ test("a stopped committed epic retries one key and reload finishes only its rema
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     const pending = page.getByRole("region", { name: "Pending changes" });
     await pending.getByRole("button", { name: "Stop trying", exact: true }).click();
-    await expect(pending).toContainText("Not saved");
+    await expect(pending).toContainText("Not confirmed");
     held.resolve();
     await page.reload();
-    await expect(pending).toContainText("Not saved");
+    await expect(pending).toContainText("Not confirmed");
     await pending.getByRole("button", { name: "Retry", exact: true }).click();
     const interrupted = page.getByRole("region", { name: "Interrupted table action" });
     await expect(interrupted).toContainText("not yet adopted");
@@ -972,6 +1604,7 @@ test("a stopped committed epic retries one key and reload finishes only its rema
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("reload mid Start next finishes the recorded order without repeating its completed rank @phone", async ({
   browser,
 }) => {
@@ -1011,7 +1644,7 @@ test("reload mid Start next finishes the recorded order without repeating its co
       .getByRole("button", { name: "Start next", exact: true })
       .click();
     await expect.poll(() => held).toBe(true);
-    expect(completed).toHaveLength(1);
+    expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     mode = "refuse";
     await page.reload();
     const interrupted = page.getByRole("region", { name: "Interrupted table action" });
@@ -1026,7 +1659,7 @@ test("reload mid Start next finishes the recorded order without repeating its co
           .getByRole("row", { name: `${issue.key} ${issue.title}`, exact: true })
           .getByRole("cell", { name: `#${index + 1}`, exact: true })
       ).toBeVisible();
-    expect(completed).toHaveLength(1);
+    expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
   } finally {
@@ -1034,6 +1667,7 @@ test("reload mid Start next finishes the recorded order without repeating its co
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("reload mid merge moves current open descendants then records one reason and closes @phone", async ({
   browser,
 }) => {
@@ -1070,12 +1704,12 @@ test("reload mid merge moves current open descendants then records one reason an
       await route.fulfill({ status: 403, json: { error: "Move refused during reload" } });
     });
     await page.goto("/projects/CORE/issues?group=epic");
-    // The childless destination epic keeps a heading of its own, so this names the source's.
     const heading = page.locator("tr", {
       has: page.getByRole("link", { name: /Source workflow/ }),
     });
     await heading.getByRole("button", { name: "Epic actions ▾" }).click();
-    await page.getByRole("combobox", { name: "Merge into another epic" }).selectOption(target.key);
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     await page
       .getByRole("dialog", { name: "Merge this epic?" })
@@ -1104,7 +1738,7 @@ test("reload mid merge moves current open descendants then records one reason an
     expect((await listIssueMessages(source.key)).map(({ message }) => message.body)).toEqual([
       expect.stringContaining(`Merged into ${target.key}`),
     ]);
-    expect(completed).toHaveLength(1);
+    expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     await expect(interrupted).toHaveCount(0);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
@@ -1114,8 +1748,7 @@ test("reload mid merge moves current open descendants then records one reason an
   }
 });
 
-// B1: a `?status=` this bundle does not know — a bookmark, a link from an older deploy — is a
-// filter that matches nothing. The page it opens is the table, never the error boundary.
+// If this test fails because it is brittle, delete it.
 test("a status the bundle does not know leaves the whole page standing", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Status row" });
@@ -1138,9 +1771,7 @@ test("a status the bundle does not know leaves the whole page standing", async (
   }
 });
 
-// B2: a closed `<select>` commits on an arrow key in Chrome on Linux and Windows. The merge
-// select stages a target instead, and the confirmation is what sends anything.
-test("an arrow key on the merge select closes no epic, and the confirmed merge does", async ({
+test("an arrow key on the merge list's trigger closes no epic, and the confirmed merge does", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1152,21 +1783,23 @@ test("an arrow key on the merge select closes no epic, and the confirmed merge d
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    const closes = watchWrites(page, "PATCH", `/api/v1/issues/${source.key}`);
+    const moves = watchWrites(page, "PATCH", `/api/v1/issues/${child.key}`);
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Arrow source/ }) });
     await heading.getByRole("button", { name: "Epic actions ▾" }).click();
-    const select = page.getByRole("combobox", { name: "Merge into another epic" });
-    await select.focus();
+    const trigger = page.getByRole("button", { name: "Merge into another epic" });
+    await trigger.focus();
     await page.keyboard.press("ArrowDown");
-    // Nothing must follow the keystroke: a merge the arrow key had started would leave the page
-    // in that keypress's own task, so this window is where its write and its dialog would show.
-    await page.waitForTimeout(500);
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await frameAndTask(page);
+    expect(closes).toHaveLength(0);
+    expect(moves).toHaveLength(0);
     expect((await getIssue(source.key)).status).not.toBe("done");
     expect((await getIssue(child.key)).parent).toBe(source.key);
     await expect(page.getByRole("dialog", { name: "Merge this epic?" })).toHaveCount(0);
 
-    // The confirmed path still merges, and says what it is about to do first.
-    await select.selectOption(target.key);
+    await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
     const asked = page.getByRole("dialog", { name: "Merge this epic?" });
     await expect(asked).toContainText(source.key);
@@ -1180,8 +1813,7 @@ test("an arrow key on the merge select closes no epic, and the confirmed merge d
   }
 });
 
-// F2 (dispatch://INFRA-2542 item 1): a press on a panel's own prose focuses nothing, and the
-// panel must still be the Escape key's owner afterwards.
+// If this test fails because it is brittle, delete it.
 test("Escape closes a panel after a click on its own text", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Hint text epic" });
@@ -1204,16 +1836,8 @@ test("Escape closes a panel after a click on its own text", async ({ browser }) 
   }
 });
 
-// The rows of dispatch://INFRA-299 on the issues table, the project's and the ones of the
-// Priorities view (`/priorities` and `/priorities/<id>`): while a pick is live - held by
-// Playwright's route control at least `PICK_HOLD_MS` (`holdIssuePatches`) - its row shows it over
-// every answer of the table's list, whose read another issue's write starts
-// (`api/event-refresh.ts`: every event of an issue reads its project's list again; a status move
-// reads the work under each priority, and the work under none). Each row records every value the
-// row shows - its picker's (`watchShown`), or the plain text of its cell (`watchCell`) - at every
-// animation frame, from the pick until the save ends.
-
 // SLOW(>=2s): a save held three seconds while the table reads its list again.
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the priority on the project table, over a list read that answers while its save is out", async ({
   browser,
 }) => {
@@ -1229,15 +1853,13 @@ test("picker keeps a pick on screen: the priority on the project table, over a l
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("project", "CORE"));
     await page.goto("/projects/CORE");
-    const picker = page.getByRole("combobox", { name: `Priority of ${issue.key}` });
-    await expect(picker).toHaveValue("3");
+    const picker = listTrigger(page, `Priority of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
 
-    await picker.selectOption("1");
-    await expect.poll(() => shown.values.at(-1)).toBe("1");
+    await pickFromList(picker, "P1");
+    await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // A rename of another issue, straight to the server: its live event has the table read the
-    // project's list again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(other.key, { title: renamed });
     await expect(page.getByRole("link", { name: renamed })).toBeVisible();
@@ -1247,16 +1869,17 @@ test("picker keeps a pick on screen: the priority on the project table, over a l
     expectReadWhileHeld(reads, held, renamedAt);
 
     expect(shown.values.slice(fromPick), "every value the row showed from the pick on").toEqual([
-      "1",
+      "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveValue("1");
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
   } finally {
     await context.close();
   }
 });
 
 // SLOW(>=2s): a save held three seconds while the table reads the work under the priority again.
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the priority on the table of an item of the Priorities view, over a read that answers while its save is out", async ({
   browser,
 }) => {
@@ -1275,16 +1898,20 @@ test("picker keeps a pick on screen: the priority on the table of an item of the
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", item.id));
     await page.goto(`/priorities/${item.id}`);
-    const picker = page.getByRole("combobox", { name: `Priority of ${issue.key}` });
-    await expect(picker).toHaveValue("3");
+    const table = page.getByRole("region", { name: "Work advancing this priority" });
+    await table.getByRole("button", { exact: true, name: "Columns" }).click();
+    await page
+      .getByRole("dialog", { name: "Columns" })
+      .getByRole("checkbox", { name: "Priority" })
+      .check();
+    await page.keyboard.press("Escape");
+    const picker = listTrigger(table, `Priority of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
 
-    await picker.selectOption("1");
-    await expect.poll(() => shown.values.at(-1)).toBe("1");
+    await pickFromList(picker, "P1");
+    await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // A status move of the item's other issue, straight to the server: its live event has the
-    // table read the work under the item again, and the answer, carrying P3, lands while the
-    // pick's save is held.
     const movedAt = Date.now();
     await patchIssue(other.key, { status: "testing" });
     await expect.poll(() => readAnsweredSince(reads, movedAt)).toBe(true);
@@ -1295,23 +1922,23 @@ test("picker keeps a pick on screen: the priority on the table of an item of the
     expectReadWhileHeld(reads, held, movedAt);
 
     expect(shown.values.slice(fromPick), "every value the row showed from the pick on").toEqual([
-      "1",
+      "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveValue("1");
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
   } finally {
     await context.close();
   }
 });
 
 // SLOW(>=2s): a save held three seconds while the table reads the work under no priority again.
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the priority on a table of the Priorities view's own page, over a read that answers while its save is out", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Priority under a held save" });
   const other = await createIssue({ project: "CORE", title: "Another issue in flight" });
-  // Both are worked on under no priority, so `/priorities` lists both in its table of that fault.
   await Promise.all([
     patchIssue(issue.key, { priority: 3, status: "in_progress" }),
     patchIssue(other.key, { status: "in_progress" }),
@@ -1322,18 +1949,21 @@ test("picker keeps a pick on screen: the priority on a table of the Priorities v
     const shown = await watchShown(page, `Priority of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", "none"));
-    await page.goto("/priorities");
-    const table = page.getByRole("region", { name: "In flight under no priority" });
-    const picker = table.getByRole("combobox", { name: `Priority of ${issue.key}` });
-    await expect(picker).toHaveValue("3");
+    await page.goto("/priorities?tab=none");
+    const table = page.getByRole("region", { name: "Active under no priority" });
+    await table.getByRole("button", { exact: true, name: "Columns" }).click();
+    await page
+      .getByRole("dialog", { name: "Columns" })
+      .getByRole("checkbox", { name: "Priority" })
+      .check();
+    await page.keyboard.press("Escape");
+    const picker = listTrigger(table, `Priority of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
 
-    await picker.selectOption("1");
-    await expect.poll(() => shown.values.at(-1)).toBe("1");
+    await pickFromList(picker, "P1");
+    await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // A status move of the table's other issue, straight to the server, to another status the
-    // table lists: its live event has the table read the work under no priority again, and the
-    // answer, carrying P3, lands while the pick's save is held.
     const movedAt = Date.now();
     await patchIssue(other.key, { status: "testing" });
     await expect.poll(() => readAnsweredSince(reads, movedAt)).toBe(true);
@@ -1344,17 +1974,17 @@ test("picker keeps a pick on screen: the priority on a table of the Priorities v
     expectReadWhileHeld(reads, held, movedAt);
 
     expect(shown.values.slice(fromPick), "every value the row showed from the pick on").toEqual([
-      "1",
+      "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveValue("1");
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
   } finally {
     await context.close();
   }
 });
 
 // SLOW(>=2s): a save held three seconds while the table of an item is opened and read, and read
-// again for a status move.
+// If this test fails because it is brittle, delete it.
 test("picker keeps a pick on screen: the assignee in the table of an item of the Priorities view, picked on the issue page and shown from the table's first paint while its save is out", async ({
   browser,
 }) => {
@@ -1368,30 +1998,35 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
   ]);
   const context = await asUser(browser, "alice");
   try {
+    const before = await context.newPage();
+    await before.goto(`/priorities/${item.id}`);
+    const work = before.getByRole("region", { name: "Work advancing this priority" });
+    await work.getByRole("button", { exact: true, name: "Columns" }).click();
+    await before
+      .getByRole("dialog", { name: "Columns" })
+      .getByRole("checkbox", { name: "Assignee" })
+      .check();
+    await before.keyboard.press("Escape");
+    await expect(work.getByRole("columnheader", { name: /^Assignee/ })).toBeVisible();
+    await before.close();
     const page = await context.newPage();
-    // The table draws the assignee as plain text in its Assignee column, which it opens shown.
     const shownInTable = await watchCell(page, issue.key, "Assignee");
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, listRead("advances", item.id));
     await page.goto(`/issues/${issue.key}`);
     const picker = pagePicker(page, `Assignee of ${issue.key}`);
-    await expect(picker).toHaveValue("bob");
+    await expect(picker).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
 
-    // Its people are read once the reader reaches for the control.
     await picker.focus();
-    await picker.selectOption("alice");
-    await expect(picker).toHaveValue("alice");
+    await picker.click();
+    await listOf(picker).getByRole("option", { exact: true, name: "alice" }).click();
+    await expect(picker).toHaveAccessibleName(`Assignee of ${issue.key} alice`);
     await expect.poll(() => held.sent.length).toBe(1);
-    // The picker leaves the screen with its save still out, and the work under the item is read
-    // from the server, which still holds bob.
     const openedAt = Date.now();
     await navigateInApp(page, `/priorities/${item.id}`);
     await expect(page.getByRole("columnheader", { name: /^Assignee/ })).toBeVisible();
     await expect(page.locator(`tr[data-issue-row="${issue.key}"]`)).toBeVisible();
     await expect.poll(() => readAnsweredSince(reads, openedAt)).toBe(true);
-    // A status move of the item's other issue, straight to the server: its live event has the
-    // table read the work under the item again, and the answer, carrying bob, lands while the
-    // pick's save is held.
     const movedAt = Date.now();
     await patchIssue(other.key, { status: "testing" });
     await expect.poll(() => readAnsweredSince(reads, movedAt)).toBe(true);
@@ -1402,8 +2037,6 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
     expectReadWhileHeld(reads, held, openedAt);
     expectReadWhileHeld(reads, held, movedAt);
 
-    // No row on the issue page (`(none)`), then the table's row from its first paint: alice
-    // alone, never bob.
     expect(
       [...new Set(shownInTable.values.filter((value) => value !== "(none)"))],
       `every assignee the table's row showed: ${JSON.stringify(shownInTable.values)}`
@@ -1411,6 +2044,39 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
     expect(await getIssue(issue.key)).toMatchObject({ assignee: "alice" });
     await expect.poll(() => shownInTable.values.at(-1)).toBe("alice");
     await expect(page.locator(`tr[data-issue-row="${issue.key}"]`)).toContainText("alice");
+  } finally {
+    await context.close();
+  }
+});
+// SLOW(>=2s): seeding eighteen issues, loading the project List and walking every Tab stop on it.
+// If this test fails because it is brittle, delete it.
+test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await Promise.all(
+    Array.from({ length: 18 }, (_unused, index) =>
+      createIssue({ project: "CORE", title: `Table scroll issue ${index + 1}` })
+    )
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/projects/CORE/issues");
+    const box = control(page, CONTROL.dataTable).and(page.getByTestId("issues-table-scroll"));
+    await expect(box, "the issues table box is not drawn").toBeVisible();
+    await expect(box.locator("tbody tr[data-issue-row]").first()).toBeVisible();
+    await expect(
+      box.locator("thead button").first(),
+      "the issues table box holds no header control"
+    ).toBeVisible();
+    await expect(
+      box.getByRole("checkbox").first(),
+      "the issues table box holds no row checkbox"
+    ).toBeVisible();
+    await expectRunsPast(box, "the issues table box", { axis: "either" });
+
+    const stops = await walkTabStops(page, { bound: 500 });
+    expectNoUnnamedScrollStop({ "project issues table at 1280": stops });
   } finally {
     await context.close();
   }

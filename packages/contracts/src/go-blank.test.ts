@@ -1,21 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import goUnicodeIsSpace from "../fixtures/go-unicode-isspace.json";
-import { goBlankPattern } from "./go-blank";
+import { goBlankPattern, goTrimSpace } from "./go-blank";
 
 describe("goBlankPattern", () => {
-  // The pattern writes Go's `unicode.IsSpace` set out, and the rows of its readers pin the two
-  // characters a person meets: `dispatch artifact`'s create rows
-  // (packages/envoy-client/src/__tests__/dispatch-execute.test.ts), a rating's reason
-  // (./legion-api.test.ts, packages/pi-shared/src/legion-phase-ops.test.ts) and, for U+0085, a
-  // role's name as the Envoy listener trims it (packages/pi-envoy/extensions/envoy.test.ts).
-  // Nothing but this test holds the whole set, so a hand edit that drops one scalar, or a raise
-  // of Go that moves the set, would otherwise be silent on this side. The committed list is what
-  // both languages read: Go's own predicate is held to it by
-  // TestUnicodeIsSpaceReportsTheCommittedScalars
-  // (packages/envoy/internal/dispatch/text/whitespace_fixture_test.go).
   test("calls blank exactly the scalars the committed list holds", () => {
     const listed = new Set(goUnicodeIsSpace.scalars.map((written) => Number.parseInt(written, 16)));
-    // A code point written twice would make the list shorter than it reads.
     expect(listed.size).toBe(goUnicodeIsSpace.scalars.length);
 
     const blankNotListed: number[] = [];
@@ -58,5 +47,21 @@ describe("goBlankPattern", () => {
         "holds: measure the pattern and the list again together, or the clients and the servers " +
         "read the same text differently."
     );
+  });
+});
+
+describe("goTrimSpace", () => {
+  test("cuts from both ends what Go's strings.TrimSpace cuts, and nothing else", () => {
+    const rows: Array<[string, string]> = [
+      ["cases.txt\u0085", "cases.txt"],
+      ["\u0085cases.txt", "cases.txt"],
+      ["notes.md\uFEFF", "notes.md\uFEFF"],
+      ["\uFEFFnotes.md", "\uFEFFnotes.md"],
+      ["\t x \n", "x"],
+      ["\t\n\v\f\r \u0085\u00A0\u1680\u2000\u200A\u2028\u2029\u202F\u205F\u3000", ""],
+      ["", ""],
+      [" a \u0085 b ", "a \u0085 b"],
+    ];
+    expect(rows.map(([text]) => [text, goTrimSpace(text)])).toEqual(rows);
   });
 });

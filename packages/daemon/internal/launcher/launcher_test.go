@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
+	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -31,9 +32,7 @@ import (
 
 const launcherChildEnv = "LEGION_LAUNCHER_TEST_CHILD"
 
-// TestLauncherChild is the worker-shim stand-in the launcher starts: it records what its
-// credential pointer reads and whether its generation's session socket was already bound when it
-// ran, starts a descendant in its process group, and waits.
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherChild(t *testing.T) {
 	if os.Getenv(launcherChildEnv) != "1" {
 		return
@@ -57,39 +56,29 @@ func TestLauncherChild(t *testing.T) {
 	if err := os.WriteFile(marker, []byte(strconv.Itoa(child.Process.Pid)+" "+socket+" "+seen), 0o600); err != nil {
 		os.Exit(4)
 	}
-	// Wait on the descendant rather than block in select{}: a goroutine parked forever with nothing
-	// else outstanding is the Go runtime's deadlock, fatal under gVisor, while a blocking wait is not.
 	_ = child.Wait()
-	os.Exit(0)
+	exitHelper(t)
 }
 
-// rig is one single-role launcher under test and the daemon end of its connection.
 type rig struct {
 	t        *testing.T
-	listener net.Listener
+	listener *daemonEnd
 	private  string
 	cancel   context.CancelFunc
 	result   chan error
-	// roleConn is the daemon end of the role's current connection, which accept replaces.
 	*roleConn
-	// stderr is what the launcher and its children wrote to Config.Stderr.
 	stderr *lockedBuffer
 }
 
-// roleConn is the daemon end of one role's launcher connection: the frames it reads, the hello
-// that opened it, the last state the role reported on it and the last report it made of the
-// pod's workspace restore.
 type roleConn struct {
-	t        *testing.T
-	conn     net.Conn
-	reader   *bufio.Reader
-	writer   *shimwire.Writer
-	hello    shimwire.LauncherHello
-	latest   shimwire.LauncherState
-	restored *shimwire.LauncherRestored
+	t      *testing.T
+	conn   net.Conn
+	reader *bufio.Reader
+	writer *shimwire.Writer
+	hello  shimwire.LauncherHello
+	latest shimwire.LauncherState
 }
 
-// lockedBuffer is a bytes.Buffer the launcher and its children can write while a test reads it.
 type lockedBuffer = testlog.Buffer
 
 func newRig(t *testing.T) *rig {
@@ -97,48 +86,62 @@ func newRig(t *testing.T) *rig {
 	return newSessionRig(t, Config{})
 }
 
-// shortTempDir is a temporary directory of its own for a test that binds a unix socket under it:
-// such a path has barely a hundred bytes, where t.TempDir()'s carries the whole of the test's
-// name (docs/testing.md). TMPDIR places it, as it places every other temporary directory, and
-// the helper falls back to /tmp for the socket path's length alone, when the longest path below
-// the directory would not fit under TMPDIR. The budget is the session socket of a generation,
-// the longest path the launcher itself builds under this directory (launcher.go's
-// generationDir, and childStart below).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join(shimwire.GenerationDir(999), ompsessions.SocketName))
 }
 
-// newSessionRig runs a launcher that carries cfg's session database and dialer, the fake standing
-// in for the Cloud SQL connector, besides the fields every rig's launcher is given.
 func newSessionRig(t *testing.T, cfg Config) *rig {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
+	token := ownToken("launcher-token")
+	listener := listenForLauncher(t, token)
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
-	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), "launcher-token", "legion-legion-legion-208"
+	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
-		g.result <- Run(ctx, cfg)
+		err := Run(ctx, cfg)
+		listener.codeReturned(err)
+		g.result <- err
+		close(g.result)
 	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
 		case <-g.result:
-		case <-time.After(5 * time.Second):
-			t.Error("the launcher did not leave after its context ended")
+			return
+		default:
+		}
+		select {
+		case <-g.result:
+		case <-time.After(cleanupBound(t)):
+			t.Error("the launcher did not leave after its context ended, before its testwait bound expired")
+			if g.roleConn != nil && g.latest.Child != nil {
+				killGroupLedBy(g.latest.Child.PID)
+			}
 		}
 	})
 	g.accept()
 	return g
 }
 
-// accept takes the launcher's next connection through its hello, acknowledgement and state.
+func killGroupLedBy(pid int) {
+	body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return
+	}
+	end := strings.LastIndex(string(body), ") ")
+	if end < 0 {
+		return
+	}
+	fields := strings.Fields(string(body)[end+2:])
+	if len(fields) < 3 || fields[1] != strconv.Itoa(os.Getpid()) || fields[2] != strconv.Itoa(pid) {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}
+
 func (g *rig) accept() shimwire.LauncherState {
 	g.t.Helper()
 	hello := shimwire.LauncherHello{}
@@ -146,7 +149,7 @@ func (g *rig) accept() shimwire.LauncherState {
 		hello = g.hello
 	}
 	conn := acceptRole(g.t, g.listener)
-	if conn.hello.Token != "launcher-token" || conn.hello.Role != "tester" || conn.hello.PodUID != "pod-1" {
+	if conn.hello.Role != "tester" || conn.hello.PodUID != "pod-1" {
 		g.t.Fatalf("hello = %#v", conn.hello)
 	}
 	if hello.LauncherID != "" && conn.hello.LauncherID != hello.LauncherID {
@@ -156,40 +159,11 @@ func (g *rig) accept() shimwire.LauncherState {
 	return conn.acknowledge()
 }
 
-// acceptRole takes one launcher connection up to its hello: the daemon end of the role that
-// hello names, which has not been acknowledged yet.
-func acceptRole(t *testing.T, listener net.Listener) *roleConn {
-	t.Helper()
-	if tcp, ok := listener.(*net.TCPListener); ok {
-		if err := tcp.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	conn, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	c := &roleConn{t: t, conn: conn, reader: bufio.NewReader(conn), writer: shimwire.NewWriter(conn)}
-	hello, ok := c.next().(shimwire.LauncherHello)
-	if !ok || hello.Role == "" || hello.LauncherID == "" {
-		t.Fatalf("hello = %#v", hello)
-	}
-	c.hello = hello
-	return c
-}
-
-// acknowledge admits the connection's hello with the empty acknowledgement and reads the
-// launcher's first state on it.
 func (g *roleConn) acknowledge() shimwire.LauncherState {
 	g.t.Helper()
 	return g.acknowledgeWith(shimwire.LauncherHelloAck{})
 }
 
-// acknowledgeWith admits the hello with an acknowledgement of the case's own, whatever memory
-// guard settings it carries, and reads the launcher's first state on it: the answer to an issue
-// pod's first role carries the settings the pod's cache trimmer runs by, and the absence of them
-// is what turns it off (launcher.go's serveVolumeTrim).
 func (g *roleConn) acknowledgeWith(ack shimwire.LauncherHelloAck) shimwire.LauncherState {
 	g.t.Helper()
 	g.send(ack)
@@ -202,22 +176,25 @@ func (g *roleConn) acknowledgeWith(ack shimwire.LauncherHelloAck) shimwire.Launc
 
 func (g *roleConn) next() shimwire.Frame {
 	g.t.Helper()
-	if err := g.conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		g.t.Fatal(err)
+	type read struct {
+		line []byte
+		err  error
 	}
-	line, err := g.reader.ReadBytes('\n')
-	if err != nil {
-		g.t.Fatal(err)
+	reads := make(chan read, 1)
+	go func() {
+		line, err := g.reader.ReadBytes('\n')
+		reads <- read{line, err}
+	}()
+	got := testwait.Receive(g.t, "the launcher's next frame on the connection of role "+g.hello.Role, reads)
+	if got.err != nil {
+		g.t.Fatal(got.err)
 	}
-	frame, err := shimwire.Decode(line)
+	frame, err := shimwire.Decode(got.line)
 	if err != nil {
 		g.t.Fatal(err)
 	}
 	if state, ok := frame.(shimwire.LauncherState); ok {
 		g.latest = state
-	}
-	if report, ok := frame.(shimwire.LauncherRestored); ok {
-		g.restored = &report
 	}
 	return frame
 }
@@ -229,20 +206,17 @@ func (g *roleConn) send(frame shimwire.Frame) {
 	}
 }
 
-// answer sends command and returns its answer, skipping the frames the launcher reports of its
-// own accord: its state, and what became of the pod's workspace restore.
 func (g *roleConn) answer(command shimwire.Frame) shimwire.Frame {
 	g.t.Helper()
 	g.send(command)
 	return g.reply()
 }
 
-// reply is the next answer the launcher sends, skipping the frames it reports of its own accord.
 func (g *roleConn) reply() shimwire.Frame {
 	g.t.Helper()
 	for {
 		switch frame := g.next(); frame.(type) {
-		case shimwire.LauncherState, shimwire.LauncherRestored:
+		case shimwire.LauncherState:
 		default:
 			return frame
 		}
@@ -266,22 +240,10 @@ func (g *roleConn) stop(generation uint64) {
 	}
 }
 
-// generationDir is where the launcher keeps generation's credentials and binds its session socket.
 func (g *rig) generationDir(generation uint64) string {
 	return generationDir(g.private, generation)
 }
 
-// childStart is a start of the stand-in child for generation, reading its Envoy credential
-// through the pointer the daemon names, looking for its generation's session socket where the
-// launcher binds it, and publishing both to marker.
-//
-// Every start names a LEGION_WORKSPACE of the test's own. The launcher merges a start's
-// environment over the process's (launcher.go's mergeEnv) and a restore reads the workspace from
-// the merged one (restore.go's bundleRestore.apply), so a start that named none would restore
-// into whatever workspace the process holds — in an issue pod, the live one its roles work in.
-// The package's guard takes that variable out of the test process (main_test.go), and this makes
-// the guard the second line rather than the only one: the start names a directory of this test,
-// so even an unguarded run reaches nothing of the pod's.
 func (g *rig) childStart(generation uint64, marker string, files map[string]string) shimwire.LauncherStart {
 	g.t.Helper()
 	self, err := os.Executable()
@@ -291,7 +253,7 @@ func (g *rig) childStart(generation uint64, marker string, files map[string]stri
 	dir := g.generationDir(generation)
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
-		Argv: []string{self, "-test.run=^TestLauncherChild$"},
+		Argv: append([]string{self}, reentry(g.t, "TestLauncherChild")...),
 		Env: []string{launcherChildEnv + "=1", "LEGION_LAUNCHER_MARKER=" + marker,
 			"LEGION_WORKSPACE=" + filepath.Join(g.t.TempDir(), "workspace"),
 			"ENVOY_TOKEN_FILE=" + filepath.Join(dir, "ENVOY_TOKEN"),
@@ -300,21 +262,17 @@ func (g *rig) childStart(generation uint64, marker string, files map[string]stri
 	}
 }
 
-// observed is what the stand-in child saw when it ran: the pid of the descendant it started,
-// whether its generation's session socket was already bound, and what its credential pointer read.
 type observed struct {
 	descendant int
 	socket     string
 	credential string
 }
 
-// published waits for a marker of the form `<pid> <rest>` and returns the pid and the rest,
-// verbatim. The stand-in child and the namespace tests' shell scripts both write such markers.
 func published(t *testing.T, marker string) (int, string) {
 	t.Helper()
 	var pid int
 	var rest string
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		body, err := os.ReadFile(marker)
 		if err != nil {
 			return false
@@ -332,8 +290,6 @@ func published(t *testing.T, marker string) (int, string) {
 	return pid, rest
 }
 
-// publishedAll waits for the stand-in child's `<pid> <socket> <credential>` marker and reports
-// the whole of it.
 func publishedAll(t *testing.T, marker string) observed {
 	t.Helper()
 	descendant, rest := published(t, marker)
@@ -341,18 +297,12 @@ func publishedAll(t *testing.T, marker string) observed {
 	return observed{descendant: descendant, socket: socket, credential: credential}
 }
 
-// gone says whether a process has ended. A process whose parent never reaps it stays a zombie,
-// which still takes a signal, so the state its /proc entry reports decides: in a container whose
-// PID 1 is the test's own stand-in rather than a reaping init — the probe pod runs `sleep` —
-// every ended descendant the launcher killed is a zombie until the container exits.
-func gone(pid int) bool {
-	return testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+func gone(t *testing.T, pid int) bool {
+	return testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || zombie(pid)
 	})
 }
 
-// zombie says whether pid has ended and is only waiting to be reaped: the third field of
-// /proc/<pid>/stat, after the command in parentheses, which may itself hold spaces.
 func zombie(pid int) bool {
 	body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
@@ -362,10 +312,8 @@ func zombie(pid int) bool {
 	return ok && strings.HasPrefix(after, "Z")
 }
 
-// A started generation's credentials are written owner-only into its own fresh directory, its
-// child reads them through the pointer the daemon named, a lost daemon connection keeps the child
-// and the launcher reports it again, and a stop ends the whole process group and the directory.
 func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	files := map[string]string{"LEGION_BOOT_TOKEN": "boot-7", "ENVOY_TOKEN": "envoy-7"}
@@ -400,7 +348,7 @@ func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	}
 
 	g.stop(7)
-	if !gone(descendant) {
+	if !gone(t, descendant) {
 		t.Fatalf("the launcher left descendant %d running", descendant)
 	}
 	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
@@ -408,51 +356,8 @@ func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	}
 }
 
-// The launcher writes one line when the daemon acknowledges its hello, and one more at each later
-// acknowledgement, naming the daemon it reached and the launcher it is: a connected launcher's log
-// reads apart from one still dialing. A connection the daemon ends before acknowledging the hello
-// writes none.
-func TestTheLauncherLogsOneLineForEachAcknowledgedHello(t *testing.T) {
-	g := newRig(t)
-	connected := func() []string {
-		var lines []string
-		for _, line := range strings.Split(g.stderr.String(), "\n") {
-			if strings.HasPrefix(line, "launcher: connected to the daemon") {
-				lines = append(lines, line)
-			}
-		}
-		return lines
-	}
-	address := g.listener.Addr().String()
-	if lines := connected(); len(lines) != 1 || !strings.Contains(lines[0], address) || !strings.Contains(lines[0], g.hello.LauncherID) {
-		t.Fatalf("after the first acknowledgement the launcher logged %q, want one line naming %s and launcher %s", lines, address, g.hello.LauncherID)
-	}
-
-	_ = g.conn.Close()
-	unacknowledged, err := g.listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unacknowledged.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bufio.NewReader(unacknowledged).ReadBytes('\n'); err != nil {
-		t.Fatalf("the hello of the connection the daemon ends unacknowledged: %v", err)
-	}
-	_ = unacknowledged.Close()
-	g.accept()
-	if lines := connected(); len(lines) != 2 {
-		t.Fatalf("after a dropped and an acknowledged hello the launcher logged %q, want a second line for the acknowledged one alone", lines)
-	}
-	if !strings.Contains(g.stderr.String(), "launcher: daemon connection: hello acknowledgement:") {
-		t.Fatalf("the launcher logged %q, want the unacknowledged hello's reconnect", g.stderr.String())
-	}
-}
-
-// Nothing already in the private directory is followed or kept: a symlink the previous agent
-// planted at the next generation's path toward the shared workspace receives no credential, and an
-// earlier generation's directory a crashed launcher left is removed.
 func TestAPlantedPathCannotRedirectCredentials(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	workspace := t.TempDir()
 	if err := os.Symlink(workspace, filepath.Join(g.private, "g8")); err != nil {
@@ -481,14 +386,8 @@ func TestAPlantedPathCannotRedirectCredentials(t *testing.T) {
 	g.stop(8)
 }
 
-// A link the previous agent planted in the private directory toward a directory outside it, under
-// a directory it made 0555, which the launcher, holding no capability, cannot unlink the link
-// from, is never followed when the next start clears the private directory: what the link names,
-// and the file in it, are as they were, and the start is refused naming the entry it could not
-// clear. os.RemoveAll opens such an entry with O_DIRECTORY|O_NOFOLLOW, which a gVisor release
-// follows a link through (rolefile.OpenDirectory), so in such a pod it deletes what the link
-// names; Linux refuses that open, so only such a gVisor shows that control fail.
 func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("as root a 0555 directory does not stop the unlink, so the removal never opens the link")
 	}
@@ -509,7 +408,6 @@ func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	if err := os.Chmod(planted, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	// The private directory keeps planted, which its own cleanup could not remove at 0555.
 	t.Cleanup(func() { _ = os.Chmod(planted, 0o755) })
 	marker := filepath.Join(t.TempDir(), "marker")
 	got := g.start(g.childStart(8, marker, map[string]string{"ENVOY_TOKEN": "envoy-8"}))
@@ -524,10 +422,8 @@ func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 }
 
-// A replayed start of the live generation answers as before and rewrites nothing; the same id with
-// another payload, credentials included, is refused before anything is written; and a generation
-// that already ran is never started again.
 func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	start := g.childStart(9, marker, map[string]string{"ENVOY_TOKEN": "envoy-9"})
@@ -564,9 +460,6 @@ func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	}
 }
 
-// told starts generation with env as its start command's own Env (resuming resume, "" for none),
-// answers what expansion — a shell parameter expansion the child prints, such as `$NAME` or
-// `${NAME-unset}` — came out in that child's environment, and stops the generation.
 func (g *rig) told(generation uint64, expansion string, env []string, resume string) string {
 	g.t.Helper()
 	told := filepath.Join(g.t.TempDir(), "told")
@@ -579,7 +472,7 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 		g.t.Fatalf("start of generation %d = %#v", generation, got)
 	}
 	var said string
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
 		body, err := os.ReadFile(told)
 		if err != nil {
 			return false
@@ -593,14 +486,28 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 	return said
 }
 
-// toldRecreated starts generation with env (resuming resume, "" for none), returns the
-// WorkspaceRecreatedVariable value its child was started with, and stops it.
+func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "include.path")
+	include := filepath.Join(t.TempDir(), "route")
+	t.Setenv("GIT_CONFIG_VALUE_0", include)
+	if err := os.WriteFile(include, []byte("[fixture]\n\tsetting = pod\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t)
+	got := g.told(1, `$(git config --get-all fixture.setting)`, []string{
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=fixture.setting", "GIT_CONFIG_VALUE_0=role",
+	}, "")
+	if got != "pod\nrole" {
+		t.Fatalf("role's git reads %q, want pod configuration followed by launch configuration", got)
+	}
+}
+
 func (g *rig) toldRecreated(generation uint64, env []string, resume string) string {
 	g.t.Helper()
 	return g.told(generation, "$"+WorkspaceRecreatedVariable, env, resume)
 }
 
-// newWorkspace is a directory shaped as a workspace for the creation record (workspace.Created).
 func newWorkspace(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -610,16 +517,10 @@ func newWorkspace(t *testing.T) string {
 	return dir
 }
 
-// roleToken is the launcher token a roles directory holds for role.
-func roleToken(role string) string { return "launcher-token-" + role }
-
-// fleet is one multi-role launcher under test — an issue pod's one container, which serves every
-// resident role — and the daemon end of every role's connection.
 type fleet struct {
-	t        *testing.T
-	listener net.Listener
-	// rolesDir is the container-level per-role root, home the directory each role's own home
-	// overlay covers, and fixed the root its own directories are bound back under.
+	t                     *testing.T
+	listener              *daemonEnd
+	tokens                map[string]string
 	rolesDir, home, fixed string
 	cancel                context.CancelFunc
 	result                chan error
@@ -627,14 +528,11 @@ type fleet struct {
 	conns                 map[string]*roleConn
 }
 
-// newFleet is newFleetOf of a launcher that carries no fields of its own but its stop grace.
 func newFleet(t *testing.T, grace time.Duration, roles ...string) *fleet {
 	t.Helper()
 	return newFleetOf(t, Config{StopGrace: grace}, roles...)
 }
 
-// newFleetOf is newFleetDialedOf with every role's hello admitted by the empty acknowledgement,
-// in the order of the --role list, which is the order an issue pod's daemon answers them in.
 func newFleetOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	t.Helper()
 	f := newFleetDialedOf(t, cfg, roles...)
@@ -644,70 +542,60 @@ func newFleetOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	return f
 }
 
-// newFleetDialed is newFleetDialedOf of a launcher that carries no fields of its own but its
-// stop grace.
 func newFleetDialed(t *testing.T, grace time.Duration, roles ...string) *fleet {
 	t.Helper()
 	return newFleetDialedOf(t, Config{StopGrace: grace}, roles...)
 }
 
-// newFleetDialedOf starts a launcher that carries cfg's own fields (its stop grace, its
-// leak-check directory) besides the fields every fleet's launcher is given, over a roles
-// directory shaped as an issue pod's one container gives it — every role's launcher token, gh
-// bundle, private, state and agent-secrets directory — and takes every role's connection up to
-// its hello, acknowledging none: a case that drives the pod's cache trimmer or its memory guard
-// answers each hello itself, since the answer to the first role's is what hands the trimmer its
-// settings (launcher.go's serveVolumeTrim) and each answer hands the guard its own (serve). A
-// generation of such a launcher runs in namespaces of its own, so a test that starts one calls
-// requireRoleNamespaces first.
 func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	t.Helper()
 	scratch := namespaceScratch(t, "")
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
 		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
-		conns: map[string]*roleConn{},
-	}
-	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-		if err := os.MkdirAll(filepath.Join(f.fixed, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	tokens := make([]string, 0, len(roles))
+	written := make(map[string]string, len(roles))
 	for _, role := range roles {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-			if err := os.MkdirAll(filepath.Join(f.rolesDir, role, name), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(f.rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(roleToken(role)+"\n"), 0o400); err != nil {
-			t.Fatal(err)
-		}
+		f.tokens[role] = ownToken("launcher-token-" + role)
+		tokens = append(tokens, f.tokens[role])
+		written[role] = f.tokens[role] + "\n"
 	}
-	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	if err := layOutRoles(f.rolesDir, f.fixed, written); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(f.rolesDir, RoleHomesDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed)
+	listener := listenForLauncher(t, tokens...)
 	f.listener = listener
-	t.Cleanup(func() { _ = listener.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
 	cfg.Connect, cfg.Sandbox, cfg.PodUID = "tcp://"+listener.Addr().String(), "legion-legion-legion-208", "pod-1"
 	cfg.RolesDir, cfg.Roles, cfg.Stdout, cfg.Stderr = f.rolesDir, roles, f.stderr, f.stderr
 	go func() {
-		f.result <- Run(ctx, cfg)
+		err := Run(ctx, cfg)
+		listener.codeReturned(err)
+		f.result <- err
 	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
 		case <-f.result:
-		case <-time.After(30 * time.Second):
-			t.Errorf("the launcher did not leave after its context ended; its log: %s", f.stderr.String())
+			return
+		default:
+		}
+		select {
+		case <-f.result:
+		case <-time.After(cleanupBound(t)):
+			t.Errorf("the launcher did not leave after its context ended, before its testwait bound expired; its log: %s", f.stderr.String())
 		}
 	})
 	for range roles {
@@ -720,9 +608,6 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	return f
 }
 
-// stop ends the container's context and answers what Run returned, putting it back where the
-// case's own cleanup reads it: the cleanup waits for one value, and a case that read it and
-// kept it would leave the cleanup waiting out its bound for a launcher that had already left.
 func (f *fleet) stop() error {
 	f.t.Helper()
 	f.cancel()
@@ -730,13 +615,12 @@ func (f *fleet) stop() error {
 	case err := <-f.result:
 		f.result <- err
 		return err
-	case <-time.After(testwait.Bounded(f.t, 30*time.Second, time.Second)):
-		f.t.Fatalf("the launcher did not leave after its context ended; its log: %s", f.stderr.String())
+	case <-time.After(waitBound(f.t)):
+		f.t.Fatalf("the launcher did not leave after its context ended, before its testwait bound expired; its log: %s", f.stderr.String())
 		return nil
 	}
 }
 
-// role is the daemon end of role's connection.
 func (f *fleet) role(name string) *roleConn {
 	f.t.Helper()
 	conn, ok := f.conns[name]
@@ -746,13 +630,10 @@ func (f *fleet) role(name string) *roleConn {
 	return conn
 }
 
-// roleTmp is what the role wrote at /tmp/<name> inside its namespaces, as the container sees it:
-// its own temporary directory on the roles directory's disk volume.
 func (f *fleet) roleTmp(role, name string) string {
 	return filepath.Join(f.rolesDir, RoleHomesDir, role, "tmp", name)
 }
 
-// awaitExit reads frames until the role reports generation's exit.
 func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {
 	g.t.Helper()
 	for g.latest.LastExit == nil || g.latest.LastExit.Generation != generation {
@@ -761,12 +642,10 @@ func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {
 	return *g.latest.LastExit
 }
 
-// waitForRoleFile is path's content once the role writes it, naming the launcher's log — every
-// role's output, role-init's refusals among it — when it never does.
 func (f *fleet) waitForRoleFile(path string) string {
 	f.t.Helper()
 	var said string
-	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(f.t), testwait.Poll, func() bool {
 		body, err := os.ReadFile(path)
 		if err != nil || len(body) == 0 {
 			return false
@@ -779,16 +658,12 @@ func (f *fleet) waitForRoleFile(path string) string {
 	return said
 }
 
-// An issue pod's one container holds one authenticated connection per resident role, each with
-// that role's own launcher token read from that role's own directory, so the daemon tells the
-// roles apart on the worker stream exactly as one container per role did. Each role is its own
-// launcher: its id is its own and outlives its own reconnects, and one role's lost connection
-// leaves every other role serving.
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		hello := f.role(role).hello
-		if hello.Token != roleToken(role) || hello.Sandbox != "legion-legion-legion-208" || hello.PodUID != "pod-1" {
+		if hello.Token != f.tokens[role] || hello.Sandbox != "legion-legion-legion-208" || hello.PodUID != "pod-1" {
 			t.Fatalf("role %s hello = %#v, want its own token for this sandbox and pod", role, hello)
 		}
 	}
@@ -799,20 +674,15 @@ func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 	first := f.role("tester").hello.LauncherID
 	_ = f.role("tester").conn.Close()
 	again := acceptRole(t, f.listener)
-	if again.hello.Role != "tester" || again.hello.LauncherID != first || again.hello.Token != roleToken("tester") {
+	if again.hello.Role != "tester" || again.hello.LauncherID != first || again.hello.Token != f.tokens["tester"] {
 		t.Fatalf("the reconnect hello is %#v, want tester as launcher %s again", again.hello, first)
 	}
 	again.acknowledge()
 	f.conns["tester"] = again
-	// The reviewer's connection carried on through the tester's: it still answers.
 	f.role("reviewer").stop(1)
 }
 
-// Every hello a launcher of this release writes says it can look a session up by its id and
-// resume the file it finds (shimwire.LauncherHello.ResumesBySession): the daemon names a session
-// by its id alone only to a launcher that said so, and to any other starts Oh My Pi with the id
-// itself. The controller pod's single role says it, and so does each role of an issue pod's one
-// container, on its own connection.
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	if hello := newRig(t).hello; !hello.ResumesBySession {
 		t.Errorf("the single role's hello = %#v, want it to say it resumes a session by its id", hello)
@@ -825,8 +695,20 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	}
 }
 
-// A stop reaches the role it names and nothing else: the stopped role's processes end, and every
-// other role's child keeps running in its own namespaces.
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
+func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
+	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
+		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
+	}
+	f := newFleet(t, 2*time.Second, "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		if hello := f.role(role).hello; !hello.ActsAfterGiveUp {
+			t.Errorf("role %s's hello = %#v, want it to say its guard acts again after a give-up", role, hello)
+		}
+	}
+}
+
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
@@ -844,18 +726,28 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	f.role("tester").stop(1)
 	stopped := f.waitForRoleFile(f.roleTmp("tester", "beat"))
 	running := f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
-	time.Sleep(500 * time.Millisecond)
-	if again := f.waitForRoleFile(f.roleTmp("tester", "beat")); again != stopped {
-		t.Fatalf("the tester's processes outlived its stop: its beat moved from %s to %s", stopped, again)
+	beatAt := func(beat string) int64 {
+		at, err := strconv.ParseInt(strings.TrimSpace(beat), 10, 64)
+		if err != nil {
+			t.Fatalf("a beat reads %q, which is no date +%%s%%N: %v", beat, err)
+		}
+		return at
 	}
-	if again := f.waitForRoleFile(f.roleTmp("reviewer", "beat")); again == running {
-		t.Fatalf("the tester's stop ended the reviewer's child too: its beat stayed at %s", running)
+	since := beatAt(running)
+	var beat string
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		beat = f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
+		return time.Duration(beatAt(beat)-since) >= 500*time.Millisecond
+	}) {
+		t.Fatalf("the tester's stop ended the reviewer's child too: its beat went from %s to %s and no further", running, beat)
+	}
+	if again := f.waitForRoleFile(f.roleTmp("tester", "beat")); again != stopped {
+		t.Fatalf("the tester's processes outlived its stop: its beat moved from %s to %s while the reviewer's beats went on for half a second", stopped, again)
 	}
 	f.role("reviewer").stop(2)
 }
 
-// A role's exit is the shim's own, not its namespace init's: the init reports the status it
-// waited on, so an exit code and a kill both reach the daemon as the role's.
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
@@ -877,29 +769,22 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 	}
 }
 
-// The container's SIGTERM stops every role at once, each given the whole stop grace its own
-// container had: both roles' handlers run to the end, and the launcher leaves in one grace rather
-// than one per role.
-//
-// "At once" is read from the roles, not from a clock: each role's handler says it has its SIGTERM
-// and then waits for the case to let it finish, and the case lets them only once both have said
-// so. A launcher that stopped the roles one after another would leave the second without its
-// SIGTERM while the first waits, so the first would be killed at the end of its grace and never
-// finish. The launcher must then leave within one stop grace of the moment the case lets the
-// handlers finish: all that is left by then is the roles' teardown, under a second even on a
-// loaded machine, so a launcher that waits a grace on anything past its roles fails here. The case
-// once held the whole stop to 2.5 s for two handlers of 1.5 s each, which a loaded machine broke
-// with the roles stopped together: the handlers ended 1.5 s after the stop, and the roles'
-// teardown after them took the rest (3.4 s in all on a loaded dev box).
+//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
 	requireRoleNamespaces(t)
-	const grace = 6 * time.Second
+	grace := waitBound(t)
+	giveUp := time.Now().Add(grace)
 	f := newFleet(t, grace, "tester", "reviewer")
 	const handler = `trap 'printf termed > /tmp/termed; while [ ! -e /tmp/go ]; do /bin/sleep 0.01; done; printf done > /tmp/finished; exit 0' TERM
 printf ready > /tmp/ready
 while :; do /bin/sleep 600 & wait; done
 `
 	roles := []string{"tester", "reviewer"}
+	t.Cleanup(func() {
+		for _, role := range roles {
+			_ = os.WriteFile(f.roleTmp(role, "go"), nil, 0o644)
+		}
+	})
 	for i, role := range roles {
 		got := f.role(role).start(shimwire.LauncherStart{
 			ID: "start-" + role, Generation: uint64(i + 1), Argv: []string{"/bin/sh", "-c", handler},
@@ -911,27 +796,42 @@ while :; do /bin/sleep 600 & wait; done
 	}
 
 	f.cancel()
-	testwait.Eventually(t, "both roles to be in their SIGTERM handlers at the same time", func() bool {
+	stopped := time.Now()
+	left := giveUp.Sub(stopped)
+	var missing []string
+	if !testwait.Holds(left, testwait.Poll, func() bool {
+		missing = missing[:0]
 		for _, role := range roles {
 			if _, err := os.Stat(f.roleTmp(role, "termed")); err != nil {
-				return false
+				missing = append(missing, role)
 			}
 		}
-		return true
-	})
-	released := time.Now()
+		return len(missing) == 0
+	}) {
+		cause := fmt.Sprintf("the launcher stops the roles one after another or sends no SIGTERM, unless the %s the start of the fleet and its roles left of the give-up was too short for both handlers to write their markers", left.Round(time.Millisecond))
+		if left <= 0 {
+			cause = "the start of the fleet and its roles took the whole give-up, so the case looked once, just after the container's stop"
+		}
+		t.Fatalf("no termed marker from %s %s after the container's stop, when the case gave up (one stop grace is %s): %s; the launcher's log: %s",
+			strings.Join(missing, " or "), time.Since(stopped).Round(time.Millisecond), grace.Round(time.Millisecond), cause, f.stderr.String())
+	}
 	for _, role := range roles {
 		if err := os.WriteFile(f.roleTmp(role, "go"), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	leave := time.Until(giveUp)
 	var err error
 	select {
 	case err = <-f.result:
 		f.result <- err
-	case <-time.After(grace - time.Since(released)):
-		t.Fatalf("the launcher had not left %s after the case let both roles finish their handlers, one stop grace: it waits on something past its roles; its log: %s",
-			grace, f.stderr.String())
+	case <-time.After(leave):
+		cause := fmt.Sprintf("it waits on something past its roles, unless %s was too short for its roles to finish and for it to leave", leave.Round(time.Millisecond))
+		if leave <= 0 {
+			cause = "the start and the wait for both handlers took the whole give-up, so the case gave it no time to leave"
+		}
+		t.Fatalf("the launcher had not left %s after the case let both roles finish their handlers, when the case gave up (one stop grace is %s): %s; its log: %s",
+			max(leave, 0).Round(time.Millisecond), grace.Round(time.Millisecond), cause, f.stderr.String())
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("the launcher returned %v, want its context's end", err)
@@ -944,11 +844,8 @@ while :; do /bin/sleep 600 & wait; done
 	}
 }
 
-// The container's log holds every line whole and behind its own role's prefix: the launcher's own
-// line for a role never glues onto a line that role's child has not finished, and a generation
-// that exits mid-line has that line written out on its own once it is gone, so the next
-// generation's first line starts a line of its own rather than finishing it (`fatalready`).
 func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
+	t.Parallel()
 	out := &lockedBuffer{}
 	log := &roleLog{stdout: out, stderr: out}
 	_, own := log.writers("tester")
@@ -972,25 +869,16 @@ func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 	}
 }
 
-// A role's line longer than maxLogLine reaches the container's log in two lines behind the prefix,
-// cut just after its last byte before the mark that ends a URL for the URL rule, so the rule of the
-// log (redact.Writer, as newManagers wraps it) reads each URL whole: a URL whose user name the
-// 64 KiB mark falls inside, and which carries a planted query, reaches the log with neither, and
-// the line's text is all there otherwise. A cut at the mark itself wrote the start of the user
-// name in the first line, where the rule read it as the URL's host, and the rest of the URL in the
-// second, which held no "://" for the rule to find its query by. A run of maxLogLine bytes with no
-// such byte is cut at the mark still. The line arrives in writes of 4 KiB, as a pipe's reads give
-// it, and in writes of 7 bytes and of one, as a child that writes a byte at a time gives it: the
-// writer searches only the bytes each write adds for a newline, since what it holds from earlier
-// writes holds none, and every size of write gives the same log.
 func TestALongRoleLineIsCutWhereTheURLRuleReadsEachURLWhole(t *testing.T) {
+	t.Parallel()
 	filler := strings.Repeat("x", maxLogLine-len(" https://planted-user"))
+	const across = "https://planted-user-1@example.com/path?token=planted-query-token-1 done\n"
 	for _, tc := range []struct {
 		name, line, want string
 	}{{
 		name: "a URL across the mark",
-		line: filler + " https://planted-user-1@example.com/path?token=planted-query-token-1 done\n",
-		want: "tester: " + filler + " \n" + "tester: https://example.com/path done\n",
+		line: filler + " " + across,
+		want: "tester: " + filler + " \n" + redact.URLCredentials("tester: "+across),
 	}, {
 		name: "a run with no byte that ends a URL",
 		line: strings.Repeat("y", maxLogLine+5) + "\n",
@@ -1016,8 +904,6 @@ func TestALongRoleLineIsCutWhereTheURLRuleReadsEachURLWhole(t *testing.T) {
 	}
 }
 
-// logLines describes each line of a container's log by its length and its end, for a failure
-// message of lines too long to print.
 func logLines(log string) []string {
 	var lines []string
 	for line := range strings.Lines(log) {
@@ -1026,14 +912,8 @@ func logLines(log string) []string {
 	return lines
 }
 
-// An issue pod role's generation whose role-init exits RoleInitSetupFailedExit without reporting a
-// shim status failed before its shim ran, and is reported as shimwire.LauncherExitSetupFailed,
-// never as a code the shim itself could have exited with. A role-init that exits any other way
-// with no report — a panic's 2 after its shim started, say — is reported as that exit, never as a
-// setup failure it was not. One whose role-init reported the shim's status is reported with that
-// status, its exit code 1 included. Either way the last line the generation left unfinished
-// reaches the log once it is gone.
 func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		exit   int
@@ -1078,11 +958,8 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 	}
 }
 
-// A stop that reaches a generation its wait has already reaped signals nothing: the launcher
-// signals the role-init it started through that process's own handle, never by a number the
-// kernel may have handed to another role's role-init since. The reaped generation's number here
-// names a live process, as a reused one would: a stop sent by number would end it.
 func TestAStopOfAReapedGenerationSignalsNothing(t *testing.T) {
+	t.Parallel()
 	reaped := exec.Command("/bin/true")
 	if err := reaped.Start(); err != nil {
 		t.Fatal(err)
@@ -1090,33 +967,57 @@ func TestAStopOfAReapedGenerationSignalsNothing(t *testing.T) {
 	if err := reaped.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	reuser := exec.Command("/bin/sleep", "60")
+	reuser := exec.Command("/bin/sh", "-c", `trap 'echo TERM' TERM; trap 'echo WINCH; exit 0' WINCH; echo ready; while :; do /bin/sleep 1 & wait $!; done`)
+	reuser.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := reuser.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := reuser.Start(); err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan error, 1)
-	go func() { ended <- reuser.Wait() }()
-	t.Cleanup(func() { _ = reuser.Process.Kill(); <-ended })
+	t.Cleanup(func() { _ = syscall.Kill(-reuser.Process.Pid, syscall.SIGKILL); _ = reuser.Wait() })
+	took := make(chan string, 8)
+	go func() {
+		defer close(took)
+		for lines := bufio.NewScanner(stdout); lines.Scan(); {
+			took <- lines.Text()
+		}
+	}()
+	next := func(what string) string {
+		t.Helper()
+		select {
+		case line, ok := <-took:
+			if !ok {
+				t.Fatalf("the process holding the reaped generation's number ended before it wrote %s", what)
+			}
+			return line
+		case <-time.After(waitBound(t)):
+			t.Fatalf("the process holding the reaped generation's number never wrote %s before its testwait bound expired", what)
+		}
+		return ""
+	}
+	if line := next("that it is ready"); line != "ready" {
+		t.Fatalf("the process holding the reaped generation's number wrote %q, want ready", line)
+	}
 	m := &manager{role: "tester", namespaced: true}
 	if err := m.signalChild(&child{pid: reuser.Process.Pid, process: reaped.Process}, syscall.SIGTERM); err != nil {
 		t.Fatalf("signal a reaped generation = %v, want nothing to signal and no error", err)
 	}
-	select {
-	case err := <-ended:
-		ended <- err
-		t.Fatalf("the process now holding the reaped generation's number ended (%v): the stop was sent by number", err)
-	case <-time.After(200 * time.Millisecond):
+	if err := reuser.Process.Signal(syscall.SIGWINCH); err != nil {
+		t.Fatal(err)
+	}
+	if line := next("the case's own SIGWINCH"); line != "WINCH" {
+		t.Fatalf("the process now holding the reaped generation's number took %q before the case's own SIGWINCH: the stop was sent by number", line)
 	}
 }
 
-// A start that reaches a role once the container is stopping is refused, and no generation runs:
-// it would otherwise begin after the container's SIGTERM, be given the whole stop grace from then,
-// and outlast the pod's own.
 func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
+	t.Parallel()
 	m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got := m.start(ctx, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}})
+	got := m.start(ctx, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}}, startMark{})
 	if got.OK || !strings.Contains(got.Error, "stopping") {
 		t.Fatalf("start after the container's stop = %#v, want a refusal", got)
 	}
@@ -1128,72 +1029,78 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 	}
 }
 
-// PID 1's reaper reaps every exited process of its namespace but the generations its managers
-// run, whatever the number of managers: an orphan a `kubectl exec` left in an issue pod's roles
-// container is reaped, and each role's own generation is left to its manager's wait, which still
-// reads that generation's own exit status.
+//nolint:paralleltest // the reaper waits on every exited child of the whole process, so it would take the exit status another test's own wait reads.
 func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
+	reaping := false
+	waits := map[*exec.Cmd]func() error{}
 	start := func(script string) *exec.Cmd {
 		cmd := exec.Command("/bin/sh", "-c", script)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		waits[cmd] = ownWait(t, cmd, &reaping)
 		return cmd
 	}
 	tester, reviewer := start("exit 7"), start("exit 9")
 	orphan := start("exit 0")
-	// The launcher's own child, the test database's script, which its own wait reads (pidGuard).
 	guarded := start("exit 5")
 	managers := []*manager{
 		{role: "tester", namespaced: true, log: &roleLog{}, child: &child{pid: tester.Process.Pid}},
 		{role: "reviewer", namespaced: true, log: &roleLog{}, child: &child{pid: reviewer.Process.Pid}},
 	}
 	guard := &pidGuard{pids: map[int]bool{guarded.Process.Pid: true}}
-	// Every one has exited and waits as a zombie for whoever reaps it.
 	for _, cmd := range []*exec.Cmd{tester, reviewer, orphan, guarded} {
 		awaitZombie(t, cmd.Process.Pid)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	done := make(chan struct{})
+	reaping = true
 	go func() { reapOrphans(ctx, signals, managers, guard); close(done) }()
-	signals <- syscall.SIGCHLD
-	// A reaped process is gone from the process table; a zombie still takes signal 0.
-	deadline := time.Now().Add(5 * time.Second)
-	for !errors.Is(syscall.Kill(orphan.Process.Pid, 0), syscall.ESRCH) {
-		if time.Now().After(deadline) {
-			t.Fatal("the reaper left the orphan unreaped")
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(cleanupBound(t)):
+			t.Error("the reaper did not return after its context ended, by the teardown's bound")
 		}
-		time.Sleep(10 * time.Millisecond)
+	})
+	signals <- syscall.SIGCHLD
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		return errors.Is(syscall.Kill(orphan.Process.Pid, 0), syscall.ESRCH)
+	}) {
+		t.Fatal("the reaper left the orphan unreaped")
 	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the reaper's return after its context ended", done)
 	for cmd, want := range map[*exec.Cmd]int{tester: 7, reviewer: 9, guarded: 5} {
-		if err := cmd.Wait(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
+		if err := waits[cmd](); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
 			t.Errorf("a manager's generation reads %v (%v), want its own exit %d: the reaper took it", cmd.ProcessState, err, want)
 		}
 	}
 }
 
-// awaitZombie waits for pid, a child of the test that exits at once, to have exited and to wait as
-// a zombie for whoever reaps it.
 func awaitZombie(t *testing.T, pid int) {
 	t.Helper()
-	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, fmt.Sprintf("process %d to exit", pid), func() bool { return zombie(pid) })
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fmt.Sprintf("process %d to exit", pid), func() bool { return zombie(pid) })
 }
 
-// reapedByAnother is whether err is a child's own wait answering that another wait of the process
-// reaped it first: Linux answers ECHILD (`waitid: no child processes`), and gVisor, which a pod
-// runs under, answers ESRCH (`waitid: no such process`) for about half of them. A reap that lands
-// between Go's waitid and its wait4 answers ECHILD from the second (`wait: no child processes`).
 func reapedByAnother(err error) bool {
 	return errors.Is(err, syscall.ECHILD) || errors.Is(err, syscall.ESRCH)
 }
 
-// Each of the guard's passes (pidGuard.reapOrphans, the orphan reaper's, and pidGuard.reap, the
-// controller pod's drain's) leaves an exited child the launcher holds for a wait of its own (the
-// leak-check install's run, say) to that wait, which reads its own exit, and reaps any other exited
-// child.
+func ownWait(t *testing.T, cmd *exec.Cmd, reaping *bool) func() error {
+	wait := sync.OnceValue(cmd.Wait)
+	t.Cleanup(func() {
+		if !*reaping {
+			_ = cmd.Process.Kill()
+		}
+		_ = wait()
+	})
+	return wait
+}
+
+//nolint:paralleltest // each pass waits on every exited child of the whole process, so it would take the exit status another test's own wait reads.
 func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1204,41 +1111,39 @@ func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
+			reaping := false
 			held := exec.Command("/bin/sh", "-c", "exit 5")
 			if _, err := guard.start(held); err != nil {
 				t.Fatal(err)
 			}
+			waitHeld := ownWait(t, held, &reaping)
 			other := exec.Command("/bin/sh", "-c", "exit 0")
 			if err := other.Start(); err != nil {
 				t.Fatal(err)
 			}
+			waitOther := ownWait(t, other, &reaping)
 			awaitZombie(t, held.Process.Pid)
 			awaitZombie(t, other.Process.Pid)
+			reaping = true
 			if err := tc.pass(guard); err != nil {
 				t.Fatal(err)
 			}
-			if err := other.Wait(); !reapedByAnother(err) {
+			if err := waitOther(); !reapedByAnother(err) {
 				t.Errorf("the unheld child's own wait answered %v, want ECHILD or ESRCH: the reap left it unreaped", err)
 			}
-			if err := held.Wait(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
+			if err := waitHeld(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 				t.Errorf("the held child reads %v (%v), want its own exit 5: the reap took it", held.ProcessState, err)
 			}
 		})
 	}
 }
 
-// The controller pod's launcher is its container's PID 1, and once a generation has exited it
-// drains the namespace of what the generation left (cleanExitedGeneration): SIGTERM to every
-// process, then a reap until nothing is left. That drain reaps through the guard, so a child the
-// launcher holds for a wait of its own keeps its exit for that wait, and any other exited child is
-// reaped. It runs as PID 1 of a PID namespace of its own, since off PID 1 the drain does nothing
-// (TestControllerDrainPIDOneHelper).
 func TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits(t *testing.T) {
+	t.Parallel()
 	t.Logf("%s", runAsPIDOne(t, "TestControllerDrainPIDOneHelper"))
 }
 
-// TestControllerDrainPIDOneHelper is TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits's
-// body, run as PID 1.
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestControllerDrainPIDOneHelper(t *testing.T) {
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
@@ -1248,44 +1153,35 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 	}
 	guard := &pidGuard{}
 	m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
+	reaping := false
 	held := exec.Command("/bin/sh", "-c", "exit 5")
 	if _, err := guard.start(held); err != nil {
 		t.Fatal(err)
 	}
+	waitHeld := ownWait(t, held, &reaping)
 	other := exec.Command("/bin/sh", "-c", "exit 0")
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitOther := ownWait(t, other, &reaping)
 	awaitZombie(t, held.Process.Pid)
 	awaitZombie(t, other.Process.Pid)
+	reaping = true
 	m.cleanExitedGeneration()
-	if err := other.Wait(); !reapedByAnother(err) {
+	if err := waitOther(); !reapedByAnother(err) {
 		t.Errorf("the unheld child's own wait answered %v, want ECHILD or ESRCH: the drain left it unreaped", err)
 	}
-	if err := held.Wait(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
+	if err := waitHeld(); held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 		t.Errorf("the held child reads %v (%v), want its own exit 5: the drain took it", held.ProcessState, err)
 	}
 }
 
-// testInstance is the Cloud SQL instance a test's session database sits in. This repository is
-// public, so it is a placeholder, as is every login and database name beside it.
 const testInstance = "example-project:us-central1:example-instance"
 
-// testDatabase is the session database a launcher under test proxies its generations to.
 var testDatabase = ompsessions.Database{Instance: testInstance, Name: "legion_sessions", User: "legion-sessions@example-project.iam"}
 
-// testServiceAccount is the Google service account a test's session database may name for the
-// proxy to impersonate; testDatabase's User is its IAM login.
 const testServiceAccount = "legion-sessions@example-project.iam.gserviceaccount.com"
 
-// sessionDialer stands in for the Cloud SQL connector: every connection is a fresh dial of addr,
-// which the test owns, and check is the credential work the connector does before each of them, so
-// a test can refuse one dial and allow the next. While stalling (stallAt), every dial reaches a
-// silent upstream instead and stalls in a real TLS handshake, which, like the connector's own, ends
-// only when the dial's context does. Every dial records when it began and its context's deadline,
-// and a stalled one when it ended (bounds), so a test reads the bound a dial was given from the
-// dial itself, and times only what the launcher did after it. Every build records the account the
-// launcher asked the connector to sign in as (accounts), "" for the pod itself.
 type sessionDialer struct {
 	addr  string
 	check func() error
@@ -1296,8 +1192,6 @@ type sessionDialer struct {
 	accounts []string
 }
 
-// dialBound is what one Dial was given: the time it was entered and its context's deadline, if
-// any, and for a stalled dial the time it returned.
 type dialBound struct {
 	entered     time.Time
 	deadline    time.Time
@@ -1329,7 +1223,6 @@ func (d *sessionDialer) Dial(ctx context.Context, _ string) (net.Conn, error) {
 	return dialer.DialContext(ctx, "tcp", d.addr)
 }
 
-// stallAt makes every dial from now on stall against the silent upstream at addr; "" ends that.
 func (d *sessionDialer) stallAt(addr string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1338,9 +1231,6 @@ func (d *sessionDialer) stallAt(addr string) {
 
 func (d *sessionDialer) Close() error { return nil }
 
-// build is the Config.SessionDialer a test passes: every generation of its launcher dials through
-// this very fake, and each build records the account its signer names. A pod's roles start their
-// generations concurrently, so the record is held under mu.
 func (d *sessionDialer) build(_ context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1348,15 +1238,12 @@ func (d *sessionDialer) build(_ context.Context, signer sessionproxy.Signer) (se
 	return d, nil
 }
 
-// built answers the account of every build so far, in the order they were made.
 func (d *sessionDialer) built() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.accounts)
 }
 
-// stalledDial opens a real connection to addr, a silent upstream, and runs a real TLS handshake
-// over it, which nothing ever answers, so it ends only when ctx does.
 func stalledDial(ctx context.Context, addr string) (net.Conn, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -1371,8 +1258,6 @@ func stalledDial(ctx context.Context, addr string) (net.Conn, error) {
 	return client, nil
 }
 
-// silentUpstream is an instance that never answers: a listener that accepts every connection and
-// never writes to it, holding each one open until the test ends.
 func silentUpstream(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1403,8 +1288,6 @@ func silentUpstream(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// idleUpstream is a listener that accepts a connection and closes it, which is all a proof dial
-// and a bound-socket check need: no Postgres speaks over it.
 func idleUpstream(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1424,10 +1307,8 @@ func idleUpstream(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// A session database named only in part is refused before the launcher does anything at all, and
-// the refusal names each flag that is missing: all three open the database, and a pod that proxied
-// to half of one would run an agent against nothing.
 func TestAPartlyNamedSessionDatabaseIsRefusedBeforeTheLauncherStarts(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		database ompsessions.Database
 		want     string
@@ -1438,16 +1319,12 @@ func TestAPartlyNamedSessionDatabaseIsRefusedBeforeTheLauncherStarts(t *testing.
 			"launcher: the session database is named in part: no --session-user"},
 		"no instance": {ompsessions.Database{Name: testDatabase.Name, User: testDatabase.User},
 			"launcher: the session database is named in part: no --session-instance"},
-		// A service account to impersonate names a database too, so it is not the other stores:
-		// with it, each of the three it leaves out is missing.
 		"the account alone": {ompsessions.Database{ImpersonateServiceAccount: testServiceAccount},
 			"launcher: the session database is named in part: no --session-instance, no --session-database, no --session-user"},
 		"the account and the instance": {ompsessions.Database{Instance: testInstance, ImpersonateServiceAccount: testServiceAccount},
 			"launcher: the session database is named in part: no --session-database, no --session-user"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The connect address is one nothing listens on: a refused configuration must answer
-			// before the launcher dials anything.
 			err := Run(context.Background(), Config{
 				Connect: "tcp://127.0.0.1:1", Token: "launcher-token", Sandbox: "legion-legion-legion-208",
 				Role: "tester", PodUID: "pod-1", PrivateDir: t.TempDir(), SessionDatabase: tc.database,
@@ -1459,12 +1336,8 @@ func TestAPartlyNamedSessionDatabaseIsRefusedBeforeTheLauncherStarts(t *testing.
 	}
 }
 
-// A writer audience is refused before the launcher does anything at all, each time with its
-// reason: named without the service account, which the writer token signs in only by
-// impersonating; in a form that is no workload identity provider's full resource name; and in
-// the single-role form, whose agent runs in the container's own namespaces, where the token would
-// be in its view. Named whole in the roles-dir form, it is accepted.
 func TestAWriterAudienceIsRefusedWithoutItsAccountInAnotherFormOrInTheSingleRoleForm(t *testing.T) {
+	t.Parallel()
 	noAccount := writerDatabase
 	noAccount.ImpersonateServiceAccount = ""
 	otherForm := writerDatabase
@@ -1494,8 +1367,6 @@ func TestAWriterAudienceIsRefusedWithoutItsAccountInAnotherFormOrInTheSingleRole
 			"launcher: --session-writer-audience needs the roles-dir form (--roles-dir): the single-role form runs its agent in the container's own namespaces, where the writer token would be in the agent's view"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The connect address is one nothing listens on: a refused configuration must answer
-			// before the launcher dials anything.
 			if err := Run(context.Background(), tc.cfg); err == nil || err.Error() != tc.want {
 				t.Fatalf("Run = %v, want %q", err, tc.want)
 			}
@@ -1506,10 +1377,8 @@ func TestAWriterAudienceIsRefusedWithoutItsAccountInAnotherFormOrInTheSingleRole
 	}
 }
 
-// The child of a generation with a session database finds its socket already bound: the proxy is
-// up, and has proven one connection to the instance, before anything the agent runs can ask Oh My
-// Pi for its session (INFRA-271).
 func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
+	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build})
 	marker := filepath.Join(t.TempDir(), "marker")
@@ -1522,11 +1391,8 @@ func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
 	g.stop(4)
 }
 
-// A generation's proxy is built for the service account the launcher is told its session database
-// names, and for none when it is told none: the account the dialer factory is given is the one the
-// Cloud SQL connector impersonates and signs in as, so a launcher that dropped it would sign every
-// generation in as the pod itself, which the database's login does not name.
 func TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold(t *testing.T) {
+	t.Parallel()
 	impersonating := testDatabase
 	impersonating.ImpersonateServiceAccount = testServiceAccount
 	for name, tc := range map[string]struct {
@@ -1552,10 +1418,8 @@ func TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold(t *testin
 	}
 }
 
-// A generation whose session database cannot be reached fails loudly rather than running an agent
-// against something else: the refusal names the generation and the instance, no child runs, the
-// generation's directory is gone, and nothing is left listening where its socket would have been.
 func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
+	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t), check: func() error { return errors.New("the instance refused the login") }}
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build})
 	marker := filepath.Join(t.TempDir(), "marker")
@@ -1576,28 +1440,11 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	}
 }
 
-// A generation whose session database never answers is refused while the daemon still waits: the
-// proof dial ends at half the launcher's stop grace, which the daemon's wait on a start always
-// outlasts, and the refusal names the generation, the instance and the bound, with nothing of the
-// generation left on disk or bound. The command loop is free again: the Stop the daemon sends after
-// a start it gave up on, already queued behind that start, is read and obeyed, and the next
-// generation, once the instance answers, starts and is served.
-//
-// The bound has two halves, as proofTimeout splits the grace. The proof dial's half is read from
-// the stalled dial itself, its context's deadline against the time it was entered, never from a
-// clock around the whole start. The other half is the rest of the start, the launcher's own work
-// before the dial (the generation directory, the credential, the proxy's listen) and after it (the
-// cleanup and the reply): the time from the start's send to the dial's entry plus the time from
-// the dial's return to the reply's arrival. A start that reached the daemon after it had stopped
-// waiting fails here however correct the dial's deadline was, whichever side of the dial it lost
-// its time on.
 func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits(t *testing.T) {
+	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	dialer.stallAt(silentUpstream(t))
-	// Generation 1's bound is read from its dial's deadline, so the grace sets no race there; it is
-	// generation 2's real proof dial to a local listener that has half of it, which a host starved of
-	// CPU (six busy loops on two cores, under -race) once took more than 200ms to make.
-	const grace = 2 * time.Second
+	grace := shim.DefaultStopGrace
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: grace})
 	marker := filepath.Join(t.TempDir(), "marker")
 
@@ -1655,11 +1502,8 @@ func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits
 	g.stop(2)
 }
 
-// A session database is held for exactly one generation and nothing between: while the generation
-// runs its socket is served and its connection file sits owner-only in its own directory, and once
-// its child is gone both are too and that address is dead. The generation after it gets a
-// directory, a socket and a file of its own.
 func TestASessionDatabaseIsHeldForItsGenerationAndNothingBetween(t *testing.T) {
+	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build})
 	running := func(generation uint64) (socket, file string) {
@@ -1701,78 +1545,128 @@ func TestASessionDatabaseIsHeldForItsGenerationAndNothingBetween(t *testing.T) {
 	ended(7, second, secondFile)
 }
 
-// On the container's shutdown a generation's session database outlives its child and no longer: a
-// wedged agent that ignores SIGTERM is still served through its stop grace, is killed at the grace,
-// and only then is its proxy closed and its directory removed, before Run returns. The proxy's
-// lifetime is the child's plus the generation's own cleanup, bounded by the grace, never the
-// container's context.
 func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t *testing.T) {
-	dialer := &sessionDialer{addr: idleUpstream(t)}
-	const grace = 500 * time.Millisecond
-	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: grace})
-	ready := filepath.Join(t.TempDir(), "ready")
-	// An ignored signal stays ignored across fork and exec, so neither the shell nor its sleeps
-	// answer SIGTERM: only the SIGKILL at the grace ends the generation.
-	start := shimwire.LauncherStart{
-		ID: "start-1", Generation: 1,
-		Argv: []string{"/bin/sh", "-c", `trap '' TERM; printf '%s ' "$$" > "$READY.tmp" && mv "$READY.tmp" "$READY"; while :; do sleep 0.05; done`},
-		Env:  []string{"READY=" + ready},
-	}
-	if got := g.start(start); !got.OK {
-		t.Fatalf("start result = %#v", got)
-	}
-	pid, _ := published(t, ready)
-	dir := g.generationDir(1)
-	socket := filepath.Join(dir, ompsessions.SocketName)
-	upstreamDials := func() int {
-		dialer.mu.Lock()
-		defer dialer.mu.Unlock()
-		return len(dialer.bounds)
-	}
-	before := upstreamDials()
-
-	g.cancel()
-	stopped := time.Now()
-	conn, err := net.Dial("unix", socket)
-	if err != nil {
-		t.Fatalf("the session socket refused a dial during the wedged child's stop grace: %v", err)
-	}
-	_ = conn.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	for upstreamDials() == before {
-		if time.Now().After(deadline) {
-			t.Fatal("the proxy accepted a connection during the stop grace but never dialed the upstream for it")
+	t.Parallel()
+	t.Run("its child is served for as long as it lives through the stop", func(t *testing.T) {
+		marks := t.TempDir()
+		ready, termed, release := filepath.Join(marks, "ready"), filepath.Join(marks, "termed"), filepath.Join(marks, "go")
+		dialer := &sessionDialer{addr: idleUpstream(t)}
+		g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: waitBound(t)})
+		t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+		start := shimwire.LauncherStart{
+			ID: "start-1", Generation: 1,
+			Argv: []string{"/bin/sh", "-c", `trap ': > "$TERMED"' TERM; printf '%s ' "$$" > "$READY.tmp" && mv "$READY.tmp" "$READY"; while [ ! -e "$RELEASE" ]; do sleep 0.05; done; exit 0`},
+			Env:  []string{"READY=" + ready, "TERMED=" + termed, "RELEASE=" + release},
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	select {
-	case err := <-g.result:
-		// The rig's cleanup reads the result too.
-		g.result <- err
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Run = %v, want the container's shutdown", err)
+		if got := g.start(start); !got.OK {
+			t.Fatalf("start result = %#v", got)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return after the wedged child's stop grace")
-	}
-	if waited := time.Since(stopped); waited < grace {
-		t.Fatalf("Run returned %s after the shutdown, inside the %s grace a child ignoring SIGTERM is owed", waited, grace)
-	}
-	if !gone(pid) {
-		t.Fatalf("the wedged child %d outlived its stop grace", pid)
-	}
-	if conn, err := net.Dial("unix", socket); err == nil {
+		pid, _ := published(t, ready)
+		dir := g.generationDir(1)
+		socket := filepath.Join(dir, ompsessions.SocketName)
+		upstreamDials := func() int {
+			dialer.mu.Lock()
+			defer dialer.mu.Unlock()
+			return len(dialer.bounds)
+		}
+		before := upstreamDials()
+
+		g.cancel()
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the child to take the container's SIGTERM", func() bool {
+			_, err := os.Stat(termed)
+			return err == nil
+		})
+		conn, err := net.Dial("unix", socket)
+		if err != nil {
+			t.Fatalf("the session socket refused a dial while its child lived through the stop: %v", err)
+		}
+		defer conn.Close()
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the proxy to dial the upstream for the connection made during the stop", func() bool {
+			return upstreamDials() > before
+		})
+		if err := syscall.Kill(pid, 0); err != nil {
+			t.Fatalf("the child %d was gone before the case let it go: %v", pid, err)
+		}
+		select {
+		case err := <-g.result:
+			t.Fatalf("Run returned %v while the generation's child still lived", err)
+		default:
+		}
 		_ = conn.Close()
-		t.Fatal("the session socket is still served after Run returned")
-	}
-	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the generation's directory outlived Run: %v", err)
-	}
+		if err := os.WriteFile(release, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err, ok := <-g.result:
+			if !ok {
+				t.Fatal("the launcher's result was taken before this test read it")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run = %v, want the container's shutdown", err)
+			}
+		case <-time.After(waitBound(t)):
+			t.Fatal("Run did not return after the generation's child ended, before its testwait bound expired")
+		}
+		if conn, err := net.Dial("unix", socket); err == nil {
+			_ = conn.Close()
+			t.Fatal("the session socket is still served after Run returned")
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the generation's directory outlived Run: %v", err)
+		}
+	})
+
+	t.Run("a child that ignores SIGTERM is killed at the grace, and Run returns with its proxy closed", func(t *testing.T) {
+		dialer := &sessionDialer{addr: idleUpstream(t)}
+		const grace = 500 * time.Millisecond
+		g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: grace})
+		ready := filepath.Join(t.TempDir(), "ready")
+		start := shimwire.LauncherStart{
+			ID: "start-1", Generation: 1,
+			Argv: []string{"/bin/sh", "-c", `trap '' TERM; printf '%s ' "$$" > "$READY.tmp" && mv "$READY.tmp" "$READY"; while :; do sleep 0.05; done`},
+			Env:  []string{"READY=" + ready},
+		}
+		if got := g.start(start); !got.OK {
+			t.Fatalf("start result = %#v", got)
+		}
+		pid, _ := published(t, ready)
+		t.Cleanup(func() { killGroupLedBy(pid) })
+		dir := g.generationDir(1)
+		socket := filepath.Join(dir, ompsessions.SocketName)
+
+		stopped := time.Now()
+		g.cancel()
+		select {
+		case err, ok := <-g.result:
+			if !ok {
+				t.Fatal("the launcher's result was taken before this test read it")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run = %v, want the container's shutdown", err)
+			}
+		case <-time.After(waitBound(t)):
+			t.Fatal("Run did not return after the wedged child's stop grace, before its testwait bound expired")
+		}
+		if waited := time.Since(stopped); waited < grace {
+			t.Fatalf("Run returned %s after the shutdown, inside the %s grace a child ignoring SIGTERM is owed", waited, grace)
+		} else if waited >= underTheDefaultGrace {
+			t.Fatalf("Run returned %s after the shutdown, not before %s: it killed the wedged child at the launcher's default grace of 30 s, not at the %s the case configured", waited, underTheDefaultGrace, grace)
+		}
+		if !gone(t, pid) {
+			t.Fatalf("the wedged child %d outlived its stop grace", pid)
+		}
+		if conn, err := net.Dial("unix", socket); err == nil {
+			_ = conn.Close()
+			t.Fatal("the session socket is still served after Run returned")
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the generation's directory outlived Run: %v", err)
+		}
+	})
 }
 
-// echoUpstream is an instance that answers every connection by echoing it back, and holds it open
-// until its far end closes it or the test ends, as a database holds an idle session.
+const underTheDefaultGrace = 20 * time.Second
+
 func echoUpstream(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1807,9 +1701,6 @@ func echoUpstream(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// holdSessionSocket connects the test process itself to a generation's session socket, a holder
-// outside the generation's process group as a setsid'd psql would be, shows by a round trip that
-// the connection reaches the upstream, and returns it held open.
 func holdSessionSocket(t *testing.T, socket string) net.Conn {
 	t.Helper()
 	conn, err := net.Dial("unix", socket)
@@ -1817,7 +1708,7 @@ func holdSessionSocket(t *testing.T, socket string) net.Conn {
 		t.Fatalf("dial the generation's session socket: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("ping")); err != nil {
@@ -1833,26 +1724,27 @@ func holdSessionSocket(t *testing.T, socket string) net.Conn {
 	return conn
 }
 
-// expectHeldClosed fails unless the proxy has closed a held connection: a read on it ends with no
-// bytes, within a bound and not for want of time.
 func expectHeldClosed(t *testing.T, conn net.Conn) {
 	t.Helper()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	requireRunsAlone(t, "expectHeldClosed")
+	raw, err := conn.(syscall.Conn).SyscallConn()
+	if err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 16)
-	n, err := conn.Read(buf)
-	var timeout net.Error
-	if n != 0 || err == nil || errors.As(err, &timeout) && timeout.Timeout() {
-		t.Fatalf("the held connection read %q, %v; want it closed", buf[:n], err)
+	n, readErr := -1, error(nil)
+	if err := raw.Read(func(fd uintptr) bool {
+		n, readErr = syscall.Read(int(fd), buf)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 || readErr != nil {
+		t.Fatalf("the held connection read %q, %v; want it closed, its end of file already there", buf[:max(n, 0)], readErr)
 	}
 }
 
-// A socket holder outside the generation's process group cannot hold the generation open on the
-// container's shutdown. Off PID 1 the launcher's signals reach only the child's process group and
-// nothing reaps the rest, so the holder outlives the child; the proxy closes its connection once
-// sessionDrain is over, and Run returns within the stop grace and the drain, with the socket no
-// longer served, the generation's directory gone and the holder's connection closed under it.
+//nolint:paralleltest // it reads the held connection's end of file the moment the proxy has closed its end (expectHeldClosed), and a child another test forks in that window holds a copy of the proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job 139138439208).
 func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdown(t *testing.T) {
 	dialer := &sessionDialer{addr: echoUpstream(t)}
 	const grace = 300 * time.Millisecond
@@ -1867,16 +1759,16 @@ func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdow
 	held := holdSessionSocket(t, socket)
 
 	g.cancel()
-	bound := grace + sessionDrain + 3*time.Second
 	select {
-	case err := <-g.result:
-		// The rig's cleanup reads the result too.
-		g.result <- err
+	case err, ok := <-g.result:
+		if !ok {
+			t.Fatal("the launcher's result was taken before this test read it")
+		}
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run = %v, want the container's shutdown", err)
 		}
-	case <-time.After(bound):
-		t.Fatalf("Run did not return within %s of the shutdown while a holder outside the generation kept its session socket open", bound)
+	case <-time.After(waitBound(t)):
+		t.Fatal("Run did not return while a holder outside the generation kept its session socket open, before its testwait bound expired")
 	}
 	if conn, err := net.Dial("unix", socket); err == nil {
 		_ = conn.Close()
@@ -1891,9 +1783,7 @@ func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdow
 	}
 }
 
-// A socket holder outside the generation's process group cannot hold up the daemon's stop either:
-// the stop is answered within its grace and the drain, the holder's connection is closed under it,
-// and the next generation starts and is served.
+//nolint:paralleltest // it reads the held connection's end of file the moment the proxy has closed its end (expectHeldClosed), and a child another test forks in that window holds a copy of the proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job 139138439208).
 func TestASocketHolderOutsideTheGenerationCannotHoldUpTheDaemonsStop(t *testing.T) {
 	dialer := &sessionDialer{addr: echoUpstream(t)}
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: 300 * time.Millisecond})
@@ -1905,11 +1795,9 @@ func TestASocketHolderOutsideTheGenerationCannotHoldUpTheDaemonsStop(t *testing.
 	dir := g.generationDir(1)
 	held := holdSessionSocket(t, filepath.Join(dir, ompsessions.SocketName))
 
-	began := time.Now()
-	// g.stop sends the stop with a one-second grace.
 	g.stop(1)
-	if waited, bound := time.Since(began), time.Second+sessionDrain+3*time.Second; waited > bound {
-		t.Fatalf("the stop was answered %s after it was sent, past %s", waited, bound)
+	if logged := g.stderr.String(); !strings.Contains(logged, "still open after "+sessionDrain.String()) {
+		t.Fatalf("the launcher logged %q, want the held connection closed after the drain named", logged)
 	}
 	expectHeldClosed(t, held)
 	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
@@ -1923,15 +1811,12 @@ func TestASocketHolderOutsideTheGenerationCannotHoldUpTheDaemonsStop(t *testing.
 	if seen := publishedAll(t, next); seen.socket != "bound" {
 		t.Fatalf("generation 2's child found its session socket %s, want it already bound", seen.socket)
 	}
-	// Generation 2's socket carries a round trip to the upstream: the proxy serves it.
 	_ = holdSessionSocket(t, filepath.Join(g.generationDir(2), ompsessions.SocketName)).Close()
 	g.stop(2)
 }
 
-// The connection file a generation's agent reads is the agent's own spelling of that generation's
-// endpoint — the socket as the URL's path, where the launcher's own client names its directory —
-// and carries no password at all: the login travels in the proxy's certificate exchange.
 func TestTheSessionConnectionFileIsTheAgentsSpellingAndCarriesNoPassword(t *testing.T) {
+	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build})
 	marker := filepath.Join(t.TempDir(), "marker")

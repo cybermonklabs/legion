@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "snoozed_until": {
+      "anyOf": [
+        {
+          "description": "an RFC3339 timestamp",
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "snoozed_until"
+  ],
+  "type": "object"
+}

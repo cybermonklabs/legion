@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,19 +17,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A claim that takes a role from another session writes a takeover record first, so a claim that
-// lands always has its record (R2). A record the stream did not store - here because the stream
-// holds its byte limit (bus.WithStreamMaxBytes, bustest.FillStream), so the row reads the refusal
-// the server gives the record's own write and not one a seam made - ends the claim with nothing
-// written: the claim route answers 503 with Retry-After: 1 and no code, the previous holder keeps
-// the role, and the claimant's interest record keeps no topic of it. Every try while the stream is
-// full is refused, and the first try after the stream has room again (its fill purged, as age
-// makes room in a deployment) lands, with its record.
-//
-// The control is the same claim on the same rig with room in the stream: it lands, with its
-// record, so the 503 rows come from the record that did not store and from nothing else of the
-// rig. A record write that failed another way (a seam) is the same 503.
 func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10))
 	rig := newSessionConsumerRigOn(t, client, testnats.URL(t))
 	const previous, claimant = "ses_full_stream_previous", "ses_full_stream_claimant"
@@ -59,8 +47,8 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 		t.Helper()
 		var body listenerwire.APIError
 		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
-		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || body.Code != "" {
-			t.Fatalf("the takeover claim whose record did not store: %d (Retry-After %q, code %q) %s; want 503 with Retry-After: 1 and no code",
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || body.Code != listenerwire.CodeRoleClaimNotWritten {
+			t.Fatalf("the takeover claim whose record did not store: %d (Retry-After %q, code %q) %s; want 503 marking no claim written",
 				recorder.Code, recorder.Header().Get("Retry-After"), body.Code, recorder.Body.String())
 		}
 		if got := holder(role); got != previous {
@@ -112,20 +100,7 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 		if recorder := claim(previous, role); recorder.Code != http.StatusOK {
 			t.Fatalf("the previous holder's claim: %d %s", recorder.Code, recorder.Body.String())
 		}
-		bustest.FillStream(t, client, 64)
-		// A kibibyte's fill can leave room for a record of a few hundred bytes; messages of one
-		// byte take that room too, until the stream refuses one.
-		for tiny := 0; ; tiny++ {
-			if tiny == 2000 {
-				t.Fatalf("the stream took %d messages of one byte after the fill, want it full", tiny)
-			}
-			if _, err := client.JS().Publish(fmt.Sprintf("notifications.github.fill.tiny.%d", tiny), []byte("x")); err != nil {
-				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
-					t.Fatalf("a one-byte fill publish: %v, want the full stream's refusal", err)
-				}
-				break
-			}
-		}
+		bustest.FillStream(t, client)
 		for try := range 3 {
 			recorder := claim(claimant, role)
 			if !strings.Contains(recorder.Body.String(), bus.ErrStreamFull.Error()) {
@@ -136,8 +111,7 @@ func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 		if got := records(role); got != 0 {
 			t.Fatalf("the stream holds %d takeover records of %s, want none: the stream refused each", got, role)
 		}
-		// Age makes room in a deployment; the purge of the fill makes it here.
-		if err := client.JS().PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Subject: "notifications.github.fill.>"}); err != nil {
+		if err := client.JS().PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Subject: bustest.FillSubject + ".>"}); err != nil {
 			t.Fatalf("purge the fill: %v", err)
 		}
 		if recorder := claim(claimant, role); recorder.Code != http.StatusOK {

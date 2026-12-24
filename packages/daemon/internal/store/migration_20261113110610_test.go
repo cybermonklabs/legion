@@ -6,21 +6,10 @@ import (
 	"time"
 )
 
-// dropUpdateAnswerMarksVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const dropUpdateAnswerMarksVersion = 20261113110610
 
-// 20261113110610 takes out the two marks of how a claim answered its update round: whether the
-// answer was the end of a turn, and whether the round had asked the claim again for a push check
-// the pod could not run. No rule of this release reads either: a turn's end is no answer, no turn
-// takes an answer back, and the round ends at its bound. The negative control is the two columns
-// themselves, which stand before the migration and take a write there.
-//
-// What the migration must not take with it is the claim. A claim in an open round, answered, is
-// written before the migration, and after it the release's own claim read (Store.Claims,
-// claimSelect) reads it back with its round, its reasons, its answer and its head as they were,
-// and with an opening, which the reset below sets to the migration's moment.
 func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, dropUpdateAnswerMarksVersion-1)
@@ -55,7 +44,7 @@ func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
 	if n := marks(); n != 0 {
 		t.Fatalf("claims holds %d of the two marks after the migration, want none", n)
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims with this release's claim read after the migration: %v", err)
 	}
@@ -69,20 +58,8 @@ func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
 	}
 }
 
-// 20261113110610 also starts every pod round open at the deploy again (dispatch://INFRA-2981
-// I1). The earlier release wrote update_tasked_at when it queued its task, and this release reads
-// that column as the mark of its Envoy ask, so a tasked claim would never be asked. And a round
-// opened longer ago than pod_update_grace_minutes would be replaced at the first sweep, before
-// any ask. So every member of an open pod round gets the migration's moment as its opening, and
-// loses its ask mark and its notice mark. Every member is reset, because the round's bound runs
-// from the earliest opening of its claims.
-//
-// The negative control is the two claims the reset must not touch: one in no round and one in a
-// plugin round, each written with the same old opening and the same two marks, keep all three.
-// The reset also keeps what a pod round's member said before the deploy: the tester holds an
-// answer and the round it left, and both read back as written, so after the reset this release
-// still asks no role that answered and waits for no claim that left the round's pod.
 func TestAnOpenPodRoundStartsItsClockAndItsAskAgainAt20261113110610(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, dropUpdateAnswerMarksVersion-1)

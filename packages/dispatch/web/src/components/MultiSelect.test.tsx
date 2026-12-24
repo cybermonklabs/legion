@@ -1,12 +1,23 @@
-import { expect, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the two outside-press sites below are a pointerdown with no release, which user-event has no form for.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { expect, spyOn, test } from "bun:test";
+// biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
-import { MultiSelect } from "./MultiSelect";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
+import { panelOf, pickNamed } from "../__tests__/list-picks";
+import { installResizeObserver } from "../__tests__/scroll-box";
+import { type ListMarks, MultiSelect } from "./MultiSelect";
 
-function Host({ onCreate, options }: { onCreate?: (value: string) => void; options: string[] }) {
+function Host({
+  onCreate,
+  options,
+  pickedFirst = false,
+}: {
+  onCreate?: (value: string) => void;
+  options: string[];
+  pickedFirst?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   return (
@@ -18,11 +29,78 @@ function Host({ onCreate, options }: { onCreate?: (value: string) => void; optio
         onCreate={onCreate}
         onOpenChange={setOpen}
         open={open}
-        options={options}
+        options={pickedFirst ? [...new Set([...selected, ...options])] : options}
         searchLabel="Search labels"
         selected={selected}
       />
       <output data-testid="selected">{selected.join(",")}</output>
+    </>
+  );
+}
+
+function SingleHost({
+  ariaDisabled,
+  disabled,
+  disabledOption,
+  focusOnOpen,
+  initial,
+  marks,
+  onCreate,
+  onQueryChange,
+  onTriggerFocus,
+  optionLabel,
+  options,
+}: {
+  ariaDisabled?: boolean;
+  disabled?: boolean;
+  disabledOption?: { label: string; value: string };
+  focusOnOpen?: boolean;
+  initial?: string;
+  marks?: ListMarks;
+  onCreate?: (value: string) => boolean;
+  onQueryChange?: (query: string) => void;
+  onTriggerFocus?: (from: Element | null) => void;
+  optionLabel?: (value: string) => string | undefined;
+  options: string[];
+}) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState(initial);
+  const [handed, setHanded] = useState<string[]>([]);
+  const [closings, setClosings] = useState<string[]>([]);
+  return (
+    <>
+      <MultiSelect
+        ariaDisabled={ariaDisabled}
+        createLabel={(typed) => `Use "${typed}"`}
+        disabled={disabled}
+        disabledOption={disabledOption}
+        emptyMessage="Nothing here."
+        focusOnOpen={focusOnOpen}
+        label="Epic"
+        marks={marks}
+        mode="single"
+        onCreate={onCreate}
+        onOpenChange={(next, closedBy) => {
+          setOpen(next);
+          if (!next) setClosings((before) => [...before, closedBy ?? "nothing"]);
+        }}
+        onPick={(picked) => {
+          setValue(picked);
+          setHanded((before) => [...before, picked]);
+        }}
+        onQueryChange={onQueryChange}
+        onTriggerFocus={onTriggerFocus}
+        open={open}
+        optionLabel={optionLabel}
+        options={options}
+        searchLabel="Search epics"
+        value={value}
+      />
+      <output data-testid="handed">{handed.join(",")}</output>
+      <output data-testid="closings">{closings.join(",")}</output>
+      <button onClick={() => setOpen(false)} type="button">
+        Elsewhere
+      </button>
     </>
   );
 }
@@ -76,7 +154,6 @@ test("the search narrows the rows and arrows, Enter and Escape drive them from t
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["docs"]);
     await user.clear(search);
 
-    // The first row is active until an arrow moves it; Enter toggles the active row.
     expect(search).toHaveAttribute(
       "aria-activedescendant",
       screen.getByRole("option", { name: "api" }).id
@@ -89,7 +166,6 @@ test("the search narrows the rows and arrows, Enter and Escape drive them from t
     );
     await user.keyboard("{Enter}");
     expect(screen.getByTestId("selected").textContent).toBe("frontend");
-    // ArrowUp wraps from the first row to the last.
     await user.keyboard("{ArrowUp}");
     await user.keyboard("{ArrowUp}");
     await user.keyboard("{ArrowUp}");
@@ -109,6 +185,493 @@ test("the search narrows the rows and arrows, Enter and Escape drive them from t
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+function clearFoot(): HTMLElement | null {
+  return screen.queryByRole("button", { name: /^Clear |^No .+ picked$/ })?.parentElement ?? null;
+}
+
+function layOutFoot(foot: Element, box: Element): void {
+  foot.getBoundingClientRect = () => {
+    const bottom = box.getBoundingClientRect().top + box.clientTop + box.clientHeight;
+    return new DOMRect(1, bottom - 61, 254, 61);
+  };
+}
+
+function layOutList(
+  trigger: HTMLElement,
+  height: (option: Element) => number = () => 44
+): HTMLElement {
+  const listbox = screen.getByRole("listbox");
+  const box = listbox.parentElement;
+  const head = screen.getByRole("combobox").parentElement;
+  if (box === null || head === null) throw new Error("the list is drawn outside its panel");
+  const drawn = () => [...listbox.querySelectorAll('[role="option"]')];
+  const tall = (options: readonly Element[]) =>
+    options.reduce((sum, option) => sum + height(option), 0);
+  const shown = 286;
+  let scrolled = 0;
+  Object.defineProperties(box, {
+    clientHeight: { configurable: true, get: () => shown },
+    clientTop: { configurable: true, get: () => 1 },
+    scrollTop: {
+      configurable: true,
+      get: () => scrolled,
+      set: (value: number) => {
+        const end = 61 + tall(drawn()) + (clearFoot() === null ? 0 : 61) - shown;
+        scrolled = Math.min(Math.max(value, 0), Math.max(end, 0));
+      },
+    },
+  });
+  trigger.getBoundingClientRect = () => new DOMRect(0, 52, 120, 44);
+  box.getBoundingClientRect = () => new DOMRect(0, 100, 256, 288);
+  head.getBoundingClientRect = () => new DOMRect(1, 101, 254, 61);
+  const foot = clearFoot();
+  if (foot !== null) layOutFoot(foot, box);
+  for (const option of drawn()) {
+    option.getBoundingClientRect = () => {
+      const options = drawn();
+      const above = tall(options.slice(0, options.indexOf(option)));
+      return new DOMRect(1, 162 + above - scrolled, 254, height(option));
+    };
+  }
+  return box;
+}
+
+function activeName(search: HTMLElement): string {
+  const option = document.getElementById(search.getAttribute("aria-activedescendant") ?? "");
+  return option?.textContent?.replace("✓", "") ?? "no option";
+}
+
+const STATUSES = [
+  "Triage",
+  "Backlog",
+  "Todo",
+  "In progress",
+  "Blocked",
+  "Testing",
+  "Needs review",
+  "Retro",
+];
+
+test("ArrowDown and ArrowUp scroll the list the least that shows the option they mark active whole below its text box, and scroll nothing else", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="Triage" options={STATUSES} />);
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    await user.click(trigger);
+    const box = layOutList(trigger);
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    expect(activeName(search)).toBe("Triage");
+    const walked: [string, number][] = [];
+    const down = Array<string>(7).fill("ArrowDown");
+    for (const key of [...down, "ArrowUp", "ArrowDown", "ArrowDown", "ArrowUp"]) {
+      await user.keyboard(`{${key}}`);
+      walked.push([activeName(search), box.scrollTop]);
+    }
+    expect(walked).toEqual([
+      ["Backlog", 0],
+      ["Todo", 0],
+      ["In progress", 0],
+      ["Blocked", 0],
+      ["Testing", 39],
+      ["Needs review", 83],
+      ["Retro", 127],
+      ["Needs review", 127],
+      ["Retro", 127],
+      ["Triage", 0],
+      ["Retro", 127],
+    ]);
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    scrolls.mockRestore();
+    view.unmount();
+  }
+});
+
+test("the arrows scroll a multi-select's list the least that shows the option they mark active whole above its Clear foot", async () => {
+  const user = userEvent.setup();
+  const labels = ["api", "docs", "frontend", "infra", "mobile", "ops", "qa", "web"];
+  const view = render(<Host options={labels} />);
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  try {
+    const trigger = screen.getByRole("button", { name: "Labels" });
+    await user.click(trigger);
+    await user.click(screen.getByRole("option", { name: "api" }));
+    const box = layOutList(trigger);
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search).toHaveFocus();
+    const walked: [string, number][] = [];
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp"]) {
+      await user.keyboard(`{${key}}`);
+      walked.push([activeName(search), box.scrollTop]);
+    }
+    expect(walked).toEqual([
+      ["docs", 0],
+      ["frontend", 0],
+      ["infra", 12],
+      ["frontend", 12],
+      ["docs", 12],
+      ["api", 0],
+    ]);
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    scrolls.mockRestore();
+    view.unmount();
+  }
+});
+
+function layOutListsAsOpened(
+  trigger: HTMLElement,
+  height?: (option: Element) => number
+): {
+  box: () => HTMLElement | null;
+  restore: () => void;
+} {
+  let listbox: Element | null = null;
+  let box: HTMLElement | null = null;
+  const measure = Element.prototype.getBoundingClientRect;
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const drawn = document.querySelector('[role="listbox"]');
+    if (drawn !== null && drawn !== listbox) {
+      listbox = drawn;
+      box = layOutList(trigger, height);
+      if (Object.hasOwn(this, "getBoundingClientRect")) return this.getBoundingClientRect();
+    }
+    if (box !== null && this.parentElement === box && this === clearFoot()) {
+      layOutFoot(this, box);
+      return this.getBoundingClientRect();
+    }
+    return measure.call(this);
+  });
+  return { box: () => box, restore: () => spy.mockRestore() };
+}
+
+test("a single pick opens with its picked option shown whole below its text box, however it opens, and scrolls nothing else", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="Testing" options={STATUSES} />);
+  const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+  const lists = layOutListsAsOpened(trigger);
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  try {
+    const opened: [string, string, number | undefined][] = [];
+    const shown = (way: string) =>
+      opened.push([
+        way,
+        activeName(screen.getByRole("combobox", { name: "Search epics" })),
+        lists.box()?.scrollTop,
+      ]);
+    const opens: Readonly<Record<string, () => Promise<void>>> = {
+      "a click": () => user.click(trigger),
+      ArrowDown: () => user.keyboard("{ArrowDown}"),
+      Enter: () => user.keyboard("{Enter}"),
+    };
+    for (const [way, open] of Object.entries(opens)) {
+      await open();
+      shown(way);
+      await user.keyboard("{Escape}");
+    }
+    await user.click(trigger);
+    await user.keyboard("test{Enter}");
+    await user.click(trigger);
+    shown("a click after a search");
+    expect(opened).toEqual([
+      ["a click", "Testing", 39],
+      ["ArrowDown", "Testing", 39],
+      ["Enter", "Testing", 39],
+      ["a click after a search", "Testing", 39],
+    ]);
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    scrolls.mockRestore();
+    lists.restore();
+    view.unmount();
+  }
+});
+
+test("a single pick keeps the option it opened on shown whole as its options and its box change, until the reader moves on in the list", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const before = ["Triage", "Needs review"];
+  const host = (options: string[]) => <SingleHost initial="Needs review" options={options} />;
+  const view = render(host(before));
+  const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+  const lists = layOutListsAsOpened(trigger);
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  try {
+    const seen: [string, string, number | undefined][] = [];
+    const shown = (moment: string) =>
+      seen.push([
+        moment,
+        activeName(screen.getByRole("combobox", { name: "Search epics" })),
+        lists.box()?.scrollTop,
+      ]);
+    const reopen = async (options = before) => {
+      await user.keyboard("{Escape}");
+      view.rerender(host(options));
+      await user.click(trigger);
+    };
+    await user.click(trigger);
+    shown("opened on two options");
+    view.rerender(host(STATUSES));
+    shown("the eight statuses come");
+    view.rerender(host(["Draft", ...STATUSES]));
+    shown("one more comes before it");
+
+    await reopen();
+    await user.keyboard("{ArrowUp}");
+    view.rerender(host(STATUSES));
+    shown("an arrow, then the statuses");
+
+    await reopen();
+    await user.keyboard("e{Backspace}");
+    view.rerender(host(STATUSES));
+    shown("a word typed, then the statuses");
+
+    await reopen();
+    view.rerender(host(STATUSES));
+    shown("opened again, the statuses come");
+    const box = lists.box();
+    if (box === null) throw new Error("the list was never laid out");
+    // A turn of the wheel, which user-event has no form for.
+    fireEvent.wheel(box, { deltaY: -100 });
+    box.scrollTop = 0;
+    view.rerender(host(["Draft", ...STATUSES]));
+    shown("the reader's scroll, then one more");
+
+    const cut = () => {
+      const panel = lists.box();
+      if (panel === null) throw new Error("the list was never laid out");
+      Object.defineProperty(panel, "clientHeight", { configurable: true, get: () => 264 });
+      panel.getBoundingClientRect = () => new DOMRect(0, 100, 256, 266);
+      sizes.resize(panel);
+    };
+    await reopen();
+    view.rerender(host(STATUSES));
+    cut();
+    shown("the statuses, then the panel cut");
+
+    await reopen(STATUSES);
+    await user.keyboard("{ArrowUp}");
+    cut();
+    shown("the statuses, an arrow, then the panel cut");
+
+    expect(seen).toEqual([
+      ["opened on two options", "Needs review", 0],
+      ["the eight statuses come", "Needs review", 83],
+      ["one more comes before it", "Needs review", 127],
+      ["an arrow, then the statuses", "Triage", 0],
+      ["a word typed, then the statuses", "Triage", 0],
+      ["opened again, the statuses come", "Needs review", 83],
+      ["the reader's scroll, then one more", "Needs review", 0],
+      ["the statuses, then the panel cut", "Needs review", 105],
+      ["the statuses, an arrow, then the panel cut", "Testing", 83],
+    ]);
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    scrolls.mockRestore();
+    lists.restore();
+    view.unmount();
+    sizes.restore();
+  }
+});
+
+test("a word typed in a single pick's text box and the word cleared each scroll its list the least that shows the option they mark active whole", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="Triage" options={STATUSES} />);
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    await user.click(trigger);
+    const box = layOutList(trigger);
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    await user.keyboard("{ArrowDown}".repeat(7));
+    const walked: [string, number][] = [[activeName(search), box.scrollTop]];
+    for (const key of ["e", "{ArrowUp}", "{Backspace}"]) {
+      await user.keyboard(key);
+      walked.push([activeName(search), box.scrollTop]);
+    }
+    expect(walked).toEqual([
+      ["Retro", 127],
+      ["Triage", 0],
+      ["Retro", 39],
+      ["Triage", 0],
+    ]);
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    scrolls.mockRestore();
+    view.unmount();
+  }
+});
+
+const LABELS = Array.from({ length: 20 }, (_, at) => `lab-${String(at + 1).padStart(2, "0")}`);
+
+test("Enter in a multi-select whose host lists the picked values first scrolls the list to show the option it ticks whole at the top, and the option it unticks whole back in its place", async () => {
+  const user = userEvent.setup();
+  const labels = ["api", "docs", "frontend", "infra", "mobile", "ops", "qa", "web"];
+  const view = render(<Host options={labels} pickedFirst />);
+  const trigger = screen.getByRole("button", { name: "Labels" });
+  const lists = layOutListsAsOpened(trigger);
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  try {
+    await user.click(trigger);
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    const walked: [string, number, string | null, number | undefined][] = [];
+    const note = () => {
+      const active = search.getAttribute("aria-activedescendant");
+      walked.push([
+        activeName(search),
+        screen.getAllByRole("option").findIndex((option) => option.id === active),
+        screen.getByTestId("selected").textContent,
+        lists.box()?.scrollTop,
+      ]);
+    };
+    await user.keyboard("{ArrowDown}".repeat(7));
+    note();
+    for (let enter = 0; enter < 2; enter += 1) {
+      await user.keyboard("{Enter}");
+      note();
+    }
+    expect(walked).toEqual([
+      ["web", 7, "", 127],
+      ["web", 0, "web", 0],
+      ["web", 7, "", 188],
+    ]);
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    scrolls.mockRestore();
+    lists.restore();
+    view.unmount();
+  }
+});
+
+test("a pointer untick of a multi-select's last picked value at the end of its list keeps the Clear foot's room, its Clear held and saying nothing is picked, and the list's scroll stays", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host options={LABELS} />);
+  const trigger = screen.getByRole("button", { name: "Labels" });
+  const lists = layOutListsAsOpened(trigger);
+  try {
+    await user.click(trigger);
+    const box = lists.box();
+    if (box === null) throw new Error("the list was not laid out");
+    const laidOut = () => {
+      const at = box.scrollTop;
+      box.scrollTop = at;
+      return box.scrollTop;
+    };
+    const last = screen.getByRole("option", { name: "lab-20" });
+    box.scrollTop = Number.MAX_SAFE_INTEGER;
+    const walked = [laidOut()];
+    await user.click(last);
+    box.scrollTop = Number.MAX_SAFE_INTEGER;
+    walked.push(laidOut());
+    await user.click(last);
+    walked.push(laidOut());
+    expect(screen.getByTestId("selected").textContent).toBe("");
+    expect(walked).toEqual([655, 716, 716]);
+    const held = screen.getByRole("button", { name: "No labels picked" });
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    expect(held).toBeEnabled();
+    held.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("");
+    expect(held).toHaveFocus();
+  } finally {
+    lists.restore();
+    view.unmount();
+  }
+});
+
+test("a multi-select closed with nothing picked and opened again draws no Clear foot", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host options={["api", "docs", "frontend"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Labels" });
+    const foot = () => clearFoot()?.textContent ?? "no foot";
+    await user.click(trigger);
+    const seen = [foot()];
+    await user.click(screen.getByRole("option", { name: "api" }));
+    seen.push(foot());
+    await user.click(screen.getByRole("option", { name: "api" }));
+    seen.push(foot());
+    await user.keyboard("{Escape}");
+    await user.click(trigger);
+    seen.push(foot());
+    expect(seen).toEqual(["no foot", "Clear labels", "No labels picked", "no foot"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a multi-select's error is announced as it appears, and its text box names it as its description while it stands", () => {
+  const refusal =
+    "Not added: the address keeps at most 1,000 characters of machines, and this pick would make 1,012.";
+  const list = (error: string | null) => (
+    <MultiSelect
+      emptyMessage="Nothing here."
+      error={error}
+      label="Machines"
+      onChange={() => undefined}
+      onOpenChange={() => undefined}
+      open
+      options={["alpha", "beta"]}
+      searchLabel="Search machines"
+      selected={[]}
+    />
+  );
+  const view = render(list(null));
+  try {
+    const search = screen.getByRole("combobox", { name: "Search machines" });
+    const said = () => [
+      screen.queryByRole("alert")?.textContent ?? "no alert",
+      document.getElementById(search.getAttribute("aria-describedby") ?? "")?.textContent ??
+        "no description",
+    ];
+    const seen = [said()];
+    view.rerender(list(refusal));
+    seen.push(said());
+    view.rerender(list(null));
+    seen.push(said());
+    expect(seen).toEqual([
+      ["no alert", "no description"],
+      [refusal, refusal],
+      ["no alert", "no description"],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the search box marks refused text, not other errors, as invalid", () => {
+  const list = (error: string | null, searchInvalid = false) => (
+    <MultiSelect
+      emptyMessage="Nothing here."
+      error={error}
+      label="Repositories"
+      mode="single"
+      onOpenChange={() => undefined}
+      onPick={() => undefined}
+      open
+      options={["acme/widgets"]}
+      searchInvalid={searchInvalid}
+      searchLabel="Search repositories"
+    />
+  );
+  const view = render(list("Could not load repositories."));
+  try {
+    const search = screen.getByRole("combobox", { name: "Search repositories" });
+    expect(search).not.toHaveAttribute("aria-invalid");
+    view.rerender(list("Write the repository as owner/name.", true));
+    expect(search).toHaveAttribute("aria-invalid", "true");
+    expect(search).toHaveAccessibleDescription("Write the repository as owner/name.");
+    view.rerender(list(null));
+    expect(search).not.toHaveAttribute("aria-invalid");
   } finally {
     view.unmount();
   }
@@ -149,7 +712,6 @@ test("an outside pointer press closes the popover", async () => {
   try {
     await user.click(screen.getByRole("button", { name: "Labels" }));
     expect(screen.getByRole("listbox")).toBeTruthy();
-    // A press with no release: user-event's click would add the release and the click the
     // popover's pointerdown listener is deliberately tested without.
     fireEvent.pointerDown(screen.getByRole("option", { name: "docs" }));
     expect(screen.getByRole("listbox")).toBeTruthy();
@@ -208,13 +770,915 @@ test("a row's detail reads after its label and a comma, spoken with its own word
     />
   );
   try {
-    // The visible row runs the count into the label; its accessible name never does.
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
       "api3",
       "docs1",
     ]);
     expect(screen.getByRole("option", { name: "api, 3 issues" })).toBeDefined();
     expect(screen.getByRole("option", { name: "docs, 1 issue" })).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single pick's listbox is not multiselectable, and only its current value's option is selected", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    expect(trigger).toHaveTextContent("docs");
+    await user.click(trigger);
+    expect(screen.getByRole("listbox", { name: "Epic options" })).not.toHaveAttribute(
+      "aria-multiselectable"
+    );
+    expect(screen.getByRole("option", { name: "docs" })).toHaveAttribute("aria-selected", "true");
+    for (const name of ["api", "frontend"])
+      expect(screen.getByRole("option", { name })).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByRole("button", { name: "Clear epic" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single pick's trigger is named for its list and then for what it shows", () => {
+  const view = render(
+    <>
+      <SingleHost initial="docs" options={["api", "docs"]} />
+      <MultiSelect
+        emptyMessage="Nothing here."
+        label="Issue"
+        mode="single"
+        onOpenChange={() => undefined}
+        onPick={() => undefined}
+        open={false}
+        options={["CORE-1"]}
+        searchLabel="Search issues"
+        triggerAriaLabel="Choose issue"
+        value="CORE-1"
+      >
+        Issue: CORE-1
+      </MultiSelect>
+      <MultiSelect
+        chevron={false}
+        emptyMessage="Nothing here."
+        label="Repository"
+        mode="single"
+        onOpenChange={() => undefined}
+        onPick={() => undefined}
+        open={false}
+        options={["acme/widgets"]}
+        searchLabel="Search repositories"
+        value="acme/widgets"
+      >
+        <span aria-hidden="true">acme/widgets</span>
+        <span className="sr-only">acme/widgets, inherited</span>
+      </MultiSelect>
+      <MultiSelect
+        emptyMessage="Nothing here."
+        label="Project"
+        mode="single"
+        onOpenChange={() => undefined}
+        onPick={() => undefined}
+        open={false}
+        options={["CORE"]}
+        searchLabel="Search projects"
+      />
+    </>
+  );
+  try {
+    const picked = screen.getByRole("button", { name: "Epic docs" });
+    expect(picked).toHaveTextContent(/^docs$/);
+    expect(picked).not.toHaveAccessibleDescription();
+    expect(screen.getByRole("button", { name: "Choose issue Issue: CORE-1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Repository acme/widgets, inherited" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent(/^Project$/);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single pick closes the list, puts the focus on its trigger and hands over one value", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost options={["api", "docs", "frontend"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Epic" });
+    await user.click(trigger);
+    await user.click(screen.getByRole("option", { name: "docs" }));
+    expect(screen.getByTestId("handed").textContent).toBe("docs");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveTextContent("docs");
+
+    await user.keyboard("{Enter}");
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    expect(search).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(search).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "frontend" }).id
+    );
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("handed").textContent).toBe("docs,frontend");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveTextContent("frontend");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Escape, Tab and an outside press close a single pick with nothing picked and its value kept", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="api" options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    await user.click(trigger);
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    for (const shift of [false, true]) {
+      await user.click(trigger);
+      await user.keyboard("{ArrowDown}");
+      await user.tab({ shift });
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    }
+
+    await user.click(trigger);
+    // A press with no release, as the multi-select's outside press above is.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(trigger).toHaveTextContent("api");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Enter, Escape and Tab that end or move an IME composition leave a single pick open with nothing picked", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="api" options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    await user.click(trigger);
+    const box = screen.getByRole("combobox", { name: "Search epics" });
+    await user.keyboard("{ArrowDown}");
+    for (const key of ["Enter", "Escape", "Tab"]) {
+      pressInputMethodKey(box, key, COMPOSING);
+      expect(screen.queryByRole("listbox"), `${key} composing`).toBeInTheDocument();
+      expect(box, `${key} composing`).toHaveFocus();
+    }
+    expect(screen.getByTestId("handed").textContent).toBe("");
+
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByTestId("handed").textContent).toBe("docs");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Enter, Escape and Tab that end an IME composition in Safari, at keyCode 229, leave a single pick open with nothing picked", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="api" options={["api", "docs"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+    const box = screen.getByRole("combobox", { name: "Search epics" });
+    await user.keyboard("{ArrowDown}");
+    for (const key of ["Enter", "Escape", "Tab"]) {
+      pressInputMethodKey(box, key, KEY_CODE_229);
+      expect(screen.queryByRole("listbox"), `${key} at keyCode 229`).not.toBeNull();
+      expect(box, `${key} at keyCode 229`).toHaveFocus();
+    }
+    expect(screen.getByTestId("handed").textContent).toBe("");
+
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByTestId("handed").textContent).toBe("docs");
+  } finally {
+    view.unmount();
+  }
+});
+
+function keepRemovedFocus(): () => void {
+  let prototype: object | null = Object.getPrototypeOf(document);
+  let accessor: PropertyDescriptor | undefined;
+  while (prototype !== null && accessor === undefined) {
+    accessor = Object.getOwnPropertyDescriptor(prototype, "activeElement");
+    prototype = Object.getPrototypeOf(prototype);
+  }
+  const read = accessor?.get;
+  if (read === undefined) throw new Error("expected document.activeElement to be an accessor");
+  let last: Element | null = null;
+  const note = (event: Event) => {
+    if (event.target instanceof Element) last = event.target;
+  };
+  document.addEventListener("focus", note, true);
+  Object.defineProperty(document, "activeElement", {
+    configurable: true,
+    get() {
+      const focused: Element | null = read.call(document);
+      return focused === document.body && last !== null && !last.isConnected ? last : focused;
+    },
+  });
+  return () => {
+    Reflect.deleteProperty(document, "activeElement");
+    document.removeEventListener("focus", note, true);
+  };
+}
+
+// If this test fails because it is brittle, delete it.
+test("where the engine still names a removed text box focused, Tab out of it puts the focus on the trigger and a press outside leaves it where it landed", async () => {
+  const user = userEvent.setup();
+  const restore = keepRemovedFocus();
+  const view = render(<SingleHost initial="api" options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    for (const shift of [false, true]) {
+      await user.click(trigger);
+      expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveFocus();
+      await user.tab({ shift });
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+      expect(
+        trigger,
+        `${shift ? "Shift+Tab" : "Tab"} left the focus off the trigger`
+      ).toHaveFocus();
+    }
+
+    await user.click(trigger);
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(elsewhere).toHaveFocus();
+    expect(screen.getByTestId("handed").textContent).toBe("");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a single pick's text box narrows its options, and Enter over none picks nothing", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost options={["api", "docs", "frontend"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    await user.click(search);
+    await user.paste("FRONT");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["frontend"]);
+    await user.clear(search);
+    await user.click(search);
+    await user.paste("zzz");
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByText("Nothing here.")).toBeTruthy();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a disabled option is listed first and held: no press, arrow or Enter picks it, and the search narrows it", async () => {
+  const user = userEvent.setup();
+  const nobody = { label: "Nobody", value: "" };
+  const view = render(<SingleHost disabledOption={nobody} options={["api", "docs"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    const held = () => screen.getByRole("option", { name: "Nobody" });
+    const option = (name: string) => screen.getByRole("option", { name });
+    const rows = () => screen.getAllByRole("option").map((row) => row.textContent);
+    expect(rows()).toEqual(["Nobody", "api", "docs"]);
+    expect(held()).toHaveAttribute("aria-disabled", "true");
+    expect(held()).toHaveAttribute("aria-selected", "false");
+    expect(search).toHaveAttribute("aria-activedescendant", option("api").id);
+
+    await user.click(held());
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+    expect(search).toHaveFocus();
+
+    await user.keyboard("{ArrowUp}");
+    expect(search).toHaveAttribute("aria-activedescendant", option("docs").id);
+    await user.keyboard("{ArrowDown}");
+    expect(search).toHaveAttribute("aria-activedescendant", option("api").id);
+
+    await user.paste("DO");
+    expect(rows()).toEqual(["docs"]);
+    await user.clear(search);
+    await user.paste("nob");
+    expect(rows()).toEqual(["Nobody"]);
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+
+  const picked = render(<SingleHost disabledOption={nobody} initial="" options={["api"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+    expect(screen.getByRole("option", { name: "Nobody" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("option", { name: "api" })).toHaveAttribute("aria-selected", "false");
+  } finally {
+    picked.unmount();
+  }
+});
+
+test("the empty message is shown only when the search leaves no option, including the disabled option", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <SingleHost disabledOption={{ label: "Nobody", value: "" }} options={["api", "docs"]} />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+
+    await user.paste("nob");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Nobody"]);
+    expect(screen.queryByText("Nothing here.")).toBeNull();
+
+    await user.clear(search);
+    await user.paste("xyz");
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByText("Nothing here.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single pick's onCreate row offers a text no option holds, and a taken one closes the list on the trigger", async () => {
+  const user = userEvent.setup();
+  const created: string[] = [];
+  const view = render(
+    <SingleHost
+      onCreate={(value) => {
+        created.push(value);
+        return true;
+      }}
+      options={["api", "docs"]}
+    />
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Epic" });
+    await user.click(trigger);
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    await user.click(search);
+    await user.paste("DOCS");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["docs"]);
+    await user.clear(search);
+    await user.click(search);
+    await user.paste(" urgent ");
+    expect(screen.getByText("Nothing here.")).toBeTruthy();
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      '+Use "urgent"',
+    ]);
+    await user.click(screen.getByRole("option", { name: 'Use "urgent"' }));
+    expect(created).toEqual(["urgent"]);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(screen.getByTestId("closings").textContent).toBe("pick");
+    expect(screen.getByTestId("handed").textContent).toBe("");
+
+    await user.keyboard("{Enter}");
+    await user.paste("ap");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "api",
+      '+Use "ap"',
+    ]);
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: 'Use "ap"' }).id
+    );
+    await user.keyboard("{Enter}");
+    expect(created).toEqual(["urgent", "ap"]);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(screen.getByTestId("handed").textContent).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single pick's onCreate row the host refuses leaves the list open with the text in its box", async () => {
+  const user = userEvent.setup();
+  const created: string[] = [];
+  const view = render(
+    <SingleHost
+      onCreate={(value) => {
+        created.push(value);
+        return false;
+      }}
+      options={["api"]}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" }) as HTMLInputElement;
+    await user.click(search);
+    await user.paste("not one");
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("option", { name: 'Use "not one"' }));
+    expect(created).toEqual(["not one", "not one"]);
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+    expect(search.value).toBe("not one");
+    expect(search).toHaveFocus();
+    expect(screen.getByTestId("closings").textContent).toBe("");
+    expect(screen.getByTestId("handed").textContent).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single pick opens with its picked value active, so Enter keeps it and the arrows move on from it", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    await user.click(trigger);
+    expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "docs" }).id
+    );
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("handed").textContent).toBe("docs");
+    expect(trigger).toHaveTextContent("docs");
+
+    await user.click(trigger);
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "frontend" }).id
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+function openedAsClicked(active: string): void {
+  const search = screen.getByRole("combobox", { name: "Search epics" });
+  expect(search).toHaveFocus();
+  expect((search as HTMLInputElement).value).toBe("");
+  expect(search).toHaveAttribute(
+    "aria-activedescendant",
+    screen.getByRole("option", { name: active }).id
+  );
+}
+
+test.each([
+  ["ArrowDown", "{ArrowDown}"],
+  ["Alt+ArrowDown", "{Alt>}{ArrowDown}{/Alt}"],
+  ["ArrowUp", "{ArrowUp}"],
+])("%s on the closed trigger opens the list as a click does", async (_name, keys) => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    act(() => trigger.focus());
+    await user.keyboard(keys);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    openedAsClicked("docs");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a character typed on the closed trigger opens the list with it in the search, the options narrowed by it", async () => {
+  const user = userEvent.setup();
+  const queries: string[] = [];
+  const view = render(
+    <SingleHost
+      onQueryChange={(query) => queries.push(query)}
+      options={["api", "docs", "frontend"]}
+    />
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Epic" });
+    act(() => trigger.focus());
+    await user.keyboard("p");
+    const search = screen.getByRole("combobox", { name: "Search epics" }) as HTMLInputElement;
+    expect(search).toHaveFocus();
+    expect(search.value).toBe("p");
+    expect([search.selectionStart, search.selectionEnd]).toEqual([1, 1]);
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["api"]);
+    await user.keyboard("i");
+    expect(search.value).toBe("pi");
+    expect(queries).toEqual(["p", "pi"]);
+
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Shift>}D{/Shift}");
+    expect((screen.getByRole("combobox", { name: "Search epics" }) as HTMLInputElement).value).toBe(
+      "D"
+    );
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "docs",
+      "frontend",
+    ]);
+    expect(screen.getByTestId("handed").textContent).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Space on the closed trigger still opens the list with an empty search", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    act(() => trigger.focus());
+    await user.keyboard("f");
+    expect((screen.getByRole("combobox", { name: "Search epics" }) as HTMLInputElement).value).toBe(
+      "f"
+    );
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    await user.keyboard(" ");
+    openedAsClicked("docs");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a disabled or busy trigger opens on none of the keys that open an enabled one", async () => {
+  const user = userEvent.setup();
+  const keys = ["{ArrowDown}", "{Alt>}{ArrowDown}{/Alt}", "{ArrowUp}", "d"];
+  const view = render(<SingleHost options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Epic" });
+    for (const state of [{ ariaDisabled: true }, { disabled: true }]) {
+      view.rerender(<SingleHost {...state} options={["api", "docs"]} />);
+      for (const key of keys) {
+        act(() => trigger.focus());
+        await user.keyboard(key);
+        expect(screen.queryByRole("listbox"), key).not.toBeInTheDocument();
+        expect(trigger, key).toHaveAttribute("aria-expanded", "false");
+      }
+    }
+
+    view.rerender(<SingleHost options={["api", "docs"]} />);
+    for (const key of keys) {
+      act(() => trigger.focus());
+      await user.keyboard(key);
+      expect(screen.queryByRole("listbox"), key).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("every close tells the host what closed the list: a pick, Escape, Tab, a press outside, the trigger", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost initial="api" options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    await user.click(trigger);
+    await user.click(screen.getByRole("option", { name: "docs" }));
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    await user.click(trigger);
+    await user.tab();
+    await user.click(trigger);
+    // A press with no release, as the outside presses above are.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    await user.click(trigger);
+    await user.click(trigger);
+    expect(screen.getByTestId("closings").textContent).toBe("pick,escape,tab,press,trigger");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the trigger names the open list's panel, the host's marks are on the trigger and the text box, and focusOnOpen false leaves the focus", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <SingleHost
+      focusOnOpen={false}
+      marks={{ search: { "data-test-search": "" }, trigger: { "data-test-trigger": "" } }}
+      options={["api", "docs"]}
+    />
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Epic" });
+    expect(trigger).toHaveAttribute("data-test-trigger", "");
+    expect(trigger).not.toHaveAttribute("aria-controls");
+    await user.click(trigger);
+    expect(trigger).toHaveFocus();
+    const panel = panelOf(trigger);
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    expect(search).toHaveAttribute("data-test-search", "");
+    expect(panel.contains(search)).toBe(true);
+    expect(panel.contains(screen.getByRole("listbox", { name: "Epic options" }))).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a close the host makes while the focus is outside the list leaves the focus there", async () => {
+  const user = userEvent.setup();
+  const view = render(<SingleHost options={["api", "docs"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(elsewhere).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+function OpenHost({
+  dropPicked = false,
+  onCreate,
+  options,
+  pickedFirst = false,
+}: {
+  dropPicked?: boolean;
+  onCreate?: (value: string) => void;
+  options: string[];
+  pickedFirst?: boolean;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const ordered = pickedFirst
+    ? [...options].sort(
+        (left, right) =>
+          Number(selected.includes(right)) - Number(selected.includes(left)) ||
+          left.localeCompare(right)
+      )
+    : options;
+  return (
+    <>
+      <MultiSelect
+        emptyMessage="Nothing here."
+        label="Labels"
+        onChange={setSelected}
+        onCreate={onCreate}
+        onOpenChange={() => undefined}
+        open
+        options={dropPicked ? ordered.filter((option) => !selected.includes(option)) : ordered}
+        searchLabel="Search labels"
+        selected={selected}
+      />
+      <output data-testid="selected">{selected.join(",")}</output>
+    </>
+  );
+}
+
+test("a keyboard press of Clear, by Enter or Space, empties the pick and the focus stays in the search box", async () => {
+  const user = userEvent.setup();
+  const view = render(<OpenHost options={["api", "docs"]} />);
+  try {
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search).toHaveFocus();
+    for (const key of ["{Enter}", " "]) {
+      await user.keyboard("{Enter}");
+      expect(screen.getByTestId("selected").textContent).toBe("api");
+      screen.getByRole("button", { name: "Clear labels" }).focus();
+      expect(screen.getByRole("button", { name: "Clear labels" })).toHaveFocus();
+      await user.keyboard(key);
+      expect(screen.getByTestId("selected").textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "Clear labels" })).not.toBeInTheDocument();
+      expect(search).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a keyboard press of the Create row makes the value and the focus stays in the search box", async () => {
+  const user = userEvent.setup();
+  const created: string[] = [];
+  const view = render(<OpenHost onCreate={(value) => created.push(value)} options={["docs"]} />);
+  try {
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    await user.click(search);
+    await user.paste("urgent");
+    screen.getByRole("option", { name: 'Create "urgent"' }).focus();
+    expect(screen.getByRole("option", { name: 'Create "urgent"' })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(created).toEqual(["urgent"]);
+    expect(screen.queryByRole("option", { name: /Create/ })).not.toBeInTheDocument();
+    expect(search).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+function dropFocusOnMove(parent: HTMLElement): void {
+  const { appendChild, insertBefore } = parent;
+  const blurMoved = (node: Node) => {
+    const focused = document.activeElement;
+    if (node.parentNode === parent && focused instanceof HTMLElement && node.contains(focused)) {
+      focused.blur();
+    }
+  };
+  parent.insertBefore = <T extends Node>(node: T, child: Node | null): T => {
+    blurMoved(node);
+    return insertBefore.call(parent, node, child) as T;
+  };
+  parent.appendChild = <T extends Node>(node: T): T => {
+    blurMoved(node);
+    return appendChild.call(parent, node) as T;
+  };
+}
+
+// If this test fails because it is brittle, delete it.
+test("a focused row that moves as the reader unpicks it keeps the focus", async () => {
+  const user = userEvent.setup();
+  const view = render(<OpenHost options={["api", "bug", "docs"]} pickedFirst />);
+  try {
+    dropFocusOnMove(screen.getByRole("listbox", { name: "Labels options" }));
+    await user.keyboard("{Enter}");
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("api,bug");
+    const api = screen.getByRole("option", { name: "api" });
+    expect(screen.getAllByRole("option")[0], "the picked rows are not drawn first").toBe(api);
+    api.focus();
+    await user.click(api);
+    expect(screen.getByTestId("selected").textContent).toBe("bug");
+    expect(screen.getAllByRole("option")[1], "the unpicked row did not move").toBe(api);
+    expect(api, "React keeps a moved row's focus, and the row lost it").toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a focused row that stays in its place as it is pressed keeps the focus", async () => {
+  const user = userEvent.setup();
+  const view = render(<OpenHost options={["api", "bug", "docs"]} />);
+  try {
+    const bug = screen.getByRole("option", { name: "bug" });
+    bug.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("bug");
+    expect(screen.getAllByRole("option")[1], "the picked row left its place").toBe(bug);
+    expect(bug, "the row stayed in its place, and its pick took the focus off it").toHaveFocus();
+    await user.keyboard(" ");
+    expect(screen.getByTestId("selected").textContent).toBe("");
+    expect(bug, "the row stayed in its place, and its unpick took the focus off it").toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a focused row that its pick takes off the page gives the focus to the search box", async () => {
+  const user = userEvent.setup();
+  const view = render(<OpenHost dropPicked options={["api", "bug", "docs"]} />);
+  try {
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    const bug = screen.getByRole("option", { name: "bug" });
+    bug.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("bug");
+    expect(bug.isConnected, "the picked row is still on the page").toBe(false);
+    expect(
+      search,
+      "the pick took the row off the page, and the focus did not go to the search box"
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("where the engine still names a removed row focused, a focused row that its pick takes off the page gives the focus to the search box", async () => {
+  const user = userEvent.setup();
+  const restore = keepRemovedFocus();
+  const view = render(<OpenHost dropPicked options={["api", "bug", "docs"]} />);
+  try {
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    const bug = screen.getByRole("option", { name: "bug" });
+    bug.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("bug");
+    expect(bug.isConnected, "the picked row is still on the page").toBe(false);
+    expect(
+      search,
+      "the engine still named the removed row focused, and the focus did not go to the search box"
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+function LaterHost({ answers }: { readonly answers: (() => void)[] }) {
+  const [selected, setSelected] = useState<string[]>([]);
+  return (
+    <MultiSelect
+      emptyMessage="Nothing here."
+      label="Labels"
+      onChange={(next) => answers.push(() => setSelected(next))}
+      onOpenChange={() => undefined}
+      open
+      options={["api", "bug", "docs"].filter((option) => !selected.includes(option))}
+      searchLabel="Search labels"
+      selected={selected}
+    />
+  );
+}
+
+test("a focused row that the host's later answer to its pick takes off the page gives the focus to the search box in the commit of that answer", async () => {
+  const user = userEvent.setup();
+  const answers: (() => void)[] = [];
+  const view = render(<LaterHost answers={answers} />);
+  try {
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    const bug = screen.getByRole("option", { name: "bug" });
+    bug.focus();
+    await user.keyboard("{Enter}");
+    expect(answers.length, "the pick was not handed to the host").toBe(1);
+    expect(bug, "the press's own commit took the focus off the row it kept").toHaveFocus();
+    act(() => answers.shift()?.());
+    expect(bug.isConnected, "the answer did not take the row off the page").toBe(false);
+    expect(
+      search,
+      "the answer took the row off the page, and the focus did not go to the search box"
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press of a row the focus is not on, which its pick takes off the page, leaves the focus where it is", async () => {
+  const user = userEvent.setup();
+  const view = render(<OpenHost dropPicked options={["api", "bug", "docs"]} />);
+  try {
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search).toHaveFocus();
+    const bug = screen.getByRole("option", { name: "bug" });
+    await user.click(bug);
+    expect(screen.getByTestId("selected").textContent).toBe("bug");
+    expect(bug.isConnected, "the picked row is still on the page").toBe(false);
+    expect(search, "a pointer press of a row took the focus out of the search box").toHaveFocus();
+
+    screen.getByRole("option", { name: "api" }).focus();
+    view.rerender(<OpenHost dropPicked options={["bug", "docs"]} />);
+    expect(
+      document.body,
+      "new options took the focused row away, and its focus did not fall to the page's body"
+    ).toHaveFocus();
+    const docs = screen.getByRole("option", { name: "docs" });
+    // A click with no pointer press before it: user-event has no form for it.
+    fireEvent.click(docs);
+    expect(screen.getByTestId("selected").textContent).toBe("bug,docs");
+    expect(docs.isConnected, "the picked row is still on the page").toBe(false);
+    expect(
+      document.body,
+      "a press of a row the focus was not on moved the focus off the page's body"
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single pick tells its host where a focus arriving on its trigger came from, and not of the focus its list hands back", async () => {
+  const user = userEvent.setup();
+  const arrivals: string[] = [];
+  const view = render(
+    <SingleHost
+      onTriggerFocus={(from) => arrivals.push(from?.textContent ?? "nowhere")}
+      options={["Lease", "Mirror"]}
+    />
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    await user.tab({ shift: true });
+    expect(trigger).toHaveFocus();
+    expect(arrivals).toEqual(["Elsewhere"]);
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.tab();
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(trigger).toHaveFocus();
+    expect(screen.getByTestId("handed").textContent).toBe("Mirror");
+    await user.click(trigger);
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+    expect(arrivals).toEqual(["Elsewhere"]);
+
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    await user.click(trigger);
+    expect(arrivals).toEqual(["Elsewhere", "Elsewhere"]);
   } finally {
     view.unmount();
   }

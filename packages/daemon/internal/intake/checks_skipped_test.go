@@ -12,21 +12,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// checksFixtureSettlement is the settlement a fixture of packages/contracts/fixtures/checks-settlement
-// says Envoy's listener publishes: each check's run with the word GitHub gave it, and the names
-// each group of the settlement holds.
 type checksFixtureSettlement struct {
 	CheckRuns []struct {
 		Name       fixtureName     `json:"name"`
 		ID         int64           `json:"id"`
 		Conclusion json.RawMessage `json:"conclusion"`
+		AppID      json.RawMessage `json:"app_id"`
 	} `json:"check_runs"`
 	Failed    []fixtureName `json:"failed"`
 	Cancelled []fixtureName `json:"cancelled"`
 	Skipped   []fixtureName `json:"skipped"`
 }
 
-// fixtureSettlement is the settlement the shared fixture named file holds.
 func fixtureSettlement(t *testing.T, file string) checksFixtureSettlement {
 	t.Helper()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", file))
@@ -42,7 +39,6 @@ func fixtureSettlement(t *testing.T, file string) checksFixtureSettlement {
 	return fixture.Settlement
 }
 
-// fixtureNames is the names list holds, each built as the fixture writes it.
 func fixtureNames(list []fixtureName) []string {
 	out := make([]string, 0, len(list))
 	for _, name := range list {
@@ -51,19 +47,16 @@ func fixtureNames(list []fixtureName) []string {
 	return out
 }
 
-// checkGroup is names as the listener writes one group of a settlement: {count, checks}.
 func checkGroup(names []string) map[string]any {
 	return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 }
 
-// byName is runs sorted by name, the order the decoder gives a settlement's runs in.
 func byName(runs []record.AttemptRun) []record.AttemptRun {
 	sorted := slices.Clone(runs)
 	slices.SortFunc(sorted, func(a, b record.AttemptRun) int { return strings.Compare(a.Name, b.Name) })
 	return sorted
 }
 
-// runNamed is the run of runs named name, failing the test when there is none.
 func runNamed(t *testing.T, runs []record.AttemptRun, name string) record.AttemptRun {
 	t.Helper()
 	i := slices.IndexFunc(runs, func(run record.AttemptRun) bool { return run.Name == name })
@@ -73,23 +66,8 @@ func runNamed(t *testing.T, runs []record.AttemptRun, name string) record.Attemp
 	return runs[i]
 }
 
-// The listener names each check run's word as GitHub gave it (check_runs[].conclusion) and the
-// checks GitHub concluded skipped in a group of their own (skipped, {count, checks}). The daemon
-// keeps each word on its run, display only, and makes each run the skipped group names skipped
-// (record.RunSkipped), the one conclusion it puts on a run at decode; every other run is left to
-// the lists, as before. On both shared fixtures, as the listener's own tests publish them: on the
-// head of this repository whose held-back suites skipped, the 28 runs GitHub concluded skipped are
-// skipped with their word and every other run carries its word, success, with no conclusion; on
-// the fixture of the listener's rules, docs is skipped, advice carries neutral and future a word
-// GitHub may add later, passed on as it is.
-//
-// A word is kept only when it is lower-case letters and underscores, one to 32 of them, as each
-// of GitHub's words and the one it may add later are; anything else, which no listener writes, is
-// dropped from its run and named in the unread list the consumer logs, and so is a skipped group
-// that cannot be read, which then names no run skipped: neither costs the settlement anything
-// else, so the fact stands with every run. An absent or null word is no word and nothing unread,
-// and a name the skipped group gives with no run changes nothing.
 func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"held-back-suites-skip.json", "listener-rules.json"} {
 		t.Run(file, func(t *testing.T) {
 			settlement := fixtureSettlement(t, file)
@@ -102,7 +80,6 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 					t.Fatalf("the fixture gives the run of %s the word %s, want a word on every run", run.Name, run.Conclusion)
 				}
 				words[string(run.Name)] = word
-				// The entry as the fixture writes it, its word byte for byte, as the listener does.
 				entries = append(entries, map[string]any{"name": string(run.Name), "id": run.ID, "conclusion": run.Conclusion})
 			}
 			payload := settlementPayload(nil, failed, cancelled)
@@ -148,7 +125,7 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 			case "listener-rules.json":
 				for _, want := range []record.AttemptRun{
 					{Name: "docs", ID: 117, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"},
-					{Name: "advice", ID: 118, GitHubConclusion: "neutral"},
+					{Name: "advice", ID: 118, Conclusion: record.RunSkipped, GitHubConclusion: "neutral"},
 					{Name: "future", ID: 115, GitHubConclusion: "a_conclusion_github_adds_later"},
 				} {
 					if got := runNamed(t, checks.CheckRuns, want.Name); got != want {
@@ -159,8 +136,6 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 		})
 	}
 
-	// Each of GitHub's words as the listener passes it on, one it may add later, and the longest a
-	// word may be, each kept on its run.
 	kept := []struct{ name, word string }{
 		{"lint", "success"}, {"advice", "neutral"}, {"docs", "skipped"}, {"image", "cancelled"}, {"unit", "failure"},
 		{"timeout", "timed_out"}, {"approval", "action_required"}, {"boot", "startup_failure"}, {"old", "stale"},
@@ -181,7 +156,6 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 
 	t.Run("each word, beside what is no word", func(t *testing.T) {
 		entries, want := wordedRuns()
-		// What is no word, each dropped from its run and named in the unread list.
 		dropped := []struct {
 			name string
 			word any
@@ -194,13 +168,11 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 			entries = append(entries, map[string]any{"name": run.name, "id": id, "conclusion": run.word})
 			want = append(want, record.AttemptRun{Name: run.name, ID: id})
 		}
-		// No word: none named, and none written as null.
 		entries = append(entries, map[string]any{"name": "unworded", "id": 300}, map[string]any{"name": "nulled", "id": 301, "conclusion": nil})
 		want = append(want, record.AttemptRun{Name: "unworded", ID: 300}, record.AttemptRun{Name: "nulled", ID: 301})
 
 		payload := settlementPayload(nil, failed, cancelled)
 		payload["check_runs"] = entries
-		// A skipped group whose count and list disagree, read as no group.
 		payload["skipped"] = map[string]any{"count": 2, "checks": []string{"docs"}}
 		decoded := decodeSettlement(t, payload)
 		checks := settledChecks(t, decoded)
@@ -230,9 +202,8 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name  string
-		group any
-		// skipped is the name the group makes skipped, "" for a group read as none.
+		name    string
+		group   any
 		skipped string
 	}{
 		{"a group naming docs and a check with no run", checkGroup([]string{"docs", "ghost"}), "docs"},
@@ -257,7 +228,6 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 			if got := settledChecks(t, decoded); !reflect.DeepEqual(got.CheckRuns, byName(want)) {
 				t.Fatalf("decoded runs %+v, want %+v", got.CheckRuns, byName(want))
 			}
-			// A group read whole, a null one among them, is nothing unread; any other is named.
 			read := tc.skipped != "" || tc.group == nil || reflect.DeepEqual(tc.group, checkGroup(nil))
 			if read && len(decoded.Unread) != 0 {
 				t.Fatalf("reported %q, want nothing unread", decoded.Unread)
@@ -269,11 +239,79 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 	}
 }
 
-// A listener of an earlier release names no word on a run and, at its oldest, no skipped group;
-// another names the group empty or null. Each decodes as it did before the daemon read either:
-// every run with its name and id alone, no conclusion and no word, the failing and cancelled
-// names as given, and nothing unread.
+func TestDecodeChecksReadsEachRunsApp(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file string
+		apps map[string]int64
+	}{
+		{"held-back-suites-skip.json", map[string]int64{"CodeQL": 57789, "ci-ok": 15368, "pr-title": 15368, "worker-image / build": 15368}},
+		{"listener-rules.json", map[string]int64{"tester": 271000, "lint": 15368, "advice": 15368}},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			settlement := fixtureSettlement(t, tc.file)
+			entries := make([]map[string]any, 0, len(settlement.CheckRuns))
+			for _, run := range settlement.CheckRuns {
+				entries = append(entries, map[string]any{"name": string(run.Name), "id": run.ID, "conclusion": run.Conclusion, "app_id": run.AppID})
+			}
+			payload := settlementPayload(nil, fixtureNames(settlement.Failed), fixtureNames(settlement.Cancelled))
+			payload["check_runs"], payload["skipped"] = entries, checkGroup(fixtureNames(settlement.Skipped))
+			decoded := decodeSettlement(t, payload)
+			checks := settledChecks(t, decoded)
+			if len(decoded.Unread) != 0 || len(checks.CheckRuns) != len(entries) {
+				t.Fatalf("the fixture's settlement decoded %d runs and reported %q; want its %d runs and nothing unread", len(checks.CheckRuns), decoded.Unread, len(entries))
+			}
+			for name, app := range tc.apps {
+				if got := runNamed(t, checks.CheckRuns, name); got.AppID != app {
+					t.Fatalf("the run of %s decoded to %+v, want the App %d", name, got, app)
+				}
+			}
+			for _, run := range checks.CheckRuns {
+				if run.AppID <= 0 {
+					t.Fatalf("the run of %s decoded to %+v, want the App the fixture names for it", run.Name, run)
+				}
+			}
+		})
+	}
+
+	t.Run("an App beside what is no App", func(t *testing.T) {
+		entries := []map[string]any{
+			{"name": "actions", "id": 1, "app_id": 15368},
+			{"name": "absent", "id": 2},
+			{"name": "nulled", "id": 3, "app_id": nil},
+		}
+		want := []record.AttemptRun{{Name: "actions", ID: 1, AppID: 15368}, {Name: "absent", ID: 2}, {Name: "nulled", ID: 3}}
+		dropped := []struct {
+			name string
+			app  any
+		}{
+			{"quoted", "15368"}, {"zero", 0}, {"negative", -15368}, {"fraction", 15368.5}, {"object", map[string]any{"id": 15368}},
+			{"overflowing", json.RawMessage("9223372036854775808")},
+		}
+		for i, run := range dropped {
+			id := int64(100 + i)
+			entries = append(entries, map[string]any{"name": run.name, "id": id, "app_id": run.app})
+			want = append(want, record.AttemptRun{Name: run.name, ID: id})
+		}
+		payload := settlementPayload(nil, []string{}, []string{})
+		payload["check_runs"] = entries
+		decoded := decodeSettlement(t, payload)
+		if got := settledChecks(t, decoded).CheckRuns; !reflect.DeepEqual(got, byName(want)) {
+			t.Fatalf("decoded runs %+v, want %+v: each App kept and none other", got, byName(want))
+		}
+		if len(decoded.Unread) != len(dropped) {
+			t.Fatalf("reported %q, want one line for each of the %d Apps that are none", decoded.Unread, len(dropped))
+		}
+		for i, run := range dropped {
+			if prefix := "check_runs[" + run.name + "].app_id "; !strings.HasPrefix(decoded.Unread[i], prefix) {
+				t.Fatalf("unread line %d is %q, want it to name %q", i, decoded.Unread[i], prefix)
+			}
+		}
+	})
+}
+
 func TestDecodeChecksReadsASettlementWithNoSkippedGroupOrConclusionWordAsToday(t *testing.T) {
+	t.Parallel()
 	runs := []record.AttemptRun{{Name: "unit", ID: 12}, {Name: "build", ID: 11}, {Name: "docs", ID: 13}}
 	want := PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: statusesHead, CheckRuns: byName(runs), Generation: 3,
 		Snapshot: "snapshot-3", Failing: []string{"unit"}, Cancelled: []string{}}

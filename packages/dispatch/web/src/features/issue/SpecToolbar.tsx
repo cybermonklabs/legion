@@ -1,5 +1,8 @@
 import { type ReactNode, useState } from "react";
 
+import { heldPress } from "../../components/held-press";
+import { MultiSelect } from "../../components/MultiSelect";
+import { successText } from "../../theme/classes";
 import {
   dangerText,
   inputClasses,
@@ -7,18 +10,15 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  successText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { useVersionPages } from "../artifacts/useVersionPages";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
-/** The toolbar's button: a 44 px tap target through tablet widths, 32 px from `md`. */
 const toolbarButton = `min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
-/** Compact primary-Spec controls displayed at the end of the active issue tab row. `reference`
- *  is the document as shown — the spec, or a historical version of it. */
 export function SpecToolbar({
   isClosed,
   onShowDiffChange,
@@ -37,37 +37,61 @@ export function SpecToolbar({
   version: number | undefined;
 }): ReactNode {
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | undefined>(undefined);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const shown = version === undefined ? "" : String(version);
+  const { afterOptions, onScrollEnd, versions } = useVersionPages(
+    toolbar.artifactId,
+    toolbar.versionCount,
+    toolbar.versions,
+    versionsOpen
+  );
+  const versionLabels = new Map(
+    versions.map((item) => [
+      String(item.number),
+      `Version ${item.number}${item.named && item.summary !== null ? ` — ${item.summary}` : ""}`,
+    ])
+  );
   return (
     <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto">
-      {/* The control names itself rather than carrying a separate label element: every option
-          says "version", so the closed select reads as a version picker and the strip still
-          shares the tab row instead of taking a chrome row above the document. */}
-      <select
-        aria-label="Version"
-        className={`min-h-11 min-w-0 max-w-48 truncate rounded border px-2 py-2 text-sm md:min-h-8 md:py-1 ${inputClasses(false)}`}
-        onChange={(event) =>
-          onVersionChange(event.target.value === "" ? null : Number(event.target.value))
+      {}
+      <MultiSelect
+        afterOptions={afterOptions}
+        emptyMessage="No version matches that."
+        label="Version"
+        mode="single"
+        onOpenChange={setVersionsOpen}
+        onPick={(value) => {
+          if (value !== shown) onVersionChange(value === "" ? null : Number(value));
+        }}
+        onScrollEnd={onScrollEnd}
+        open={versionsOpen}
+        optionDetail={(value) =>
+          toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+            ? "Approved"
+            : undefined
         }
-        value={version ?? ""}
-      >
-        <option value="">Current version</option>
-        {toolbar.versions.map((item) => (
-          <option key={item.number} value={item.number}>
-            Version {item.number}
-            {item.named && item.summary !== null ? ` — ${item.summary}` : ""}
-          </option>
-        ))}
-      </select>
+        optionLabel={(value) =>
+          value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
+        }
+        options={["", ...versions.map((item) => String(item.number))]}
+        searchLabel="Search versions"
+        triggerClassName={`min-h-11 min-w-0 max-w-48 rounded border px-2 py-2 text-left text-sm md:min-h-8 md:py-1 ${inputClasses(false)}`}
+        value={shown}
+      />
       <button
-        aria-label="Name version"
+        aria-label={toolbar.isNamingVersion ? "Naming version…" : "Name version"}
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
-        disabled={isClosed || toolbar.isNamingVersion}
-        onClick={toolbar.requestNamedVersion}
+        disabled={isClosed}
+        {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name
+        {toolbar.isNamingVersion ? "Naming…" : "Name"}
       </button>
-      <ConnectionDot connection={toolbar.connection} pending={toolbar.pending} />
+      <ConnectionDot
+        artifactId={toolbar.artifactId}
+        connection={toolbar.connection}
+        pending={toolbar.pending}
+      />
       <CopyRefButton route={reference} />
       {version === undefined ? (
         <>

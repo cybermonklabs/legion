@@ -7,10 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -56,19 +58,13 @@ func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
 	}
 }
 
-// Every blocks route says where meaning search stands on each block it lists: pending while a
-// window covering the block waits for its vector, embedded once every one of them holds a vector
-// of the text the window has now, and none for a block no window covers - what every block of an
-// item reads while its windows are not written, as an item a build before them wrote has none
-// until the block-index tick reaches it.
 func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
+	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "EMBD", "Block embedding", "# Heading\n\nSecond paragraph\n")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
-	// The writes record the blocks and leave their windows to the block-index tick, which is
-	// where every window read below comes from (INFRA-988).
 	windowOwedOwners(t, deps)
 	documentBlocks := func(step string) []model.ArtifactBlock {
 		t.Helper()
@@ -78,13 +74,13 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 		}
 		return decodeBody[[]model.ArtifactBlock](t, response)
 	}
-	itemBlocks := func(step, path string) []model.ItemBlock {
+	itemBlocks := func(step, path string) []displaymodel.ItemBlock {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s: status=%d body=%s", step, path, response.Code, response.Body.String())
 		}
-		return decodeBody[model.ItemBlocks](t, response).Blocks
+		return decodeBody[displaymodel.ItemBlocks](t, response).Blocks
 	}
 	requireEvery := func(step, what string, states []string, want string) {
 		t.Helper()
@@ -120,8 +116,6 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	processAllPending(t, database, embedder)
 	requireAll("once the queue drained", model.BlockEmbedded)
 
-	// An edit leaves the comment's own window waiting again, where the message's, untouched,
-	// stays current.
 	requireEdit(t, "reword", editCommentAs(t, handler, comment.ID, "Alpha reworded.\n\nBeta.", nil, nil))
 	windowOwedOwners(t, deps)
 	for index, block := range itemBlocks("after an edit", "/api/v1/comments/"+comment.ID+"/blocks") {
@@ -130,8 +124,6 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 		}
 	}
 
-	// An item whose windows are not written - what a build before them left behind - reads none
-	// for every block, and no read writes one.
 	if _, err := database.Pool.Exec(context.Background(),
 		`delete from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, message.ID); err != nil {
 		t.Fatalf("drop the message's windows: %v", err)
@@ -143,13 +135,8 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	}
 }
 
-// A listing is one answer of the server. The three text routes carry the document's blocks when
-// the request asks for them with ?blocks=true, beside the markdown, the token and the version they
-// already carry, and every part of that answer is rendered from the one tree: a write by another
-// session cannot leave a listing's byte ranges indexing markdown they were not computed over.
-// Each block is what GET /api/v1/artifacts/{id}/blocks reports, references and embedding included,
-// and that route still answers the bare array a client older than the server reads.
 func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -161,8 +148,6 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 	artifact := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact
-	// A comment anchored to the heading: the text route's blocks must count it as the blocks
-	// route does, so the two answers are the same block rows and not two renderings.
 	onBlocks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/blocks", nil, "alice")
 	if onBlocks.Code != http.StatusOK {
 		t.Fatalf("get blocks: status=%d body=%s", onBlocks.Code, onBlocks.Body.String())
@@ -229,8 +214,6 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 		})
 	}
 
-	// The document the comment is on: the text route's blocks carry the same counts and the same
-	// embedding states as the blocks route's, since both answers describe the blocks the same way.
 	withText := decodeBody[struct {
 		Blocks []model.ArtifactBlock `json:"blocks"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text?blocks=true", nil, "alice")).Blocks
@@ -241,7 +224,6 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 		t.Fatalf("the heading block carries %#v, want one comment", withComment[0].References)
 	}
 
-	// A value that is not `true` asks for no blocks, as every other boolean parameter reads.
 	for _, query := range []string{"?blocks=false", "?blocks=1", "?blocks="} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text"+query, nil, "alice")
 		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"blocks"`) {

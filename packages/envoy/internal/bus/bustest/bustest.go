@@ -1,16 +1,7 @@
-// Package bustest holds the deployed stream the start tests of envoy-listener and envoy-dispatch
-// both begin from, the check each makes of what a start left of it, the drift table each start
-// corrects and the fill loop the full-stream tests begin from. The bus's own tests cannot import
-// it (it imports the bus) and keep their own copies: the fixture deployedClusterStream, the drift
-// table in internal/bus/stream_replicas_test.go and the fill loops in that file and in
-// internal/bus/publish_not_stored_test.go. Every test outside package bus takes them from here.
 package bustest
 
 import (
-	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,19 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	// StreamMaxBytes is the deployed stream's byte limit, one every member of a test cluster can
-	// reserve.
-	StreamMaxBytes = 8 << 20
-	// DeployedStreamID is the deployed stream's id (bus.StreamIDMetadataKey).
+	StreamMaxBytes   = 8 << 20
 	DeployedStreamID = "deployed-id"
 )
 
-// DeployedThreeCopyStream is the stream as a three-copy deployment with a byte limit
-// (StreamMaxBytes) and an id (DeployedStreamID) holds it, discarding old messages as a stream an
-// earlier build created does, changed by change.
 func DeployedThreeCopyStream(change func(*natsgo.StreamConfig)) natsgo.StreamConfig {
 	deployed := natsgo.StreamConfig{
 		Name:       bus.Stream,
@@ -49,11 +35,6 @@ func DeployedThreeCopyStream(change func(*natsgo.StreamConfig)) natsgo.StreamCon
 	return deployed
 }
 
-// RequireKeptThreeCopyStream fails the test unless after, the DeployedThreeCopyStream after a
-// start, holds three copies, the byte limit and every key of before's metadata, its id among them,
-// with every subject this binary compiles in and its age, its duplicate window and discard
-// corrected to the binary's: a full stream refuses new messages (DiscardNew). A start adds keys of
-// its own (the stream's generation), so a key before does not carry is no failure.
 func RequireKeptThreeCopyStream(t testing.TB, before natsgo.StreamConfig, after *natsgo.StreamInfo) {
 	t.Helper()
 	got := after.Config
@@ -80,18 +61,11 @@ func RequireKeptThreeCopyStream(t testing.TB, before natsgo.StreamConfig, after 
 	}
 }
 
-// StreamDrift is one difference between a deployed stream and the stream a start compiles in, and
-// the change that makes a DeployedThreeCopyStream hold it.
 type StreamDrift struct {
 	Name   string
 	Change func(*natsgo.StreamConfig)
 }
 
-// StreamDrifts are the three drifts a start must correct: a subject the stream lacks, an age and a
-// duplicate window of one minute, and no duplicate window at all. The start tests of
-// envoy-listener and envoy-dispatch (cmd/listener/stream_replicas_test.go,
-// cmd/dispatch/stream_replicas_test.go) both range over this table. Each call returns a new slice,
-// so a caller that changes one entry changes no other caller's run.
 func StreamDrifts() []StreamDrift {
 	return []StreamDrift{
 		{"a changed subject list", func(c *natsgo.StreamConfig) { c.Subjects = c.Subjects[:len(c.Subjects)-1] }},
@@ -100,17 +74,6 @@ func StreamDrifts() []StreamDrift {
 	}
 }
 
-// RequireFirstStartAtOneCopyAndNoSecondWrite runs start twice against the single NATS server at
-// url and fails the test unless the first start creates each stream in streams, each at one copy,
-// and the second start writes nothing to JetStream's API. start runs one whole start and returns
-// when that start has done its work. The watch of the API opens before the first start, so a write
-// of either start is seen.
-//
-// The default-settings start tests of envoy-listener and envoy-dispatch
-// (cmd/listener/stream_replicas_test.go, cmd/dispatch/stream_replicas_test.go) both call it, each
-// with the streams its own binary opens. A second start that creates or updates anything is the
-// failure both tests are for: it reconciles a stream it should leave as it is, and a reconcile of
-// a deployed stream can lower it.
 func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, streams []string, start func()) {
 	t.Helper()
 	writes := testnats.WatchStreamWrites(t, url)
@@ -125,7 +88,7 @@ func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, stream
 	}
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -145,37 +108,14 @@ func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, stream
 	}
 }
 
-// FillStream publishes messages of a kibibyte each through client, on subjects the stream captures
-// (notifications.github.fill.<n>), until the stream refuses one because it is full
-// (bus.ErrStreamFull). The test must start the client on a stream whose byte limit is small
-// (bus.WithStreamMaxBytes), or the fill never ends: most bounds the publishes, and a run that
-// reaches it fails the test. A publish that fails for any other reason fails the test too.
-//
-// internal/webhook's two full-stream tests call it: the one whose delivery is answered 503
-// (TestADeliveryToAFullStreamIsAnswered503) and the one whose delivery is stored on a redelivery
-// once the stream has room (TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom).
-// The bus's own tests keep their copies of this loop, because package bus cannot import this
-// package.
-func FillStream(t testing.TB, client *bus.Client, most int) {
+const FillSubject = "notifications.github.fill"
+
+func FillStream(t *testing.T, client *bus.Client) {
 	t.Helper()
-	payload := strings.Repeat("x", 1<<10)
-	for filled := 0; ; filled++ {
-		if filled == most {
-			t.Fatalf("the stream took %d messages of a kibibyte, want it full within %d", filled, most)
-		}
-		err := client.Publish(contracts.Envelope{
-			EventID:        fmt.Sprintf("fill-%d", filled),
-			Source:         "github",
-			Topic:          fmt.Sprintf("notifications.github.fill.%d", filled),
-			DedupeKey:      fmt.Sprintf("fill.%d", filled),
-			PayloadSummary: payload,
-		})
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, bus.ErrStreamFull) {
-			t.Fatalf("fill publish %d = %v, want nil or bus.ErrStreamFull", filled, err)
-		}
-		return
-	}
+	testnats.FillStream(t, client.JS(), bus.Stream, FillSubject)
+}
+
+func Close(t testing.TB, client *bus.Client) {
+	t.Helper()
+	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)
 }

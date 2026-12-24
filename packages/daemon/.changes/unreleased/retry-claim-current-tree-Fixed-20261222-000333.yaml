@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Retrying a failed or retired workflow claim now uses the issue's current tree, even if cleanup of the previous tree is complete. A claim in a tree the operator still holds stays there. A plain retry still attempts to resume the recorded session.
+  If another role still runs in the previous Sandbox, the retry waits without spending launch attempts.
+time: 2026-12-22T00:03:33Z
+custom:
+  Issue: retry-claim-current-tree

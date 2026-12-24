@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   defaultExec,
   type ExecFn,
@@ -15,26 +16,17 @@ import {
 
 const TMUX_CALL = "tmux display-message -p -t %3 #S:#I.#P #{pane_id}";
 
-// The bounds the changelogs promise (dispatch-cwd.ts's TMUX_PANE_LOOKUP_MS and REMOTE_LOOKUP_MS).
 const PANE_BOUND_MS = 1_000;
 const REMOTE_BOUND_MS = 5_000;
 
-// The bounded tests drive time with fake timers and check that a lookup has settled before they
-// await it: Bun's test timeout does not fire while fake timers are on, so awaiting a lookup that
-// never settles would hang the run instead of failing it.
 afterEach(() => {
   jest.useRealTimers();
 });
 
-/** Run every job already queued: a settled race reaches its caller's `.finally` within these. */
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
 }
 
-/** A tmux stand-in, run under fake timers, that answers after `answerAfterMs` or never (null).
- *  It never heeds its abort signal, as a tmux client waiting to connect to a busy server catches
- *  the SIGTERM a plain execFile timeout sends and keeps waiting. Calls are recorded, not asserted
- *  here, since the lookup swallows whatever its exec throws. */
 function slowTmux(answerAfterMs: number | null) {
   const seen: { calls: string[]; signal?: AbortSignal; answer?: Promise<{ stdout: string }> } = {
     calls: [],
@@ -52,7 +44,6 @@ function slowTmux(answerAfterMs: number | null) {
   return { exec, seen };
 }
 
-/** Route each call by `${file} ${args.join(" ")}` to a canned stdout or a thrown error. */
 function fakeExec(script: Record<string, string>): { exec: ExecFn; calls: string[] } {
   const calls: string[] = [];
   const exec: ExecFn = async (file, args) => {
@@ -101,6 +92,11 @@ describe("parseGitHubRemoteUrl", () => {
 
   it("trims repository components", () => {
     expect(canonicalRepo(" Owner ", " Repo.git ")).toBe("owner/repo");
+  });
+
+  it("trims repository components as Go's strings.TrimSpace does", () => {
+    expect(canonicalRepo("\u0085Owner", "Repo.git\u0085")).toBe("owner/repo");
+    expect(canonicalRepo("\uFEFFOwner", "Repo")).toBe("\uFEFFowner/repo");
   });
 
   it("returns null for a non-GitHub host", () => {
@@ -290,7 +286,6 @@ describe("resolveOrigin", () => {
     const pending = resolveOrigin({ TMUX_PANE: "%3" }, exec, "/repo").finally(() => {
       settled = true;
     });
-    // One advance of the clock fires both the bound and the late answer before the test awaits.
     jest.advanceTimersByTime(PANE_BOUND_MS + 500);
     expect(await seen.answer).toEqual({ stdout: "main:3.0 %3\n" });
     await settle();
@@ -331,17 +326,8 @@ describe("defaultExec", () => {
 
   const makeDirectory = temporaryDirectories("dispatch-cwd");
 
-  // The 30 s limit is a hang guard, not a budget: the row waits for a real child to die, which it
-  // can do only once the abort's SIGKILL reaches it, and bun's unwritten 5,000 ms per-test default
-  // is a limit on that wait rather than on a hang. Under 16 busy loops (8 x nproc) in a 2-CPU pod
-  // it timed out at 5,000.89 ms, 1 whole-suite run of 20, where it costs 0.14 s idle and, under
-  // those loops, 0.31 s with this file alone. The child sleeps 120 s, four times the row's 30 s
-  // limit, so a kill that only sends SIGTERM leaves the row waiting on a child that outlives the
-  // limit, and the limit is what reports it.
   it("kills a child that ignores SIGTERM when its signal aborts", async () => {
     const dir = makeDirectory();
-    // The child writes `ready` once its trap is set and holds `alive` open until it dies, so
-    // reading `alive` to its end waits for exactly its death, with no clock in the test.
     const ready = join(dir, "ready");
     const alive = join(dir, "alive");
     execFileSync("mkfifo", [ready, alive]);
@@ -352,10 +338,19 @@ describe("defaultExec", () => {
       ["-c", `trap '' TERM; exec 3>"$1"; echo ready > "$0"; exec sleep 120`, ready, alive],
       { cwd: dir, signal: controller.signal }
     );
-    expect(await readFile(ready, "utf8")).toBe("ready\n");
+    expect(await settled("the child's trap and its ready line", readFile(ready, "utf8"))).toBe(
+      "ready\n"
+    );
     controller.abort();
-    // The call rejects as soon as it is aborted, before the child is gone; `died` is the proof.
-    await expect(call).rejects.toThrow();
-    expect(await died).toBe("");
-  }, 30_000);
+    const rejection = await settled(
+      "the aborted call's rejection",
+      call.then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    );
+    expect(rejection).toBeInstanceOf(Error);
+    expect(rejection).toMatchObject({ name: "AbortError", code: "ABORT_ERR" });
+    expect(await settled("the child's death, which closes alive", died)).toBe("");
+  });
 });

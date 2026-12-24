@@ -1,3 +1,6 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
+//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
+//envoyboundary:allow handle bus.Client.Conn dispatch://INFRA-7179
 package main
 
 import (
@@ -11,33 +14,30 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// redeliveryPace spaces redelivery requests a second apart, as GitHub's REST best practices ask of
-// a large number of POSTs: 60 a minute, 300 of the 900 points a minute GitHub's secondary limit
-// allows an endpoint.
 const redeliveryPace = time.Second
 
-// webhookSweeper builds the redelivery sweep for the App whose key Dispatch holds, its state in a
-// bucket of replicas copies (ENVOY_NATS_REPLICAS). It returns nil when there is no key to sign with
-// (the endpoints take only an App JWT) or no NATS for its state. The sweep's KV bucket is opened by
-// the first sweep that finds the client connected, not here: the client connects in the background
-// (serverBus), and a bus that is down at boot must not stop the boot. A sweep before then is
-// skipped and logged as failed. Its App client and its own backoff obey the GitHub rate limits
-// every process shares, in the database's github_rate_limits.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int) (*redeliver.Sweeper, error) {
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits))
+	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateCounter(counted)}
+	var scope string
+	if appID > 0 {
+		options, scope = append(options, githubapp.WithAppIDScope(appID)), githubapp.AppIDScope(appID)
+	}
+	github, err := githubapp.New(app, apiBase, options...)
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -47,27 +47,34 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		}
 		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
 	}
-	return &redeliver.Sweeper{GitHub: github, Open: open, Limits: limits, Logger: slog.Default(), Pace: redeliveryPace}, nil
+	return &redeliver.Sweeper{GitHub: github, Hook: hook, Open: open, Limits: limits,
+		ReportHold: github.ReportCallerHold(string(githubreads.WebhookRedelivery)), AppScope: scope, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
 
-// redeliverWebhooks is the operator command over the same sweep: it lists the App webhook's
-// failed deliveries since --since and, unless --dry-run, redelivers them under the running
-// sweep's rules and records. It leaves the running sweep's cursor alone. It opens the database
-// DATABASE_URL names, as the server does, for the GitHub rate limits every process shares, and
-// migrates nothing. It connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or
-// NATS_NKEY_SEED) names and never runs envoy.natsSeed, so a run against a NATS that requires a
-// user needs NATS_NKEY_SEED_FILE.
+func redeliveryHook(env settingValues) (string, error) {
+	hook := strings.TrimSpace(env.get("DISPATCH_REDELIVERY_HOOK"))
+	if hook == "" {
+		return "", nil
+	}
+	if err := redeliver.ValidHook(hook); err != nil {
+		return "", fmt.Errorf("DISPATCH_REDELIVERY_HOOK: %w", err)
+	}
+	return hook, nil
+}
+
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
 		fmt.Fprintln(out, "usage: envoy-dispatch redeliver-webhooks --since <duration> [--dry-run]")
 		fmt.Fprintln(out, "Opens the database DATABASE_URL names, for the GitHub rate limits every Dispatch process shares.")
-		fmt.Fprintln(out, "Connects to envoy.natsUrls as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names;")
-		fmt.Fprintln(out, "it never runs envoy.natsSeed, so a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.")
+		fmt.Fprintln(out, "Connects to envoy.natsUrls with the service token NATS_SERVICE_TOKEN_FILE names (or one minted for")
+		fmt.Fprintln(out, "NATS_SERVICE_GOOGLE_AUDIENCE), else as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names;")
+		fmt.Fprintln(out, "it never runs envoy.natsSeed, so a run against a NATS that requires a credential needs one of them.")
+		fmt.Fprintln(out, "Decides only the deliveries of the hook DISPATCH_REDELIVERY_HOOK names; unset, the App hook's.")
 		flags.PrintDefaults()
 	}
-	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h)")
+	since := flags.Duration("since", 0, "list failed deliveries this far back (GitHub keeps 72h), then any stretch an earlier run left unfinished, back to that run's bound")
 	dryRun := flags.Bool("dry-run", false, "decide every delivery without requesting a redelivery or writing state")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -76,10 +83,22 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
+	hook, err := redeliveryHook(env)
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+		return 2
+	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {
 		fmt.Fprintln(out, "redeliver-webhooks: DATABASE_URL is required: the GitHub rate limits every process obeys live there")
 		return 2
+	}
+	gitHubAPIBase := strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE"))
+	if gitHubAPIBase != "" {
+		if err := gitHubAPIBaseRefusal(gitHubAPIBase); err != nil {
+			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+			return 2
+		}
 	}
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -113,7 +132,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")), replicas)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
@@ -140,16 +159,23 @@ func writeRedeliveryReport(out io.Writer, report redeliver.Report) {
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "DELIVERED_AT\tGUID\tDELIVERY_ID\tEVENT\tREPOSITORY_ID\tSTATUS\tATTEMPTS\tOUTCOME")
 	for _, decision := range report.Decisions {
-		event := decision.Event
+		event := githubapp.ShownBody(decision.Event)
 		if decision.Action != "" {
-			event += "." + decision.Action
+			event += "." + githubapp.ShownBody(decision.Action)
 		}
 		fmt.Fprintf(table, "%s\t%s\t%d\t%s\t%d\t%d\t%d\t%s\n",
-			decision.DeliveredAt.Format(time.RFC3339), decision.GUID, decision.DeliveryID, event,
+			decision.DeliveredAt.Format(time.RFC3339), githubapp.ShownBody(decision.GUID), decision.DeliveryID, event,
 			decision.RepositoryID, decision.StatusCode, decision.Attempts, decision.Outcome)
 	}
 	_ = table.Flush()
-	fmt.Fprintf(out, "redeliver-webhooks: since=%s failed_attempts=%d deliveries=%d", report.Since.Format(time.RFC3339), report.Listed, len(report.Decisions))
+	fmt.Fprintf(out, "redeliver-webhooks: since=%s failed_attempts=%d deliveries=%d listing_requests=%d deliveries_in_window=%d app_calls=%d",
+		report.Since.Format(time.RFC3339), report.Listed, len(report.Decisions), report.ListingRequests, report.DeliveriesInWindow, report.AppCalls)
+	if report.AppRate.HasRemaining {
+		fmt.Fprintf(out, " rate_remaining=%d", report.AppRate.Remaining)
+	}
+	if report.AppRate.HasLimit {
+		fmt.Fprintf(out, " rate_limit=%d", report.AppRate.Limit)
+	}
 	for _, outcome := range redeliver.Outcomes {
 		if n := report.Count(outcome); n > 0 {
 			fmt.Fprintf(out, " %s=%d", outcome, n)
@@ -157,6 +183,9 @@ func writeRedeliveryReport(out io.Writer, report redeliver.Report) {
 	}
 	if !report.Complete {
 		fmt.Fprint(out, " complete=false")
+	}
+	if report.BudgetStop {
+		fmt.Fprint(out, " budget_stop=true")
 	}
 	if !report.RateLimitedUntil.IsZero() {
 		fmt.Fprintf(out, " rate_limited_until=%s", report.RateLimitedUntil.Format(time.RFC3339))

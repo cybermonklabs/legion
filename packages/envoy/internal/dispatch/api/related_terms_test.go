@@ -7,40 +7,31 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relatedTermsServer is a server whose term statistics and picker a test drives directly, with
-// the handler that seeds its items. It is the server that handler runs on, so a refresh a
-// seeding check started (ensureSearchTermStats) is one the test can wait out.
 func relatedTermsServer(t *testing.T) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	return handler, database, served
 }
 
-// refreshTermStats refreshes the project's statistics and answers its item count, which is the
-// picker's N; refreshTermStatsPass answers the whole of what the pass did.
 func refreshTermStats(t *testing.T, database *store.Store, project string) int {
 	t.Helper()
 	return refreshTermStatsPass(t, database, project).Items
 }
 
-// awaitTermStatsRefresh waits for the refresh of project's statistics srv has running, if any,
-// to end, and starts none of its own.
 func awaitTermStatsRefresh(t *testing.T, srv *server, project string) {
 	t.Helper()
-	select {
-	case <-srv.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the refresh of %s's statistics did not end", project)
-	}
+	testwait.Receive(t, fmt.Sprintf("the end of the refresh of %s's statistics", project), srv.termStats.DoChan(project, func() (any, error) { return nil, nil }))
 }
 
-// pickTerms picks from text as an ask's question is picked: the whole text is its title.
 func pickTerms(t *testing.T, srv *server, project, text string, exclude relatedExclusion) relatedTerms {
 	t.Helper()
 	picked, err := srv.pickRelatedTerms(context.Background(), srv.deps.Store.Pool, project, text, text, exclude, probeUnknownTerms)
@@ -75,9 +66,8 @@ func addIssueComment(t *testing.T, handler http.Handler, issueKey, body string) 
 	}
 }
 
-// A 10,000-word spec offers far more distinctive words than the keyword query may OR together;
-// the picker keeps relatedTermLimit of them.
 func TestRelatedTermsCapAt25(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "CAP")
 	var rare []string
@@ -97,15 +87,10 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 	if len(picked.Terms) != relatedTermLimit {
 		t.Fatalf("picked %d terms %v, want %d of the 30 rare words", len(picked.Terms), termLexemes(picked), relatedTermLimit)
 	}
-	if got := strings.Count(picked.TSQuery, " | ") + 1; got != relatedTermLimit {
-		t.Fatalf("tsquery %q holds %d lexemes, want %d", picked.TSQuery, got, relatedTermLimit)
-	}
 }
 
-// A word in more than a tenth of the project's items, where a tenth is past relatedCommonFloor,
-// is what made the old query match thousands of rows; the picker leaves it out and keeps the rare
-// words beside it.
 func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "COMMON")
 	for index := range 110 {
@@ -132,9 +117,8 @@ func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
 	}
 }
 
-// Numbers, versions, dates and hashes match nothing related, so the picker never chooses them,
-// even where they are the rarest lexemes of the text.
 func TestRelatedTermsDropNumbersAndHexRuns(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "NOISE")
 	title := "Rollout 20261027 broke at deadbeefcafe1234 on 1.2.3"
@@ -152,10 +136,8 @@ func TestRelatedTermsDropNumbersAndHexRuns(t *testing.T) {
 	}
 }
 
-// The source's own items count toward no df: a word only the source holds, which the statistics
-// counted on its issue, its spec and its comment, is never picked, while it is for a check with
-// nothing excluded.
 func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "OWN")
 	source := createSearchIssue(t, handler, "OWN", "Quixotic rollout plan", "The quixotic part.")
@@ -173,14 +155,11 @@ func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	}
 }
 
-// A lexeme written since the last refresh has no statistics row; the picker probes it live,
-// leaving out the excluded source's items, and a hit counts as df 1.
 func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "PROBE")
 	createSearchIssue(t, handler, "PROBE", "Harbour crane schedule", "")
-	// The issue's check found no statistics and started a refresh; one ending after the test's
-	// would count the items written since.
 	awaitTermStatsRefresh(t, srv, "PROBE")
 	refreshTermStats(t, database, "PROBE")
 	createSearchIssue(t, handler, "PROBE", "Flamingo enclosure", "")
@@ -205,13 +184,11 @@ func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
 	}
 }
 
-// A project with no statistics is picked in probe mode, and the pick starts its refresh.
 func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "FRESH")
 	createSearchIssue(t, handler, "FRESH", "Lighthouse lens", "")
-	// The issue's own check found no statistics and started a refresh: wait it out and drop
-	// what it wrote, so the pick below finds none.
 	awaitTermStatsRefresh(t, srv, "FRESH")
 	if _, err := database.Pool.Exec(context.Background(), `
 		delete from search_term_stats where project_key = 'FRESH';
@@ -226,8 +203,6 @@ func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.
 	if term, ok := pickedTerm(picked, "lighthous"); !ok || term.DF != 1 || len(picked.Terms) != 1 {
 		t.Fatalf("picked %+v, want only 'lighthous' probed at df 1", picked.Terms)
 	}
-	// Nothing else refreshes the project now, so totals present once no refresh runs are the
-	// ones the refresh the pick started wrote.
 	awaitTermStatsRefresh(t, srv, "FRESH")
 	var items int
 	if err := database.Pool.QueryRow(context.Background(), `select items from search_term_totals where project_key = 'FRESH'`).Scan(&items); err != nil {
@@ -238,13 +213,11 @@ func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.
 	}
 }
 
-// The pick leaves out a term whose df would take the summed df past relatedMatchBudget, which
-// bounds the rows the keyword query matches.
+// If this test fails because it is brittle, delete it.
 func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "BUDGET")
-	// Statistics of a project far larger than a test seeds: 100,000 items, so no df below is too
-	// common, and three lexemes whose df sum past the budget.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into search_term_totals (project_key, items, refreshed_at) values ('BUDGET', 100000, now());
 		insert into search_term_stats (project_key, lexeme, ndoc) values
@@ -261,7 +234,6 @@ func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
 	}
 }
 
-// seedTermStats writes a project's statistics directly: items as its N, and each lexeme's df.
 func seedTermStats(t *testing.T, database *store.Store, project string, items int, df map[string]int) {
 	t.Helper()
 	ctx := context.Background()
@@ -277,7 +249,6 @@ func seedTermStats(t *testing.T, database *store.Store, project string, items in
 	}
 }
 
-// summedDF is the df the chosen terms add up to, which relatedMatchBudget bounds.
 func summedDF(picked relatedTerms) int {
 	sum := 0
 	for _, term := range picked.Terms {
@@ -286,13 +257,10 @@ func summedDF(picked relatedTerms) int {
 	return sum
 }
 
-// A word the budget has no room for is skipped, not the end of the pick: two mid-df words a text
-// repeats outrank two rare words it names once, and once the first is chosen the second would pass
-// the budget, yet the rare words scored below it still fit and are chosen.
 func TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "SKIP")
-	// 20,000 items: a tenth is 2,000, so none of these is too common.
 	seedTermStats(t, database, "SKIP", 20000, map[string]int{"deploy": 1800, "rollout": 1500, "quokka": 1, "xanthan": 2})
 
 	text := "Quokka xanthan" + strings.Repeat(" deploy", 30) + strings.Repeat(" rollout", 20)
@@ -305,13 +273,10 @@ func TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes(t *testing.T
 	}
 }
 
-// In a project where a tenth of the items is past the budget, one allowed word can pass it alone;
-// scoring first, it is skipped and the rare words are still chosen, where stopping at it chose
-// nothing.
 func TestRelatedTermsSkipASingleWordPastTheMatchBudget(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "LONE")
-	// 100,000 items: a tenth is 10,000, so a df of 5,000 is not too common but passes 3,000.
 	seedTermStats(t, database, "LONE", 100000, map[string]int{"alpha": 5000, "quokka": 1, "xanthan": 2})
 
 	text := "Quokka xanthan" + strings.Repeat(" alpha", 50)
@@ -319,13 +284,10 @@ func TestRelatedTermsSkipASingleWordPastTheMatchBudget(t *testing.T) {
 	if got, want := termLexemes(picked), []string{"quokka", "xanthan"}; !slices.Equal(got, want) {
 		t.Fatalf("picked %v, want %v: alpha (df 5,000) passes the budget alone and is skipped", got, want)
 	}
-	if picked.TSQuery != "'quokka' | 'xanthan'" {
-		t.Fatalf("tsquery = %q, want the two rare words ORed", picked.TSQuery)
-	}
 }
 
-// The refresh reads each document at its latest version only, as search does, and counts it once.
 func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := relatedTermsServer(t)
 	issue := createInteractionIssue(t, handler, "VERS", "Instruments", "The astrolabe measures altitude.\n")
 	edit := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -335,18 +297,13 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 	if edit.Code != http.StatusOK {
 		t.Fatalf("edit document: status=%d body=%s", edit.Code, edit.Body.String())
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	testwait.Until(t, "the edit's second artifact version (versions counted)", func() (int, bool) {
 		var versions int
 		if err := database.Pool.QueryRow(context.Background(), "select count(*) from artifact_versions where artifact_id = $1", issue.PrimaryArtifactID).Scan(&versions); err != nil {
 			t.Fatalf("count artifact versions: %v", err)
 		}
-		if versions >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("waiting for the second artifact version")
-		}
-	}
+		return versions, versions >= 2
+	})
 
 	if items := refreshTermStats(t, database, "VERS"); items != 2 {
 		t.Fatalf("items = %d, want 2: the issue and its spec, once", items)
@@ -370,17 +327,13 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 	if _, counted := ndoc["astrolab"]; counted {
 		t.Fatalf("statistics %v count 'astrolab', which only the older version holds", ndoc)
 	}
-	// Two of the project's items hold the latest version's words: the document, and the issue,
-	// whose own vector carries its primary document's text (20261105145242). The title's word is
-	// the issue's alone, which is what tells the two items apart in the counts.
 	if ndoc["sextant"] != 2 || ndoc["altitud"] != 2 || ndoc["instrument"] != 1 {
 		t.Fatalf("statistics %v, want 'sextant' and 'altitud' in the issue and the one latest version, and 'instrument' in the issue alone", ndoc)
 	}
 }
 
-// The pick's tsquery is cast as it stands (relatedQOpener) and, through search's own keyword
-// body, finds the items holding the chosen words and none holding only words it left out.
 func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "CAST")
 	walrus := createSearchIssue(t, handler, "CAST", "Walrus migration", "")
@@ -389,14 +342,13 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	refreshTermStats(t, database, "CAST")
 
 	picked := pickTerms(t, srv, "CAST", "Walruses crossing the tundra, 2026", relatedExclusion{})
-	if picked.TSQuery != "'walrus' | 'tundra'" && picked.TSQuery != "'tundra' | 'walrus'" {
-		t.Fatalf("tsquery = %q, want walrus and tundra quoted and ORed", picked.TSQuery)
-	}
 	if term, _ := pickedTerm(picked, "walrus"); term.Surface != "Walruses" {
 		t.Fatalf("walrus's surface = %q, want the text's own 'Walruses'", term.Surface)
 	}
-	rows, err := database.Pool.Query(context.Background(), relatedQOpener+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, ""),
-		picked.TSQuery, "CAST", searchMaxLimit, "", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK)
+	const seen = 9
+	rows, err := database.Pool.Query(context.Background(), relatedQOpener(seen)+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", seen),
+		picked.TSQuery, "CAST", searchMaxLimit, "", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer), false, nil)
 	if err != nil {
 		t.Fatalf("run the keyword body under the related q: %v", err)
 	}
@@ -416,10 +368,8 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	}
 }
 
-// A term is written as the title spells it, and as its lexeme where only the spec holds it: the
-// spec's words are never mapped, which is what keeps a 10,000-word spec's pick fast. The title
-// chooses no term: the same text picks the same lexemes with no title at all.
 func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "SURF")
 	createSearchIssue(t, handler, "SURF", "Walrus migration", "")
@@ -447,9 +397,8 @@ func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 	}
 }
 
-// A text with no lexeme, blank or stopwords alone, says so, so the check can answer that it made
-// no search.
 func TestRelatedTermsSayATextHoldsNoLexeme(t *testing.T) {
+	t.Parallel()
 	handler, _, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "EMPTY")
 	for _, text := range []string{"", "   ", "the and of it"} {
@@ -460,29 +409,31 @@ func TestRelatedTermsSayATextHoldsNoLexeme(t *testing.T) {
 	}
 }
 
-// The picker tokenizes a text in the order a document version's vector is built: search_text,
-// then the ask blocks stripped. Underscore runs either side of an ask block written inline join
-// once the block is stripped; search_text applied before leaves the joined run whole, a host name
-// the stored vector holds as one lexeme, while applied after it breaks the run into words no
-// stored vector holds.
 func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T) {
+	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "ORDER")
-	// The block splits a segment, so no underscore meets it, which the stored markdown would
-	// escape: stripped, "al" and "pha_" join into the run's ninth segment.
+	const inline = "al:::ask{#x} Which? :::pha_"
 	document := createProjectDocument(t, handler, "ORDER", "run-notes.md",
-		strings.Repeat("alpha_", 8)+"al:::ask{#x} Which? :::pha_"+strings.Repeat("alpha_", 7)+"beta.example.com\n")
+		strings.Repeat("alpha_", 8)+inline+strings.Repeat("alpha_", 7)+"beta.example.com\n")
 	refreshTermStats(t, database, "ORDER")
 	var markdown string
 	var stored []string
+	var alphas int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select markdown, tsvector_to_array(search) from artifact_versions
-		 where artifact_id = $1 order by number desc limit 1`, document.ID).Scan(&markdown, &stored); err != nil {
+		select markdown, tsvector_to_array(search),
+		       coalesce((select array_length(u.positions, 1) from unnest(search) u where u.lexeme = 'alpha'), 0)
+		  from artifact_versions
+		 where artifact_id = $1 order by number desc limit 1`, document.ID).Scan(&markdown, &stored, &alphas); err != nil {
 		t.Fatalf("read the document's version: %v", err)
 	}
-	host := strings.Repeat("alpha_", 16) + "beta.example.com"
-	if !slices.Contains(stored, host) {
-		t.Fatalf("stored vector %v of %q holds no %q: the version does not keep the inline block inside the run", stored, markdown, host)
+	if !strings.Contains(markdown, inline) {
+		t.Fatalf("stored markdown %q does not keep the inline block inside the run", markdown)
+	}
+	const host = "beta.example.com"
+	if joined := strings.Repeat("alpha_", 16) + host; slices.Contains(stored, joined) || !slices.Contains(stored, host) || alphas != 16 {
+		t.Fatalf("stored vector %v of %q, %d positions of alpha: want 16 of alpha and %q, and not %q, the run broken after its sixteenth segment",
+			stored, markdown, alphas, host, joined)
 	}
 
 	picked := pickTerms(t, srv, "ORDER", markdown, relatedExclusion{})

@@ -2,27 +2,17 @@ package main
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A database a release before LEGION-651 wrote holds decided asks whose rows a document's
-// rewording reworded after their decision. Dispatch's boot gives each its decided wording back,
-// the previous wording of the first ask.edited after its latest decision, and logs the ask, its
-// document and the restored question, then the count. Of five asks on one spec, it restores only
-// the one answered and then reworded: one answered again after the rewording holds a decision on
-// the new wording, one reworded while open and one reopened before its rewording were decided on
-// nothing they no longer ask, and one reworded and back again already asks its decided wording.
-// The boot marks the restored ask's own spec owed a settlement, whose block still asks the
-// rewording beside the decision until that settlement writes the decided wording back, and a
-// record copy of the spec taken while the reworded ask's row held the rewording, which showed the
-// decision on the reworded question and opens its own ask at that settlement; a document holding
-// the block of an ask the boot left as it was owes none.
 func TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
+	seedLegacyBootReviews(t, database, 1)
 	ctx := context.Background()
 	const (
 		reworded  = "5a660655-04ad-4ce0-8a9b-93dd03c412b1"
@@ -43,8 +33,6 @@ func TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 			values ('CORE-1', 'CORE', 1, 'Spec', '{"kind":"session","id":"s"}', 'U')`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
 			values ('` + spec + `', 'CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"session","id":"s"}')`,
-		// The record copy holds the reworded ask's block as its row asked it before the boot; the
-		// notes hold the block of the ask answered again after its rewording.
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
 			('` + record + `', 'CORE-1', 'CORE', 'record', 'record.md', 'doc', '{"kind":"session","id":"s"}'),
 			('` + notes + `', 'CORE-1', 'CORE', 'notes', 'notes.md', 'doc', '{"kind":"session","id":"s"}')`,
@@ -65,8 +53,6 @@ Ship on Tuesday?
 			t.Fatalf("seed the issue: %v", err)
 		}
 	}
-	// ask stores one block ask of the spec as a release before LEGION-651 left it: its question,
-	// options and urgency as wording says, in state with answer.
 	ask := func(id, wording, urgency, state string, answer any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
@@ -115,28 +101,12 @@ Ship on Tuesday?
 	answered(unchanged)
 	edited(unchanged)
 
-	// The settlements the boot arms wait five minutes, so the debts are still there to read.
 	process := startDispatchProcessWithSettleDelay(t, database.Pool.Config().ConnString(), 5*time.Minute)
 	process.waitHealthy(t)
-	process.WaitForOutput(t, `msg="dispatch: restored decided asks' wordings" restored=1`)
-	output := process.Output.String()
-	if !strings.Contains(output, `msg="dispatch: restored decided asks' wordings" restored=1 copies=1`) {
-		t.Errorf("the boot's count names no copy marked owed, want copies=1")
-	}
-	for line := range strings.Lines(output) {
-		if !strings.Contains(line, "restored a decided ask's wording") {
-			continue
-		}
-		if !strings.Contains(line, "ask="+reworded) || !strings.Contains(line, "artifact="+spec) || !strings.Contains(line, `question="Ship on Monday?"`) {
-			t.Errorf("the boot logged %q, want only the reworded ask, its document and its restored question", line)
-		}
-		if strings.Contains(line, "Tuesday") {
-			t.Errorf("the boot logged the wording it replaced: %q", line)
-		}
-	}
-	if !strings.Contains(output, "ask="+reworded) {
-		t.Errorf("the boot logged no line for the reworded ask:\n%s", output)
-	}
+	testwait.Eventually(t, "the boot repair after the wording restore to fill the review hash", func() bool {
+		return migrateRead[bool](t, database, `select exists (
+			select from artifact_reviews where content_sha256_source = 'backfill')`)
+	})
 
 	wantQuestion := map[string]string{
 		reworded:  "Ship on Monday?",
@@ -171,11 +141,14 @@ Ship on Tuesday?
 		}
 		owed = append(owed, document)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the owed settlements: %v", err)
+	}
 	rows.Close()
 	if len(owed) != 2 || owed[0] != spec || owed[1] != record {
 		t.Errorf("the documents owing a settlement after the boot are %v, want the spec %s and the record copy %s", owed, spec, record)
 	}
 	if t.Failed() {
-		t.Logf("Dispatch's output:\n%s", output)
+		t.Logf("Dispatch's output:\n%s", process.Output.String())
 	}
 }

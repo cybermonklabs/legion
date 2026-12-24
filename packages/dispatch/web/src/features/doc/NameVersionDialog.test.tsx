@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 
+import { pressHeld } from "../../__tests__/held-press";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { NameVersionDialog } from "./NameVersionDialog";
 
@@ -67,6 +70,46 @@ test("Enter submits the trimmed summary", async () => {
   }
 });
 
+test.each([
+  ["Save keeps the focus while the version is named", "button", "Save"],
+  [
+    "Enter in the version box keeps the focus in the box while the version is named",
+    "textbox",
+    "What changed?",
+  ],
+] as const)("%s", async (_title, role, name) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const saved: string[] = [];
+  function Dialog() {
+    const [saving, setSaving] = useState(false);
+    return (
+      <NameVersionDialog
+        error={null}
+        onClose={() => {}}
+        onSave={(summary) => {
+          saved.push(summary);
+          setSaving(true);
+          void answer.promise.then(() => setSaving(false));
+        }}
+        open
+        saving={saving}
+      />
+    );
+  }
+  const view = render(<Dialog />);
+  try {
+    const field = screen.getByLabelText("What changed?");
+    await user.click(field);
+    await user.paste("Tightened the intro");
+    await pressHeld(user, screen.getByRole(role, { name }), { name, sent: () => saved.length });
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve());
+    view.unmount();
+  }
+});
+
 test("Enter does nothing while the input is empty", async () => {
   const user = userEvent.setup();
   const saved: string[] = [];
@@ -84,6 +127,31 @@ test("Enter does nothing while the input is empty", async () => {
     await user.click(input);
     await user.keyboard("{Enter}");
     expect(saved).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the Enter that confirms an input method's word saves no version, and a plain Enter saves", async () => {
+  const user = userEvent.setup();
+  const saved: string[] = [];
+  const view = render(
+    <NameVersionDialog
+      error={null}
+      onClose={() => {}}
+      onSave={(summary) => saved.push(summary)}
+      open
+      saving={false}
+    />
+  );
+  try {
+    const input = screen.getByLabelText("What changed?");
+    await user.click(input);
+    await user.paste("Tightened the intro");
+    expect(
+      pressAsInputMethod(input, "Enter", { beforePlain: () => expect(saved).toEqual([]) })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(saved).toEqual(["Tightened the intro"]);
   } finally {
     view.unmount();
   }
@@ -131,8 +199,6 @@ test("a failed save keeps the dialog and the typed summary and shows the error i
   }
 });
 
-// A version the reader stopped may have been named: the dialog says so, and that Save is a press
-// of its own, rather than a failure it cannot know of.
 test("a version the reader stopped says it may have been named, not that it failed", () => {
   const view = render(
     <NameVersionDialog

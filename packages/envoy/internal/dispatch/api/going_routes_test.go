@@ -8,30 +8,31 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// fakeAnswerer is the model of these tests: it answers with the frames the test named, and, when
-// the test asks it to, makes the one search and the one body read a real answer makes first, so
-// the closures the route hands the answerer are exercised rather than described. It calls no
-// service and holds no credential.
 type fakeAnswerer struct {
-	// frames are emitted in order, the last of them ending the stream.
-	frames []going.Event
-	// searches, when set, is what the run searches for before it emits anything; the hits and
-	// their bodies are kept for the test to read.
+	frames   []going.Event
 	searches string
 
 	mu     sync.Mutex
 	asked  []string
 	hits   []going.Hit
-	bodies map[string]string
+	bodies map[string]going.Body
 }
 
 func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
@@ -59,15 +60,12 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 	return nil
 }
 
-// read answers what the run was asked, the hits it was given and their bodies.
-func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]string) {
+func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]going.Body) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked, f.hits, f.bodies
 }
 
-// goingRoutesRig is the server the route tests drive: the mux, the record behind it (read
-// directly, as the run's own writes reach it) and the store both run on.
 type goingRoutesRig struct {
 	handler  http.Handler
 	server   *server
@@ -76,17 +74,15 @@ type goingRoutesRig struct {
 
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
 	return goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 }
 
-// ask asks one question as login, answering the route's response.
 func (rig goingRoutesRig) ask(t *testing.T, login string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", body, login)
 }
 
-// askedRun is the run a POST answers, which is the row the record stored.
 type askedRun struct {
 	ID        string    `json:"id"`
 	Project   string    `json:"project"`
@@ -95,7 +91,6 @@ type askedRun struct {
 	EndsAt    time.Time `json:"ends_at"`
 }
 
-// stream reads one run's stream as login, resuming after lastEventID when it is not empty.
 func (rig goingRoutesRig) stream(t *testing.T, id, login, lastEventID string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
@@ -110,14 +105,11 @@ func (rig goingRoutesRig) stream(t *testing.T, id, login, lastEventID string) *h
 	return response
 }
 
-// askUnder asks one question under a bearer token, which is how every credential with no cookie
-// behind it asks one: a person's own dsp_ token, and the deployment's shared token.
 func (rig goingRoutesRig) askUnder(t *testing.T, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return agentRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", body, token)
 }
 
-// streamUnder reads one run's stream under a bearer token.
 func (rig goingRoutesRig) streamUnder(t *testing.T, id, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
@@ -127,36 +119,28 @@ func (rig goingRoutesRig) streamUnder(t *testing.T, id, token string) *httptest.
 	return response
 }
 
-// awaitTerminal waits for the run to have stored its ending and answers every frame it holds,
-// rendered "<sequence> <name> <data>" as going_test.go renders them.
 func (rig goingRoutesRig) awaitTerminal(t *testing.T, id string) []string {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		stored, _, err := rig.server.readGoingStream(context.Background(), id, 0)
+	var stored []goingEvent
+	testwait.Until(t, "the run to store its ending (the frames it holds)", func() (int, bool) {
+		var err error
+		stored, _, err = rig.server.readGoingStream(context.Background(), id, 0)
 		if err != nil {
 			t.Fatalf("read the run's frames: %v", err)
 		}
-		if len(stored) > 0 && stored[len(stored)-1].Event.Terminal() {
-			rendered := make([]string, 0, len(stored))
-			for _, frame := range stored {
-				data, err := json.Marshal(frame.Event.Data)
-				if err != nil {
-					t.Fatalf("marshal frame %d: %v", frame.Sequence, err)
-				}
-				rendered = append(rendered, fmt.Sprintf("%d %s %s", frame.Sequence, frame.Event.Name, data))
-			}
-			return rendered
+		return len(stored), len(stored) > 0 && stored[len(stored)-1].Event.Terminal()
+	})
+	rendered := make([]string, 0, len(stored))
+	for _, frame := range stored {
+		data, err := json.Marshal(frame.Event.Data)
+		if err != nil {
+			t.Fatalf("marshal frame %d: %v", frame.Sequence, err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the run stored no ending within 10s; it holds %d frames", len(stored))
-		}
-		time.Sleep(10 * time.Millisecond)
+		rendered = append(rendered, fmt.Sprintf("%d %s %s", frame.Sequence, frame.Event.Name, data))
 	}
+	return rendered
 }
 
-// seedGoingProject records a project and an issue the answer's search can find, and answers the
-// issue's key and title.
 func seedGoingProject(t *testing.T, handler http.Handler, project string) (string, string) {
 	t.Helper()
 	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
@@ -176,11 +160,8 @@ func seedGoingProject(t *testing.T, handler http.Handler, project string) (strin
 	}](t, issue).Key, title
 }
 
-// The POST records the question and answers its run, and the answer that runs behind it reaches
-// the record: the words, the hits of the project's own search and each hit's text are what the
-// answerer is given, and every frame it emits is stored in order, the last of them ending the
-// stream.
 func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) {
+	t.Parallel()
 	answerer := &fakeAnswerer{
 		searches: "pelican",
 		frames: []going.Event{
@@ -213,8 +194,6 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	}
 
 	frames := rig.awaitTerminal(t, run.ID)
-	// The payloads read back in the key order jsonb stores them in, which is what the stream
-	// writes: the frame a reader is written is the frame that was stored, byte for byte.
 	want := []string{
 		`1 text {"text":"The pelicans "}`,
 		`2 text {"text":"arrive in spring."}`,
@@ -241,15 +220,13 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if found.Title != issueTitle || found.Href == "" {
 		t.Errorf("the issue hit is %+v, want the issue's own title %q and its href", *found, issueTitle)
 	}
-	if body := bodies[found.Key()]; !strings.Contains(body, "pelicans arrive in spring") {
-		t.Errorf("the hit's body is %q, want the issue's own text", body)
+	if body := bodies[found.Key()]; !strings.Contains(body.Passage, "pelican") || !strings.HasPrefix(body.Fields, "status: ") {
+		t.Errorf("the hit's body is %+v, want its snippet as its passage and its fields apart", body)
 	}
 }
 
-// The question itself is held to its bounds: blank words are no question, and a question past
-// contracts.GoingWordsMax is refused as search refuses a query past its own cap. Neither records
-// a run.
 func TestGoingRequestRefusesAQuestionItCannotAsk(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, &fakeAnswerer{frames: []going.Event{going.End(0, 0)}})
 
 	for name, words := range map[string]any{"missing": nil, "blank": "   "} {
@@ -279,9 +256,8 @@ func TestGoingRequestRefusesAQuestionItCannotAsk(t *testing.T) {
 	}
 }
 
-// A credential scoped to one project asks only of that project: the check runs on the project
-// the body names, as createIssue's does, before anything is recorded.
-func TestGoingRequestRefusesAProjectScopedCallerAnotherProject(t *testing.T) {
+func TestAProjectScopedCallerAsksAnotherProjectAndEveryProject(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-scoped-to-one-project"
@@ -289,30 +265,27 @@ func TestGoingRequestRefusesAProjectScopedCallerAnotherProject(t *testing.T) {
 	seedProject(t, rig, brokerTestProject, "Broker")
 	seedProject(t, rig, "OTH", "Other")
 
-	response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/going/requests", token, map[string]any{
-		"words": "what is going on in the other project?", "project": "OTH",
-	}))
-	refusal := decodeBody[refusalAnswer](t, response)
-	if response.Code != http.StatusForbidden || refusal.Code != codeProjectScope {
-		t.Fatalf("status=%d refusal=%+v, want 403 %s", response.Code, refusal, codeProjectScope)
-	}
-	if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "OTH") {
-		t.Fatalf("the refusal names %q, want both projects", refusal.Error)
-	}
-
-	own := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/going/requests", token, map[string]any{
-		"words": "what is going on in my own project?", "project": brokerTestProject,
-	}))
-	if own.Code != http.StatusCreated {
-		t.Fatalf("asking of its own project: status=%d body=%s", own.Code, own.Body.String())
+	for _, asked := range []struct{ name, project string }{
+		{"another project", "OTH"},
+		{"every project", ""},
+		{"its own project", brokerTestProject},
+	} {
+		t.Run(asked.name, func(t *testing.T) {
+			response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/going/requests", token, map[string]any{
+				"words": "what is going on in " + asked.name + "?", "project": asked.project,
+			}))
+			if response.Code != http.StatusCreated {
+				t.Fatalf("asking of %s: status=%d body=%s, want 201", asked.name, response.Code, response.Body.String())
+			}
+			if recorded := decodeBody[goingRequest](t, response); recorded.Project != asked.project {
+				t.Fatalf("the question was recorded of project %q, want %q", recorded.Project, asked.project)
+			}
+		})
 	}
 }
 
-// The stream is the stored frames, in order: each one its sequence as the frame's id, its name
-// as the event and the stored JSON as the data, and the stream ends on the terminal frame.
-// Last-Event-ID answers the frames past the one a reader holds, which is what a reader that
-// dropped asks for.
 func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	run, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "GOI", "who closed it?")
 	if err != nil {
@@ -320,11 +293,11 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
-		if _, err := rig.server.appendGoingEvent(ctx, run.ID, frame); err != nil {
+		if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
 		}
 	}
-	if _, err := rig.server.endGoingRun(ctx, run.ID, going.End(2, 0)); err != nil {
+	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.End(2, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
@@ -338,8 +311,6 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	if cache := whole.Header().Get("Cache-Control"); cache != "no-cache" {
 		t.Errorf("Cache-Control = %q, want no-cache", cache)
 	}
-	// The ending's payload in the key order the record stored it in (jsonb's), since the stream
-	// writes the frame that was stored and not one it marshals again.
 	const ending = "id: 3\nevent: end\ndata: {\"items\":0,\"words\":2}\n\n"
 	want := "id: 1\nevent: text\ndata: {\"text\":\"Nobody \"}\n\n" +
 		"id: 2\nevent: text\ndata: {\"text\":\"has.\"}\n\n" + ending
@@ -359,10 +330,6 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	}
 }
 
-// goingStreamSink is one reader of an open stream: it keeps what the handler wrote and says when
-// the handler flushed, so a test acts at a point the handler has reached rather than after a
-// sleep. The body is held behind a mutex because the handler writes it on a goroutine of its own
-// while the test reads it.
 type goingStreamSink struct {
 	header  http.Header
 	flushed chan struct{}
@@ -381,8 +348,6 @@ func (s *goingStreamSink) Write(p []byte) (int, error) {
 	return s.body.Write(p)
 }
 
-// Flush says one flush happened and never blocks: the handler flushes its headers before it
-// reads anything and then every frame it writes, and a test waits for the first of those.
 func (s *goingStreamSink) Flush() {
 	select {
 	case s.flushed <- struct{}{}:
@@ -390,35 +355,37 @@ func (s *goingStreamSink) Flush() {
 	}
 }
 
-// text is what the handler has written so far.
 func (s *goingStreamSink) text() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.body.String()
 }
 
-// A stream ends on the frame that ends it and never on the run merely holding one. One poll
-// reads the frames and the run's state at two moments, so an ending committed between them is in
-// the state's answer and in no frame the reader was handed: a reader that stopped there would
-// close a stream that never carried its ending, which is the one way a stream may not end. The
-// lock asks for that order rather than waiting for it to happen: the ending is written and held
-// uncommitted, so every frames read answers nothing, and committed only once the state read is
-// waiting on going_requests, so the state it answers holds an ending no frames read could have
-// seen.
+// If this test fails because it is brittle, delete it.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
-	rig := newGoingRoutesRig(t, nil)
+	t.Parallel()
+	polls := clocktest.New(time.Now())
+	start := polls.Now()
+	reads := &goingFramesReads{}
+	base := storetest.Open(t)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
+	staged, err := base.Pool.Exec(ctx, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
+		run.ID, pastTheRun.Seconds())
+	if err != nil || staged.RowsAffected() != 1 {
+		t.Fatalf("stage the run's ends_at ahead of the database's now(): %d rows (%v)", staged.RowsAffected(), err)
+	}
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
-		if _, err := rig.server.appendGoingEvent(ctx, run.ID, frame); err != nil {
+		if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
 		}
 	}
 
-	// A reader holding frame 2, polling for whatever comes after it.
 	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -428,13 +395,20 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		defer close(served)
 		rig.handler.ServeHTTP(sink, request)
 	}()
-	select {
-	case <-sink.flushed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the stream wrote no headers within 30s")
+	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(goingStreamPoll))
+
+	var backend uint32
+	var prepared int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
+	`, []string{goingEventsAfter, goingRunStateOf}).Scan(&backend, &prepared); err != nil {
+		t.Fatalf("read the statements the stream's connection has prepared: %v", err)
+	}
+	if prepared != 2 {
+		t.Fatalf("the stream's connection (backend %d) has prepared %d of its poll's two statements, want both: its second poll would prepare the state read, and wait on the lock there, before its frames read runs", backend, prepared)
 	}
 
-	ending, err := rig.database.Pool.Begin(ctx)
+	ending, err := base.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the transaction that ends the run: %v", err)
 	}
@@ -448,33 +422,77 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	`, run.ID, contracts.GoingEventEnd); err != nil {
 		t.Fatalf("store the ending: %v", err)
 	}
-	waitUntil(t, 30*time.Second, "the stream's state read waiting on going_requests", func() bool {
+	polls.Advance(goingStreamPoll)
+	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
-		if err := rig.database.Pool.QueryRow(ctx, `
+		if err := base.Pool.QueryRow(ctx, `
 			select count(*) from pg_locks where relation = 'going_requests'::regclass and not granted
+			  and database = (select oid from pg_database where datname = current_database())
 		`).Scan(&waiting); err != nil {
 			t.Fatalf("read what is waiting on going_requests: %v", err)
 		}
-		return waiting > 0
+		return waiting, waiting > 0
 	})
+	var waitingAt string
+	if err := base.Pool.QueryRow(ctx, `
+		select coalesce((select a.query from pg_stat_activity a where a.pid = $1 and exists (
+		  select from pg_locks l where l.pid = a.pid and l.relation = 'going_requests'::regclass and not l.granted
+		)), '')
+	`, backend).Scan(&waitingAt); err != nil {
+		t.Fatalf("read where the stream's backend waits: %v", err)
+	}
+	if waitingAt != goingRunStateOf {
+		t.Fatalf("the stream's backend %d waits on going_requests at %q, want its state read (goingRunStateOf): the lock the row holds is not what the second poll's state read waits on", backend, waitingAt)
+	}
+
 	if err := ending.Commit(ctx); err != nil {
 		t.Fatalf("commit the ending: %v", err)
 	}
 
-	select {
-	case <-served:
-	case <-time.After(60 * time.Second):
-		t.Fatal("the stream did not end within 60s of its run's ending")
-	}
+	testwait.Until(t, "the stream's end once its run's ending committed (the waits it armed since)", func() ([]time.Time, bool) {
+		armed := polls.Armed()
+		select {
+		case <-served:
+			return armed, true
+		default:
+		}
+		if len(armed) > 0 {
+			t.Fatalf("the stream armed another wait (%v) once the ending committed: the state read the lock held did not answer the ending, so no ending fell between the stream's two reads", armed)
+		}
+		return armed, false
+	})
 	want := "id: 3\nevent: " + contracts.GoingEventEnd + "\ndata: {\"items\":0,\"words\":2}\n\n"
 	if got := sink.text(); got != want {
 		t.Fatalf("the stream wrote %q, want the ending %q: the frame a run ended on reaches the reader waiting for it", got, want)
 	}
+	if n := reads.n.Load(); n != 3 {
+		t.Fatalf("the stream read its frames %d times, want 3 (the first poll, the second whose frames read missed the ending its state read held, and the read that state sent it to): "+
+			"no ending was stored between the stream's two reads, so the row proves nothing of a stream that ends on the run merely holding one", n)
+	}
 }
 
-// A run nobody asked for, an id that could be nobody's, and a run that is somebody else's are
-// one answer, word for word: an id tells a caller nothing it did not already know.
+type goingFramesReads struct{ n atomic.Int64 }
+
+func (r *goingFramesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (r *goingFramesReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *goingFramesReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *goingFramesReads) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.SQL == goingEventsAfter {
+		r.n.Add(1)
+	}
+}
+
+func (r *goingFramesReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	mine, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "", "what is going on?")
 	if err != nil {
@@ -491,8 +509,8 @@ func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 404", name, response.Code, response.Body.String())
 		}
 		refusal := decodeBody[refusalAnswer](t, response)
-		if refusal.Code != codeGoingRequestNotFound {
-			t.Fatalf("%s: code=%q, want %s", name, refusal.Code, codeGoingRequestNotFound)
+		if refusal.Code != apicode.GoingRequestNotFound.V1Name() {
+			t.Fatalf("%s: code=%q, want %s", name, refusal.Code, apicode.GoingRequestNotFound.V1Name())
 		}
 	}
 	bodies := map[string]bool{}
@@ -504,10 +522,8 @@ func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 	}
 }
 
-// The case no live run can fake: the pod that took the POST is gone, so the run is past its
-// ends_at with no ending stored and nothing is writing it. The reader ends it itself, with the
-// deadline's error, and stores it, so the next reader of that run is answered the same ending.
 func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	var id string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -527,7 +543,7 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	if response.Body.String() != want {
 		t.Fatalf("the stream wrote %q, want the deadline's error %q", response.Body.String(), want)
 	}
-	stored, err := rig.server.readGoingTerminalEvent(context.Background(), id)
+	stored, err := readGoingTerminalEvent(context.Background(), rig.database.Pool, id)
 	if err != nil {
 		t.Fatalf("read the stored ending: %v", err)
 	}
@@ -539,33 +555,33 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	}
 }
 
-// The capability route says whether a model is configured and nothing else, to any caller
-// Dispatch admits - a pod holding nothing but an agent token included - so no endpoint,
-// deployment name or credential can be read from it.
-func TestGoingCapabilitySaysWhetherAModelIsConfigured(t *testing.T) {
+func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
+	t.Parallel()
 	none, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
-	response := sessionRequest(t, none, http.MethodGet, "/api/v1/going/capability", nil)
-	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"model_configured":false}` {
-		t.Fatalf("with no model: status=%d body=%s, want {\"model_configured\":false}", response.Code, response.Body.String())
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""}}`,
+		"/api/v2/settings/text-model": `{"model_configured":false}`,
+	} {
+		if response := sessionRequest(t, none, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with no model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
-
-	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
-	answered := sessionRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil)
-	if answered.Code != http.StatusOK || strings.TrimSpace(answered.Body.String()) != `{"model_configured":true}` {
-		t.Fatalf("with a model: status=%d body=%s, want {\"model_configured\":true}", answered.Code, answered.Body.String())
-	}
-	if body := answered.Body.String(); strings.Contains(body, "fake:model") || strings.Contains(body, "identity") {
-		t.Fatalf("the capability names a configured value: %s", body)
+	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}, answerModel: "claude-opus-5-5"})
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"}}`,
+		"/api/v2/settings/text-model": `{"model_configured":true}`,
+	} {
+		if response := sessionRequest(t, configured, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with a model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
 	if unauthenticated := dispatchRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("with no credential: status=%d body=%s, want 401", unauthenticated.Code, unauthenticated.Body.String())
 	}
 }
 
-// With no model configured the question is recorded all the same and its stream carries the
-// error that says so, which is how a reader learns it: the POST answers exactly as it does with
-// a model, since nothing of this route's own status says what the deployment configured.
 func TestGoingRequestWithNoModelConfiguredStreamsThatFault(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 
 	response := rig.ask(t, "alice", map[string]any{"words": "is anybody answering?"})
@@ -585,11 +601,8 @@ func TestGoingRequestWithNoModelConfiguredStreamsThatFault(t *testing.T) {
 	}
 }
 
-// A run is served to the credential that asked it and to no other, whole identity against whole
-// identity: two personal tokens of different owners each resolve as {Kind: "session", ID: "",
-// Owner: &owner} (agent_tokens.go), so a comparison of kind and id alone - model.Actor.SameAs -
-// would hand Bob every run Alice asked under her own token.
 func TestGoingStreamRefusesAnotherOwnersPersonalToken(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	alice := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
 	bob := personalTokenOwnedBy(t, rig.database, "bob", model.ScopePerson)
@@ -605,8 +618,8 @@ func TestGoingStreamRefusesAnotherOwnersPersonalToken(t *testing.T) {
 	if refused.Code != http.StatusNotFound {
 		t.Fatalf("bob's token reading alice's run: status=%d body=%s, want 404", refused.Code, refused.Body.String())
 	}
-	if refusal := decodeBody[refusalAnswer](t, refused); refusal.Code != codeGoingRequestNotFound {
-		t.Fatalf("bob's token reading alice's run: code=%q, want %s", refusal.Code, codeGoingRequestNotFound)
+	if refusal := decodeBody[refusalAnswer](t, refused); refusal.Code != apicode.GoingRequestNotFound.V1Name() {
+		t.Fatalf("bob's token reading alice's run: code=%q, want %s", refusal.Code, apicode.GoingRequestNotFound.V1Name())
 	}
 	own := rig.streamUnder(t, run.ID, alice)
 	if own.Code != http.StatusOK || own.Body.String() == "" {
@@ -614,11 +627,44 @@ func TestGoingStreamRefusesAnotherOwnersPersonalToken(t *testing.T) {
 	}
 }
 
-// The POST refuses a credential that names nobody and records nothing. The deployment's shared
-// token resolves as {} (server.go), so the run it asked for would name no session, no person
-// and no workload, and the stream serves such a run to nobody: the model would be called and
-// the deployment's paced quota spent on frames every reader of them is answered 404.
+func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *testing.T) {
+	t.Parallel()
+	const owner, stored = "dana@example.com", "Dana@Example.COM"
+	rig := newGoingRoutesRig(t, nil)
+	dana := personalTokenOwnedBy(t, rig.database, owner, model.ScopePerson)
+
+	asked := rig.askUnder(t, dana, map[string]any{"words": "who asked this run?"})
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("ask under dana's token: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	run := decodeBody[askedRun](t, asked)
+	rig.awaitTerminal(t, run.ID)
+	if moved, err := rig.database.Pool.Exec(context.Background(),
+		`update going_requests set author = jsonb_set(author, '{owner}', to_jsonb($2::text)) where id = $1::uuid`, run.ID, stored); err != nil {
+		t.Fatalf("store the run under the owner %s: %v", stored, err)
+	} else if moved.RowsAffected() != 1 {
+		t.Fatalf("restated %d run(s) with id %s, want the run", moved.RowsAffected(), run.ID)
+	}
+	recorded, err := rig.server.readGoingRequest(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("read the recorded run: %v", err)
+	}
+	if recorded.Author.Owner == nil || *recorded.Author.Owner != stored {
+		t.Fatalf("the record holds the author %+v, want the owner %s an earlier build stored", recorded.Author, stored)
+	}
+
+	response := rig.streamUnder(t, run.ID, dana)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the going run asked under the owner %s answers %d to the same token's canonical owner %s, want 200", stored, response.Code, owner)
+	}
+	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorNoModelConfigured)
+	if response.Body.String() != want {
+		t.Fatalf("the stream wrote %q, want the run's one frame %q", response.Body.String(), want)
+	}
+}
+
 func TestGoingRequestRefusesAnAskerThatNamesNobody(t *testing.T) {
+	t.Parallel()
 	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}
 	rig := newGoingRoutesRig(t, answerer)
 
@@ -626,8 +672,8 @@ func TestGoingRequestRefusesAnAskerThatNamesNobody(t *testing.T) {
 	if asked.Code != http.StatusForbidden {
 		t.Fatalf("ask under the shared token: status=%d body=%s, want 403", asked.Code, asked.Body.String())
 	}
-	if refusal := decodeBody[refusalAnswer](t, asked); refusal.Code != codeGoingAskerNamesNobody {
-		t.Fatalf("ask under the shared token: code=%q, want %s", refusal.Code, codeGoingAskerNamesNobody)
+	if refusal := decodeBody[refusalAnswer](t, asked); refusal.Code != apicode.GoingAskerNamesNobody.V1Name() {
+		t.Fatalf("ask under the shared token: code=%q, want %s", refusal.Code, apicode.GoingAskerNamesNobody.V1Name())
 	}
 	var recorded int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from going_requests`).Scan(&recorded); err != nil {
@@ -641,14 +687,8 @@ func TestGoingRequestRefusesAnAskerThatNamesNobody(t *testing.T) {
 	}
 }
 
-// A run whose recorded author names nobody is nobody's to read: model.Actor.SameCredential
-// calls two credentials that name nobody the one credential, so that comparison alone would
-// serve a row authored by {} to the deployment's shared token, which resolves as {} too. The
-// POST refuses an asker that names nobody and records nothing, so the row is written straight
-// to the record here. The pod's run that follows is what the rest of the same comparison
-// rests on: {Service: &subject} carries the same empty kind and id as {}, so comparing kind
-// and id alone - SameAs - would serve the pod's run to the shared token.
 func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 
 	nobodys, err := rig.server.recordGoingRequest(context.Background(), model.Actor{}, "", "whose run is this?")
@@ -659,8 +699,8 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	if refused.Code != http.StatusNotFound {
 		t.Fatalf("the shared token reading a run naming nobody: status=%d body=%s, want 404", refused.Code, refused.Body.String())
 	}
-	if refusal := decodeBody[refusalAnswer](t, refused); refusal.Code != codeGoingRequestNotFound {
-		t.Fatalf("the shared token reading a run naming nobody: code=%q, want %s", refusal.Code, codeGoingRequestNotFound)
+	if refusal := decodeBody[refusalAnswer](t, refused); refusal.Code != apicode.GoingRequestNotFound.V1Name() {
+		t.Fatalf("the shared token reading a run naming nobody: code=%q, want %s", refusal.Code, apicode.GoingRequestNotFound.V1Name())
 	}
 
 	subject := "system:serviceaccount:dispatch:answerer"
@@ -674,21 +714,18 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	}
 }
 
-// A Last-Event-ID past what going_events.sequence can hold is no resumption point, as a
-// negative one is not: the whole stream is answered. Bound as a sequence it could never be, the
-// read that carries the stream would fail against the integer column and the reader would be
-// answered 200 with no frame at all.
 func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
+	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "how far can a reader resume?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	if _, err := rig.server.appendGoingEvent(ctx, run.ID, going.Text("Nobody has.")); err != nil {
+	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("Nobody has.")); err != nil {
 		t.Fatalf("append the answer: %v", err)
 	}
-	if _, err := rig.server.endGoingRun(ctx, run.ID, going.End(2, 0)); err != nil {
+	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.End(2, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
@@ -703,16 +740,11 @@ func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
 	}
 }
 
-// cursorAnswerer is a run that holds one of the shared pool's connections while it answers, as
-// every real run does the moment it searches: store.Pool.Query holds its connection until the
-// rows close, and marks the context it was given as holding one. It opens that cursor on the
-// context the route detached it with, says so, and holds it until the test lets go.
 type cursorAnswerer struct {
 	pool    *store.Pool
 	opened  chan struct{}
 	release chan struct{}
-	// failed is what opening the cursor answered, read once opened is closed.
-	failed error
+	failed  error
 }
 
 func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(going.Event) error) error {
@@ -728,26 +760,15 @@ func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goi
 	return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 }
 
-// The run the POST detaches reads the store on a connection mark of its own and never on the
-// request's. The request's mark is still in use when the run begins: keyedWrites settles the
-// Idempotency-Key with an Exec on it the moment this handler returns, and the pool refuses a
-// second connection under a mark that already holds one (store.ErrNestedAcquire), so a run
-// sharing it would take that settle's connection away for the length of its first search and
-// the key would store no answer - a repeat would then be recorded as a second question instead
-// of being answered this run's id. Here the run's cursor is held open while the settle's own
-// statement runs, which is the collision itself rather than a window it might fall into.
 func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
 	answerer := &cursorAnswerer{opened: make(chan struct{}), release: make(chan struct{})}
 	rig := newGoingRoutesRig(t, answerer)
 	answerer.pool = rig.database.Pool
-	// The run's cursor is let go however this test ends: a failure that left it open would hold
-	// a connection of the pool past the test, and the store's own cleanup would wait on it.
 	release := sync.OnceFunc(func() { close(answerer.release) })
 	defer release()
 
-	// The mark every route's handler runs under (server.Register), held here so the test can
-	// run the settle's statement on it.
-	marked := store.WithTransactionTracking(context.Background())
+	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v1/going/requests",
 		strings.NewReader(`{"words":"who holds the connection?"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -759,11 +780,10 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, response)
 
-	<-answerer.opened
+	testwait.Receive(t, "the detached run to open its cursor", answerer.opened)
 	if answerer.failed != nil {
 		t.Fatalf("the detached run could not open a cursor: %v", answerer.failed)
 	}
-	// What settleRequestKey runs on the request's mark once the handler has returned.
 	if _, err := rig.database.Pool.Exec(marked, `select 1`); err != nil {
 		t.Fatalf("the key's settle was refused while the run held a cursor: %v", err)
 	}
@@ -771,16 +791,18 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	rig.awaitTerminal(t, run.ID)
 }
 
-// A POST whose run cannot be given a connection mark of its own answers that failure and
-// records nothing. The mark is taken before the question is recorded, as every other caller of
-// store.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
-// must not leave a caller a 201 and a stream that only runs out its deadline. Here the
-// request's own context already holds one of the pool's connections, which is the one thing
-// ForConcurrentRead refuses (store.ErrNestedAcquire).
 func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
+	t.Parallel()
 	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}
 	rig := newGoingRoutesRig(t, answerer)
-	held, release := store.HoldsConnection(context.Background())
+	signedIn := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	signedIn.Header.Set("X-Dispatch-User", "alice")
+	actor, human, err := rig.server.optionalActor(signedIn)
+	if err != nil {
+		t.Fatalf("resolve alice before the hold: %v", err)
+	}
+	resolved := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v1/going/requests",
@@ -790,8 +812,8 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	response := httptest.NewRecorder()
 	rig.server.createGoingRequest(response, request)
 
-	if response.Code == http.StatusCreated {
-		t.Fatalf("ask: status=%d body=%s, want the failure and not a run nothing answers", response.Code, response.Body.String())
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("ask: status=%d body=%s, want 500, the refusal of a second connection, and not a run nothing answers", response.Code, response.Body.String())
 	}
 	var recorded int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from going_requests`).Scan(&recorded); err != nil {

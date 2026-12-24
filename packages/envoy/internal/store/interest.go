@@ -1,17 +1,67 @@
 package store
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Interest is one session's persisted interest record, the value the interest bucket stores and
-// the listener's interest routes answer, which the listener's wire package declares
-// (listenerwire.Interest).
-type Interest = listenerwire.Interest
+// Interest is one session's persisted interest record, the value the interest bucket stores. The
+// listener's interest routes answer it as the listener's wire package declares it
+// (listenerwire.Interest, which Wire builds), and the two name the same JSON keys
+// (TestAnInterestAnswersEveryKeyTheWireDeclares). It is a type of its own rather than that one
+// because of unknown, which no answer carries.
+//
+// A row is the session's subscriptions for the session's life, not for one of its processes. A
+// session whose process ends keeps them: the interest reaper stops the row of a session gone past
+// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics). The session's next
+// registration merges into the stopped row as into any other (mergeForUpsert), so a process
+// that resumes the session follows them again without naming them. The row goes when the session
+// unsubscribes the last of them or is deregistered (Registry.Remove), or once the session's life
+// has passed: StoppedInterestRetention plus InterestRefreshAge after the later of the row's last
+// write and the session's last heartbeat, the time the stop writes as the row's UpdatedAt (the
+// stop's own time where the listener knew no heartbeat). A partial unsubscribe from a stopped row
+// does not restart that clock.
+type Interest struct {
+	SessionID string   `json:"session_id"`
+	MachineID string   `json:"machine_id"`
+	Dir       string   `json:"dir"`
+	Topics    []string `json:"topics"`
+	UpdatedAt int64    `json:"updated_at"`
+	Stopped   bool     `json:"stopped,omitempty"`
+
+	unknown map[string]json.RawMessage
+}
+
+func (item Interest) Wire() listenerwire.Interest {
+	return listenerwire.Interest{
+		SessionID: item.SessionID,
+		MachineID: item.MachineID,
+		Dir:       item.Dir,
+		Topics:    item.Topics,
+		UpdatedAt: item.UpdatedAt,
+		Stopped:   item.Stopped,
+	}
+}
+
+func keepsTopic(sessionID, topic string) bool {
+	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.CanFilterOn(topic) &&
+		!bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
+}
+
+func keptTopics(sessionID string, topics []string) []string {
+	var kept []string
+	for _, topic := range topics {
+		if keepsTopic(sessionID, topic) {
+			kept = append(kept, topic)
+		}
+	}
+	return kept
+}
 
 func Merge(item Interest, topics []string) Interest {
 	seen := map[string]bool{}
@@ -34,13 +84,6 @@ func Merge(item Interest, topics []string) Interest {
 	return item
 }
 
-// oneInterest is what makes two spellings of a name one interest while every reader takes both
-// forms: the old form of a topic that has one (contracts.LegacyTwin), and the topic itself
-// otherwise. It is read on both sides of a removal, because the new form of an agent's name is a
-// wildcard over every project (notifications.agent.*.s1), which no stored topic equals: a reading
-// that compared the forms as strings would leave a record's notifications.agent._.s1 and
-// notifications.role.PRIV.<role> standing after their own unsubscribe. A topic with no old form,
-// one over every issue of a project among them, is its own interest.
 func oneInterest(topic string) string {
 	if twin, ok := contracts.LegacyTwin(topic); ok {
 		return twin
@@ -48,9 +91,6 @@ func oneInterest(topic string) string {
 	return topic
 }
 
-// Remove takes topics out of item, each in every form a reader takes it in (oneInterest): the old
-// and new forms of an issue's, an agent's or a role's name are one interest, and a form left
-// behind would keep the session's consumer filtered on it. No topics at all removes every topic.
 func Remove(item Interest, topics []string) Interest {
 	if len(topics) == 0 {
 		item.Topics = nil
@@ -71,56 +111,34 @@ func Remove(item Interest, topics []string) Interest {
 	return item
 }
 
-// dropPrivateStreamTopics removes from topics every one reaching a private stream subject that is
-// not sessionID's own (bus.ReachesPrivateStreamSubject): another session's inbox, a
-// failed-delivery lane, a controller notice lane of a project whose controller role roles does
-// not name, or a wildcard overlapping one. Registry.Match fans a stored topic out to the listener
-// the row names, which delivers it to that row's session, so such a topic would hand that session
-// messages meant for another session or for another project's controller. The listener refuses
-// one at /v1/interests/subscribe; this drops one a row stored before that guard held, and one
-// whose role the session has since lost, so every write of a row (Upsert, Remove) cleans it.
-// roles is what the session holds now, as each controller role's claim record says
-// (Registry.controllerLaneRoles). sessionID is the row's key, not the session_id its stored value
-// names. It filters topics in place, so callers pass a slice they own (Merge's and Remove's
-// results are).
 func dropPrivateStreamTopics(sessionID string, roles []string, topics []string) []string {
 	return slices.DeleteFunc(topics, func(topic string) bool {
 		return bus.ReachesPrivateStreamSubject(sessionID, topic, roles)
 	})
 }
 
-// MergedTopics is the topic set an upsert of topics into a row of sessionID holding cur stores:
-// their union (Merge), without a topic reaching a private stream subject that is not the session's
-// own (dropPrivateStreamTopics), sorted. mergeForUpsert stores exactly this, and the listener's
-// registration route filters the session's consumer on it before the write (cmd/listener's
-// subscribeHandler, through Registry.PlanInterest), so the filter and the row it stores name one
-// set: a filter naming a topic the row does not would carry that topic into a session no interest
-// of its own follows, and a row holding one the filter does not would say a session follows a
-// topic its consumer never delivers. roles is the controller roles the session holds, each read
-// from its claim record and not from the role claim copy (Registry.controllerLaneRoles), so the
-// set keeps a controller notice lane exactly while the store gives the session that project's
-// controller role.
 func MergedTopics(sessionID string, roles []string, cur []string, topics []string) []string {
 	merged := dropPrivateStreamTopics(sessionID, roles, Merge(Interest{Topics: cur}, topics).Topics)
 	slices.Sort(merged)
 	return merged
 }
 
-// InterestPlan is one registration's whole decision about a session's topics: the topics its
-// interest row will hold, which are its session consumer's filter too, and the roles read to
-// decide them, which name the one private stream subject a session registers beside its own agent
-// subject (dropPrivateStreamTopics). Registry.PlanInterest reads the roles once and merges once;
-// the listener's registration route builds the filter from the plan and hands the same plan back
-// to Registry.UpsertPlanned, so no second read can decide the row differently from the filter.
-//
-// Revision is the bucket revision of the row the plan merged its topics into, 0 for a session
-// with no row: Registry.UpsertPlanned writes at that revision and refuses the write when another
-// writer has stored the row since (ErrInterestPlanConflict), and the route then plans again from
-// the topics it asked for (Registry.PlanInterestAfterConflict), filters the consumer on the new
-// plan and writes that, so an unsubscribe that landed in the seconds between a plan and its
-// write is not undone and the filter is never left standing for a plan the row does not hold.
 type InterestPlan struct {
 	Roles    []string
 	Topics   []string
-	Revision uint64
+	Withheld []string
+	// LeftOut is topics the plan keeps out of the row although the merge holds them. The
+	// listener's registration route lists there each topic the session's consumer filter leaves
+	// out as no topic it can follow, one that does not begin with the literal notifications. and
+	// a wildcard that fed a merge of the filter reaching another session's subjects (cmd/listener's
+	// planWithoutLeftOut), and names each in its answer, so the row holds no topic the session's
+	// consumer never delivers and no publish counts the session as a recipient for one. The write
+	// takes each out of the row it merges (mergeForUpsert), an earlier build's row that holds one
+	// included. A plan with none leaves the merge as it is. A row or a known-session record that
+	// still holds one, until the session's next registration, counts the session as no recipient
+	// for it (cmd/listener's recipientCounts).
+	LeftOut    []string
+	Revision   uint64
+	WasStopped bool
+	read       interestRead
 }

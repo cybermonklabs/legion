@@ -3,61 +3,118 @@ package roles
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A bucket's open holds no lock of Buckets across a reconnect's handshake. While the hub holds its
-// answer to the client's CONNECT, nats.go holds its connection lock, and the open's STREAM.INFO
-// waits for it. The open was made under b.mu with no context, so it held b.mu until the handshake
-// attempt ended, long after the read that made it had answered its caller: every other read of
-// Buckets waited behind it. The row decides by events, never by how long a call took: a read made
-// during the hold begins its open with b.mu free, which the row reads as the open begins
-// (openBucketHook); a second caller takes b.mu while that open has begun and not ended, since the
-// open waits for it; and the read answers its caller, at its own bound, within the attempt held when
-// it began (HandshakeHold.AnswersWithinAttempt).
-//
-// The role bucket does not exist, so no read keeps a handle and the read in the hold opens one, as
-// a first read after a reconnect does. The controls: a read before the hold and one after its
-// release answer the role's empty claim, so the row's answers are the hold's. The negative controls:
-// bucket as it was (OpenKeyValue with context.Background() under b.mu), and an open under b.mu with
-// any bound, 150 ms or the read's own, begin the open with b.mu held.
-func TestABucketsOpenHoldsNoLockAcrossAHeldHandshake(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	client, err := bus.Connect([]string{hold.URL()})
+	client, err := bus.Connect([]string{hold.URL()}, bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
 	t.Cleanup(client.Close)
 	t.Cleanup(hold.Release)
+	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
 	buckets := NewBuckets(client, Windows{})
+	buckets.clock = fake
 	if claim, err := buckets.RoleClaim(t.Context(), "reviewer"); err != nil || claim.HolderSessionID != "" {
 		t.Fatalf("control: before the hold the claim with no role bucket is %+v, %v; want none", claim, err)
 	}
 
 	conn := client.Connection()
-	hold.HoldReconnect(t, conn)
-	// At each open's start: whether b.mu was free, so the row reads that the open runs with it
-	// released. The open then waits until the second caller has tried for b.mu, so that caller
-	// tries while the open has begun and not ended.
-	opens := make(chan bool, 16)
-	secondDone := make(chan struct{})
-	seeOpen := func() {
-		free := buckets.mu.TryLock()
-		if free {
-			buckets.mu.Unlock()
-		}
-		opens <- free
-		<-secondDone
-	}
-	openBucketHook.Store(&seeOpen)
+	connectTimeout := conn.Opts.Timeout
+	hold.HoldReconnectUntilEnded(t, conn)
+	opened := make(chan struct{}, 16)
+	recordOpen := func() { opened <- struct{}{} }
+	openBucketHook.Store(&recordOpen)
 	t.Cleanup(func() { openBucketHook.Store(nil) })
+	bound := start.Add(readTimeout)
+	var armed []time.Time
+	answers := hold.AnswersWithinAttempt(t, conn, "a read of the role's claim during the held handshake, and a second caller of b.mu with the move of the read's clock to its bound,",
+		func() error {
+			_, err := buckets.RoleClaim(t.Context(), "reviewer")
+			return err
+		},
+		func() error {
+			if err := testwait.InHelper("the move to the read's bound", fmt.Sprintf("the read's bound armed on the Buckets' clock at %s", bound.Format(time.RFC3339Nano)), func() bool {
+				armed = fake.Armed()
+				return slices.Contains(armed, bound)
+			}); err != nil {
+				return err
+			}
+			if !buckets.mu.TryLock() {
+				fake.Set(bound)
+				return errReadUnderLock
+			}
+			buckets.mu.Unlock()
+			fake.Set(bound)
+			return nil
+		})
+	if answers[1] != nil {
+		t.Fatalf("a second caller of b.mu and the move to the read's bound: %v", answers[1])
+	}
+	if !errors.Is(answers[0], bus.ErrReconnecting) || !errors.Is(answers[0], context.DeadlineExceeded) {
+		t.Fatalf("a read of the role's claim answered %v while the handshake was held, want ErrReconnecting with its bound's context.DeadlineExceeded", answers[0])
+	}
+	select {
+	case <-opened:
+		t.Fatal("a read of the role's claim began its bucket's open during the held handshake")
+	default:
+	}
+	if limit := start.Add(connectTimeout); len(armed) == 0 || !armed[0].Before(limit) {
+		t.Fatalf("the read's bound is armed at %v, want it before %s, the client's connect timeout (%s) on: a read would wait out the attempt that holds it", armed, limit.Format(time.RFC3339Nano), connectTimeout)
+	}
+
+	openBucketHook.Store(nil)
+	hold.Release()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the role's empty claim, once the hold was released", func() (string, bool) {
+		claim, err := buckets.RoleClaim(ctx, "reviewer")
+		return fmt.Sprintf("%+v, %v", claim, err), err == nil && claim.HolderSessionID == ""
+	})
+
+	conn = client.Connection()
+	type openBegun struct {
+		free    bool
+		release func()
+		err     error
+	}
+	begun := make(chan openBegun, 1)
+	secondDone := make(chan struct{})
+	var once sync.Once
+	holdTheLock := func() {
+		once.Do(func() {
+			free := buckets.mu.TryLock()
+			if free {
+				buckets.mu.Unlock()
+			}
+			release, err := hold.TakeWriteLock(conn)
+			begun <- openBegun{free: free, release: release, err: err}
+			_, _ = testwait.ReceiveInHelper("openBucketHook", "the second caller's turn at b.mu", secondDone)
+		})
+	}
+	openBucketHook.Store(&holdTheLock)
+	var release func()
+	t.Cleanup(func() {
+		if release != nil {
+			release()
+		}
+	})
+	connectedBound := fake.Now().Add(readTimeout)
 	read := make(chan error, 1)
-	answers := hold.AnswersWithinAttempt(t, conn, "a read of the role's claim, and a second caller of b.mu,",
+	answers = testnats.Answers(t, "a read of the role's claim whose open waits for nats.go's lock, a second caller of b.mu, and the move of the read's clock to its bound,",
 		func() error {
 			_, err := buckets.RoleClaim(t.Context(), "reviewer")
 			read <- err
@@ -66,43 +123,54 @@ func TestABucketsOpenHoldsNoLockAcrossAHeldHandshake(t *testing.T) {
 		func() error {
 			defer close(secondDone)
 			select {
-			case free := <-opens:
-				if !free {
+			case got := <-begun:
+				release = got.release
+				if got.err != nil {
+					return got.err
+				}
+				if !got.free {
 					return errOpenUnderLock
 				}
 			case err := <-read:
 				read <- err
 				return errNoOpen
 			}
-			// The open has begun with b.mu free and waits for this caller: it takes b.mu now.
 			buckets.mu.Lock()
 			buckets.mu.Unlock()
 			return nil
+		},
+		func() error {
+			if _, err := testwait.ReceiveInHelper("the move to the read's bound", "the second caller's turn at b.mu", secondDone); err != nil {
+				return err
+			}
+			if err := testwait.InHelper("the move to the read's bound", fmt.Sprintf("the read's bound armed on the Buckets' clock at %s", connectedBound.Format(time.RFC3339Nano)), func() bool {
+				return slices.Contains(fake.Armed(), connectedBound)
+			}); err != nil {
+				return err
+			}
+			fake.Set(connectedBound)
+			return nil
 		})
-	if answers[0] == nil {
-		t.Fatal("a read of the role's claim answered nil while the handshake was held, want its bound's error")
-	}
 	if answers[1] != nil {
 		t.Fatalf("a second caller of b.mu: %v", answers[1])
 	}
-
-	openBucketHook.Store(nil)
-	hold.Release()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	for {
-		claim, err := buckets.RoleClaim(ctx, "reviewer")
-		if err == nil && claim.HolderSessionID == "" {
-			break
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("control: once the hold was released the claim read %+v, %v; want none", claim, err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	if answers[2] != nil {
+		t.Fatalf("the move to the read's bound: %v", answers[2])
 	}
+	if !errors.Is(answers[0], context.DeadlineExceeded) {
+		t.Fatalf("a read of the role's claim whose open waited for nats.go's lock answered %v, want its bound's context.DeadlineExceeded", answers[0])
+	}
+	testnats.RequireLockHeld(t, conn)
+	openBucketHook.Store(nil)
+	release()
+	testwait.Until(t, "the role's empty claim, once the lock was let go", func() (string, bool) {
+		claim, err := buckets.RoleClaim(ctx, "reviewer")
+		return fmt.Sprintf("%+v, %v", claim, err), err == nil && claim.HolderSessionID == ""
+	})
 }
 
 var (
 	errOpenUnderLock = errors.New("the read began its bucket's open with b.mu held, so every other read of Buckets waits behind the open")
 	errNoOpen        = errors.New("control: the read answered without opening its bucket")
+	errReadUnderLock = errors.New("the read held b.mu once its bound was armed, so every other read of Buckets waits behind it")
 )

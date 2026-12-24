@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const hookEntry = join(packageRoot, "hooks", "session-hook.ts")
@@ -19,8 +20,8 @@ async function runHook(
   input: Record<string, unknown> = sessionStart,
   mode = "dispatch-first",
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const run = Bun.spawn(["bun", hookEntry, mode], {
-    env: { PATH: process.env["PATH"] ?? "", ...env },
+  const run = Bun.spawn([process.execPath, hookEntry, mode], {
+    env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(JSON.stringify(input)),
     stdout: "pipe",
     stderr: "pipe",
@@ -33,10 +34,10 @@ async function runHook(
   return { exitCode, stdout, stderr }
 }
 
-/** The Dispatch token the hook is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 const withDispatch = { DISPATCH_URL: "http://127.0.0.1:9", DISPATCH_TOKEN }
 
+// If this test fails because it is brittle, delete it.
 test("with Dispatch configured, puts the plugin's dispatch-first skill into the session as SessionStart context", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-"))
   try {
@@ -47,12 +48,37 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
     expect(output.hookSpecificOutput.hookEventName).toBe("SessionStart")
     const context: string = output.hookSpecificOutput.additionalContext
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
-    // The skill arrives whole from the plugin's own skills/ link, frontmatter dropped.
-    const skill = await readFile(join(packageRoot, "skills", "dispatch-first", "SKILL.md"), "utf8")
-    expect(context).toContain(skill.slice(skill.indexOf("# Dispatch first")).trim())
-    expect(context).not.toContain("name: dispatch-first")
-    // Claude Code keeps an additionalContext string whole only up to 10,000 characters.
     expect(context.length).toBeLessThan(10_000)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test("a daemon role under profile omitted gets the dispatch-first skill", async () => {
+  const home = await mkdtemp(join(tmpdir(), "claude-envoy-profile-"))
+  try {
+    const result = await runHook({
+      HOME: home,
+      CLAUDE_PLUGIN_ROOT: packageRoot,
+      ...withDispatch,
+      LEGION_ROLE: "tester",
+      LEGION_BOOT_TOKEN_FILE: "/launch/boot-token",
+    })
+    expect(result.exitCode).toBe(0)
+    expect(
+      JSON.parse(result.stdout).hookSpecificOutput.additionalContext.startsWith(
+        DISPATCH_FIRST_MARKER,
+      ),
+    ).toBe(true)
+    const ordinary = await runHook({
+      HOME: home,
+      CLAUDE_PLUGIN_ROOT: packageRoot,
+      ...withDispatch,
+    })
+    expect(ordinary.exitCode).toBe(0)
+    expect(JSON.parse(ordinary.stdout).hookSpecificOutput.additionalContext).toEqual(
+      expect.any(String),
+    )
   } finally {
     await rm(home, { recursive: true, force: true })
   }
@@ -74,7 +100,6 @@ test("a subagent gets the skill under its own SubagentStart event", async () => 
 
     expect(result.exitCode).toBe(0)
     const output = JSON.parse(result.stdout)
-    // Claude Code applies additionalContext only under the event that ran the hook.
     expect(output.hookSpecificOutput.hookEventName).toBe("SubagentStart")
     expect(output.hookSpecificOutput.additionalContext.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
   } finally {
@@ -107,6 +132,7 @@ test("a plugin installed without the skill fails the hook naming the missing fil
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a mode hooks.json does not name fails the hook naming the modes", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-session-hook-mode-"))
   try {

@@ -2,14 +2,16 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,12 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// useContainerInit has every launcher this test starts take its test process for the container's
-// first process, or not, until the test's end (containerInit). No test of this package runs as
-// PID 1, so every other test's launcher runs no memory guard, no git lock sweep and no cache
-// trimmer at all; a test of the guard stands its process in for PID 1, and points the guard at a
-// pod of its own (useGuardPod), and a test of the sweep and one of the trimmer as the launcher
-// runs it do the same (useSweepingLauncher, useLauncherTrimmer).
 func useContainerInit(t *testing.T, first bool) {
 	t.Helper()
 	previous := containerInit
@@ -31,20 +27,20 @@ func useContainerInit(t *testing.T, first bool) {
 	t.Cleanup(func() { containerInit = previous })
 }
 
+var inMicroVMStage = func(t *testing.T) bool {
+	t.Skip("a microVM role's namespaces need Linux")
+	return false
+}
+
 const (
-	guardMiB = uint64(1) << 20
-	guardGiB = uint64(1) << 30
-	// guardLimit is the fake container's limit: at the default act share of 85% its mark is
-	// 3481.6 MiB, and at the default floor of 10% the floor is 409.6 MiB. guardHigh is a reading
-	// at the mark and guardLow one well below it.
+	guardMiB     = uint64(1) << 20
+	guardGiB     = uint64(1) << 30
 	guardLimit   = 4 * guardGiB
 	guardHigh    = 3600 * guardMiB
 	guardLow     = guardGiB
 	guardCounter = 3 * guardGiB
 )
 
-// The PID namespaces of the fake pod: the container's, each role's, and one a process made for
-// itself inside a role.
 const (
 	containerNamespace = "pid:[4026531836]"
 	testerNamespace    = "pid:[4026532100]"
@@ -52,10 +48,6 @@ const (
 	sandboxNamespace   = "pid:[4026532199]"
 )
 
-// guardPod is a /proc and a memory cgroup directory under t.TempDir(), written as the kernel writes
-// them: meminfo in place, since the guard holds it open and reads it from its start, and each
-// process's files whole, through a rename, since the guard's hourly scan reads them on a goroutine
-// of its own.
 type guardPod struct {
 	t            *testing.T
 	proc, cgroup string
@@ -70,16 +62,23 @@ func newGuardPod(t *testing.T) *guardPod {
 			t.Fatal(err)
 		}
 	}
-	p.writeFile(filepath.Join(p.cgroup, "memory.limit_in_bytes"), strconv.FormatUint(guardLimit, 10)+"\n")
-	p.writeFile(filepath.Join(p.cgroup, "memory.usage_in_bytes"), strconv.FormatUint(guardCounter, 10)+"\n")
+	p.setLimit(guardLimit)
+	p.setCounter(guardCounter)
 	p.setAnon(guardLow)
 	return p
 }
 
-// setAnon writes the pod's AnonPages.
 func (p *guardPod) setAnon(anon uint64) {
 	p.writeFile(filepath.Join(p.proc, "meminfo"), fmt.Sprintf(
 		"MemTotal:       20971520 kB\nMemFree:        10485760 kB\nAnonPages:      %d kB\nMapped:          520372 kB\nShmem:              32 kB\n", anon>>10))
+}
+
+func (p *guardPod) setCounter(counter uint64) {
+	p.writeFile(filepath.Join(p.cgroup, "memory.usage_in_bytes"), strconv.FormatUint(counter, 10)+"\n")
+}
+
+func (p *guardPod) setLimit(limit uint64) {
+	p.writeFile(filepath.Join(p.cgroup, "memory.limit_in_bytes"), strconv.FormatUint(limit, 10)+"\n")
 }
 
 func (p *guardPod) writeFile(path, content string) {
@@ -89,23 +88,19 @@ func (p *guardPod) writeFile(path, content string) {
 	}
 }
 
-// guardProcess is one process of a guardPod: its place in the tree, its executable and arguments,
-// its PID namespace, its working directory when it matters, the anonymous memory its smaps
-// reads, and its resident size, which its stat's rss field holds in pages, the size the guest
-// watch reads of it.
 type guardProcess struct {
-	pid, ppid int
-	exe       string
-	args      []string
-	ns        string
-	cwd       string
-	anon      uint64
-	resident  uint64
+	pid, ppid       int
+	exe             string
+	args            []string
+	ns              string
+	cwd             string
+	anon            uint64
+	mapped          uint64
+	resident        uint64
+	unreadableExe   bool
+	unreadableSmaps bool
 }
 
-// add writes each process. The test process holds a pid of its own, which stands for the
-// launcher's (addLauncher), so a fake process of that pid would be written over it: the test
-// skips.
 func (p *guardPod) add(processes ...guardProcess) {
 	p.t.Helper()
 	for _, gp := range processes {
@@ -116,8 +111,6 @@ func (p *guardPod) add(processes ...guardProcess) {
 	}
 }
 
-// addLauncher writes the launcher, which is the test process: the guard and the classifier both
-// know the launcher by their own pid.
 func (p *guardPod) addLauncher(exe string, anon uint64) {
 	p.t.Helper()
 	p.write(guardProcess{pid: os.Getpid(), exe: exe, args: []string{"legion", "launcher"}, anon: anon})
@@ -133,13 +126,28 @@ func (p *guardPod) write(gp guardProcess) {
 	if err := os.MkdirAll(filepath.Join(dir, "ns"), 0o755); err != nil {
 		p.t.Fatal(err)
 	}
-	// The start time is the pid's, so a role-init's children are oldest first by pid.
 	p.writeWhole(filepath.Join(dir, "stat"), fmt.Sprintf("%d (%s) S %d %d %d 0 -1 4194304 100 0 0 0 5 3 0 0 20 0 1 0 %d 123456789 %d "+
 		"18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n", gp.pid, name, gp.ppid, gp.pid, gp.pid, gp.pid*10, gp.resident/uint64(os.Getpagesize())))
 	p.writeWhole(filepath.Join(dir, "cmdline"), strings.Join(gp.args, "\x00")+"\x00")
-	p.writeWhole(filepath.Join(dir, "smaps"), fmt.Sprintf(
+	smaps := fmt.Sprintf(
 		"01a5c000-41a5c000 rw-p 00000000 00:00 0                                  [heap]\nSize:           %d kB\nRss:            %d kB\nAnonymous:      %d kB\n",
-		gp.anon>>10, gp.anon>>10, gp.anon>>10))
+		gp.anon>>10, gp.anon>>10, gp.anon>>10)
+	if gp.mapped > 0 {
+		smaps += fmt.Sprintf(
+			"7f3a00000000-7f3b00000000 rw-s 00000000 08:01 1310722                    /var/lib/legion/big.db\nSize:           %d kB\nRss:            %d kB\nAnonymous:      0 kB\n",
+			gp.mapped>>10, gp.mapped>>10)
+	}
+	if path := filepath.Join(dir, "smaps"); gp.unreadableSmaps {
+		_ = os.RemoveAll(path)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			p.t.Fatal(err)
+		}
+	} else {
+		if info, err := os.Lstat(path); err == nil && info.IsDir() {
+			_ = os.RemoveAll(path)
+		}
+		p.writeWhole(path, smaps)
+	}
 	links := []struct{ name, target string }{{"exe", gp.exe}, {filepath.Join("ns", "pid"), gp.ns}}
 	if gp.cwd != "" {
 		links = append(links, struct{ name, target string }{"cwd", gp.cwd})
@@ -147,6 +155,10 @@ func (p *guardPod) write(gp guardProcess) {
 	for _, link := range links {
 		path := filepath.Join(dir, link.name)
 		_ = os.Remove(path)
+		if link.name == "exe" && gp.unreadableExe {
+			p.writeWhole(path, "")
+			continue
+		}
 		if err := os.Symlink(link.target, path); err != nil {
 			p.t.Fatal(err)
 		}
@@ -162,8 +174,6 @@ func (p *guardPod) writeWhole(path, content string) {
 	}
 }
 
-// setScore writes pid's oom_score_adj, which the guest watch reads and raises, and its oom_score,
-// the kernel's badness of it, which the watch does not read.
 func (p *guardPod) setScore(pid, adj, score int) {
 	p.t.Helper()
 	dir := filepath.Join(p.proc, strconv.Itoa(pid))
@@ -171,8 +181,6 @@ func (p *guardPod) setScore(pid, adj, score int) {
 	p.writeWhole(filepath.Join(dir, "oom_score_adj"), fmt.Sprintf("%d\n", adj))
 }
 
-// setSelfScore writes the oom_score_adj of the process that reads the pod's /proc, the guest
-// watch's starting score.
 func (p *guardPod) setSelfScore(adj int) {
 	p.t.Helper()
 	if err := os.MkdirAll(filepath.Join(p.proc, "self"), 0o755); err != nil {
@@ -181,7 +189,6 @@ func (p *guardPod) setSelfScore(adj int) {
 	p.writeWhole(filepath.Join(p.proc, "self", "oom_score_adj"), fmt.Sprintf("%d\n", adj))
 }
 
-// score is pid's oom_score_adj as its file reads now.
 func (p *guardPod) score(pid int) int {
 	p.t.Helper()
 	data, err := os.ReadFile(filepath.Join(p.proc, strconv.Itoa(pid), "oom_score_adj"))
@@ -195,26 +202,18 @@ func (p *guardPod) score(pid int) int {
 	return n
 }
 
-// setKernelKills writes the cgroup's kill counter as a v1 kernel does, in memory.oom_control, with
-// the memory.stat whose totals a kill's line reads: anon of anonymous memory and shmem of shared
-// memory.
 func (p *guardPod) setKernelKills(n, anon, shmem uint64) {
 	p.writeFile(filepath.Join(p.cgroup, "memory.oom_control"), fmt.Sprintf("oom_kill_disable 0\nunder_oom 0\noom_kill %d\n", n))
 	p.writeFile(filepath.Join(p.cgroup, "memory.stat"), fmt.Sprintf(
 		"cache 4096\nrss 4096\ntotal_cache %d\ntotal_rss %d\ntotal_shmem %d\ntotal_inactive_file %d\n", 400*guardMiB, anon, shmem, 100*guardMiB))
 }
 
-// showKernelKill writes pid's status as the guest kernel's out-of-memory kill leaves the process
-// while its memory is freed: still in /proc, with SIGKILL pending for its thread and its thread
-// group, the evidence by which the guest watch names a kill.
 func (p *guardPod) showKernelKill(pid int) {
 	p.t.Helper()
 	p.writeWhole(filepath.Join(p.proc, strconv.Itoa(pid), "status"), fmt.Sprintf(
 		"State:\tR (running)\nTgid:\t%d\nPid:\t%d\nThreads:\t1\nSigQ:\t1/63451\nSigPnd:\t0000000000000100\nShdPnd:\t0000000000000100\n", pid, pid))
 }
 
-// guardClock hands each wait the guard asks for to the test, which fires it: a reading is then a
-// step of the test.
 type guardClock struct {
 	mu    sync.Mutex
 	now   time.Time
@@ -249,14 +248,11 @@ func (c *guardClock) advance(d time.Duration) time.Time {
 	return c.now
 }
 
-// guardSignal is a kill that ends nothing of the machine's: it records each process the guard
-// killed, and the process leaves the fake /proc at once, as a killed process does. It runs on the
-// guard's loop, so it fails nothing itself: a process it cannot take out of the fake /proc is a
-// kill that failed, which the guard logs.
 type guardSignal struct {
-	proc   string
-	mu     sync.Mutex
-	killed []int
+	proc      string
+	mu        sync.Mutex
+	killed    []int
+	afterKill func(pid int)
 }
 
 type guardHandle struct {
@@ -283,6 +279,9 @@ func (h *guardHandle) Kill() error {
 	}
 	h.s.killed = append(h.s.killed, h.pid)
 	h.exited = true
+	if h.s.afterKill != nil {
+		h.s.afterKill(h.pid)
+	}
 	return nil
 }
 
@@ -294,46 +293,38 @@ func (h *guardHandle) Exited() bool {
 
 func (h *guardHandle) Close() error { return nil }
 
-// guardRig is the guard or the guest watch a launcher builds, pointed at a guardPod with a
-// guardClock and, for the guard, a guardSignal, one reading or scan at a time.
 type guardRig struct {
-	t       *testing.T
-	pod     *guardPod
-	clock   *guardClock
-	signal  *guardSignal
-	mu      sync.Mutex
-	guard   *memoryguard.Guard
-	guest   *memoryguard.Guest
-	lines   []string
-	pending guardWait
+	t          *testing.T
+	pod        *guardPod
+	clock      *guardClock
+	signal     *guardSignal
+	mu         sync.Mutex
+	guard      *memoryguard.Guard
+	guest      *memoryguard.Guest
+	lines      []string
+	classified map[int]int
+	pending    guardWait
 }
 
-// useGuardPod has every launcher this test starts run a memory guard, as the container's first
-// process does, and has every guard it builds from here to the test's end read pod, wait on the
-// rig's clock and kill with its signal, with the launcher's own classifier and sink. roles names
-// the role of each process the test gives one, over the classifier's answer: a launcher started
-// with no role's generation has no role-init the classifier could find a role by, and what the
-// classifier answers on its own is TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace's.
-//
-// A launcher taken for the container's first process builds the pod's cache trimmer too
-// (serveVolumeTrim), over VolumeRoot and the machine's /proc, and an answer carrying trimmer
-// settings would set it sweeping the volume this test runs on, which in an issue pod is the
-// roles' own. So the trimmer's loop is held to the launcher's context and runs nothing, unless
-// the case puts a fixture into it (useLauncherTrimmer, which calls this first and sets the loop
-// after it). Measured at e8356e5d in an issue pod without this: a guard case answered with
-// trimmer settings logged "volume trim: started: … volume /legion" and read the pod's volume
-// once a second.
 func useGuardPod(t *testing.T, pod *guardPod, roles map[int]string) *guardRig {
+	t.Helper()
+	return useGuardPodKilling(t, pod, roles, &guardSignal{proc: pod.proc})
+}
+
+func useGuardPodKilling(t *testing.T, pod *guardPod, roles map[int]string, signal *guardSignal) *guardRig {
 	t.Helper()
 	useContainerInit(t, true)
 	previousTrimmer := podTrimmer
 	podTrimmer = func(ctx context.Context, _ *trimmer) { <-ctx.Done() }
 	t.Cleanup(func() { podTrimmer = previousTrimmer })
-	rig := &guardRig{t: t, pod: pod, clock: newGuardClock(), signal: &guardSignal{proc: pod.proc}}
+	rig := &guardRig{t: t, pod: pod, clock: newGuardClock(), signal: signal, classified: map[int]int{}}
 	previous := newMemoryGuard
 	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
-		cfg.Proc, cfg.Cgroup, cfg.Clock, cfg.Signal = pod.proc, pod.cgroup, rig.clock, rig.signal
-		cfg.Classify, cfg.Logf = withRoles(cfg.Classify, roles), rig.keep(cfg.Logf)
+		cfg.Proc, cfg.Cgroup, cfg.Clock = pod.proc, pod.cgroup, rig.clock
+		if signal != nil {
+			cfg.Signal = signal
+		}
+		cfg.Classify, cfg.Logf = rig.counting(withRoles(cfg.Classify, roles)), rig.keep(cfg.Logf)
 		guard := memoryguard.New(cfg)
 		rig.mu.Lock()
 		rig.guard = guard
@@ -344,11 +335,12 @@ func useGuardPod(t *testing.T, pod *guardPod, roles map[int]string) *guardRig {
 	return rig
 }
 
-// useGuestPod is useGuardPod for a microVM pod's launcher: every guest watch a launcher builds from
-// here to the test's end reads pod and its cgroup directory and waits on the rig's clock, with the
-// launcher's own classifier and sink, roles named over the classifier's answer. The launcher is
-// taken for the container's first process here too, so the pod's cache trimmer it builds is held
-// to the launcher's context and runs nothing, for useGuardPod's reason.
+func (r *guardRig) classifiedWith(pid int) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.classified[pid]
+}
+
 func useGuestPod(t *testing.T, pod *guardPod, roles map[int]string) *guardRig {
 	t.Helper()
 	useContainerInit(t, true)
@@ -370,7 +362,6 @@ func useGuestPod(t *testing.T, pod *guardPod, roles map[int]string) *guardRig {
 	return rig
 }
 
-// withRoles is classify with the role roles names for a pid put over its answer for that pid.
 func withRoles(classify memoryguard.Classifier, roles map[int]string) memoryguard.Classifier {
 	if len(roles) == 0 {
 		return classify
@@ -386,7 +377,21 @@ func withRoles(classify memoryguard.Classifier, roles map[int]string) memoryguar
 	}
 }
 
-// keep is logf, which also keeps each line in the rig's log, or nil for none.
+func (r *guardRig) counting(classify memoryguard.Classifier) memoryguard.Classifier {
+	if classify == nil {
+		return nil
+	}
+	return func(table *memoryguard.Table) map[int]memoryguard.Class {
+		classes := classify(table)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, p := range table.Processes() {
+			r.classified[p.PID]++
+		}
+		return classes
+	}
+}
+
 func (r *guardRig) keep(logf func(format string, args ...any)) func(format string, args ...any) {
 	if logf == nil {
 		return nil
@@ -399,7 +404,6 @@ func (r *guardRig) keep(logf func(format string, args ...any)) func(format strin
 	}
 }
 
-// id is the id of the guard or the guest watch the launcher built.
 func (r *guardRig) id() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -413,14 +417,12 @@ func (r *guardRig) id() string {
 	return ""
 }
 
-// log is every line the guard has logged.
 func (r *guardRig) log() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return strings.Join(r.lines, "\n")
 }
 
-// started returns once the guard's first reading, and all it led to, is done.
 func (r *guardRig) started() {
 	r.t.Helper()
 	r.pending = r.nextWait()
@@ -431,23 +433,24 @@ func (r *guardRig) nextWait() guardWait {
 	select {
 	case w := <-r.clock.waits:
 		return w
-	case <-time.After(testwait.Bounded(r.t, time.Minute, time.Second)):
+	case <-time.After(testwait.Remaining(r.t)):
 		r.t.Fatalf("the guard never waited for its next reading; its log:\n%s", r.log())
 	}
 	return guardWait{}
 }
 
-// tick lets the guard take its next reading, and returns once that reading and all it led to,
-// a kill and its report to the role's manager among them, are done.
 func (r *guardRig) tick() {
 	r.t.Helper()
+	r.tickAfter(0)
+}
+
+func (r *guardRig) tickAfter(extra time.Duration) {
+	r.t.Helper()
 	w := r.pending
-	w.fire <- r.clock.advance(w.d)
+	w.fire <- r.clock.advance(w.d + extra)
 	r.pending = r.nextWait()
 }
 
-// kill raises the reading to the mark, which ends pid when pid is the largest process the guard
-// may end, and lowers it again, which ends that rise.
 func (r *guardRig) kill(pid int) {
 	r.t.Helper()
 	r.pod.setAnon(guardHigh)
@@ -459,8 +462,6 @@ func (r *guardRig) kill(pid int) {
 	r.tick()
 }
 
-// launcherExe is this test process's executable as the classifier reads its own: the launcher's,
-// which a role's role-init and shim run.
 func launcherExe(t *testing.T) string {
 	t.Helper()
 	exe, err := os.Readlink("/proc/self/exe")
@@ -470,8 +471,6 @@ func launcherExe(t *testing.T) string {
 	return exe
 }
 
-// scanTable is one scan of pod, as memoryguard reads it and hands it to a classifier: the guard's
-// first reading starts the hour's scan for its largest process, which asks the classifier.
 func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	t.Helper()
 	tables := make(chan *memoryguard.Table, 1)
@@ -493,18 +492,17 @@ func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the guard's return after its context ended", done)
 	}()
 	select {
 	case table := <-tables:
 		return table
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatal("the guard never scanned the fake pod")
 	}
 	return nil
 }
 
-// The pids of podTree.
 const (
 	treeHeldScript = 50 + iota
 	treeHeldChild
@@ -545,12 +543,6 @@ const (
 	treeReviewerCrossed
 )
 
-// podTree is an issue pod's processes in a fake /proc: the launcher, which is the test process,
-// with the test database's script it holds and the server that script left running, and two
-// roles' generations, an Oh My Pi role (tester) and a Claude Code one (reviewer), each with the
-// agent's own processes and the commands the agent started. The classifier is the one the
-// launcher builds for those roles, whose role-inits its managers hold, and a third role with no
-// generation running.
 func podTree(t *testing.T) (*guardPod, *podClassifier) {
 	t.Helper()
 	exe := launcherExe(t)
@@ -566,9 +558,7 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 		guardProcess{pid: treeHeldChild, ppid: treeHeldScript, exe: "/usr/lib/postgresql/17/bin/pg_ctl", args: []string{"pg_ctl", "start"}},
 		guardProcess{pid: treePostmaster, ppid: launcher, exe: postgres, args: []string{postgres, "-D", data}, cwd: data, anon: 300 * guardMiB},
 		guardProcess{pid: treeBackend, ppid: treePostmaster, exe: postgres, args: []string{"postgres: legion_test legion_test 127.0.0.1(40000) idle"}, cwd: data, anon: 200 * guardMiB},
-		// A postgres of the launcher's that runs elsewhere is no test database of the pod's.
 		guardProcess{pid: treeOtherPostgres, ppid: launcher, exe: postgres, args: []string{postgres, "-D", "/tmp/other"}, cwd: "/tmp/other"},
-		// A `kubectl exec` into the container, and what it ran: no role's.
 		guardProcess{pid: treeExecShell, ppid: launcher, exe: "/usr/bin/bash", args: []string{"bash"}},
 		guardProcess{pid: treeExecChild, ppid: treeExecShell, exe: "/usr/bin/python3.13", args: []string{"python3", "big.py"}},
 
@@ -581,17 +571,12 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 		guardProcess{pid: treeTesterKernel, ppid: treeTesterOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-m", "ipykernel_launcher"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterCommand, ppid: treeTesterOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}, ns: testerNamespace},
 		guardProcess{pid: treeTesterTest, ppid: treeTesterCommand, exe: "/tmp/go-build1/b001/launcher.test", args: []string{"/tmp/go-build1/b001/launcher.test", "-test.v"}, ns: testerNamespace},
-		// Programs that copy the names of the agent's own, at places in the tree theirs are not.
 		guardProcess{pid: treeTesterFakeOmp, ppid: treeTesterCommand, exe: omp, args: []string{"omp", "__omp_worker_broker"}, ns: testerNamespace},
 		guardProcess{pid: treeTesterFakeShim, ppid: treeTesterCommand, exe: exe, args: []string{"legion", "worker-shim"}, ns: testerNamespace},
-		// An orphan the role-init adopted, younger than the shim, that calls itself one.
 		guardProcess{pid: treeTesterOrphanShim, ppid: treeTesterInit, exe: exe, args: []string{"legion", "worker-shim"}, ns: testerNamespace},
-		// A sandboxed browser makes a PID namespace of its own inside the role.
 		guardProcess{pid: treeTesterSandbox, ppid: treeTesterCommand, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=zygote"}, ns: sandboxNamespace},
 		guardProcess{pid: treeTesterSandboxChild, ppid: treeTesterSandbox, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=renderer"}, ns: sandboxNamespace},
-		// A process of the role's namespace whose parent chain no longer reaches its role-init.
 		guardProcess{pid: treeTesterReparented, ppid: launcher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}, ns: testerNamespace},
-		// A postgres the agent started in the test database's directory is the agent's command.
 		guardProcess{pid: treeTesterPostgres, ppid: treeTesterCommand, exe: postgres, args: []string{postgres, "-D", data}, cwd: data, ns: testerNamespace},
 
 		guardProcess{pid: treeReviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
@@ -601,8 +586,6 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 		guardProcess{pid: treeReviewerMCP, ppid: treeReviewerClaude, exe: "/usr/local/bin/bun", args: []string{"/usr/local/bin/bun", "/opt/legion/claude-envoy/dist/envoy-channel.js"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerCommand, ppid: treeReviewerClaude, exe: "/usr/bin/bash", args: []string{"bash", "-c", "npm test"}, ns: reviewerNamespace},
 		guardProcess{pid: treeReviewerFakeMCP, ppid: treeReviewerCommand, exe: "/usr/local/bin/bun", args: []string{"bun", "/work/claude-envoy/dist/envoy-channel.js"}, ns: reviewerNamespace},
-		// A process under the reviewer's role-init that names the tester's namespace: the two rules
-		// disagree only in a table no kernel writes, and the ancestor is the one that decides.
 		guardProcess{pid: treeReviewerCrossed, ppid: treeReviewerCommand, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}, ns: testerNamespace},
 	)
 	managers := []*manager{
@@ -613,18 +596,8 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 	return pod, newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{treeHeldScript: true}})
 }
 
-// The issue pod's classifier spares the launcher, the processes it holds and the test database
-// with its backends; in each role the role-init, the shim, every direct child of the shim, Oh My
-// Pi's helpers but its eval kernel, and a Claude Code role's claude and MCP server. It spares
-// neither the commands the agents started, a Python kernel or a JavaScript eval kernel, nor a
-// program that copies the name of an agent's own process, or a test database's, at a place in
-// the tree that process does not hold. It marks as a session process, whose end ends its role's
-// session, each role's role-init, its shim and every direct child of the shim: Oh My Pi, the
-// Claude Code bridge, and the secrets renewer, which no place in the tree tells from the agent. It
-// marks no other process: no Oh My Pi helper or eval kernel, no Python kernel, nothing under the
-// bridge, no command or what a command runs, no orphan the role-init adopted, and none of the
-// launcher's own processes or the test database's.
 func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheTree(t *testing.T) {
+	t.Parallel()
 	pod, classifier := podTree(t)
 	classes := classifier.classify(scanTable(t, pod))
 	for _, tc := range []struct {
@@ -673,16 +646,8 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 	}
 }
 
-// Oh My Pi's helpers start helpers of their own. In an INFRA issue pod on 2026-11-14 the agent's
-// `__omp_worker_daemon_broker` was the parent of `__omp_worker_lsp_mux`, the same executable,
-// and that helper was the parent of gopls; the head's classifier, run over that pod's real /proc,
-// spared the broker and not the multiplexer. INFRA-3531's rule, which W1 takes, protects every Oh
-// My Pi helper, the Oh My Pi executable started with an `__omp_worker_` selector other than its
-// eval kernel, known by its place in the tree: a helper that a helper of the agent started is as
-// much Oh My Pi's own as one the agent started. What a helper runs that is not Oh My Pi (gopls),
-// the eval kernel wherever it runs, and a copy of a helper's name under the agent's command stay
-// endable.
 func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
+	t.Parallel()
 	exe := launcherExe(t)
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
@@ -721,11 +686,80 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 	}
 }
 
-// Each process is the role's whose role-init is its ancestor, then the role's whose role-init
-// shares its PID namespace, and no role's otherwise: a process in a PID namespace of its own under
-// a role-init is that role's by its ancestor, and one reparented out of the role-init's subtree is
-// the role's by its namespace.
+func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
+	t.Parallel()
+	exe := launcherExe(t)
+	launcher := os.Getpid()
+	const omp = "/opt/omp/bin/omp"
+	const node = "/opt/codegraph/node"
+	const script = "/opt/codegraph/bin/codegraph"
+	const codegraphJS = "/opt/codegraph/lib/dist/bin/codegraph.js"
+	const (
+		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
+		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = 736, 737, 738, 739
+		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
+		copyBuild, copyBuildNode, copyBuildGit, workingCopy, startingBuild   = 744, 745, 746, 747, 748
+		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
+		checkerNamespace                                                     = "pid:[4026532300]"
+	)
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: testerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
+		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/node_modules/@bopstack/pi-codegraph"}, ns: testerNamespace, anon: 3 * guardGiB},
+		guardProcess{pid: testerHelper, ppid: testerAgent, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
+		guardProcess{pid: testerRenewer, ppid: testerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
+		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", codegraphJS, "index"}, ns: testerNamespace, anon: 523 * guardMiB},
+		guardProcess{pid: warmUpGit, ppid: warmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
+		guardProcess{pid: warmUpGitChild, ppid: warmUpGit, exe: "/usr/bin/git", args: []string{"git", "submodule--helper"}, ns: testerNamespace},
+		guardProcess{pid: agentCodegraph, ppid: testerAgent, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "query", "Guard"}, ns: testerNamespace},
+		guardProcess{pid: agentCodegraphNode, ppid: testerAgent, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "query", "Guard"}, ns: testerNamespace, anon: 200 * guardMiB},
+		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
+		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: reviewerNamespace},
+		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, ns: reviewerNamespace, anon: guardGiB},
+		guardProcess{pid: warmUpShell, ppid: reviewerShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "init", "-i"}, ns: reviewerNamespace},
+		guardProcess{pid: copyBuild, ppid: reviewerInit, exe: exe, args: []string{exe, "worker-shim", "host", "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209.d"}, ns: reviewerNamespace},
+		guardProcess{pid: copyBuildNode, ppid: copyBuild, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "init", "-i"}, ns: reviewerNamespace, anon: 300 * guardMiB},
+		guardProcess{pid: copyBuildGit, ppid: copyBuildNode, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: reviewerNamespace},
+		guardProcess{pid: workingCopy, ppid: testerAgent, exe: exe, args: []string{"legion", "working-copy", "--branch", "legion/LEGION-209.e"}, ns: testerNamespace},
+		guardProcess{pid: startingBuild, ppid: workingCopy, exe: exe, args: []string{exe, "worker-shim", "host", "warm-codegraph-pod-run", "/legion/workspaces/acme/widgets/legion-209.e"}, ns: testerNamespace},
+		guardProcess{pid: checkerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "checker"}, ns: checkerNamespace},
+		guardProcess{pid: checkerShim, ppid: checkerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: checkerNamespace},
+		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
+	)
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}, {role: "checker", child: &child{pid: checkerInit}}}
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	for _, tc := range []struct {
+		pid  int
+		want memoryguard.Class
+		what string
+	}{
+		{testerAgent, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "Oh My Pi, whose arguments name the CodeGraph plugin"},
+		{testerHelper, memoryguard.Class{Role: "tester", Protected: true}, "an Oh My Pi helper"},
+		{testerRenewer, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "the secrets renewer, the shim's child"},
+		{warmUp, memoryguard.Class{Role: "tester", Session: true, WarmUp: warmUp}, "the warm-up, node on codegraph.js"},
+		{warmUpGit, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a process the warm-up started"},
+		{warmUpGitChild, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a grandchild of the warm-up"},
+		{agentCodegraph, memoryguard.Class{Role: "tester"}, "the agent's own codegraph command"},
+		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
+		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
+		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: warmUpShell}, "the warm-up, the codegraph script under its shell"},
+		{copyBuild, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a task's working copy's build that the reviewer's role-init took over, a set of its own"},
+		{copyBuildNode, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "that build's codegraph"},
+		{copyBuildGit, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a process that build's codegraph started"},
+		{workingCopy, memoryguard.Class{Role: "tester"}, "the tester's legion working-copy, which started a build"},
+		{startingBuild, memoryguard.Class{Role: "tester", WarmUp: startingBuild}, "a build still under the legion working-copy that started it"},
+		{checkerAgent, memoryguard.Class{Role: "checker", Protected: true, Session: true}, "Oh My Pi started on the model x/codegraph.js"},
+	} {
+		if got := classes[tc.pid]; got != tc.want {
+			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
+		}
+	}
+}
+
 func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.T) {
+	t.Parallel()
 	pod, classifier := podTree(t)
 	classes := classifier.classify(scanTable(t, pod))
 	for _, tc := range []struct {
@@ -755,9 +789,57 @@ func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.
 	}
 }
 
-// The agent holding the most memory of the pod is spared, and the command it started is ended:
-// the pod's guard ends the role's process its classifier lets it end, and gives the kill to that
-// role's manager. Without the rule that spares the shim's children, the guard would end the agent.
+func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
+	t.Parallel()
+	exe := launcherExe(t)
+	launcher := os.Getpid()
+	const omp = "/opt/omp/bin/omp"
+	const (
+		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = 860, 861, 862, 863, 864
+		reviewerInit, reviewerShim, reviewerAgent, reviewerCommand        = 870, 871, 872, 873
+		execShell, execChild, adopted                                     = 880, 881, 882
+	)
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: testerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--microvm", "--role", "tester"}},
+		guardProcess{pid: testerShim, ppid: testerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}},
+		guardProcess{pid: testerAgent, ppid: testerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, anon: 2 * guardGiB},
+		guardProcess{pid: testerCommand, ppid: testerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "go test ./..."}},
+		guardProcess{pid: testerSandbox, ppid: testerCommand, exe: "/opt/chrome/chrome", args: []string{"chrome", "--type=zygote"}, ns: sandboxNamespace},
+		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--microvm", "--role", "reviewer"}},
+		guardProcess{pid: reviewerShim, ppid: reviewerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}},
+		guardProcess{pid: reviewerAgent, ppid: reviewerShim, exe: omp, args: []string{omp, "--mode", "rpc"}, anon: guardGiB},
+		guardProcess{pid: reviewerCommand, ppid: reviewerAgent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "npm test"}},
+		guardProcess{pid: execShell, ppid: launcher, exe: "/usr/bin/bash", args: []string{"bash"}},
+		guardProcess{pid: execChild, ppid: execShell, exe: "/usr/bin/python3.13", args: []string{"python3", "big.py"}},
+		guardProcess{pid: adopted, ppid: launcher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}},
+	)
+	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}}
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	for _, tc := range []struct {
+		pid  int
+		role string
+		what string
+	}{
+		{launcher, "", "the launcher"},
+		{execShell, "", "a shell a kubectl exec started"},
+		{execChild, "", "what that shell ran"},
+		{adopted, "", "an orphan the launcher adopted as the container's PID 1"},
+		{testerInit, "tester", "the tester's role-init"},
+		{testerAgent, "tester", "the tester's agent"},
+		{testerCommand, "tester", "a command under the tester's agent"},
+		{testerSandbox, "tester", "a PID namespace of its own under the tester's role-init, by its ancestor"},
+		{reviewerInit, "reviewer", "the reviewer's role-init"},
+		{reviewerCommand, "reviewer", "a command under the reviewer's agent"},
+	} {
+		if got := classes[tc.pid].Role; got != tc.role {
+			t.Errorf("%s (pid %d): role = %q, want %q", tc.what, tc.pid, got, tc.role)
+		}
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	exe := launcherExe(t)
 	launcher := os.Getpid()
@@ -782,7 +864,7 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the memory guard did not return after its context ended")
 		}
 	})
@@ -798,21 +880,22 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	}
 }
 
-// memoryGuardAck is an acknowledgement that carries memory guard settings.
 func memoryGuardAck(act, floor, wait, interval int) shimwire.LauncherHelloAck {
 	return shimwire.LauncherHelloAck{MemoryGuard: &shimwire.LauncherMemoryGuard{
 		ActPercent: act, FloorPercent: floor, WaitSeconds: wait, IntervalMilliseconds: interval,
 	}}
 }
 
-// defaultsAck is an acknowledgement that carries the settings the guard starts with.
 func defaultsAck() shimwire.LauncherHelloAck {
-	return memoryGuardAck(shimwire.MemoryGuardActDefault, shimwire.MemoryGuardFloorDefault,
+	return memoryGuardAck(shimwire.MemoryGuardIssueActDefault, shimwire.MemoryGuardFloorDefault,
 		shimwire.MemoryGuardWaitDefault, shimwire.MemoryGuardIntervalDefault)
 }
 
-// guardLines are the guard's lines in a container's log that start with what: the launcher's own,
-// behind no role's prefix.
+func controllerDefaultsAck() shimwire.LauncherHelloAck {
+	return memoryGuardAck(shimwire.MemoryGuardControllerActDefault, shimwire.MemoryGuardFloorDefault,
+		shimwire.MemoryGuardControllerWaitDefault, shimwire.MemoryGuardIntervalDefault)
+}
+
 func guardLines(log *lockedBuffer, what string) []string {
 	var lines []string
 	for _, line := range strings.Split(log.String(), "\n") {
@@ -823,9 +906,7 @@ func guardLines(log *lockedBuffer, what string) []string {
 	return lines
 }
 
-// Before any acknowledgement the pod's guard runs at the defaults; each role's acknowledgement
-// hands it the daemon's settings through the wire's own encoder and decoder, and the newest one
-// is what it runs by, changed in place: one line for each change and no second start line.
+//nolint:paralleltest // it writes the package variable roleHome (newFleetDialedOf), which parallel tests read.
 func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
 	const early, held = 400, 401
 	pod := newGuardPod(t)
@@ -834,19 +915,25 @@ func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.
 		guardProcess{pid: held, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "held.py"}, anon: 800 * guardMiB},
 	)
 	rig := useGuardPod(t, pod, nil)
+	asked := askedGuard(t)
 	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second}, "tester", "reviewer")
 	rig.started()
-	defaults := memoryguard.Defaults()
-	want := fmt.Sprintf("launcher: memory guard: started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d",
-		defaults.ActPercent, defaults.FloorPercent, defaults.Wait, defaults.Interval, guardLimit, guardLow)
+	if cfg := asked(); cfg.Start != memoryguard.Defaults() || !cfg.IssuePod {
+		t.Fatalf("the issue pod's launcher built its guard to start at %+v, as an issue pod's %t; want the defaults %+v, as an issue pod's", cfg.Start, cfg.IssuePod, memoryguard.Defaults())
+	}
+	want := fmt.Sprintf("launcher: memory guard: started act_percent=75 floor_percent=10 wait=5s interval=100ms limit=%d reading=%d", guardLimit, guardLow)
 	if got := guardLines(f.stderr, "started "); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the guard's start lines are %q, want %q", got, want)
 	}
-	// At the defaults the guard acts at 85% of the limit, with no acknowledgement yet.
-	pod.setAnon(guardLimit / 100 * 86)
+	pod.setAnon(guardLimit / 100 * 74)
+	rig.tick()
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("before any acknowledgement the guard killed %v at 74%% of the limit, want nothing below the defaults' mark; its log:\n%s", kills, rig.log())
+	}
+	pod.setAnon(guardLimit / 100 * 76)
 	rig.tick()
 	if kills := rig.signal.kills(); !slices.Equal(kills, []int{early}) {
-		t.Fatalf("before any acknowledgement the guard killed %v at 86%% of the limit, want %d by the defaults; its log:\n%s", kills, early, rig.log())
+		t.Fatalf("before any acknowledgement the guard killed %v at 76%% of the limit, want %d by the defaults; its log:\n%s", kills, early, rig.log())
 	}
 	pod.setAnon(guardLow)
 	rig.tick()
@@ -876,11 +963,7 @@ func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.
 	}
 }
 
-// A launcher that is not its container's first process runs no memory guard: it neither sees nor
-// owns every process of the container, so the classifier's rules do not hold for what its /proc
-// shows, and a guard there would end processes it knows nothing of. Run's roles branch logs one
-// line saying so and builds no guard, and its managers hold none, so an acknowledgement's settings
-// reach no guard and no report is queued.
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 	useContainerInit(t, false)
 	previous := newMemoryGuard
@@ -913,14 +996,6 @@ func TestMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 	}
 }
 
-// A launcher that is not its container's first process runs neither the memory guard nor the
-// clone's git lock sweep. Both decide by what the container's /proc shows, and such a launcher
-// (one run by hand inside a role) sees only part of it: its guard would end processes it knows
-// nothing of, and a pass of its sweep would remove a lock a process of another role holds open.
-// Run's roles branch logs one off line for each and starts neither: it builds no guard, and the
-// stale lock of the clone its working directory is, which a sweeping launcher's first pass
-// removes before it serves any role (TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory),
-// stays where it is. Its managers hold no sweep, so a role start learns nothing.
 func TestMemoryGuardAndTheGitLockSweepRunOnlyInTheContainersFirstProcess(t *testing.T) {
 	useContainerInit(t, false)
 	previous := newMemoryGuard
@@ -939,8 +1014,6 @@ func TestMemoryGuardAndTheGitLockSweepRunOnlyInTheContainersFirstProcess(t *test
 	}
 	sweepOff := fmt.Sprintf("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
 		os.Getpid())
-	// Every line of the sweep names a git lock: its off line, the workspace it works and each
-	// lock it removes or keeps.
 	var sweepLines []string
 	for _, line := range strings.Split(f.stderr.String(), "\n") {
 		if strings.Contains(line, "git lock") {
@@ -970,7 +1043,6 @@ func TestMemoryGuardAndTheGitLockSweepRunOnlyInTheContainersFirstProcess(t *test
 	}
 }
 
-// nextMemoryKill is the next report the launcher sends on g, past its state frames.
 func (g *roleConn) nextMemoryKill() shimwire.LauncherMemoryKill {
 	g.t.Helper()
 	for {
@@ -984,9 +1056,6 @@ func (g *roleConn) nextMemoryKill() shimwire.LauncherMemoryKill {
 	}
 }
 
-// noMemoryKill fails if the launcher sends a report on g before its answer to a stop sent now:
-// the connection's frames are in order, so a report already given to the role's manager is
-// written before that answer, or not at all.
 func (g *roleConn) noMemoryKill(what string) {
 	g.t.Helper()
 	g.send(shimwire.LauncherStop{ID: "no-report-" + strconv.FormatInt(time.Now().UnixNano(), 10), Generation: 1, GraceMs: 1000})
@@ -1003,9 +1072,7 @@ func (g *roleConn) noMemoryKill(what string) {
 	}
 }
 
-// A kill of a role's process is reported on that role's connection, once, with what the guard
-// saw and the process named by its executable's base name alone; another role's connection
-// carries none of it, and a kill of a process in no role is reported nowhere.
+//nolint:paralleltest // it writes the package variable roleHome (newFleetDialedOf), which parallel tests read.
 func TestMemoryGuardReportsAKillOnTheConnectionOfTheProcesssRoleAlone(t *testing.T) {
 	const none, testers, reviewers = 700, 701, 702
 	pod := newGuardPod(t)
@@ -1020,9 +1087,6 @@ func TestMemoryGuardReportsAKillOnTheConnectionOfTheProcesssRoleAlone(t *testing
 	for _, role := range []string{"tester", "reviewer"} {
 		f.role(role).acknowledgeWith(defaultsAck())
 	}
-	// Largest first: the process of no role, then the tester's, then the reviewer's. A report of
-	// one sent on the wrong connection would come before that connection's own, since each role
-	// sends its reports in the order the guard made them.
 	rig.kill(none)
 	rig.kill(testers)
 	rig.kill(reviewers)
@@ -1051,22 +1115,17 @@ func TestMemoryGuardReportsAKillOnTheConnectionOfTheProcesssRoleAlone(t *testing
 	}
 }
 
-// dropConnection ends role's connection from the daemon's end, and returns once the launcher has
-// seen it go: it logs the reconnect only after the connection's end has taken it out of use.
 func (f *fleet) dropConnection(role string) {
 	f.t.Helper()
 	ended := func() int { return strings.Count(f.stderr.String(), role+": launcher: daemon connection: ") }
 	before := ended()
 	_ = f.role(role).conn.Close()
-	if !testwait.Holds(testwait.Bounded(f.t, time.Minute, time.Second), testwait.Poll, func() bool { return ended() > before }) {
+	if !testwait.Holds(testwait.Remaining(f.t), testwait.Poll, func() bool { return ended() > before }) {
 		f.t.Fatalf("the launcher never saw the %s's connection end; its log: %s", role, f.stderr.String())
 	}
 }
 
-// A report made while the role's connection is down waits for the next one, and is sent on it
-// after its state when its acknowledgement carries settings; a report waiting when an
-// acknowledgement without settings arrives is dropped with a line, since the daemon behind it may
-// not know the report and would close the connection on it.
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 	const sent, dropped = 800, 801
 	pod := newGuardPod(t)
@@ -1101,8 +1160,7 @@ func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 	}
 }
 
-// A role keeps at most 32 reports while its connection is down: the 33rd drops the oldest, with a
-// line, and the next connection carries the 32 newest in the order the guard made them.
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardKeepsThirtyTwoWaitingReportsAndDropsTheOldest(t *testing.T) {
 	const first = 900
 	kills := maxWaitingMemoryKills + 1
@@ -1137,8 +1195,6 @@ func TestMemoryGuardKeepsThirtyTwoWaitingReportsAndDropsTheOldest(t *testing.T) 
 	again.noMemoryKill("after the 32 reports that waited for it, the next connection")
 }
 
-// heldConn is a connection whose first write waits until release is closed, having closed writing
-// to say it has begun; every write lands in out.
 type heldConn struct {
 	writing, release chan struct{}
 	first            sync.Once
@@ -1153,10 +1209,8 @@ func (c *heldConn) Write(p []byte) (int, error) {
 	return c.out.Write(p)
 }
 
-// While the oldest of a role's 32 waiting reports is being written, a 33rd drops the next oldest
-// and never the one being written: that write goes on to succeed, so a line saying it was dropped
-// would be false. The connection carries the oldest and then the 31 newest, in order.
 func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T) {
+	t.Parallel()
 	const first = 900
 	report := func(sequence int) shimwire.LauncherMemoryKill {
 		return shimwire.LauncherMemoryKill{Guard: "0123456789abcdef", Sequence: uint64(sequence), PID: first + sequence - 1,
@@ -1171,19 +1225,27 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		m.openMemoryReports(shimwire.NewWriter(conn), true)
+		m.openMemoryReports(shimwire.NewWriter(conn), true, false)
 	}()
-	bound := testwait.Bounded(t, time.Minute, time.Second)
+	release := sync.OnceFunc(func() { close(conn.release) })
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-sent:
+		case <-time.After(cleanupBound(t)):
+			t.Error("the role's sender did not return after the case let its held write go, by the teardown's bound")
+		}
+	})
 	select {
 	case <-conn.writing:
-	case <-time.After(bound):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatal("the role's sender never began to write the oldest report")
 	}
 	m.queueMemoryKill(report(maxWaitingMemoryKills + 1))
-	close(conn.release)
+	release()
 	select {
 	case <-sent:
-	case <-time.After(bound):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatal("the role's sender never finished writing the waiting reports")
 	}
 
@@ -1219,60 +1281,2219 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 	}
 }
 
-// waitingKillReport builds the tester's manager of an issue pod's launcher as Run builds it
-// (newManagers), from a configuration that says whether the pod is a microVM's, and queues report
-// on it as the pod's watch does while no connection is up (queueMemoryKill). The manager then
-// serves its connections to a listener of the test's; the test gets the daemon's end of the
-// first, up to its hello, and the launcher's log.
-func waitingKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+const (
+	ctlHeld = 1500 + iota
+	ctlHeldChild
+	ctlShim
+	ctlOmp
+	ctlRenewer
+	ctlKeygen
+	ctlBroker
+	ctlMux
+	ctlEval
+	ctlKernel
+	ctlCommand
+	ctlCommandHelper
+	ctlOrphan
+	ctlExec
+	ctlOmpCopy
+	ctlStrayShim
+	ctlFakeHelper
+)
+
+const controllerOmp = "/opt/omp/bin/omp"
+
+const controllerSecrets = "/usr/local/bin/agent-secrets"
+
+var controllerEndable = []int{ctlEval, ctlKernel, ctlCommand, ctlCommandHelper, ctlOrphan, ctlExec, ctlOmpCopy, ctlStrayShim, ctlFakeHelper}
+
+func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
+	t.Helper()
+	exe := launcherExe(t)
+	launcher := os.Getpid()
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, sizes[launcher])
+	for _, gp := range []guardProcess{
+		{pid: ctlHeld, ppid: launcher, exe: "/usr/local/bin/jj", args: []string{"jj", "workspace", "update-stale"}},
+		{pid: ctlHeldChild, ppid: ctlHeld, exe: "/usr/bin/git", args: []string{"git", "gc", "--auto"}},
+		{pid: ctlShim, ppid: launcher, exe: exe, args: reapingShim([]string{"legion", shimArgument, "--connect", "tcp://daemon", "--" + shimwire.AgentSecretsBinFlag, controllerSecrets, "--", controllerOmp})},
+		{pid: ctlOmp, ppid: ctlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}},
+		{pid: ctlRenewer, ppid: ctlShim, exe: controllerSecrets, args: []string{"agent-secrets", shimwire.AgentSecretsRenew}},
+		{pid: ctlKeygen, ppid: ctlShim, exe: controllerSecrets, args: []string{"agent-secrets", shimwire.AgentSecretsKeygen}},
+		{pid: ctlBroker, ppid: ctlOmp, exe: controllerOmp, args: []string{controllerOmp, "__omp_worker_daemon_broker"}},
+		{pid: ctlMux, ppid: ctlBroker, exe: controllerOmp, args: []string{controllerOmp, "__omp_worker_lsp_mux"}},
+		{pid: ctlEval, ppid: ctlOmp, exe: controllerOmp, args: []string{controllerOmp, ompEvalKernel}},
+		{pid: ctlKernel, ppid: ctlOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-u", "/tmp/omp-python-kernel.py"}},
+		{pid: ctlCommand, ppid: ctlOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make -j8"}},
+		{pid: ctlCommandHelper, ppid: ctlCommand, exe: controllerOmp, args: []string{controllerOmp, "__omp_worker_lsp_mux"}},
+		{pid: ctlOrphan, ppid: launcher, exe: "/usr/bin/node", args: []string{"node", "dev-server.js"}},
+		{pid: ctlExec, ppid: 0, exe: "/usr/bin/bash", args: []string{"bash"}},
+		{pid: ctlOmpCopy, ppid: ctlOmp, exe: "/home/legion/.cache/omp", args: []string{"omp", "__omp_worker_daemon_broker"}},
+		{pid: ctlStrayShim, ppid: launcher, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon"}},
+		{pid: ctlFakeHelper, ppid: ctlOmp, exe: "/usr/local/bin/bun", args: []string{"bun", "__omp_worker_daemon_broker"}},
+	} {
+		gp.anon = sizes[gp.pid]
+		pod.add(gp)
+	}
+	return pod
+}
+
+func controllerManager() (*manager, *lockedBuffer) {
+	log := &lockedBuffer{}
+	return &manager{role: "controller", stderr: log, child: &child{pid: ctlShim}}, log
+}
+
+func serveControllerGuard(t *testing.T, m *manager, pids *pidGuard) {
+	t.Helper()
+	serveControllerGuardOf(t, Config{}, m, pids)
+}
+
+func serveControllerGuardOf(t *testing.T, cfg Config, m *manager, pids *pidGuard) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := serveMemoryGuard(ctx, cfg, []*manager{m}, pids)
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the memory guard's return after its context ended", done)
+	})
+}
+
+func waitingReports(m *manager) []shimwire.LauncherMemoryKill {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.memoryKills)
+}
+
+func guestControllerTree(t *testing.T) *guardPod {
+	t.Helper()
+	pod := controllerTree(t, nil)
+	pod.setSelfScore(0)
+	pod.setScore(os.Getpid(), 0, 0)
+	for pid := ctlHeld; pid <= ctlFakeHelper; pid++ {
+		pod.setScore(pid, 0, 0)
+	}
+	return pod
+}
+
+func askedGuest(t *testing.T) func() memoryguard.GuestConfig {
+	t.Helper()
+	asked := make(chan memoryguard.GuestConfig, 1)
+	built := newGuest
+	newGuest = func(cfg memoryguard.GuestConfig) *memoryguard.Guest {
+		select {
+		case asked <- cfg:
+		default:
+			t.Error("the launcher built a second guest watch")
+		}
+		return built(cfg)
+	}
+	t.Cleanup(func() { newGuest = built })
+	return func() memoryguard.GuestConfig {
+		t.Helper()
+		select {
+		case cfg := <-asked:
+			return cfg
+		default:
+			t.Fatal("the launcher built no guest watch")
+			return memoryguard.GuestConfig{}
+		}
+	}
+}
+
+func askedGuard(t *testing.T) func() memoryguard.Config {
+	t.Helper()
+	asked := make(chan memoryguard.Config, 1)
+	built := newMemoryGuard
+	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
+		select {
+		case asked <- cfg:
+		default:
+			t.Error("the launcher built a second memory guard")
+		}
+		return built(cfg)
+	}
+	t.Cleanup(func() { newMemoryGuard = built })
+	return func() memoryguard.Config {
+		t.Helper()
+		select {
+		case cfg := <-asked:
+			return cfg
+		default:
+			t.Fatal("the launcher built no memory guard")
+			return memoryguard.Config{}
+		}
+	}
+}
+
+func runControllerLauncher(t *testing.T) *rig {
+	t.Helper()
+	return runControllerLauncherOf(t, Config{StopGrace: 2 * time.Second})
+}
+
+func runControllerLauncherOf(t *testing.T, cfg Config) *rig {
+	t.Helper()
+	token := ownToken("launcher-token")
+	listener := listenForLauncher(t, token)
+	ctx, cancel := context.WithCancel(context.Background())
+	g := &rig{t: t, listener: listener, private: shortTempDir(t), cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-controller"
+	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "controller", "pod-1", g.private, g.stderr
+	go func() {
+		err := Run(ctx, cfg)
+		listener.codeReturned(err)
+		g.result <- err
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := testwait.Receive(t, "the controller's launcher returning after its context ended", g.result); !errors.Is(err, context.Canceled) {
+			t.Errorf("the controller's launcher returned %v, want its context's end", err)
+		}
+	})
+	return g
+}
+
+func (g *rig) acceptController(ack shimwire.LauncherHelloAck) *roleConn {
+	g.t.Helper()
+	conn := acceptRole(g.t, g.listener)
+	if conn.hello.Role != "controller" {
+		g.t.Fatalf("hello = %#v, want the controller's", conn.hello)
+	}
+	g.roleConn = conn
+	conn.acknowledgeWith(ack)
+	return conn
+}
+
+func (g *rig) dropConnection() {
+	g.t.Helper()
+	ended := func() int { return strings.Count(g.stderr.String(), "launcher: daemon connection: ") }
+	before := ended()
+	_ = g.roleConn.conn.Close()
+	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool { return ended() > before }) {
+		g.t.Fatalf("the launcher never saw its connection end; its log: %s", g.stderr.String())
+	}
+}
+
+func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *testing.T) {
+	t.Parallel()
+	pod := controllerTree(t, nil)
+	pids := &pidGuard{pids: map[int]bool{ctlHeld: true}}
+	m, _ := controllerManager()
+	table := scanTable(t, pod)
+	classes := newControllerClassifier(m, pids).classify(table)
+	for _, tc := range []struct {
+		pid       int
+		protected bool
+		session   bool
+		what      string
+	}{
+		{os.Getpid(), true, false, "the launcher"},
+		{ctlHeld, true, false, "the jj the launcher's pid guard holds"},
+		{ctlHeldChild, true, false, "the git under that jj"},
+		{ctlShim, true, true, "the shim, the manager's generation"},
+		{ctlOmp, true, true, "Oh My Pi, the shim's child"},
+		{ctlRenewer, true, true, "the secrets renewer, the shim's child"},
+		{ctlKeygen, true, true, "the secrets keygen, the shim's child"},
+		{ctlBroker, true, false, "the daemon broker, a helper Oh My Pi started"},
+		{ctlMux, true, false, "the LSP multiplexer, a helper the broker started"},
+		{ctlEval, false, false, "Oh My Pi's JavaScript eval kernel"},
+		{ctlKernel, false, false, "a Python kernel"},
+		{ctlCommand, false, false, "a shell command Oh My Pi started"},
+		{ctlCommandHelper, false, false, "Oh My Pi's executable with a helper's argument under the shell command"},
+		{ctlOrphan, false, false, "an orphan under PID 1"},
+		{ctlExec, false, false, "a kubectl exec shell"},
+		{ctlOmpCopy, false, false, "a copy of omp with a helper's argument under Oh My Pi"},
+		{ctlStrayShim, false, false, "a worker-shim under PID 1 that is not the manager's generation"},
+		{ctlFakeHelper, false, false, "a helper's argument under another executable"},
+	} {
+		if got, want := classes[tc.pid], (memoryguard.Class{Role: "controller", Protected: tc.protected, Session: tc.session}); got != want {
+			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, want)
+		}
+	}
+	if got, want := len(classes), len(table.Processes()); got != want {
+		t.Errorf("the classifier gives %d processes a class, want each of the scan's %d the controller's", got, want)
+	}
+
+	launcherAndHeld := []int{os.Getpid(), ctlHeld, ctlHeldChild}
+	slices.Sort(launcherAndHeld)
+	for _, tc := range []struct {
+		name       string
+		generation *child
+	}{
+		{"no generation", nil},
+		{"a generation whose pid names another process", &child{pid: ctlOrphan}},
+	} {
+		var spared []int
+		for pid, class := range newControllerClassifier(&manager{role: "controller", child: tc.generation}, pids).classify(table) {
+			if class.Protected {
+				spared = append(spared, pid)
+			}
+		}
+		slices.Sort(spared)
+		if !slices.Equal(spared, launcherAndHeld) {
+			t.Errorf("with %s the classifier spares %v, want the launcher and what its pid guard holds, %v", tc.name, spared, launcherAndHeld)
+		}
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLargest(t *testing.T) {
+	sizes := map[int]uint64{
+		os.Getpid(): 2000 * guardMiB, ctlShim: 1950 * guardMiB, ctlOmp: 1900 * guardMiB, ctlRenewer: 1850 * guardMiB,
+		ctlKeygen: 1800 * guardMiB, ctlBroker: 1750 * guardMiB, ctlMux: 1700 * guardMiB, ctlHeld: 1650 * guardMiB,
+		ctlHeldChild: 1600 * guardMiB,
+	}
+	for i, pid := range controllerEndable {
+		sizes[pid] = uint64(900-50*i) * guardMiB
+	}
+	pod := controllerTree(t, sizes)
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{pids: map[int]bool{ctlHeld: true}})
+	rig.started()
+	for _, pid := range controllerEndable {
+		rig.kill(pid)
+	}
+	pod.setAnon(guardHigh)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, controllerEndable) {
+		t.Fatalf("the guard killed %v, want %v and none of the controller's own; its log:\n%s", kills, controllerEndable, rig.log())
+	}
+	if stopped := guardLines(log, "stopped for this rise reason=nothing to end "); len(stopped) != 1 || !strings.Contains(stopped[0], " endable=0 ") {
+		t.Fatalf("the stopped lines are %q, want one with nothing it may end; its log:\n%s", stopped, rig.log())
+	}
+	reports, ended := waitingReports(m), guardLines(log, "ended ")
+	if len(reports) != len(controllerEndable) || len(ended) != len(controllerEndable) {
+		t.Fatalf("the controller's manager holds %d reports and its log %d ended lines, want %d of each; its log:\n%s",
+			len(reports), len(ended), len(controllerEndable), log.String())
+	}
+	for i, pid := range controllerEndable {
+		if r := reports[i]; r.PID != pid || r.Sequence != uint64(i+1) || r.Guard != rig.id() {
+			t.Errorf("report %d is %+v, want pid %d, sequence %d of guard %s", i, r, pid, i+1, rig.id())
+		}
+		if want := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller ", pid); !strings.HasPrefix(ended[i], want) {
+			t.Errorf("ended line %d is %q, want it to start %q", i, ended[i], want)
+		}
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardReadsAnonPagesAndNotAMappedFile(t *testing.T) {
+	const reader = 1550
+	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB, ctlKernel: 600 * guardMiB})
+	pod.add(guardProcess{pid: reader, ppid: ctlCommand, exe: "/usr/bin/sqlite3", args: []string{"sqlite3", "/var/lib/legion/big.db"},
+		anon: 10 * guardMiB, mapped: 3 * guardGiB})
+	counter := 3900 * guardMiB
+	pod.setCounter(counter)
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	rig.tick()
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("with the counter at %d and AnonPages at %d of a limit of %d the guard killed %v, want nothing; its log:\n%s",
+			counter, guardLow, guardLimit, kills, rig.log())
+	}
+	pod.setAnon(guardHigh)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlKernel}) {
+		t.Fatalf("at the mark the guard killed %v, want the Python kernel %d and not the reader %d of a mapped file; its log:\n%s",
+			kills, ctlKernel, reader, rig.log())
+	}
+	if reports := waitingReports(m); len(reports) != 1 || reports[0].ReadingBytes != guardHigh || reports[0].CounterBytes != counter {
+		t.Fatalf("the controller's reports are %+v, want one at the reading %d with the counter %d", reports, guardHigh, counter)
+	}
+	pod.setAnon(guardLow)
+	rig.tick()
+	pod.setAnon(guardHigh)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlKernel}) {
+		t.Fatalf("at the next rise the guard killed %v, want nothing more than %d; its log:\n%s", kills, ctlKernel, rig.log())
+	}
+	want := fmt.Sprintf("launcher: memory guard: stopped for this rise reason=nothing to end reading=%d endable=%d ", guardHigh, 10*guardMiB)
+	if stopped := guardLines(log, "stopped "); len(stopped) != 1 || !strings.HasPrefix(stopped[0], want) {
+		t.Fatalf("the stopped lines are %q, want one starting %q", stopped, want)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *testing.T) {
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 700 * guardMiB, ctlCommand: 500 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	step := func(what string, reading uint64, extra time.Duration, want ...int) {
+		t.Helper()
+		pod.setAnon(reading)
+		rig.tickAfter(extra)
+		if kills := rig.signal.kills(); !slices.Equal(kills, want) {
+			t.Fatalf("%s (reading %d MiB): the guard killed %v, want %v; its log:\n%s", what, reading>>20, kills, want, rig.log())
+		}
+	}
+	step("below the mark", 3400*guardMiB, 0)
+	step("at the mark", guardHigh, 0, ctlEval)
+	step("after a fall that stays at the mark", 3550*guardMiB, 0, ctlEval, ctlKernel)
+	step("while the wait lasts with no fall", 3550*guardMiB, 0, ctlEval, ctlKernel)
+	step("once the wait has passed with no fall", 3550*guardMiB, memoryguard.ControllerDefaults().Wait, ctlEval, ctlKernel)
+	if stopped := guardLines(log, "stopped for this rise reason=not fallen "); len(stopped) != 1 {
+		t.Fatalf("the stopped lines for a reading that has not fallen are %q, want one; its log:\n%s", stopped, rig.log())
+	}
+	step("at a new high before the reading has been below the mark", 3800*guardMiB, 0, ctlEval, ctlKernel)
+	step("at the mark before the reading has been below it", guardHigh, 0, ctlEval, ctlKernel)
+	step("below the mark", guardLow, 0, ctlEval, ctlKernel)
+	step("at the mark after the reading has been below it", guardHigh, 0, ctlEval, ctlKernel, ctlCommand)
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
+	const off = "launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process"
+	t.Run("in a microVM", func(t *testing.T) {
+		pod := guestControllerTree(t)
+		noGuard(t, "a microVM controller pod's launcher built a memory guard")
+		rig := useGuestPod(t, pod, nil)
+		asked := askedGuest(t)
+		m, log := controllerManager()
+		pids := &pidGuard{pids: map[int]bool{ctlHeld: true}}
+		serveControllerGuardOf(t, Config{MicroVM: true, StopGrace: 5 * time.Second}, m, pids)
+		rig.started()
+		if got := guardLines(log, ""); !slices.Equal(got, []string{off}) {
+			t.Fatalf("the controller's memory guard lines are %q, want %q alone", got, off)
+		}
+		if !strings.Contains(log.String(), "\nlauncher: guest memory: start ") {
+			t.Fatalf("the controller's log holds no start line of the guest watch, behind no prefix: %s", log.String())
+		}
+		if m.memoryGuard != nil {
+			t.Fatalf("the controller's manager holds the guard %v in a microVM pod's launcher, want none", m.memoryGuard)
+		}
+		cfg := asked()
+		if want := 6 * time.Second; cfg.SessionDrain != want {
+			t.Errorf("the guest watch's SessionDrain is %s, want the controller's StopGrace of 5s and a second, %s", cfg.SessionDrain, want)
+		}
+		table := scanTable(t, pod)
+		if got, want := cfg.Classify(table), newControllerClassifier(m, pids).classify(table); !maps.Equal(got, want) {
+			t.Errorf("the guest watch classifies the controller's tree as %v, want the controller's classifier's %v", got, want)
+		}
+		for _, pid := range []int{os.Getpid(), ctlHeld, ctlHeldChild, ctlShim, ctlOmp, ctlRenewer, ctlKeygen, ctlBroker, ctlMux} {
+			if got := pod.score(pid); got != 0 {
+				t.Errorf("pid %d, which the controller's classifier spares, reads oom_score_adj %d after one scan, want the starting 0; the watch's log:\n%s", pid, got, rig.log())
+			}
+		}
+		for _, pid := range controllerEndable {
+			if got := pod.score(pid); got != 1000 {
+				t.Errorf("pid %d, which the guard may end, reads oom_score_adj %d after one scan, want 1000; the watch's log:\n%s", pid, got, rig.log())
+			}
+		}
+	})
+	t.Run("through Run", func(t *testing.T) {
+		pod := guestControllerTree(t)
+		noGuard(t, "a microVM controller pod's launcher built a memory guard")
+		rig := useGuestPod(t, pod, nil)
+		asked := askedGuest(t)
+		g := runControllerLauncherOf(t, Config{MicroVM: true})
+		rig.started()
+		if cfg := asked(); cfg.SessionDrain != 31*time.Second {
+			t.Errorf("the guest watch's SessionDrain is %s, want Run's default StopGrace of 30s and a second, 31s", cfg.SessionDrain)
+		}
+		ack := controllerDefaultsAck()
+		ack.KernelKills = true
+		g.acceptController(ack)
+		if got := guardLines(g.stderr, ""); !slices.Equal(got, []string{off}) {
+			t.Fatalf("the launcher's memory guard lines are %q, want %q alone", got, off)
+		}
+	})
+	t.Run("under gVisor", func(t *testing.T) {
+		pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 700 * guardMiB})
+		rig := useGuardPod(t, pod, nil)
+		previous := newGuest
+		newGuest = func(memoryguard.GuestConfig) *memoryguard.Guest {
+			panic("a gVisor controller pod's launcher built the guest watch")
+		}
+		t.Cleanup(func() { newGuest = previous })
+		m, _ := controllerManager()
+		serveControllerGuard(t, m, &pidGuard{})
+		rig.started()
+		pod.setAnon(3400 * guardMiB)
+		rig.tick()
+		pod.setAnon(guardHigh)
+		rig.tick()
+		if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlEval}) {
+			t.Fatalf("the guard killed %v at the mark, want %d alone; its log:\n%s", kills, ctlEval, rig.log())
+		}
+		if m.memoryGuard == nil {
+			t.Fatal("the controller's manager holds no guard under gVisor, want the guard the launcher built")
+		}
+		if reports := waitingReports(m); len(reports) != 1 || reports[0].PID != ctlEval || reports[0].Cause != shimwire.MemoryKillCauseGuard {
+			t.Fatalf("the controller's manager holds the reports %+v, want the guard's one report of pid %d", reports, ctlEval)
+		}
+	})
+	t.Run("its reports", func(t *testing.T) {
+		const noKernelKills = "reason=this connection's acknowledgement carries no kernelKills, so the daemon behind it may not know the report"
+		const noSettings = "reason=this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report"
+		both := controllerDefaultsAck()
+		both.KernelKills = true
+		for _, tc := range []struct {
+			name    string
+			microVM bool
+			ack     shimwire.LauncherHelloAck
+			dropped string
+		}{
+			{"a microVM controller on kernelKills and guard settings", true, both, ""},
+			{"a microVM controller on kernelKills and no guard settings", true, shimwire.LauncherHelloAck{KernelKills: true}, ""},
+			{"a microVM controller on guard settings and no kernelKills", true, controllerDefaultsAck(), noKernelKills},
+			{"a microVM controller on an older daemon's acknowledgement", true, shimwire.LauncherHelloAck{}, noKernelKills},
+			{"a gVisor controller on kernelKills and guard settings", false, both, ""},
+			{"a gVisor controller on kernelKills and no guard settings", false, shimwire.LauncherHelloAck{KernelKills: true}, noSettings},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				report := shimwire.LauncherMemoryKill{Guard: "0123456789abcdef", Sequence: 1, PID: 900, Executable: "python3",
+					SizeBytes: 600 * guardMiB, ReadingBytes: 3500 * guardMiB, CounterBytes: 3900 * guardMiB, LimitBytes: 4096 * guardMiB,
+					At: time.Date(2026, 11, 19, 6, 0, 0, 0, time.UTC)}
+				if tc.microVM {
+					report.Cause = shimwire.MemoryKillCauseKernel
+				}
+				conn, stderr := waitingControllerKillReport(t, tc.microVM, report)
+				conn.acknowledgeWith(tc.ack)
+				if tc.dropped == "" {
+					if got := conn.nextMemoryKill(); got != report {
+						t.Fatalf("the connection carries the report %+v, want the one that waited for it, %+v", got, report)
+					}
+					conn.noMemoryKill("after the report that waited for it, the connection")
+					if strings.Contains(stderr.String(), "report dropped") {
+						t.Fatalf("the launcher logged %s, want no report dropped", stderr.String())
+					}
+					return
+				}
+				conn.noMemoryKill("a connection whose acknowledgement does not say the daemon knows the report")
+				line := "launcher: memory guard: report dropped sequence=1 pid=900 " + tc.dropped
+				if !slices.Contains(strings.Split(stderr.String(), "\n"), line) {
+					t.Fatalf("the launcher logged %s, want the line %q, behind no prefix", stderr.String(), line)
+				}
+			})
+		}
+	})
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone(t *testing.T) {
+	const private, threads = 1760, 1761
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 3 * guardGiB, ctlEval: 100 * guardMiB, ctlKernel: 100 * guardMiB})
+	pod.add(
+		guardProcess{pid: private, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "private.py"}, anon: guardGiB,
+			unreadableExe: true, unreadableSmaps: true},
+		guardProcess{pid: threads, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "threads.py"}, anon: 500 * guardMiB,
+			unreadableExe: true},
+	)
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	pod.setAnon(guardHigh)
+	rig.tick()
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("the guard killed %v, want none; its log:\n%s", kills, rig.log())
+	}
+	stopped := guardLines(log, "stopped for this rise reason=nothing to end ")
+	want := fmt.Sprintf(" unread=%d ", 500*guardMiB)
+	named := fmt.Sprintf(" left_out=0 unread_processes=%d,%d:%d", private, threads, 500*guardMiB)
+	if len(stopped) != 1 || !strings.Contains(stopped[0], want) || !strings.HasSuffix(stopped[0], named) {
+		t.Fatalf("the stopped lines are %q, want one with%sending%q; its log:\n%s", stopped, want, named, rig.log())
+	}
+	if reports := waitingReports(m); len(reports) != 0 {
+		t.Fatalf("the controller's manager holds the reports %+v, want none", reports)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded(t *testing.T) {
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 300 * guardMiB, ctlCommand: 100 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+
+	pod.setAnon(guardHigh)
+	rig.tick()
+	rig.tick()
+	rig.tickAfter(memoryguard.ControllerDefaults().Wait)
+	pod.setAnon(guardLow)
+	rig.tick()
+
+	pod.setAnon(guardHigh)
+	rig.tickAfter(time.Minute)
+	pod.setAnon(guardLow)
+	rig.tick()
+
+	for _, pid := range controllerEndable {
+		if err := os.RemoveAll(filepath.Join(pod.proc, strconv.Itoa(pid))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pod.setAnon(guardHigh)
+	rig.tickAfter(time.Minute)
+
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlEval}) {
+		t.Fatalf("the guard killed %v, want the eval kernel %d alone; its log:\n%s", kills, ctlEval, rig.log())
+	}
+	want := []string{
+		"launcher: memory guard: stopped for this rise reason=not fallen ",
+		fmt.Sprintf("launcher: memory guard: stopped for this rise reason=nothing to end reading=%d endable=%d ", guardHigh, 400*guardMiB),
+		fmt.Sprintf("launcher: memory guard: stopped for this rise reason=nothing to end reading=%d endable=0 ", guardHigh),
+	}
+	stopped := guardLines(log, "stopped ")
+	if len(stopped) != len(want) {
+		t.Fatalf("the stopped lines are %q, want %d starting %q", stopped, len(want), want)
+	}
+	for i := range want {
+		if !strings.HasPrefix(stopped[i], want[i]) {
+			t.Errorf("stopped line %d is %q, want it to start %q", i, stopped[i], want[i])
+		}
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsTenProgramsUnderTheFloorOneAtATime(t *testing.T) {
+	const firstProgram, programs = 1600, 10
+	const program = 395 * guardMiB
+	if floor := guardLimit / 100 * uint64(memoryguard.ControllerDefaults().FloorPercent); program >= floor {
+		t.Fatalf("a program of %d bytes is not under the floor of %d", program, floor)
+	}
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 300 * guardMiB, ctlCommand: 20 * guardMiB})
+	for i := range programs {
+		pod.add(guardProcess{pid: firstProgram + i, ppid: ctlCommand, exe: "/usr/libexec/gcc/x86_64-linux-gnu/14/cc1plus",
+			args: []string{"cc1plus", "-quiet", fmt.Sprintf("unit%d.cc", i)}, anon: program})
+	}
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	var want []int
+	reading := 4000 * guardMiB
+	for i := range programs {
+		pod.setAnon(reading)
+		rig.tick()
+		want = append(want, firstProgram+programs-1-i)
+		if kills := rig.signal.kills(); !slices.Equal(kills, want) {
+			t.Fatalf("at the reading %d MiB the guard has killed %v, want %v, one program at each reading; its log:\n%s",
+				reading>>20, kills, want, rig.log())
+		}
+		reading -= 10 * guardMiB
+	}
+	pod.setAnon(reading)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, want) {
+		t.Fatalf("with the make alone left the guard has killed %v, want %v; its log:\n%s", kills, want, rig.log())
+	}
+	stopped := fmt.Sprintf("launcher: memory guard: stopped for this rise reason=nothing to end reading=%d endable=%d ", reading, 20*guardMiB)
+	if got := guardLines(log, "stopped "); len(got) != 1 || !strings.HasPrefix(got[0], stopped) {
+		t.Fatalf("the stopped lines are %q, want one starting %q", got, stopped)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsNothingForARiseThatIsOhMyPisOwn(t *testing.T) {
+	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB, ctlEval: 120 * guardMiB, ctlKernel: 100 * guardMiB, ctlCommand: 80 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	grown := guardProcess{pid: ctlOmp, ppid: ctlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 3300 * guardMiB}
+	pod.add(grown)
+	for _, reading := range []uint64{3500 * guardMiB, 3700 * guardMiB, 3900 * guardMiB} {
+		pod.setAnon(reading)
+		rig.tick()
+		if kills := rig.signal.kills(); len(kills) != 0 {
+			t.Fatalf("at the reading %d MiB of Oh My Pi's own rise the guard killed %v, want nothing; its log:\n%s", reading>>20, kills, rig.log())
+		}
+	}
+	want := fmt.Sprintf("launcher: memory guard: stopped for this rise reason=nothing to end reading=%d endable=%d ", 3500*guardMiB, 300*guardMiB)
+	stopped := guardLines(log, "stopped ")
+	if len(stopped) != 1 || !strings.HasPrefix(stopped[0], want) {
+		t.Fatalf("the stopped lines are %q, want one starting %q", stopped, want)
+	}
+	_, rest, _ := strings.Cut(stopped[0], " protected=")
+	value, _, _ := strings.Cut(rest, " ")
+	if protected, err := strconv.ParseUint(value, 10, 64); err != nil || protected < grown.anon {
+		t.Fatalf("the stopped line %q counts %q protected, want at least Oh My Pi's %d", stopped[0], value, grown.anon)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock(t *testing.T) {
+	const pool, block = 1700, 800 * guardMiB
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
+	for i := range 4 {
+		parent := ctlCommand
+		if i > 0 {
+			parent = pool
+		}
+		pod.add(guardProcess{pid: pool + i, ppid: parent, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: block})
+	}
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	kernel := guardProcess{pid: ctlKernel, ppid: ctlOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-u", "/tmp/omp-python-kernel.py"}}
+	for _, size := range []uint64{300, 400, 500, 640} {
+		kernel.anon = size * guardMiB
+		pod.add(kernel)
+		pod.setAnon(2*guardGiB + block + kernel.anon)
+		rig.tick()
+	}
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlKernel}) {
+		t.Fatalf("the guard killed %v, want the growing Python kernel %d before the pool's workers; its log:\n%s", kills, ctlKernel, rig.log())
+	}
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", ctlKernel, 500*guardMiB, 3488*guardMiB)
+	if got := guardLines(log, "ended "); len(got) != 1 || !strings.HasPrefix(got[0], ended) {
+		t.Fatalf("the ended lines are %q, want one starting %q", got, ended)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsAtTheMarkTheProcessTheBandsReadsNameThoughAReadThereWouldNameAnother(t *testing.T) {
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlCommand: 400 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	kernel := guardProcess{pid: ctlKernel, ppid: ctlOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-u", "/tmp/omp-python-kernel.py"}}
+	for i, reading := range []uint64{3100, 3200, 3300} {
+		kernel.anon = (300 + 100*uint64(i)) * guardMiB
+		pod.add(kernel)
+		pod.setAnon(reading * guardMiB)
+		rig.tick()
+	}
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("in the band the guard killed %v, want nothing; its log:\n%s", kills, rig.log())
+	}
+
+	kernel.anon = 300 * guardMiB
+	pod.add(kernel, guardProcess{pid: ctlCommand, ppid: ctlOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make -j8"}, anon: 1300 * guardMiB})
+	pod.setAnon(guardHigh)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlKernel}) {
+		t.Fatalf("at the mark the guard killed %v, want the Python kernel %d the band's reads name, and not the command %d a read at the mark names; its log:\n%s",
+			kills, ctlKernel, ctlCommand, rig.log())
+	}
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", ctlKernel, 500*guardMiB, guardHigh)
+	if got := guardLines(log, "ended "); len(got) != 1 || !strings.HasPrefix(got[0], ended) {
+		t.Fatalf("the ended lines are %q, want one starting %q", got, ended)
+	}
+	if reports := waitingReports(m); len(reports) != 1 || reports[0].PID != ctlKernel || reports[0].SizeBytes != 500*guardMiB || reports[0].ReadingBytes != guardHigh {
+		t.Fatalf("the controller's manager holds the reports %+v, want the kernel's alone, at 500 MiB and the reading at the mark", reports)
+	}
+
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlKernel, ctlCommand}) {
+		t.Fatalf("at the reading after the kill, not fallen and with the command 900 MiB above the size the decision held, the guard killed %v, want the kernel and then the command %d; its log:\n%s",
+			kills, ctlCommand, rig.log())
+	}
+	ended = fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", ctlCommand, 1300*guardMiB, guardHigh)
+	if got := guardLines(log, "ended "); len(got) != 2 || !strings.HasPrefix(got[1], ended) {
+		t.Fatalf("the ended lines are %q, want the second starting %q", got, ended)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardReadsAgainAtTheMarkTheGrowersTheBandSawAndNotTheSleepingWorkers(t *testing.T) {
+	const pool, block, grower = 1700, 1536 * guardMiB, 1710
+	for _, tc := range []struct {
+		name string
+		band []uint64
+		mark uint64
+	}{
+		{"a grower whose crossing step comes after the band's last reading", []uint64{736, 800, 800, 800, 800}, 864},
+		{"a grower with one band read", []uint64{0, 0, 0, 700}, 764},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
+			worker := func(i int, anon uint64) guardProcess {
+				parent := ctlCommand
+				if i > 0 {
+					parent = pool
+				}
+				return guardProcess{pid: pool + i, ppid: parent, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: anon}
+			}
+			for i := range 4 {
+				pod.add(worker(i, block))
+			}
+			rig := useGuardPod(t, pod, nil)
+			m, log := controllerManager()
+			serveControllerGuard(t, m, &pidGuard{})
+			rig.started()
+			command := guardProcess{pid: grower, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}}
+			for i, size := range tc.band {
+				if size > 0 {
+					command.anon = size * guardMiB
+					pod.add(command)
+				}
+				pod.setAnon((3300 + 20*uint64(i)) * guardMiB)
+				rig.tick()
+			}
+			if kills := rig.signal.kills(); len(kills) != 0 {
+				t.Fatalf("in the band the guard killed %v, want nothing; its log:\n%s", kills, rig.log())
+			}
+
+			command.anon = tc.mark * guardMiB
+			pod.add(command, worker(3, block+200*guardMiB))
+			pod.setAnon(guardHigh)
+			rig.tick()
+			if kills := rig.signal.kills(); !slices.Equal(kills, []int{grower}) {
+				t.Fatalf("at the mark the guard killed %v, want the grower %d and not the worker %d it does not read again; its log:\n%s",
+					kills, grower, pool+3, rig.log())
+			}
+			ended := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", grower, tc.mark*guardMiB, guardHigh)
+			if got := guardLines(log, "ended "); len(got) != 1 || !strings.HasPrefix(got[0], ended) {
+				t.Fatalf("the ended lines are %q, want one starting %q", got, ended)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardOrdersByTheBandsLastWindowWhereItsReadingsCome200MillisecondsApart(t *testing.T) {
+	const pool, block, grower = 1700, 1536 * guardMiB, 1710
+	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
+	worker := func(i int, anon uint64) guardProcess {
+		parent := ctlCommand
+		if i > 0 {
+			parent = pool
+		}
+		return guardProcess{pid: pool + i, ppid: parent, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: anon}
+	}
+	for i := range 4 {
+		pod.add(worker(i, block))
+	}
+	command := guardProcess{pid: grower, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 700 * guardMiB}
+	pod.add(command)
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	pod.setAnon(3300 * guardMiB)
+	rig.tick()
+	command.anon = 764 * guardMiB
+	pod.add(command)
+	pod.setAnon(3400 * guardMiB)
+	interval := memoryguard.ControllerDefaults().Interval
+	rig.tickAfter(200*time.Millisecond - interval)
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("in the band the guard killed %v, want nothing; its log:\n%s", kills, rig.log())
+	}
+
+	command.anon = 740 * guardMiB
+	pod.add(command, worker(3, block+200*guardMiB))
+	pod.setAnon(guardHigh)
+	rig.tickAfter(200*time.Millisecond - interval)
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{grower}) {
+		t.Fatalf("at the mark the guard killed %v, want the grower %d the band's last window names; its log:\n%s", kills, grower, rig.log())
+	}
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", grower, 764*guardMiB, guardHigh)
+	if got := guardLines(log, "ended "); len(got) != 1 || !strings.HasPrefix(got[0], ended) {
+		t.Fatalf("the ended lines are %q, want one starting %q", got, ended)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsAGrowerStartedSinceTheBandsLastReadingBeforeTheSleepingWorkers(t *testing.T) {
+	const pool, block, grower = 1700, 1536 * guardMiB, 1710
+	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
+	for i := range 4 {
+		parent := ctlCommand
+		if i > 0 {
+			parent = pool
+		}
+		pod.add(guardProcess{pid: pool + i, ppid: parent, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: block})
+	}
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	for _, reading := range []uint64{3300, 3320, 3340} {
+		pod.setAnon(reading * guardMiB)
+		rig.tick()
+	}
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("in the band the guard killed %v, want nothing; its log:\n%s", kills, rig.log())
+	}
+
+	pod.add(guardProcess{pid: grower, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 64 * guardMiB})
+	pod.setAnon(guardHigh)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{grower}) {
+		t.Fatalf("at the mark the guard killed %v, want the grower %d started since the band's last reading and no worker; its log:\n%s",
+			kills, grower, rig.log())
+	}
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", grower, 64*guardMiB, guardHigh)
+	if got := guardLines(log, "ended "); len(got) != 1 || !strings.HasPrefix(got[0], ended) {
+		t.Fatalf("the ended lines are %q, want one starting %q", got, ended)
+	}
+}
+
+type guardEnded struct {
+	pid         int
+	rule, sizes string
+	lessParent  uint64
+}
+
+func guardEndedLines(log *lockedBuffer) []guardEnded {
+	var out []guardEnded
+	for _, line := range guardLines(log, "ended ") {
+		var e guardEnded
+		for _, field := range guardEndedFields(line) {
+			key, value, _ := strings.Cut(field, "=")
+			switch key {
+			case "pid":
+				e.pid, _ = strconv.Atoi(value)
+			case "rule":
+				e.rule = value
+			case "sizes":
+				e.sizes = value
+			case "less_parent":
+				e.lessParent, _ = strconv.ParseUint(value, 10, 64)
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+type guardReplayReading struct {
+	hundredths uint64
+	after      time.Duration
+}
+
+var (
+	guardLatepoolArgs = []string{"/usr/bin/python3", "-c", "import os, signal, subprocess, sys, time; latepool", "pids", "held", "go", "2405181686", "0", "0", "0"}
+	guardGrowArgs     = []string{"/usr/bin/python3", "-c", "import time; b=[]; [(b.append(bytearray(64<<20)), time.sleep(0.25)) for _ in iter(int, 1)]"}
+)
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(t *testing.T) {
+	const parent = 1700
+	for _, run := range []guardLatepoolRun{
+		{
+			name: "the forks started between the band's last two readings, read once by the band (v5s8l)",
+			band: []guardReplayReading{{7601, 0}, {7727, 105 * time.Millisecond}, {7855, 105 * time.Millisecond},
+				{7979, 104 * time.Millisecond}, {8114, 103 * time.Millisecond}, {8260, 104 * time.Millisecond},
+				{8381, 113 * time.Millisecond}, {8381, 103 * time.Millisecond}, {8381, 102 * time.Millisecond},
+				{8381, 102 * time.Millisecond}, {8381, 106 * time.Millisecond}, {8381, 103 * time.Millisecond},
+				{8381, 103 * time.Millisecond}, {8381, 103 * time.Millisecond}, {8424, 151 * time.Millisecond}},
+			forksAt: 14,
+			mark:    guardReplayReading{8520, 123 * time.Millisecond},
+			after: []guardReplayReading{{9024, 315 * time.Millisecond}, {9227, 317 * time.Millisecond}, {9063, 110 * time.Millisecond},
+				{9476, 107 * time.Millisecond}, {9360, 117 * time.Millisecond}, {9197, 108 * time.Millisecond},
+				{8765, 110 * time.Millisecond}},
+			own:     guardMiB,
+			grown:   []uint64{4, 50, 72, 72, 136, 136, 200, 200},
+			newRead: "9:9",
+			want: []guardEnded{
+				{1715, "new", "search", 0}, {1714, "new", "reading", 0}, {1713, "grew-since-kill", "reading", 0},
+				{1712, "grew-since-kill", "reading", 0}, {1711, "grew", "reading", 0}, {1710, "urgent", "reading", 0},
+				{parent, "largest", "reading", 0}, {1703, "largest", "reading", 0}, {1702, "largest", "reading", 0},
+			},
+		},
+		{
+			name: "the forks started after the band's last reading, found by the search (6gd5t)",
+			band: []guardReplayReading{{7661, 0}, {7891, 103 * time.Millisecond}, {8108, 103 * time.Millisecond},
+				{8329, 102 * time.Millisecond}, {8385, 102 * time.Millisecond}, {8385, 101 * time.Millisecond},
+				{8385, 101 * time.Millisecond}, {8385, 101 * time.Millisecond}, {8385, 101 * time.Millisecond},
+				{8385, 101 * time.Millisecond}},
+			forksAt: 10,
+			mark:    guardReplayReading{8533, 156 * time.Millisecond},
+			after: []guardReplayReading{{9024, 242 * time.Millisecond}, {9232, 202 * time.Millisecond}, {9073, 106 * time.Millisecond},
+				{9370, 105 * time.Millisecond}, {9365, 105 * time.Millisecond}, {9201, 104 * time.Millisecond},
+				{8882, 105 * time.Millisecond}},
+			own:     guardMiB,
+			grown:   []uint64{4, 50, 72, 72, 136, 136, 200, 200},
+			newRead: "9:9",
+			want: []guardEnded{
+				{1715, "new", "search", 0}, {1714, "grew", "reading", 0}, {1713, "grew", "reading", 0},
+				{1712, "grew-since-kill", "reading", 0}, {1711, "grew", "reading", 0}, {1710, "urgent", "reading", 0},
+				{parent, "largest", "reading", 0}, {1703, "largest", "reading", 0}, {1702, "largest", "reading", 0},
+			},
+		},
+		{
+			name: "the forks ranking at nothing and the reading at the mark stalled 58.9 ms (54nzl)",
+			band: []guardReplayReading{{7590, 0}, {7751, 103 * time.Millisecond}, {7929, 104 * time.Millisecond},
+				{8100, 106 * time.Millisecond}, {8260, 104 * time.Millisecond}, {8366, 104 * time.Millisecond},
+				{8366, 111 * time.Millisecond}, {8366, 103 * time.Millisecond}, {8366, 102 * time.Millisecond},
+				{8366, 101 * time.Millisecond}, {8366, 101 * time.Millisecond}, {8366, 102 * time.Millisecond},
+				{8366, 102 * time.Millisecond}, {8366, 101 * time.Millisecond}, {8407, 154 * time.Millisecond}},
+			forksAt: 14,
+			mark:    guardReplayReading{8590, 108 * time.Millisecond},
+			after: []guardReplayReading{{8904, 193 * time.Millisecond}, {9211, 267 * time.Millisecond}, {9048, 108 * time.Millisecond},
+				{9282, 106 * time.Millisecond}, {9039, 111 * time.Millisecond}, {8719, 105 * time.Millisecond}},
+			stall:   58900 * time.Microsecond,
+			grown:   []uint64{4, 56, 70, 128, 133, 134, 134},
+			newRead: "1:1",
+			want: []guardEnded{
+				{1715, "new", "search", 0}, {1714, "grew", "reading", 0}, {1713, "grew", "reading", 0},
+				{1712, "grew", "reading", 0}, {1711, "grew", "reading", 0}, {1710, "urgent", "reading", 0},
+				{parent, "largest", "reading", 0}, {1703, "largest", "reading", 0},
+			},
+		},
+		{
+			name: "the forks read twice by the band and the growers stepping in step after a fall (kxv5k)",
+			band: []guardReplayReading{{7693, 0}, {7932, 102 * time.Millisecond}, {8138, 104 * time.Millisecond},
+				{8364, 103 * time.Millisecond}, {8371, 103 * time.Millisecond}, {8371, 101 * time.Millisecond},
+				{8371, 101 * time.Millisecond}, {8371, 102 * time.Millisecond}, {8371, 101 * time.Millisecond},
+				{8401, 102 * time.Millisecond}, {8412, 105 * time.Millisecond}},
+			forksAt: 9,
+			mark:    guardReplayReading{8707, 141 * time.Millisecond},
+			after: []guardReplayReading{{9222, 231 * time.Millisecond}, {9070, 105 * time.Millisecond}, {9057, 104 * time.Millisecond},
+				{9594, 104 * time.Millisecond}, {9349, 214 * time.Millisecond}, {9249, 106 * time.Millisecond},
+				{8866, 106 * time.Millisecond}},
+			grown:   []uint64{45, 70, 70, 70, 134, 134, 197, 197},
+			newRead: "6:6",
+			want: []guardEnded{
+				{1715, "new", "search", 0}, {1714, "grew", "reading", 0}, {1713, "grew-since-kill", "reading", 0},
+				{1712, "grew-since-kill", "reading", 0}, {1711, "grew", "reading", 0}, {1710, "urgent", "reading", 0},
+				{parent, "largest", "reading", 0}, {1703, "largest", "reading", 0}, {1702, "largest", "reading", 0},
+			},
+		},
+		{
+			name: "the reading at the mark stalled 84.8 ms and the growers stepping in step after a fall (zxhnw)",
+			band: []guardReplayReading{{7606, 0}, {7799, 102 * time.Millisecond}, {7990, 102 * time.Millisecond},
+				{8185, 103 * time.Millisecond}, {8342, 102 * time.Millisecond}, {8371, 106 * time.Millisecond},
+				{8371, 101 * time.Millisecond}, {8371, 102 * time.Millisecond}, {8371, 102 * time.Millisecond},
+				{8371, 101 * time.Millisecond}, {8371, 101 * time.Millisecond}, {8371, 103 * time.Millisecond},
+				{8371, 102 * time.Millisecond}, {8414, 173 * time.Millisecond}},
+			forksAt: 13,
+			mark:    guardReplayReading{8563, 103 * time.Millisecond},
+			after: []guardReplayReading{{8974, 206 * time.Millisecond}, {9209, 201 * time.Millisecond}, {9053, 108 * time.Millisecond},
+				{9040, 106 * time.Millisecond}, {9548, 104 * time.Millisecond}, {9331, 182 * time.Millisecond},
+				{9168, 103 * time.Millisecond}, {8848, 103 * time.Millisecond}},
+			stall:   84800 * time.Microsecond,
+			grown:   []uint64{4, 53, 68, 68, 68, 133, 133, 197, 197},
+			newRead: "1:1",
+			want: []guardEnded{
+				{1715, "new", "search", 0}, {1714, "grew", "reading", 0}, {1713, "grew", "reading", 0},
+				{1712, "grew-since-kill", "reading", 0}, {1711, "grew-since-kill", "reading", 0}, {1710, "grew", "reading", 0},
+				{parent, "largest", "reading", 0}, {1703, "largest", "reading", 0}, {1702, "largest", "reading", 0},
+			},
+		},
+		{
+			name: "the growers read by the band's last reading before their exec at a few MiB (djcvt)",
+			band: []guardReplayReading{{7531, 0}, {7695, 102 * time.Millisecond}, {7891, 105 * time.Millisecond},
+				{8080, 102 * time.Millisecond}, {8271, 104 * time.Millisecond}, {8371, 101 * time.Millisecond},
+				{8371, 102 * time.Millisecond}, {8371, 102 * time.Millisecond}, {8371, 101 * time.Millisecond},
+				{8371, 101 * time.Millisecond}, {8371, 102 * time.Millisecond}, {8371, 101 * time.Millisecond},
+				{8414, 101 * time.Millisecond}, {8428, 111 * time.Millisecond}},
+			forksAt: 12,
+			mark:    guardReplayReading{8648, 137 * time.Millisecond},
+			after: []guardReplayReading{{8909, 192 * time.Millisecond}, {9067, 194 * time.Millisecond}, {9060, 109 * time.Millisecond},
+				{9053, 109 * time.Millisecond}, {8734, 109 * time.Millisecond}},
+			stall:   72400 * time.Microsecond,
+			preExec: 2 * guardMiB,
+			grown:   []uint64{30, 52, 68, 134, 134, 134},
+			newRead: "1:1",
+			want: []guardEnded{
+				{1715, "grew", "reread", 0}, {1714, "grew", "reading", 0}, {1713, "grew", "reading", 0},
+				{1712, "grew", "reading", 0}, {1711, "grew", "reading", 0}, {1710, "grew-since-kill", "reading", 0},
+			},
+		},
+		{
+			name: "the growers read by the band's last reading before their exec at the parent's size and the reading at the mark stalled 115.1 ms (rjm8m)",
+			band: []guardReplayReading{{7565, 0}, {7736, 105 * time.Millisecond}, {7893, 103 * time.Millisecond},
+				{8053, 104 * time.Millisecond}, {8232, 103 * time.Millisecond}, {8371, 102 * time.Millisecond},
+				{8371, 102 * time.Millisecond}, {8371, 102 * time.Millisecond}, {8376, 106 * time.Millisecond},
+				{8376, 102 * time.Millisecond}, {8376, 102 * time.Millisecond}, {8376, 102 * time.Millisecond},
+				{8376, 102 * time.Millisecond}, {8419, 155 * time.Millisecond}},
+			forksAt: 13,
+			mark:    guardReplayReading{8664, 137 * time.Millisecond},
+			after: []guardReplayReading{{9099, 306 * time.Millisecond}, {9222, 195 * time.Millisecond}, {9058, 111 * time.Millisecond},
+				{9364, 104 * time.Millisecond}, {9044, 105 * time.Millisecond}, {8877, 106 * time.Millisecond}},
+			stall:   115100 * time.Microsecond,
+			preExec: guardLatepoolBlock,
+			grown:   []uint64{30, 60, 70, 70, 134, 134, 197},
+			newRead: "1:1",
+			want: []guardEnded{
+				{1715, "new", "reread", 0}, {1714, "grew-since-kill", "reading", 0}, {1713, "grew", "reading", 0},
+				{1712, "grew-since-kill", "reading", 0}, {1711, "grew", "reading", 0}, {1710, "urgent", "reading", 0},
+				{parent, "largest", "reading", 0}, {1703, "largest", "reading", 0},
+			},
+		},
+		{
+			name: "the forks ranking at nothing at their band read and the reads at the mark taking the interval (rnr56)",
+			band: []guardReplayReading{{7754, 0}, {8129, 102 * time.Millisecond}, {8368, 103 * time.Millisecond},
+				{8368, 101 * time.Millisecond}, {8368, 102 * time.Millisecond}, {8368, 104 * time.Millisecond},
+				{8411, 102 * time.Millisecond}},
+			forksAt: 6,
+			mark:    guardReplayReading{8643, 121 * time.Millisecond},
+			after: []guardReplayReading{{9378, 266 * time.Millisecond}, {9219, 108 * time.Millisecond}, {9456, 104 * time.Millisecond},
+				{9361, 106 * time.Millisecond}, {9198, 103 * time.Millisecond}, {8878, 104 * time.Millisecond}},
+			block:   2412277760,
+			stall:   memoryguard.ControllerDefaults().Interval,
+			grown:   []uint64{4, 70, 70, 134, 134, 198, 198},
+			newRead: "1:1",
+			want: []guardEnded{
+				{1715, "new", "search", 0}, {1714, "grew", "reading", 0}, {1713, "urgent", "reading", 0},
+				{1712, "urgent", "reading", 0}, {1711, "urgent", "reading", 0}, {1710, "urgent", "reading", 0},
+				{parent, "largest", "reading", 0}, {1703, "largest", "reading", 0}, {1702, "largest", "reading", 0},
+			},
+		},
+		{
+			name: "six growers' first steps in one late gap and the first reading at the mark at 93.88% (4g-t4latepool-r2)",
+			band: []guardReplayReading{{7887, 0}, {8174, 102 * time.Millisecond}, {8368, 111 * time.Millisecond},
+				{8368, 103 * time.Millisecond}, {8368, 103 * time.Millisecond}, {8368, 101 * time.Millisecond},
+				{8408, 135 * time.Millisecond}, {8408, 102 * time.Millisecond}, {8408, 102 * time.Millisecond},
+				{8408, 101 * time.Millisecond}, {8408, 103 * time.Millisecond}, {8408, 101 * time.Millisecond},
+				{8408, 102 * time.Millisecond}, {8408, 101 * time.Millisecond}, {8408, 103 * time.Millisecond},
+				{8408, 101 * time.Millisecond}, {8408, 102 * time.Millisecond}, {8408, 101 * time.Millisecond},
+				{8408, 103 * time.Millisecond}, {8408, 101 * time.Millisecond}, {8408, 102 * time.Millisecond},
+				{8408, 102 * time.Millisecond}, {8408, 101 * time.Millisecond}, {8408, 101 * time.Millisecond},
+				{8408, 102 * time.Millisecond}, {8408, 102 * time.Millisecond}, {8429, 142 * time.Millisecond}},
+			forksAt: 7,
+			mark:    guardReplayReading{9388, 148 * time.Millisecond},
+			preExec: 3 * guardMiB / 2,
+			grown:   []uint64{64},
+			newRead: "6:6",
+			atMark:  6,
+			want: []guardEnded{
+				{1715, "grew", "reread", 0}, {1714, "urgent", "reread", 0}, {1713, "urgent", "reread", 0},
+				{1712, "urgent", "reread", 0}, {1711, "urgent", "reread", 0}, {1710, "urgent", "reread", 0},
+			},
+		},
+	} {
+		t.Run(run.name, func(t *testing.T) { replayGuardLatepool(t, run) })
+	}
+}
+
+const guardLatepoolBlock = 2412785664
+
+type guardLatepoolRun struct {
+	name                   string
+	band                   []guardReplayReading
+	forksAt                int
+	mark                   guardReplayReading
+	after                  []guardReplayReading
+	limit, block, own      uint64
+	stall                  time.Duration
+	preExec                uint64
+	forkGrowers, lateForks bool
+	grown                  []uint64
+	newRead, lastNewRead   string
+	atMark                 int
+	want                   []guardEnded
+}
+
+func replayGuardLatepool(t *testing.T, run guardLatepoolRun) {
+	t.Helper()
+	const parent = 1700
+	limit, block := run.limit, run.block
+	if limit == 0 {
+		limit = guardLimit
+	}
+	if block == 0 {
+		block = guardLatepoolBlock
+	}
+	at := func(hundredths uint64) uint64 { return limit / 10000 * hundredths >> 10 << 10 }
+	interval := memoryguard.ControllerDefaults().Interval
+	plateau := run.band[len(run.band)-1].hundredths
+	if run.forksAt < len(run.band) {
+		plateau = run.band[run.forksAt-1].hundredths
+	}
+	probe := func(hundredths uint64) guardProcess {
+		anon := block - run.own - (at(plateau) - min(at(hundredths), at(plateau)))
+		return guardProcess{pid: parent, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: guardLatepoolArgs, anon: anon}
+	}
+	pod := controllerTree(t, map[int]uint64{ctlOmp: limit / 4})
+	pod.setLimit(limit)
+	pod.add(probe(run.band[0].hundredths))
+	pod.setAnon(at(run.band[0].hundredths))
+	rig := useGuardPod(t, pod, nil)
+	var stall atomic.Int64
+	built := newMemoryGuard
+	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
+		cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(stall.Load())) }
+		return built(cfg)
+	}
+	t.Cleanup(func() { newMemoryGuard = built })
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	fork := func(first int) {
+		for i := range 3 {
+			pod.add(guardProcess{pid: first + i, ppid: parent, exe: "/usr/bin/python3.13", args: guardLatepoolArgs, anon: block})
+		}
+	}
+	growArgs := guardGrowArgs
+	if run.forkGrowers {
+		growArgs = guardLatepoolArgs
+	}
+	for i, r := range run.band[1:] {
+		if i+1 == run.forksAt {
+			fork(parent + 1)
+		}
+		if run.preExec > 0 && i+2 == len(run.band) {
+			for j := range 6 {
+				pod.add(guardProcess{pid: parent + 10 + j, ppid: parent, exe: "/usr/bin/python3.13", args: guardLatepoolArgs, anon: run.preExec})
+			}
+		}
+		pod.add(probe(r.hundredths))
+		pod.setAnon(at(r.hundredths))
+		rig.tickAfter(r.after - interval)
+	}
+	if run.forksAt == len(run.band) {
+		fork(parent + 1)
+	}
+	if run.lateForks {
+		fork(parent + 4)
+	}
+	grow := func(i int) {
+		killed := rig.signal.kills()
+		for j := range 6 {
+			if pid := parent + 10 + j; !slices.Contains(killed, pid) {
+				size := (run.grown[i] + uint64(j)) * guardMiB
+				if run.forkGrowers {
+					size += block
+				}
+				pod.add(guardProcess{pid: pid, ppid: parent, exe: "/usr/bin/python3.13", args: growArgs, anon: size})
+			}
+		}
+	}
+	grow(0)
+	pod.setAnon(at(run.mark.hundredths))
+	stall.Store(int64(run.stall))
+	rig.tickAfter(run.mark.after - interval)
+	stall.Store(0)
+	if got, want := guardEndedLines(log), run.want[:max(run.atMark, 1)]; !slices.Equal(got, want) {
+		t.Fatalf("at the first reading at the mark the guard ended %+v, want %+v; its log:\n%s", got, want, rig.log())
+	}
+	for _, e := range run.want[:max(run.atMark, 1)] {
+		if got := guardNewRead(log, e.pid); got != run.newRead {
+			t.Fatalf("the line of pid %d, killed at the reading at the mark, says new_read=%s, want %s", e.pid, got, run.newRead)
+		}
+	}
+	for i, r := range run.after {
+		grow(i + 1)
+		pod.setAnon(at(r.hundredths))
+		extra := r.after - interval
+		if i == 0 {
+			extra -= run.stall
+		}
+		rig.tickAfter(extra)
+	}
+	if got := guardEndedLines(log); !slices.Equal(got, run.want) {
+		t.Fatalf("the guard ended %+v, want %+v; its log:\n%s", got, run.want, rig.log())
+	}
+	if last := run.want[len(run.want)-1].pid; run.lastNewRead != "" {
+		if got := guardNewRead(log, last); got != run.lastNewRead {
+			t.Fatalf("the last kill's line, of pid %d, says new_read=%s, want %s", last, got, run.lastNewRead)
+		}
+	}
+	if stopped := guardLines(log, "stopped "); len(stopped) != 0 {
+		t.Fatalf("the guard gave the rise up: %q", stopped)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill(t *testing.T) {
+	const limit = 8 * guardGiB
+	latepool := []guardEnded{
+		{1715, "new", "search", 0}, {1714, "grew", "reading", 0}, {1713, "grew", "reading", 0},
+		{1712, "grew", "reading", 0}, {1711, "grew", "reading", 0}, {1710, "grew-since-kill", "reread", 0},
+	}
+	for _, run := range []guardLatepoolRun{
+		{
+			name: "three readings 2.6 MB below the mark (8g-latepool-r2)",
+			band: []guardReplayReading{{7562, 0}, {7738, 101 * time.Millisecond}, {7945, 101 * time.Millisecond},
+				{8137, 102 * time.Millisecond}, {8235, 101 * time.Millisecond}, {8235, 101 * time.Millisecond},
+				{8257, 102 * time.Millisecond}},
+			forksAt: 6,
+			mark:    guardReplayReading{8571, 156 * time.Millisecond},
+			after: []guardReplayReading{{8665, 129 * time.Millisecond}, {8584, 103 * time.Millisecond}, {8739, 105 * time.Millisecond},
+				{8579, 102 * time.Millisecond}, {8466, 103 * time.Millisecond}, {8497, 103 * time.Millisecond},
+				{8497, 103 * time.Millisecond}, {8575, 103 * time.Millisecond}},
+			limit:       limit,
+			block:       4817903616,
+			grown:       []uint64{30, 70, 70, 134, 134, 198, 198, 198, 262},
+			newRead:     "9:6",
+			want:        latepool,
+			lastNewRead: "0:0",
+		},
+		{
+			name: "the forks read twice by the band, three readings 1.7 MB below the mark (8g-latepool-r3)",
+			band: []guardReplayReading{{7521, 0}, {7693, 102 * time.Millisecond}, {7873, 101 * time.Millisecond},
+				{8059, 102 * time.Millisecond}, {8238, 102 * time.Millisecond}, {8238, 101 * time.Millisecond},
+				{8248, 103 * time.Millisecond}, {8259, 106 * time.Millisecond}},
+			forksAt: 6,
+			mark:    guardReplayReading{8648, 179 * time.Millisecond},
+			after: []guardReplayReading{{8668, 119 * time.Millisecond}, {8586, 106 * time.Millisecond}, {8739, 104 * time.Millisecond},
+				{8579, 103 * time.Millisecond}, {8498, 102 * time.Millisecond}, {8498, 103 * time.Millisecond},
+				{8498, 102 * time.Millisecond}, {8576, 102 * time.Millisecond}},
+			limit:       limit,
+			block:       4818214912,
+			grown:       []uint64{30, 70, 70, 134, 134, 198, 198, 198, 262},
+			newRead:     "6:6",
+			want:        latepool,
+			lastNewRead: "0:0",
+		},
+		{
+			name: "the growers forks of the parent, one reading 52 MB below the mark (8g-latefork2-r1)",
+			band: []guardReplayReading{{7568, 0}, {7842, 101 * time.Millisecond}, {8109, 102 * time.Millisecond},
+				{8237, 101 * time.Millisecond}, {8237, 101 * time.Millisecond}, {8256, 101 * time.Millisecond},
+				{8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond}, {8256, 101 * time.Millisecond},
+				{8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond},
+				{8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond},
+				{8256, 101 * time.Millisecond}, {8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond},
+				{8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond},
+				{8256, 101 * time.Millisecond}, {8256, 102 * time.Millisecond}, {8256, 102 * time.Millisecond},
+				{8256, 101 * time.Millisecond}},
+			forksAt: 5,
+			mark:    guardReplayReading{8551, 102 * time.Millisecond},
+			after: []guardReplayReading{{8697, 117 * time.Millisecond}, {8613, 106 * time.Millisecond}, {8687, 105 * time.Millisecond},
+				{8602, 103 * time.Millisecond}, {8440, 104 * time.Millisecond}, {8518, 102 * time.Millisecond}},
+			limit:       limit,
+			block:       4817117184,
+			forkGrowers: true,
+			lateForks:   true,
+			grown:       []uint64{30, 64, 64, 128, 128, 128, 192},
+			newRead:     "9:6",
+			want: []guardEnded{
+				{1715, "new", "search", 4817117184}, {1714, "grew", "reading", 4817117184}, {1713, "grew", "reading", 4817117184},
+				{1712, "grew", "reading", 4817117184}, {1711, "grew", "reading", 4817117184},
+				{1710, "grew-since-kill", "reread", 4817117184},
+			},
+			lastNewRead: "0:0",
+		},
+	} {
+		t.Run(run.name, func(t *testing.T) { replayGuardLatepool(t, run) })
+	}
+}
+
+func guardHeldBeside(t *testing.T, started ...guardProcess) (*guardRig, *lockedBuffer) {
+	t.Helper()
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
+	pod.add(guardProcess{pid: 1700, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	for _, reading := range []uint64{3300, 3350} {
+		pod.setAnon(reading * guardMiB)
+		rig.tick()
+	}
+	pod.add(started...)
+	pod.setAnon(3400 * guardMiB)
+	rig.tick()
+	pod.setAnon(3500 * guardMiB)
+	rig.tick()
+	return rig, log
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardReadsAtTheMarkTheNewWithMemoryOfTheirOwnThenTheStartedSinceThenTheForks(t *testing.T) {
+	withOwn := guardProcess{pid: 1710, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "worker.py"}, anon: 100 * guardMiB}
+	fork := guardProcess{pid: 1701, ppid: 1700, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB}
+	started := guardProcess{pid: 1730, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 50 * guardMiB}
+	interval := memoryguard.ControllerDefaults().Interval
+	for _, tc := range []struct {
+		name    string
+		held    []guardProcess
+		started []guardProcess
+		stall   time.Duration
+		want    guardEnded
+		newRead string
+	}{
+		{"each group, the reads taking no time", []guardProcess{withOwn, fork}, []guardProcess{started}, 0,
+			guardEnded{1710, "new", "search", 0}, "3:2"},
+		{"each group, the reading at the mark one interval", []guardProcess{withOwn, fork}, []guardProcess{started}, interval,
+			guardEnded{1710, "new", "reread", 0}, "1:1"},
+		{"no held process with memory of its own, the reading at the mark one interval", []guardProcess{fork}, []guardProcess{started}, interval,
+			guardEnded{1730, "new", "search", 0}, "1:1"},
+		{"a fork alone, the reading at the mark one interval", []guardProcess{fork}, nil, interval,
+			guardEnded{1700, "largest", "reread", 0}, "1:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
+			pod.add(guardProcess{pid: 1700, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB})
+			rig := useGuardPod(t, pod, nil)
+			var stall atomic.Int64
+			built := newMemoryGuard
+			newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
+				cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(stall.Load())) }
+				return built(cfg)
+			}
+			t.Cleanup(func() { newMemoryGuard = built })
+			m, log := controllerManager()
+			serveControllerGuard(t, m, &pidGuard{})
+			rig.started()
+			for _, reading := range []uint64{3300, 3350} {
+				pod.setAnon(reading * guardMiB)
+				rig.tick()
+			}
+			pod.add(tc.held...)
+			pod.setAnon(3400 * guardMiB)
+			rig.tick()
+			pod.add(tc.started...)
+			pod.setAnon(3500 * guardMiB)
+			stall.Store(int64(tc.stall))
+			rig.tick()
+			if got := guardEndedLines(log); !slices.Equal(got, []guardEnded{tc.want}) {
+				t.Fatalf("at the mark the guard ended %+v, want %+v; its log:\n%s", got, tc.want, rig.log())
+			}
+			if got := guardNewRead(log, tc.want.pid); got != tc.newRead {
+				t.Fatalf("the ended line of pid %d says new_read=%s, want %s", tc.want.pid, got, tc.newRead)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardRanksANewProcessThatRunsAProgramOfItsOwnByItsWholeSize(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exe  string
+		args []string
+	}{
+		{"its parent's executable with other arguments", "/usr/bin/python3.13", []string{"python3", "worker.py"}},
+		{"another executable with its parent's arguments", "/usr/bin/node", []string{"python3", "pool.py"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, log := guardHeldBeside(t,
+				guardProcess{pid: 1701, ppid: 1700, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB + 2*guardMiB},
+				guardProcess{pid: 1702, ppid: 1700, exe: tc.exe, args: tc.args, anon: 300 * guardMiB},
+				guardProcess{pid: 1720, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "idle.py"}, anon: 250 * guardMiB},
+			)
+			if kills := rig.signal.kills(); !slices.Equal(kills, []int{1702}) {
+				t.Fatalf("at the mark the guard killed %v, want pid 1702 at its whole size; its log:\n%s", kills, rig.log())
+			}
+			if got, want := guardEndedLines(log), []guardEnded{{1702, "new", "reread", 0}}; !slices.Equal(got, want) {
+				t.Fatalf("the guard ended %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func guardNewRead(log *lockedBuffer, pid int) string {
+	for _, line := range guardLines(log, fmt.Sprintf("ended pid=%d ", pid)) {
+		for _, field := range guardEndedFields(line) {
+			if value, ok := strings.CutPrefix(field, "new_read="); ok {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func guardEndedFields(line string) []string {
+	before, _, _ := strings.Cut(strings.TrimPrefix(line, "launcher: memory guard: ended "), ` executable="`)
+	return strings.Fields(before)
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardRanksAHeldProcessThatHasRunAnotherProgramSinceTheBandReadItByItsWholeSize(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		anon    uint64
+		want    guardEnded
+		newRead string
+	}{
+		{"one that runs grow.py since", []string{"python3", "grow.py"}, 300 * guardMiB, guardEnded{1701, "new", "reread", 0}, "1:1"},
+		{"a fork that still runs pool.py", []string{"python3", "pool.py"}, guardGiB, guardEnded{1700, "largest", "reread", 0}, "1:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
+			pod.add(guardProcess{pid: 1700, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB})
+			rig := useGuardPod(t, pod, nil)
+			m, log := controllerManager()
+			serveControllerGuard(t, m, &pidGuard{})
+			rig.started()
+			for _, reading := range []uint64{3300, 3350} {
+				pod.setAnon(reading * guardMiB)
+				rig.tick()
+			}
+			pod.add(guardProcess{pid: 1701, ppid: 1700, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB})
+			pod.setAnon(3400 * guardMiB)
+			rig.tick()
+			if kills := rig.signal.kills(); len(kills) != 0 {
+				t.Fatalf("in the band the guard killed %v, want nothing; its log:\n%s", kills, rig.log())
+			}
+
+			pod.add(guardProcess{pid: 1701, ppid: 1700, exe: "/usr/bin/python3.13", args: tc.args, anon: tc.anon})
+			pod.setAnon(3500 * guardMiB)
+			rig.tick()
+			if got := guardEndedLines(log); !slices.Equal(got, []guardEnded{tc.want}) {
+				t.Fatalf("at the mark the guard ended %+v, want %+v; its log:\n%s", got, tc.want, rig.log())
+			}
+			if got := guardNewRead(log, tc.want.pid); got != tc.newRead {
+				t.Fatalf("the ended line of pid %d says new_read=%s, want %s", tc.want.pid, got, tc.newRead)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper(t *testing.T) {
+	const parent, block = 1700, 1536 * guardMiB
+	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
+	pod.add(guardProcess{pid: parent, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: guardLatepoolArgs, anon: block})
+	for i := range 3 {
+		pod.add(guardProcess{pid: parent + 1 + i, ppid: parent, exe: "/usr/bin/python3.13", args: guardLatepoolArgs, anon: block + guardMiB})
+	}
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	for _, reading := range []uint64{3300, 3350} {
+		pod.setAnon(reading * guardMiB)
+		rig.tick()
+	}
+	for j := range 6 {
+		pod.add(guardProcess{pid: parent + 10 + j, ppid: parent, exe: "/usr/bin/python3.13", args: guardGrowArgs, anon: uint64(4+j) * guardMiB})
+	}
+	pod.setAnon(3400 * guardMiB)
+	rig.tick()
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("in the band the guard killed %v, want nothing; its log:\n%s", kills, rig.log())
+	}
+	pod.setAnon(guardHigh)
+	rig.tick()
+	if got, want := guardEndedLines(log), []guardEnded{{parent + 15, "new", "reread", 0}}; !slices.Equal(got, want) {
+		t.Fatalf("at the mark the guard ended %+v, want the largest grower %+v and no sleeper; its log:\n%s", got, want, rig.log())
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead(t *testing.T) {
+	const pool, block, older, newer = 1700, 1536 * guardMiB, 1710, 1711
+	for _, tc := range []struct {
+		name string
+		mark time.Duration
+		want int
+		size uint64
+	}{
+		{"the reading at the mark past the budget", 80 * time.Millisecond, newer, 100 * guardMiB},
+		{"no time at the reading at the mark", 0, older, 300 * guardMiB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
+			for i := range 4 {
+				parent := ctlCommand
+				if i > 0 {
+					parent = pool
+				}
+				pod.add(guardProcess{pid: pool + i, ppid: parent, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: block})
+			}
+			rig := useGuardPod(t, pod, nil)
+			var atMark atomic.Int64
+			built := newMemoryGuard
+			newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
+				cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(atMark.Load())) }
+				return built(cfg)
+			}
+			t.Cleanup(func() { newMemoryGuard = built })
+			m, log := controllerManager()
+			serveControllerGuard(t, m, &pidGuard{})
+			rig.started()
+			for _, reading := range []uint64{3300, 3320} {
+				pod.setAnon(reading * guardMiB)
+				rig.tick()
+			}
+
+			command := func(pid int, anon uint64) guardProcess {
+				return guardProcess{pid: pid, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: anon}
+			}
+			pod.add(command(older, 300*guardMiB), command(newer, 100*guardMiB))
+			pod.setAnon(guardHigh)
+			atMark.Store(int64(tc.mark))
+			rig.tick()
+			if kills := rig.signal.kills(); !slices.Equal(kills, []int{tc.want}) {
+				t.Fatalf("at the mark the guard killed %v, want %d; its log:\n%s", kills, tc.want, rig.log())
+			}
+			ended := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", tc.want, tc.size, guardHigh)
+			if got := guardLines(log, "ended "); len(got) != 1 || !strings.HasPrefix(got[0], ended) {
+				t.Fatalf("the ended lines are %q, want one starting %q", got, ended)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow(t *testing.T) {
+	const pool, block = 1700, 1536 * guardMiB
+	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
+	for i := range 4 {
+		parent := ctlCommand
+		if i > 0 {
+			parent = pool
+		}
+		pod.add(guardProcess{pid: pool + i, ppid: parent, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: block})
+	}
+	grower := guardProcess{pid: pool + 10, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 1000 * guardMiB}
+	pod.add(grower)
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	for _, inTheBand := range []uint64{3300, 3400} {
+		pod.setAnon(inTheBand * guardMiB)
+		rig.tick()
+	}
+	reading := func() uint64 { return guardGiB + block + grower.anon }
+	pod.setAnon(reading())
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{pool}) {
+		t.Fatalf("at the mark the guard killed %v, want the pool's parent %d, the largest where nothing grew; its log:\n%s", kills, pool, rig.log())
+	}
+
+	grower.anon += 64 * guardMiB
+	pod.add(grower)
+	pod.setAnon(reading())
+	rig.tickAfter(300 * time.Millisecond)
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{pool, grower.pid}) {
+		t.Fatalf("400 ms after the kill the guard killed %v, want the grower %d next and not another worker; its log:\n%s",
+			kills, grower.pid, rig.log())
+	}
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller size=%d reading=%d ", grower.pid, 1064*guardMiB, reading())
+	if got := guardLines(log, "ended "); len(got) != 2 || !strings.HasPrefix(got[1], ended) {
+		t.Fatalf("the ended lines are %q, want the second starting %q", got, ended)
+	}
+	if stopped := guardLines(log, "stopped "); len(stopped) != 0 {
+		t.Fatalf("the guard gave the rise up while the grower grew: %q", stopped)
+	}
+	if reports := waitingReports(m); len(reports) != 2 || reports[1].PID != grower.pid {
+		t.Fatalf("the controller's manager holds the reports %+v, want the parent's and then the grower's", reports)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizesTheDecisionRead(t *testing.T) {
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
+	sizes := map[int]uint64{1710: 200 * guardMiB, 1711: 210 * guardMiB, 1712: 220 * guardMiB}
+	put := func() {
+		for pid, size := range sizes {
+			pod.add(guardProcess{pid: pid, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: size})
+		}
+	}
+	step := func() {
+		for pid := range sizes {
+			sizes[pid] += 64 * guardMiB
+		}
+		put()
+	}
+	put()
+	pod.setAnon(3200 * guardMiB)
+	rig := useGuardPod(t, pod, nil)
+	rig.signal.afterKill = func(pid int) {
+		delete(sizes, pid)
+		if pid == 1712 {
+			step()
+		}
+	}
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	for _, inTheBand := range []uint64{3300, 3400} {
+		step()
+		pod.setAnon(inTheBand * guardMiB)
+		rig.tick()
+	}
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("in the band the guard killed %v, want nothing; its log:\n%s", kills, rig.log())
+	}
+
+	pod.setAnon(3500 * guardMiB)
+	rig.tick()
+	if got, want := guardEndedLines(log), []guardEnded{{1712, "grew", "band", 0}}; !slices.Equal(got, want) {
+		t.Fatalf("at the first reading at the mark the guard ended %+v, want %+v; its log:\n%s", got, want, rig.log())
+	}
+
+	pod.setAnon(3528 * guardMiB)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{1712, 1711}) {
+		t.Fatalf("at the first reading after the exit the guard killed %v, want [1712 1711]; its log:\n%s", kills, rig.log())
+	}
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=1711 role=controller size=%d reading=%d ", 402*guardMiB, 3528*guardMiB)
+	if got := guardLines(log, "ended "); len(got) != 2 || !strings.HasPrefix(got[1], ended) {
+		t.Fatalf("the ended lines are %q, want the second starting %q", got, ended)
+	}
+	if stopped := guardLines(log, "stopped "); len(stopped) != 0 {
+		t.Fatalf("the guard gave the rise up: %q", stopped)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill(t *testing.T) {
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
+	command := func(pid int, program string, anon uint64) guardProcess {
+		return guardProcess{pid: pid, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", program}, anon: anon}
+	}
+	grower := command(1701, "grow.py", 300*guardMiB)
+	pod.add(command(1700, "big.py", 900*guardMiB), grower, command(1702, "idle.py", 600*guardMiB))
+	pod.setAnon(guardHigh)
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{1700}) {
+		t.Fatalf("at the first reading, at the mark, the guard killed %v, want the largest, 1700; its log:\n%s", kills, rig.log())
+	}
+
+	grower.anon, grower.unreadableSmaps = 364*guardMiB, true
+	pod.add(grower)
+	rig.tickAfter(300 * time.Millisecond)
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{1700}) {
+		t.Fatalf("at the reading that could not read pid 1701 the guard killed %v, want nothing more; its log:\n%s", kills, rig.log())
+	}
+	grower.unreadableSmaps = false
+	pod.add(grower)
+	rig.tickAfter(300 * time.Millisecond)
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{1700, 1701}) {
+		t.Fatalf("at the reading after, the guard killed %v, want pid 1701, grown since the kill, next; its log:\n%s", kills, rig.log())
+	}
+	if stopped := guardLines(log, "stopped "); len(stopped) != 0 {
+		t.Fatalf("the guard gave the rise up while pid 1701 grew: %q", stopped)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies(t *testing.T) {
+	const first, idle, grower, newer, newest = 1700, 1701, 1710, 1720, 1721
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
+	command := func(pid int, anon uint64) guardProcess {
+		return guardProcess{pid: pid, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "work.py"}, anon: anon}
+	}
+	pod.add(command(first, 1000*guardMiB), command(idle, 900*guardMiB), command(grower, 300*guardMiB))
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	step := func(what string, reading uint64, extra time.Duration, want ...int) {
+		t.Helper()
+		pod.setAnon(reading)
+		rig.tickAfter(extra)
+		if kills := rig.signal.kills(); !slices.Equal(kills, want) {
+			t.Fatalf("%s: the guard killed %v, want %v; its log:\n%s", what, kills, want, rig.log())
+		}
+	}
+	step("at the band's first reading", 3300*guardMiB, 0)
+	step("at the band's second reading", 3400*guardMiB, 0)
+	step("at the first reading at the mark", guardHigh, 0, first)
+
+	pod.add(command(grower, 364*guardMiB), command(newer, 200*guardMiB), command(newest, 100*guardMiB))
+	step("400 ms after the kill", guardHigh, 300*time.Millisecond, first, newer)
+	step("at the next reading, fallen, with one read of the newest before it", 3550*guardMiB, 0, first, newer, newest)
+	step("at the reading after, fallen, with pid 1710 grown since the stay's first kill", 3540*guardMiB, 0, first, newer, newest, grower)
+	step("at the reading after, fallen and with nothing grown or new", 3530*guardMiB, 0, first, newer, newest, grower, idle)
+	if stopped := guardLines(log, "stopped "); len(stopped) != 0 {
+		t.Fatalf("the guard gave the rise up: %q", stopped)
+	}
+	ended := guardLines(log, "ended ")
+	rules := []string{" rule=largest sizes=band ", " rule=new sizes=reading ", " rule=new sizes=reading ", " rule=grew-since-kill sizes=reading ",
+		" rule=largest sizes=reading "}
+	if len(ended) != len(rules) {
+		t.Fatalf("the ended lines are %q, want %d", ended, len(rules))
+	}
+	for i, rule := range rules {
+		if !strings.Contains(ended[i], rule) {
+			t.Errorf("ended line %d is %q, want it to hold %q", i, ended[i], rule)
+		}
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardEndsOneKernelForARiseThatIsOhMyPisOwn(t *testing.T) {
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2000 * guardMiB, ctlEval: 600 * guardMiB, ctlKernel: 500 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	omp := guardProcess{pid: ctlOmp, ppid: ctlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 2000 * guardMiB}
+	grow := func(reading uint64) {
+		omp.anon += 100 * guardMiB
+		pod.add(omp)
+		pod.setAnon(reading * guardMiB)
+	}
+	for _, reading := range []uint64{3200, 3300, 3400, 3500} {
+		grow(reading)
+		rig.tick()
+	}
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlEval}) {
+		t.Fatalf("at the mark the guard killed %v, want the larger idle kernel %d; its log:\n%s", kills, ctlEval, rig.log())
+	}
+	settings := memoryguard.ControllerDefaults()
+	grow(3600)
+	rig.tickAfter(settings.Wait - 2*settings.Interval)
+	grow(3700)
+	rig.tick()
+	for _, reading := range []uint64{3800, 3900, 4000} {
+		grow(reading)
+		rig.tick()
+	}
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlEval}) {
+		t.Fatalf("the guard killed %v, want the JavaScript kernel %d alone and not the Python kernel %d; its log:\n%s",
+			kills, ctlEval, ctlKernel, rig.log())
+	}
+	want := fmt.Sprintf("launcher: memory guard: stopped for this rise reason=not fallen reading=%d endable=%d ", 3700*guardMiB, 500*guardMiB)
+	if stopped := guardLines(log, "stopped "); len(stopped) != 1 || !strings.HasPrefix(stopped[0], want) {
+		t.Fatalf("the stopped lines are %q, want one starting %q", stopped, want)
+	}
+	if reports := waitingReports(m); len(reports) != 1 || reports[0].PID != ctlEval {
+		t.Fatalf("the controller's manager holds the reports %+v, want the JavaScript kernel's alone", reports)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardTurnsOffWhereItCannotReadThePod(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		spoil  func(pod *guardPod) error
+		reason string
+	}{
+		{"no meminfo", func(pod *guardPod) error { return os.Remove(filepath.Join(pod.proc, "meminfo")) },
+			"off reason=no readable AnonPages in "},
+		{"a meminfo with no AnonPages", func(pod *guardPod) error {
+			return os.WriteFile(filepath.Join(pod.proc, "meminfo"), []byte("MemTotal:       20971520 kB\nShmem:              32 kB\n"), 0o644)
+		}, "off reason=no AnonPages line in "},
+		{"no limit", func(pod *guardPod) error { return os.Remove(filepath.Join(pod.cgroup, "memory.limit_in_bytes")) },
+			"off reason=no readable limit in "},
+		{"a limit that reads as no limit", func(pod *guardPod) error { pod.setLimit(9223372036854771712); return nil },
+			"off reason=the limit 9223372036854771712 in "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlKernel: 900 * guardMiB})
+			pod.setAnon(guardHigh)
+			if err := tc.spoil(pod); err != nil {
+				t.Fatal(err)
+			}
+			rig := useGuardPod(t, pod, nil)
+			m, log := controllerManager()
+			serveControllerGuard(t, m, &pidGuard{})
+			if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return len(guardLines(log, "off ")) > 0 }) {
+				t.Fatalf("the guard wrote no off line; its log:\n%s", log.String())
+			}
+			if lines := guardLines(log, ""); len(lines) != 1 || !strings.HasPrefix(lines[0], "launcher: memory guard: "+tc.reason) {
+				t.Fatalf("the guard's lines are %q, want one off line starting %q", lines, tc.reason)
+			}
+			if kills, reports := rig.signal.kills(), waitingReports(m); len(kills) != 0 || len(reports) != 0 {
+				t.Fatalf("a guard that is off killed %v and reported %+v, want nothing", kills, reports)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
+	useContainerInit(t, false)
+	previous := newMemoryGuard
+	newMemoryGuard = func(memoryguard.Config) *memoryguard.Guard {
+		panic("a launcher that is not the container's first process built a memory guard")
+	}
+	t.Cleanup(func() { newMemoryGuard = previous })
+	g := runControllerLauncher(t)
+	g.acceptController(memoryGuardAck(70, 10, 5, 100))
+	g.stop(1)
+	want := fmt.Sprintf("launcher: memory guard: off reason=the launcher is pid %d, not the container's first process, so it neither sees nor owns every process of the container",
+		os.Getpid())
+	if got := guardLines(g.stderr, ""); !slices.Equal(got, []string{want}) {
+		t.Fatalf("the launcher's memory guard lines are %q, want %q alone", got, want)
+	}
+
+	log := &lockedBuffer{}
+	m := &manager{role: "controller", stderr: log}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	select {
+	case <-serveMemoryGuard(ctx, Config{}, []*manager{m}, &pidGuard{}):
+	default:
+		t.Fatal("serveMemoryGuard left something running in a launcher that runs no guard")
+	}
+	if m.memoryGuard != nil || m.memoryWake != nil {
+		t.Fatalf("the controller's manager holds the guard %v and the wake %v, want neither", m.memoryGuard, m.memoryWake)
+	}
+	if got := guardLines(log, ""); !slices.Equal(got, []string{want}) {
+		t.Fatalf("the controller's memory guard lines are %q, want %q alone", got, want)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
+	const first, second, third = 1650, 1651, 1652
+	pod := newGuardPod(t)
+	pod.add(
+		guardProcess{pid: first, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "first.py"}, anon: 900 * guardMiB},
+		guardProcess{pid: second, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "second.py"}, anon: 800 * guardMiB},
+		guardProcess{pid: third, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "third.py"}, anon: 700 * guardMiB},
+	)
+	rig := useGuardPod(t, pod, nil)
+	g := runControllerLauncher(t)
+	rig.started()
+	started := fmt.Sprintf("launcher: memory guard: started act_percent=85 floor_percent=10 wait=1s interval=100ms limit=%d reading=%d", guardLimit, guardLow)
+	if got := guardLines(g.stderr, "started "); !slices.Equal(got, []string{started}) {
+		t.Fatalf("the guard's start lines are %q, want %q", got, started)
+	}
+	controller := memoryguard.Defaults()
+	controller.ActPercent, controller.Wait = 85, time.Second
+	if got := memoryguard.ControllerDefaults(); got != controller {
+		t.Fatalf("the controller pod's defaults are %+v, want an issue pod's with an act share of 85 and a wait of 1s, %+v", got, controller)
+	}
+	kill := func(what string, reading uint64, want ...int) {
+		t.Helper()
+		pod.setAnon(reading)
+		rig.tick()
+		if kills := rig.signal.kills(); !slices.Equal(kills, want) {
+			t.Fatalf("%s the guard killed %v at %d%% of the limit, want %v; its log:\n%s", what, kills, reading*100/guardLimit, want, rig.log())
+		}
+		pod.setAnon(guardLow)
+		rig.tick()
+	}
+	report := func(conn *roleConn, pid int, sequence uint64) {
+		t.Helper()
+		if r := conn.nextMemoryKill(); r.PID != pid || r.Sequence != sequence || r.Guard != rig.id() {
+			t.Fatalf("the controller's connection carries %+v, want the report of pid %d, sequence %d of guard %s", r, pid, sequence, rig.id())
+		}
+	}
+	kill("before any acknowledgement, at the default act share of 85%,", guardLimit/100*86, first)
+
+	conn := g.acceptController(memoryGuardAck(70, shimwire.MemoryGuardFloorDefault, shimwire.MemoryGuardControllerWaitDefault, shimwire.MemoryGuardIntervalDefault))
+	at70 := "launcher: memory guard: settings act_percent=70 floor_percent=10 wait=1s interval=100ms"
+	if got := guardLines(g.stderr, "settings "); !slices.Equal(got, []string{at70}) {
+		t.Fatalf("after the acknowledgement the guard's settings lines are %q, want %q", got, at70)
+	}
+	report(conn, first, 1)
+	kill("at an act share of 70%", guardLimit/100*75, first, second)
+	report(conn, second, 2)
+
+	g.dropConnection()
+	again := g.acceptController(memoryGuardAck(60, 5, 3, 500))
+	at60 := "launcher: memory guard: settings act_percent=60 floor_percent=5 wait=3s interval=500ms"
+	if got := guardLines(g.stderr, "settings "); !slices.Equal(got, []string{at70, at60}) {
+		t.Fatalf("after the next connection's acknowledgement the guard's settings lines are %q, want %q", got, []string{at70, at60})
+	}
+	kill("at an act share of 60%", guardLimit/100*65, first, second, third)
+	report(again, third, 3)
+	if got := guardLines(g.stderr, "started "); !slices.Equal(got, []string{started}) {
+		t.Fatalf("the guard's start lines are %q, want its one start line %q", got, started)
+	}
+
+	rig.tickAfter(time.Hour)
+	hours := guardLines(g.stderr, "hour ")
+	if len(hours) != 1 || !strings.HasPrefix(hours[0], "launcher: memory guard: hour start=2026-11-14T03:00:00Z end=2026-11-14T04:00:00Z ") {
+		t.Fatalf("the hourly lines are %q, want one for the hour from the guard's first reading", hours)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings(t *testing.T) {
+	const grower = 1660
+	pod := newGuardPod(t)
+	pod.add(guardProcess{pid: grower, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	g := runControllerLauncher(t)
+	rig.started()
+	g.acceptController(shimwire.LauncherHelloAck{})
+	want := "launcher: memory guard: off: the daemon's acknowledgement carries no settings"
+	if got := guardLines(g.stderr, "off"); !slices.Equal(got, []string{want}) {
+		t.Fatalf("the guard's off lines are %q, want %q", got, want)
+	}
+	pod.setAnon(guardHigh)
+	rig.tick()
+	rig.tick()
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("a guard the acknowledgement turned off killed %v at the mark, want nothing; its log:\n%s", kills, rig.log())
+	}
+}
+
+const (
+	rolesDirCtlInit = 1680 + iota
+	rolesDirCtlShim
+	rolesDirCtlOmp
+	rolesDirCtlKernel
+	rolesDirCtlCommand
+)
+
+func rolesDirControllerTree(t *testing.T) *guardPod {
+	t.Helper()
+	exe := launcherExe(t)
+	launcher := os.Getpid()
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: rolesDirCtlInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "controller"}, anon: 1900 * guardMiB},
+		guardProcess{pid: rolesDirCtlShim, ppid: rolesDirCtlInit, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon", "--", controllerOmp}, anon: 1800 * guardMiB},
+		guardProcess{pid: rolesDirCtlOmp, ppid: rolesDirCtlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 1700 * guardMiB},
+		guardProcess{pid: rolesDirCtlKernel, ppid: rolesDirCtlOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-u", "/tmp/omp-python-kernel.py"}, anon: 900 * guardMiB},
+		guardProcess{pid: rolesDirCtlCommand, ppid: rolesDirCtlOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make -j8"}, anon: 800 * guardMiB},
+	)
+	return pod
+}
+
+func rolesDirController(t *testing.T, token, connect string) (Config, []*manager, *pidGuard, *lockedBuffer) {
 	t.Helper()
 	rolesDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(rolesDir, "tester", RoleLauncherDir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(rolesDir, "controller", RoleLauncherDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(rolesDir, "tester", RoleLauncherDir, LauncherTokenFile), []byte(roleToken("tester")+"\n"), 0o400); err != nil {
+	if err := os.WriteFile(filepath.Join(rolesDir, "controller", RoleLauncherDir, LauncherTokenFile), []byte(token+"\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
 	stderr := &lockedBuffer{}
-	managers, err := newManagers(Config{
-		Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-legion-208", PodUID: "pod-1",
-		RolesDir: rolesDir, Roles: []string{"tester"}, MicroVM: microVM, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second,
-	}, &pidGuard{})
+	cfg := Config{
+		Connect: connect, Sandbox: "legion-legion-controller", PodUID: "pod-1",
+		RolesDir: rolesDir, Roles: []string{"controller"}, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second,
+	}
+	pids := &pidGuard{}
+	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tester := managers[0]
-	tester.queueMemoryKill(report)
+	m := managers[0]
+	m.mu.Lock()
+	m.child = &child{generation: 1, pid: rolesDirCtlInit}
+	m.mu.Unlock()
+	return cfg, managers, pids, stderr
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		start  memoryguard.Settings
+		wait   string
+		kernel int
+		pod    func(t *testing.T) *guardPod
+		serve  func(t *testing.T) *lockedBuffer
+	}{
+		{
+			name:   "the single-role form",
+			start:  memoryguard.Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond},
+			wait:   "1s",
+			kernel: ctlKernel,
+			pod: func(t *testing.T) *guardPod {
+				return controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlKernel: 900 * guardMiB})
+			},
+			serve: func(t *testing.T) *lockedBuffer {
+				m, log := controllerManager()
+				serveControllerGuard(t, m, &pidGuard{})
+				return log
+			},
+		},
+		{
+			name:   "the roles-dir form of the controller's role",
+			start:  memoryguard.Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond},
+			wait:   "5s",
+			kernel: rolesDirCtlKernel,
+			pod:    rolesDirControllerTree,
+			serve: func(t *testing.T) *lockedBuffer {
+				cfg, managers, pids, stderr := rolesDirController(t, ownToken("launcher-token-controller"), "tcp://127.0.0.1:1")
+				ctx, cancel := context.WithCancel(context.Background())
+				guarded := serveMemoryGuard(ctx, cfg, managers, pids)
+				t.Cleanup(func() {
+					cancel()
+					testwait.Receive(t, "the memory guard's return after its context ended", guarded)
+				})
+				return stderr
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := tc.pod(t)
+			rig := useGuardPod(t, pod, nil)
+			asked := askedGuard(t)
+			log := tc.serve(t)
+			rig.started()
+			if cfg := asked(); cfg.Start != tc.start || cfg.IssuePod {
+				t.Fatalf("the controller's launcher built its guard to start at %+v, as an issue pod's %t; want %+v, as no issue pod's", cfg.Start, cfg.IssuePod, tc.start)
+			}
+			started := fmt.Sprintf("launcher: memory guard: started act_percent=85 floor_percent=10 wait=%s interval=100ms limit=%d reading=%d", tc.wait, guardLimit, guardLow)
+			if got := guardLines(log, "started "); !slices.Equal(got, []string{started}) {
+				t.Fatalf("the guard's start lines are %q, want %q", got, started)
+			}
+			pod.setAnon(guardLimit / 100 * 80)
+			rig.tick()
+			if kills := rig.signal.kills(); len(kills) != 0 {
+				t.Fatalf("before any hello the guard killed %v at 80%% of the limit, want nothing below the controller's mark of 85%%; its log:\n%s", kills, rig.log())
+			}
+			pod.setAnon(guardLimit / 100 * 86)
+			rig.tick()
+			if kills := rig.signal.kills(); !slices.Equal(kills, []int{tc.kernel}) {
+				t.Fatalf("before any hello the guard killed %v at 86%% of the limit, want the Python kernel %d; its log:\n%s", kills, tc.kernel, rig.log())
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings(t *testing.T) {
+	pod := rolesDirControllerTree(t)
+	rig := useGuardPod(t, pod, nil)
+	token := ownToken("launcher-token-controller")
+	listener := listenForLauncher(t, token)
+	cfg, managers, pids, stderr := rolesDirController(t, token, "tcp://"+listener.Addr().String())
+	m := managers[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	guarded := serveMemoryGuard(ctx, cfg, managers, pids)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_, err := m.serve(ctx, listener.Addr().String())
+		listener.codeReturned(err)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		for what, done := range map[string]<-chan struct{}{"the controller's connection": served, "the memory guard": guarded} {
+			select {
+			case <-done:
+			case <-time.After(cleanupBound(t)):
+				t.Errorf("%s did not return after its context ended; the launcher's log: %s", what, stderr.String())
+			}
+		}
+	})
+	rig.started()
+	conn := acceptRole(t, listener)
+	if conn.hello.Role != "controller" || conn.hello.Token != token {
+		t.Fatalf("hello = %#v, want the controller's from its roles directory", conn.hello)
+	}
+	conn.acknowledgeWith(memoryGuardAck(70, shimwire.MemoryGuardFloorDefault, shimwire.MemoryGuardControllerWaitDefault, shimwire.MemoryGuardIntervalDefault))
+	at70 := "launcher: memory guard: settings act_percent=70 floor_percent=10 wait=1s interval=100ms"
+	if got := guardLines(stderr, "settings "); !slices.Equal(got, []string{at70}) {
+		t.Fatalf("after the controller's first acknowledgement the guard's settings lines are %q, want %q; the launcher's log:\n%s", got, at70, stderr.String())
+	}
+
+	rise := func(want ...int) {
+		t.Helper()
+		pod.setAnon(guardLimit / 100 * 75)
+		rig.tick()
+		if kills := rig.signal.kills(); !slices.Equal(kills, want) {
+			t.Fatalf("at 75%% of the limit the guard killed %v, want %v and never the role-init, the shim or Oh My Pi; its log:\n%s", kills, want, rig.log())
+		}
+		pod.setAnon(guardLow)
+		rig.tick()
+	}
+	rise(rolesDirCtlKernel)
+	rise(rolesDirCtlKernel, rolesDirCtlCommand)
+	rise(rolesDirCtlKernel, rolesDirCtlCommand)
+	if stopped := guardLines(stderr, "stopped for this rise reason=nothing to end "); len(stopped) != 1 || !strings.Contains(stopped[0], " endable=0 ") {
+		t.Fatalf("the stopped lines are %q, want one with nothing it may end; its log:\n%s", stopped, rig.log())
+	}
+	ended := guardLines(stderr, "ended ")
+	for i, pid := range []int{rolesDirCtlKernel, rolesDirCtlCommand} {
+		if r := conn.nextMemoryKill(); r.PID != pid || r.Sequence != uint64(i+1) || r.Guard != rig.id() {
+			t.Errorf("the controller's connection carries %+v as its report %d, want pid %d, sequence %d of guard %s", r, i+1, pid, i+1, rig.id())
+		}
+		if want := fmt.Sprintf("launcher: memory guard: ended pid=%d role=controller ", pid); i >= len(ended) || !strings.HasPrefix(ended[i], want) {
+			t.Errorf("the guard's ended lines are %q, want line %d to start %q", ended, i, want)
+		}
+	}
+}
+
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
+func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn(t *testing.T) {
+	const grower = 1670
+	pod := newGuardPod(t)
+	pod.add(guardProcess{pid: grower, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	var panicking atomic.Bool
+	built := newMemoryGuard
+	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
+		cfg.Observe = func(time.Time, uint64, uint64) {
+			if panicking.Load() {
+				panic("a test's Observe panics")
+			}
+		}
+		return built(cfg)
+	}
+	t.Cleanup(func() { newMemoryGuard = built })
+	g := runControllerLauncher(t)
+	rig.started()
+	g.acceptController(controllerDefaultsAck())
+	panicking.Store(true)
+	pod.setAnon(guardHigh)
+	w := rig.pending
+	w.fire <- rig.clock.advance(w.d)
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return len(guardLines(g.stderr, "off ")) > 0 }) {
+		t.Fatalf("the guard wrote no off line after its Observe panicked; the launcher's log:\n%s", g.stderr.String())
+	}
+	want := "launcher: memory guard: off reason=panic: a test's Observe panics at "
+	if off := guardLines(g.stderr, "off "); len(off) != 1 || !strings.HasPrefix(off[0], want) || !strings.Contains(off[0], "memoryguard_test.go:") {
+		t.Fatalf("the guard's off lines are %q, want one starting %q that names this test's file", off, want)
+	}
+	if kills := rig.signal.kills(); len(kills) != 0 {
+		t.Fatalf("a guard whose loop panicked killed %v at the mark, want nothing; its log:\n%s", kills, rig.log())
+	}
+	g.dropConnection()
+	g.acceptController(memoryGuardAck(70, 10, 1, 100))
+	if got := guardLines(g.stderr, "settings "); len(got) != 0 {
+		t.Fatalf("after the panic the next acknowledgement logged the settings lines %q, want none: the guard is off for good", got)
+	}
+	select {
+	case next := <-rig.clock.waits:
+		t.Fatalf("the guard asked for its next reading in %s after its loop panicked, want none", next.d)
+	default:
+	}
+}
+
+func waitingKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+	t.Helper()
+	cfg, tokens := issueRolesConfig(t, microVM, "tester")
+	return servedKillReport(t, tokens[0], cfg, report)
+}
+
+func issueRolesConfig(t *testing.T, microVM bool, roles ...string) (Config, []string) {
+	t.Helper()
+	rolesDir := t.TempDir()
+	tokens := make([]string, len(roles))
+	for i, role := range roles {
+		if err := os.MkdirAll(filepath.Join(rolesDir, role, RoleLauncherDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tokens[i] = ownToken("launcher-token-" + role)
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(tokens[i]+"\n"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return Config{Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: roles, MicroVM: microVM}, tokens
+}
+
+func waitingControllerKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+	t.Helper()
+	token := ownToken("launcher-token")
+	return servedKillReport(t, token, Config{
+		Sandbox: "legion-legion-controller", Token: token, Role: "controller", PrivateDir: shortTempDir(t), MicroVM: microVM,
+	}, report)
+}
+
+func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+	t.Helper()
+	_, listener, stderr := servedManager(t, token, cfg, report)
+	return acceptRole(t, listener), stderr
+}
+
+func servedManager(t *testing.T, token string, cfg Config, reports ...shimwire.LauncherMemoryKill) (*manager, *daemonEnd, *lockedBuffer) {
+	t.Helper()
+	listener := listenForLauncher(t, token)
+	stderr := &lockedBuffer{}
+	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
+	managers, err := newManagers(cfg, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := managers[0]
+	for _, report := range reports {
+		m.queueMemoryKill(report)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		_ = tester.serveUntil(ctx, listener.Addr().String())
+		listener.codeReturned(m.serveUntil(ctx, listener.Addr().String()))
 	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
 		case <-served:
-		case <-time.After(30 * time.Second):
-			t.Errorf("the tester's manager did not return after its context ended; its log: %s", stderr.String())
+		case <-time.After(cleanupBound(t)):
+			t.Errorf("the %s's manager did not return after its context ended; its log: %s", m.role, stderr.String())
 		}
 	})
-	return acceptRole(t, listener), stderr
+	return m, listener, stderr
 }
 
-// A microVM pod's launcher opens its kill reports on a connection whose acknowledgement carries
-// kernelKills, whatever it says of the guard, so a deployment that turned the guard off still
-// tells its microVM roles of the kernel's kills; it drops them on one without kernelKills, a
-// daemon that does not know the report or, with guard settings, one that would tell a role of the
-// kernel's kill in the guard's words. A gVisor pod's launcher keeps the guard's rule on the same
-// acknowledgements: it sends its report where guard settings came and drops it where only
-// kernelKills did, with the line it always wrote.
 func TestAMicroVMLauncherSendsItsKillReportsOnKernelKillsAndAGVisorLauncherOnGuardSettings(t *testing.T) {
+	t.Parallel()
 	const noKernelKills = "reason=this connection's acknowledgement carries no kernelKills, so the daemon behind it may not know the report"
 	const noSettings = "reason=this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report"
 	both := defaultsAck()
@@ -1318,7 +3539,6 @@ func TestAMicroVMLauncherSendsItsKillReportsOnKernelKillsAndAGVisorLauncherOnGua
 	}
 }
 
-// noGuard has every launcher this test starts fail it if it builds the memory guard.
 func noGuard(t *testing.T, why string) {
 	t.Helper()
 	previous := newMemoryGuard
@@ -1326,12 +3546,7 @@ func noGuard(t *testing.T, why string) {
 	t.Cleanup(func() { newMemoryGuard = previous })
 }
 
-// In a microVM pod's launcher the guest watch runs over the pod's processes with the launcher's own
-// classifier, the guard's: one scan raises to 1000 the language server the LSP multiplexer runs
-// under the broker helper, the eval kernel a helper started, the agent's command and a helper's
-// name under that command, and the launcher, the role-init, the shim, the agent and Oh My Pi's two
-// helpers keep the container's starting score. The launcher builds no guard, and its manager holds
-// none.
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStartingScore(t *testing.T) {
 	exe := launcherExe(t)
 	launcher := os.Getpid()
@@ -1366,7 +3581,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the guest watch did not return after its context ended")
 		}
 	})
@@ -1395,14 +3610,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	}
 }
 
-// A microVM pod's launcher never builds the memory guard, whatever its acknowledgements say: it
-// logs one off line, and an acknowledgement's guard settings reach no guard, so no settings line
-// follows. Its guest watch reports the kernel's kill of the tester's process, which shows the kill
-// with SIGKILL pending in its status, to the tester's manager, which sends it, with the kernel's
-// cause, on the tester's connection, whose acknowledgement carries kernelKills; the reviewer's
-// connection, which carries kernelKills too, gets nothing. The kill of a process of no role in the
-// same rise, which the watch hands the launcher's sink with no role, has its line and reaches no
-// connection.
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testing.T) {
 	const testers, reviewers, outside = 750, 751, 752
 	pod := newGuardPod(t)
@@ -1457,9 +3665,9 @@ func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testin
 	f.role("reviewer").noMemoryKill("after the kernel killed the tester's process and one of no role, the reviewer's connection")
 	f.role("tester").noMemoryKill("after its one report, the tester's connection")
 	ended := []string{off,
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=tester size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			testers, 900*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
-		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d executable="python3.13"`,
+		fmt.Sprintf(`launcher: memory guard: ended pid=%d role=none size=%d reading=%d counter=%d shmem=%d limit=%d rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="python3.13"`,
 			outside, 200*guardMiB, 3500*guardMiB, guardCounter, 64*guardMiB, guardLimit),
 	}
 	if got := guardLines(f.stderr, ""); !slices.Equal(got, ended) {

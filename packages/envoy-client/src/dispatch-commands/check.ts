@@ -1,39 +1,49 @@
 import {
   dispatchToolSchema,
   dispatchToolSpecs,
+  isIdPrefix,
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
+  withoutOwnerRule,
   zodSchemaApi,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
+import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
-import { defaultExec, type ExecFn, resolveCwdRepo } from "../dispatch-cwd";
+import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
 import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
+import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
 import {
   asObject,
   type CheckedCall,
   type DispatchCallCheckInput,
-  type ExecutorEnvironment,
   type OwnerResolution,
   optionalBoolean,
   optionalNumber,
   optionalString,
   stringArg,
   type ToolArguments,
+  type WhoamiOriginsFn,
 } from "./context";
 import { dispatchRefFromUrl } from "./links";
 import {
+  answerAskIdProblem,
+  askIdOf,
   askIdProblem,
   commentIdProblem,
   innerRefProblem,
   itemRefProblem,
+  messageArgumentId,
+  messageArgumentProblem,
   messageIdOf,
   messageIdProblem,
   messageInReplyTo,
+  normalizeUUID,
   refOwnerName,
   replyBlockProblem,
 } from "./refs";
@@ -46,10 +56,22 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_issue: true,
   dispatch_edit_ask: true,
   dispatch_resolve_ask: true,
+  dispatch_answer: true,
   dispatch_resolve_comment: true,
+  dispatch_reopen_comment: true,
+  dispatch_accept_suggestion: true,
+  dispatch_reject_suggestion: true,
+  dispatch_edit_comment: true,
+  dispatch_delete_comment: true,
+  dispatch_edit_message: true,
+  dispatch_delete_message: true,
   dispatch_follow: true,
+  dispatch_unfollow: true,
   dispatch_search: true,
   dispatch_related: true,
+  dispatch_next_issue: true,
+  dispatch_delivery_rank: true,
+  dispatch_config: true,
   dispatch_issues: true,
   dispatch_plans: true,
   dispatch_project: true,
@@ -59,25 +81,27 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_answers: true,
   dispatch_whoami: true,
   dispatch_limits: true,
+  dispatch_api: true,
   dispatch_inbox: true,
-  // A session's own conversation belongs to no issue, so the call names the session instead.
+  dispatch_deploy: true,
+  dispatch_deploys: true,
+  dispatch_merge_bot_shadow: true,
+  dispatch_merge_bot_staging: true,
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
+  dispatch_lenses: true,
 };
 
 function canonicalExternalIssueRef(value: string): string {
-  const match = value.trim().match(externalIssueRefPattern);
+  const match = goTrimSpace(value).match(externalIssueRefPattern);
   return match ? `${canonicalRepo(match[1] ?? "", match[2] ?? "")}#${match[3]}` : value;
 }
-/** The question text sent to Dispatch: the ref appended unless the question already cites it.
- *  Dispatch holds the pair to its own bound and refuses a longer one. */
 export function askQuestionWithRef(args: ToolArguments): string {
   const question = stringArg(args, "question");
   const ref = optionalString(args, "ref");
   return ref === undefined || question.includes(ref) ? question : `${question}\n\nRef: ${ref}`;
 }
 
-/** The tools whose `images` argument sends pictures. */
 const pictureSendingTools: Readonly<Record<string, true>> = {
   dispatch_ask: true,
   dispatch_comment: true,
@@ -103,26 +127,60 @@ const refGrammarProblem =
   "for dispatch doc-read); a dashboard URL on this Dispatch server is accepted too";
 
 const ownerRequiredProblem = "issue is required; supply issue or set LEGION_ISSUE";
-/**
- * Cross-field checks the schema cannot express, run as predicates over the (possibly
- * unparsed) arguments so every problem is reported in the same refusal.
- */
+const ownerStandInIssue = "OWNER-1";
+function commentArgumentProblem(comment: string | undefined): string | undefined {
+  if (comment === undefined) return undefined;
+  if (!comment.startsWith("dispatch://")) {
+    return normalizeUUID(comment) === undefined && !isIdPrefix(comment)
+      ? commentIdProblem
+      : undefined;
+  }
+  return parseDispatchRef(comment)?.kind === "comment"
+    ? undefined
+    : (itemRefProblem(comment) ?? commentIdProblem);
+}
+
 function argumentProblems(tool: string, args: ToolArguments): string[] {
   const problems: string[] = [];
   switch (tool) {
     case "dispatch_edit_ask":
     case "dispatch_resolve_ask":
-    case "dispatch_follow": {
+    case "dispatch_answer":
+    case "dispatch_follow":
+    case "dispatch_unfollow": {
       const ask = optionalString(args, "ask");
       if (ask?.startsWith("dispatch://") && parseDispatchRef(ask)?.kind !== "ask") {
         problems.push(itemRefProblem(ask) ?? askIdProblem);
+      } else if (
+        tool === "dispatch_answer" &&
+        ask !== undefined &&
+        normalizeUUID(askIdOf(ask)) === undefined
+      ) {
+        problems.push(answerAskIdProblem);
       }
+      const comment =
+        tool === "dispatch_follow" || tool === "dispatch_unfollow"
+          ? commentArgumentProblem(optionalString(args, "comment"))
+          : undefined;
+      if (comment !== undefined) problems.push(comment);
       break;
     }
-    case "dispatch_resolve_comment": {
-      const comment = optionalString(args, "comment");
-      if (comment?.startsWith("dispatch://") && parseDispatchRef(comment)?.kind !== "comment") {
-        problems.push(itemRefProblem(comment) ?? commentIdProblem);
+    case "dispatch_followers":
+    case "dispatch_resolve_comment":
+    case "dispatch_reopen_comment":
+    case "dispatch_accept_suggestion":
+    case "dispatch_reject_suggestion":
+    case "dispatch_edit_comment":
+    case "dispatch_delete_comment": {
+      const comment = commentArgumentProblem(optionalString(args, "comment"));
+      if (comment !== undefined) problems.push(comment);
+      break;
+    }
+    case "dispatch_edit_message":
+    case "dispatch_delete_message": {
+      const message = optionalString(args, "message");
+      if (message !== undefined && messageArgumentId(message) === undefined) {
+        problems.push(messageArgumentProblem("message"));
       }
       break;
     }
@@ -159,8 +217,14 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
     case "dispatch_read": {
       const message = optionalString(args, "message");
       if (message !== undefined && messageIdOf(message) === undefined) {
+        problems.push(messageArgumentProblem("message"));
+      }
+      const historyRef =
+        optionalBoolean(args, "history") === true ? optionalString(args, "ref") : undefined;
+      const historyKind = historyRef === undefined ? undefined : parseDispatchRef(historyRef)?.kind;
+      if (historyRef !== undefined && historyKind !== "comment" && historyKind !== "message") {
         problems.push(
-          "message must be a full message id (uuid) or a dispatch://KEY/message/<id> reference"
+          "--history lists the bodies an edit of one comment or issue message replaced, so --ref must name one: dispatch://KEY/comment/<id> or dispatch://KEY/message/<id>"
         );
       }
       const events = optionalNumber(args, "events");
@@ -190,6 +254,12 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       }
       break;
     }
+    case "dispatch_results": {
+      if (optionalString(args, "at") !== undefined && optionalString(args, "as_of") !== undefined) {
+        problems.push(RESULTS_AT_AS_OF_PROBLEM);
+      }
+      break;
+    }
     case "dispatch_issues": {
       if (optionalBoolean(args, "all") === true) {
         const paging = [
@@ -208,10 +278,6 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
   return problems;
 }
 
-/** What a `dispatch_read` of the owner-resolved `args` prints in place of an issue's events, or
- *  undefined for an issue read or its `dispatch://KEY/log`, the two reads that list them. The
- *  ref's kind comes before `artifact` and `project`: a project document's ask or comment ref
- *  fills both, and the read prints the ask or comment. */
 function readWithoutEvents(args: ToolArguments): string | undefined {
   if (optionalString(args, "message") !== undefined) return "a message's conversation";
   const ref = optionalString(args, "ref");
@@ -224,8 +290,8 @@ function readWithoutEvents(args: ToolArguments): string | undefined {
       return "a message's conversation";
     case "children":
       return "the issue's children";
-    // An artifact beside a log ref is refused by `ownerConflictProblems`, which says to drop the
-    // artifact; the log lists events, so the count stays.
+    case "comments":
+      return "the issue's comments";
     case "log":
       return undefined;
   }
@@ -237,11 +303,6 @@ function readWithoutEvents(args: ToolArguments): string | undefined {
   }
   return undefined;
 }
-/**
- * The owner arguments of one call name one thing, and the command uses every one it is given:
- * an argument another one overrides, or one the command has no use for, would otherwise be
- * dropped without a word. Each problem names the spelling that does what the caller meant.
- */
 export function ownerConflictProblems(
   tool: string,
   args: ToolArguments,
@@ -254,12 +315,8 @@ export function ownerConflictProblems(
   const project = optionalString(args, "project");
   const artifact = optionalString(args, "artifact");
   const version = optionalNumber(args, "version");
-  // A dispatch ask beside an issue or project cites its ref and takes nothing else from it, so
-  // the ref may name any other issue or document.
   const ref =
     tool === "dispatch_ask" && (issue !== undefined || project !== undefined) ? null : parsedRef;
-  // The document a ref names: an issue's spec or artifact, the one a document block is in, or the
-  // project document it is on. A block of an issue's comment or message names none.
   const refDocument =
     ref === null
       ? undefined
@@ -272,7 +329,6 @@ export function ownerConflictProblems(
           : undefined;
   if (ref !== null && refText !== undefined) {
     const refOwner = refOwnerName(ref);
-    // An external issue reference is compared once Dispatch has resolved it to its key.
     if (
       issue !== undefined &&
       (ref.owner.kind !== "issue" ||
@@ -287,9 +343,6 @@ export function ownerConflictProblems(
         `project ${project} and ref ${refText} name two owners; --ref ${refText} alone acts on ${refOwner}, and --project ${project}${artifact === undefined ? "" : ` --artifact ${artifact}`} alone acts on that project document`
       );
     }
-    // A citation is all `dispatch ask` takes from its ref, so its artifact is the anchor's; a
-    // project argument beside a project ref is held to the ref's document where the owner is
-    // filled.
     if (
       tool !== "dispatch_ask" &&
       project === undefined &&
@@ -336,9 +389,6 @@ export function ownerConflictProblems(
       );
     }
   }
-  // A comment or an ask on an issue lands on one of its documents only when it quotes it; the
-  // document a call names without a quote would be dropped. A block ref is refused whole
-  // (`innerRefProblem`), so its document is not named again here.
   const projectOwned = project !== undefined || ref?.owner.kind === "project";
   if (tool === "dispatch_comment" && !projectOwned && optionalString(args, "quote") === undefined) {
     const document = artifact ?? (ref?.kind === "block" ? undefined : refDocument);
@@ -365,8 +415,6 @@ export function ownerConflictProblems(
   return problems;
 }
 
-// The specs are frozen module constants, so each tool's schema is built once and shared;
-// parsing and issue formatting only read it.
 const toolSchemas = new Map<string, z.ZodType>();
 
 function toolSchema(tool: string): z.ZodType {
@@ -378,19 +426,43 @@ function toolSchema(tool: string): z.ZodType {
   toolSchemas.set(tool, schema);
   return schema;
 }
-/**
- * Fills the owner (issue or project) from the arguments, the ref, or LEGION_ISSUE, pushing
- * every defect onto `problems` and continuing so the caller reports them all at once.
- * A `ref` given as a dashboard URL on any of `dashboardUrls` (the API's own address, then the
- * public dashboard when there is one) is rewritten to its dispatch:// form.
- */
+
+function dispatchRefAtFirst(refArgument: string, bases: readonly unknown[]): string | undefined {
+  for (const base of bases) {
+    if (typeof base !== "string") continue;
+    const resolved = dispatchRefFromUrl(refArgument, base);
+    if (resolved !== undefined) return resolved;
+  }
+  return undefined;
+}
+
+async function resolveDashboardRef(
+  refArgument: string,
+  dashboardUrls: readonly string[],
+  whoami: WhoamiOriginsFn | undefined
+): Promise<string> {
+  const configured = dispatchRefAtFirst(refArgument, dashboardUrls);
+  if (configured !== undefined) return configured;
+  if (whoami === undefined || !isHttpUrl(refArgument)) return refArgument;
+  let origins: unknown;
+  try {
+    origins = (await whoami()).origins;
+  } catch {
+    return refArgument;
+  }
+  if (!Array.isArray(origins)) return refArgument;
+  return dispatchRefAtFirst(refArgument, origins) ?? refArgument;
+}
+
+export type OwnerContext = Pick<
+  DispatchCallCheckInput,
+  "cwd" | "env" | "exec" | "serverUrls" | "whoami"
+>;
+
 export async function resolveOwnerArguments(
   tool: string,
   input: ToolArguments,
-  cwd: string,
-  env: ExecutorEnvironment,
-  exec: ExecFn,
-  dashboardUrls: readonly string[],
+  context: OwnerContext,
   problems: string[]
 ): Promise<OwnerResolution> {
   if (issueFreeTools[tool] === true) return { args: input, ref: null, owner: null };
@@ -398,15 +470,10 @@ export async function resolveOwnerArguments(
   let ref: ParsedDispatchRef | null = null;
   let args = input;
   if (typeof refArgument === "string") {
-    const refText =
-      dashboardUrls
-        .map((dashboard) => dispatchRefFromUrl(refArgument, dashboard))
-        .find((ref) => ref !== undefined) ?? refArgument;
+    const refText = await resolveDashboardRef(refArgument, context.serverUrls, context.whoami);
     if (refText !== refArgument) args = { ...input, ref: refText };
     const agentArtifact = parseAgentArtifactRef(refText);
     if (agentArtifact !== null) {
-      // A conversation's upload belongs to no issue or project a write could post into, so only a
-      // read names one, and by the ref alone.
       if (tool !== "dispatch_doc_read") {
         problems.push(
           `ref ${refText} names a picture in a conversation on the Agents page; only dispatch doc-read reads one`
@@ -435,12 +502,9 @@ export async function resolveOwnerArguments(
   const issueArgument = args.issue;
   const projectArgument = args.project;
   const artifactArgument = args.artifact;
-  // Only doc-read reads a version from the ref; every other tool reads or acts on the live
-  // document, and `ownerConflictProblems` refuses a versioned ref one would write through.
   const versionFromRef =
     tool === "dispatch_doc_read" && args.version === undefined ? ref?.version : undefined;
   const refVersion = versionFromRef === undefined ? {} : { version: versionFromRef };
-  // A dispatch ask beside an issue or project cites its ref and takes nothing else from it.
   const ownerRef =
     tool === "dispatch_ask" && (issueArgument !== undefined || projectArgument !== undefined)
       ? null
@@ -508,16 +572,7 @@ export async function resolveOwnerArguments(
       owner: issue === undefined ? null : { kind: "issue", issue },
     };
   }
-  // A ref that names nothing is already refused above. It was meant to name the owner, so
-  // LEGION_ISSUE never stands in for it, and a missing issue would only restate that refusal.
   if (typeof args.ref === "string") return { args, ref, owner: null };
-  // A session answering a human's direct message names only the message it answers, by its bare
-  // id: that conversation belongs to no issue, so there is no owner to resolve and LEGION_ISSUE
-  // would attach the reply to an unrelated one. The `dispatch_message` case sends that call
-  // through POST /api/v1/messages/{id}/reply, the one route that carries a reply without an
-  // issue, and this is the only way it is left without an owner. A
-  // `dispatch://KEY/message/<id>` names the issue its message lives on, so it is not a direct
-  // message and keeps the issue path.
   const replyTarget = args.in_reply_to;
   if (
     tool === "dispatch_message" &&
@@ -526,21 +581,23 @@ export async function resolveOwnerArguments(
   ) {
     return { args, ref, owner: null };
   }
-  // A read by `message` names a conversation, which a direct message's has no issue to own; the
-  // `dispatch_read` case reads it through GET /api/v1/messages/{id}.
   if (tool === "dispatch_read" && typeof args.message === "string") {
     return { args, ref, owner: null };
   }
-  // A retraction names one stored result by its id, and the server reads that result's issue for
-  // itself. LEGION_ISSUE must not fill an issue in here: issue is a record's argument, and a
-  // retraction that carried one would be refused as a record mixed with a retraction.
-  if (tool === "dispatch_result" && typeof args["retract"] === "string") {
+  if (tool === "dispatch_followers" && typeof args["comment"] === "string") {
     return { args, ref, owner: null };
   }
-  const legionIssue = env.LEGION_ISSUE;
+  const { retract } = args;
+  if (tool === "dispatch_result" && typeof retract === "string") {
+    return { args, ref, owner: null };
+  }
+  if (tool === "dispatch_spec_form" && typeof args["root"] === "string") {
+    return { args, ref, owner: null };
+  }
+  const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
     problems.push(ownerRequiredProblem);
-    return { args, ref, owner: null };
+    return { args, ref, owner: null, ownerMissing: true };
   }
   if (nativeIssueKeyPattern.test(legionIssue) || externalIssueRefPattern.test(legionIssue)) {
     const issue = canonicalExternalIssueRef(legionIssue);
@@ -550,73 +607,62 @@ export async function resolveOwnerArguments(
     problems.push(
       "LEGION_ISSUE must be a native issue key (e.g. LEGION-3), an external owner/repo#n reference, or a bare positive issue number"
     );
-    return { args, ref, owner: null };
+    return { args, ref, owner: null, ownerMissing: true };
   }
-  const repo = await resolveCwdRepo(cwd, exec);
+  const repo = await resolveCwdRepo(context.cwd, context.exec ?? defaultExec);
   if (!repo) {
     problems.push("issue is required; LEGION_ISSUE needs a GitHub repository in cwd");
-    return { args, ref, owner: null };
+    return { args, ref, owner: null, ownerMissing: true };
   }
   const issue = `${repo}#${legionIssue}`;
   return { args: { ...args, issue }, ref, owner: { kind: "issue", issue } };
 }
-/** The schema's own "issue is required": a required `issue` field left out, or the owner refine. */
-function restatesMissingOwner(issue: z.core.$ZodIssue): boolean {
-  return (
-    (issue.code === "invalid_type" &&
-      issue.path.length === 1 &&
-      issue.path[0] === "issue" &&
-      issue.input === undefined) ||
-    (issue.code === "custom" &&
-      issue.path.length === 0 &&
-      (issue.message.startsWith("Exactly one of issue and project is required") ||
-        issue.message.startsWith("issue is required unless in_reply_to")))
-  );
+function withoutMissingOwner(issue: z.core.$ZodIssue): z.core.$ZodIssue | undefined {
+  if (
+    issue.code === "invalid_type" &&
+    issue.path.length === 1 &&
+    issue.path[0] === "issue" &&
+    issue.input === undefined
+  ) {
+    return undefined;
+  }
+  if (issue.code !== "custom" || issue.path.length !== 0) return issue;
+  const message = withoutOwnerRule(issue.message);
+  return message === undefined
+    ? undefined
+    : message === issue.message
+      ? issue
+      : { ...issue, message };
 }
-/** The addresses `config` reaches Dispatch at, the API's and the dashboard's: what the call and
- *  its dry run both read a dashboard-URL `ref` against. */
 export function dispatchServerUrls(
   config: Pick<ActiveDispatchConfig, "url" | "publicUrl">
 ): readonly string[] {
   return config.publicUrl === undefined ? [config.url] : [config.url, config.publicUrl];
 }
 
-/**
- * The check a call makes before it sends anything, the one `--dry-run` runs too: the owner (from
- * the arguments, the ref, or LEGION_ISSUE), the strict schema, the cross-field checks, and the
- * picture files `images` names. The schema sees the owner-resolved arguments, so it judges an
- * issue, artifact or version the ref supplies, and its validation sees the owner it requires.
- */
 export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<CheckedCall> {
   const { tool, args, cwd } = input;
   const problems: string[] = [];
-  const owner = await resolveOwnerArguments(
-    tool,
-    args,
-    cwd,
-    input.env ?? process.env,
-    input.exec ?? defaultExec,
-    input.serverUrls,
-    problems
-  );
-  // Judged on the caller's own arguments, before the ref filled any: the ref as resolved, read
-  // back from a dashboard URL when it was one.
+  const owner = await resolveOwnerArguments(tool, args, input, problems);
   const conflicts =
     issueFreeTools[tool] === true
       ? []
       : ownerConflictProblems(tool, args, owner.ref, optionalString(owner.args, "ref"));
   problems.push(...conflicts);
-  // Every owner-missing exit (no issue, bad LEGION_ISSUE, no repo in cwd) leaves owner null, and
-  // a conflict already names the owners; the schema's own "issue is required" would only restate
-  // the actionable line already pushed.
-  const ownerMissing =
+  const ownerAlreadySaid =
     issueFreeTools[tool] !== true && (owner.owner === null || conflicts.length > 0);
   const schema = toolSchema(tool);
-  const parsed = schema.safeParse(owner.args, { reportInput: true });
+  const standIn = owner.ownerMissing === true;
+  const parsed = schema.safeParse(
+    standIn ? { ...owner.args, issue: ownerStandInIssue } : owner.args,
+    { reportInput: true }
+  );
   if (!parsed.success) {
-    const issues = ownerMissing
-      ? parsed.error.issues.filter((issue) => !restatesMissingOwner(issue))
-      : parsed.error.issues;
+    const issues = standIn
+      ? parsed.error.issues
+      : ownerAlreadySaid
+        ? parsed.error.issues.flatMap((issue) => withoutMissingOwner(issue) ?? [])
+        : parsed.error.issues;
     problems.push(...formatZodIssues(issues, schema, tool));
   }
   problems.push(...argumentProblems(tool, owner.args));
@@ -625,7 +671,7 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   return {
     problems,
     owner,
-    args: parsed.success ? (parsed.data as ToolArguments) : owner.args,
+    args: parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args,
     pictures,
   };
 }

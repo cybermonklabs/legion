@@ -1,14 +1,3 @@
-// Package approval is the secrets broker's own approval page: a person signs in to the broker with
-// OpenID Connect (authorization code with PKCE S256, nonce and state, the broker's own client), the
-// broker keeps that sign-in as a session of its own in Postgres, and the page prints a
-// credential-request record's facts from the broker's own record, with Approve and Deny posting
-// back to the broker's own origin, bound to the session and to the exact records the page printed.
-//
-// Nothing here trusts SameSite: the broker and Dispatch are sibling hosts under one public suffix
-// (<tailnet>.ts.net), the same site and different origins. Both cookies are __Host- cookies, which
-// a sibling host cannot set, and every POST must come from the broker's exact origin. Every answer
-// is html/template output with no script, under a policy that frames nothing and loads nothing but
-// the page's own stylesheet.
 package approval
 
 import (
@@ -31,9 +20,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -98,8 +91,19 @@ type Config struct {
 	MachineLoginURL string
 	// Store holds the sessions.
 	Store *store.Store
-	// Machine reads the records and decides them (ReadRecord, PendingForApprover, ApplyDecision).
+	// Machine reads the records and decides them (ReadRecord, PendingForApprover,
+	// ApplyPageDecision), and its group reader (requests.Machine.Groups) says whether the signed-in
+	// person is a member of a group approver and so sees the buttons (record.MayDecide).
 	Machine *requests.Machine
+	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
+	// again (hold.Gate.Decide). Nil is a broker with no Dispatch to ask, which holds nobody.
+	Hold *hold.Gate
+	// Clock is what the sign-in spaces two failed reads of the provider's discovery document on
+	// (oidc.CodeFlow.SpaceFailuresOn), and what the page bounds its read of whether the signed-in
+	// person may decide secret requests on (projectaccess.RelayedReadBound, in mayShowRecords and
+	// restrictedDecider); nil is the wall clock, as cmd/cipherd leaves it. A test hands it a
+	// clocktest.Fake it moves past that wait, or to that bound rather than waiting the bound out.
+	Clock clock.Clock
 }
 
 // Page is the approval page and its sign-in, whose methods are the broker's routes for them.
@@ -129,10 +133,24 @@ func New(cfg Config) (*Page, error) {
 	if cfg.Store == nil || cfg.Machine == nil {
 		return nil, errors.New("approval: the page needs the store and the request machine")
 	}
+	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain)
+	if cfg.Clock != nil {
+		signIn.SpaceFailuresOn(cfg.Clock)
+	}
 	return &Page{
 		cfg: cfg, origin: originOf(u), redirectURL: strings.TrimRight(cfg.PublicURL, "/") + "/signin/callback",
-		signIn: oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain),
+		signIn: signIn,
 	}, nil
+}
+
+// pageClock is Config.Clock, or the wall clock when it is nil: what the page bounds its
+// member-kind read on (mayShowRecords, restrictedDecider). The sign-in takes Config.Clock in New,
+// and keeps the wall clock of its own when it is nil.
+func (p *Page) pageClock() clock.Clock {
+	if p.cfg.Clock == nil {
+		return clock.Real()
+	}
+	return p.cfg.Clock
 }
 
 // originOf is u's origin as a browser serializes it: lowercase scheme and host, and the port only
@@ -213,7 +231,7 @@ func clearCookie(w http.ResponseWriter, name string) {
 // randomBytes is secretBytes bytes from crypto/rand.
 func randomBytes() []byte {
 	b := make([]byte, secretBytes)
-	_, _ = rand.Read(b) // crypto/rand.Read never fails.
+	_, _ = rand.Read(b)
 	return b
 }
 
@@ -316,6 +334,9 @@ const (
 	codeRecordIDInput = "RECORD_ID_INPUT"
 	// A signed-in person's GET /approve/{record} of a record the broker does not have.
 	codeRecordNotFound = "NOT_FOUND"
+	// A signed-in person's GET /approve/{record} when Dispatch calls them a restricted member, who
+	// decides no secret request, so the page shows them none (Page.mayShowRecords).
+	codeRestrictedViewer = "NOT_APPROVER"
 	// A POST whose form could not be read: a decision's or a sign-out's.
 	codeFormUnreadable = "FORM_UNREADABLE"
 	// A decision that is neither approve nor deny.
@@ -340,15 +361,21 @@ const (
 	codeSignInNextInvalid = "SIGN_IN_NEXT_INVALID"
 	// A sign-in the provider itself refused, returning an error and no code.
 	codeSignInProviderRefused = "SIGN_IN_PROVIDER_REFUSED"
+	// A sign-in callback whose code is longer than the broker sends a provider (oidc.MaxCallbackCode).
+	codeSignInCodeInvalid = "SIGN_IN_CODE_INVALID"
 	// A sign-in whose code the provider would not exchange, or whose ID token did not verify.
 	codeSignInUnverified = "SIGN_IN_UNVERIFIED"
 	// A verified sign-in the Workspace rule refuses (oidc.WorkspaceLogin).
 	codeSignInAccountRefused = "SIGN_IN_ACCOUNT_REFUSED"
+	// A verified sign-in by a Google account that no longer holds the person's address, which
+	// Dispatch named replaced when another account took it (store.ErrSubjectReplaced).
+	codeSignInAccountReplaced = "SIGN_IN_ACCOUNT_REPLACED"
 )
 
 // writeMessage writes m as the page's answer with status, noting code on the answer's record
-// (answer.Recorder.NoteCode): the code of a status from 400 to 499, and empty for any other,
-// which is counted under HTTP_<status> whatever is noted. A refusal's page prints the answer's
+// (answer.Recorder.NoteCode). The record counts a status from 400 to 499 under the code noted, and
+// one of any other status under HTTP_<status> whatever is noted, as writePolicyStale's 503 notes
+// POLICY_STALE and is counted HTTP_503. A refusal's page prints the answer's
 // id, so a person refused on it has the id the broker's own record of that refusal names; a 429
 // (WriteRateLimited) writes no such record (answer.Refused), so its page prints none.
 func writeMessage(w http.ResponseWriter, status int, code string, m message) {
@@ -393,9 +420,17 @@ func ServeStylesheet(w http.ResponseWriter, _ *http.Request) {
 }
 
 // writeSignInUnavailable answers a sign-in whose provider could not be reached, the one failure
-// of a sign-in that is the broker's dependency rather than the person's credential.
+// of a sign-in that is the broker's dependency rather than the person's credential: its discovery
+// document, its token endpoint, or at the callback the key set its ID token is checked against
+// (oidc.ErrIssuerUnavailable). It answers 503 with Retry-After: the wait err carries, the
+// FailureSpacing of the key set whose read failed, which reads the provider again no sooner; or,
+// for an err that carries none, oidc.DefaultKeysFailureSpacing, which is also how long a failed
+// discovery read stands (oidc.RetryAfterOrDefault). The wait is in whole seconds rounded up, at
+// least 1 (ratelimit.RetryAfterSeconds). The page, which any browser that starts a sign-in reads,
+// and the log line name the issuer through redact.URL.
 func (p *Page) writeSignInUnavailable(w http.ResponseWriter, err error) {
-	slog.Error("approval sign-in: reach the provider", "issuer", p.cfg.SignIn.Issuer, "error", err)
+	slog.Error("approval sign-in: reach the provider", "issuer", redact.URL(p.cfg.SignIn.Issuer), "error", err)
+	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(err))))
 	writeMessage(w, http.StatusServiceUnavailable, "", say("Sign-in unavailable",
-		"The secrets broker could not reach its sign-in provider, "+p.cfg.SignIn.Issuer+". Try again shortly."))
+		"The secrets broker could not reach its sign-in provider, "+redact.URL(p.cfg.SignIn.Issuer)+". Try again shortly."))
 }

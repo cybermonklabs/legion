@@ -25,14 +25,6 @@ import {
 } from "./local-instance-support";
 import { sessionIds } from "./session-ids";
 
-// One realistic workspace, built through the public API, that fills every surface only a human
-// acts on: the Inbox (open, snoozed and document asks), the Agents page (open rows and both
-// folds), a direct message, a broadcast and an issue's Conversation. `e2e/workspace.e2e.ts`
-// proves each surface renders non-empty.
-
-// Four sessions carry no `last_seen`, which the fake Envoy answers as "live now" on every read,
-// so they never fall under `Quiet` however long an instance runs. The Archivist is the one that
-// must: twenty minutes stale already, it only grows staler after this module is evaluated.
 export const workspaceSessions: FakeSession[] = [
   {
     capabilities: ["aside", "btw", "steer"],
@@ -66,8 +58,6 @@ export const workspaceSessions: FakeSession[] = [
     session_id: sessionIds.observer,
     title: "Observer",
   },
-  // Twenty minutes stale: the Agents page lists it under `Quiet` (`agent-groups.ts`'s
-  // `QUIET_AFTER_MS`, ten minutes).
   {
     capabilities: ["aside", "btw"],
     dir: "/workspaces/archivist",
@@ -79,6 +69,37 @@ export const workspaceSessions: FakeSession[] = [
   },
 ];
 export const workspaceSessionIds = workspaceSessions.map((session) => session.session_id);
+
+const claimHolderSessions: FakeSession[] = [
+  {
+    capabilities: ["aside"],
+    dir: "/workspaces/cache",
+    machine_id: "build-host",
+    roles: [],
+    session_id: sessionIds.cacheWarm,
+    title: "🛠️ FIX: Keep the build cache warm when a runner restarts",
+  },
+  {
+    capabilities: ["aside"],
+    dir: "/workspaces/untitled",
+    machine_id: "review-host",
+    roles: [],
+    session_id: sessionIds.untitled,
+    title: sessionIds.untitled,
+  },
+];
+
+export const reviewSessions: FakeSession[] = [...workspaceSessions, ...claimHolderSessions];
+
+const actor = (id: string, origin: Omit<ActorOrigin, "session_title"> = {}): Actor => {
+  const session = reviewSessions.find((candidate) => candidate.session_id === id);
+  if (session === undefined) throw new Error(`seedWorkspace: no workspace session ${id}`);
+  return { id, kind: "session", origin: { ...origin, session_title: session.title } };
+};
+
+const as = (id: string) => ({ actor: actor(id), as: "agent" as const });
+
+export { as as asWorkspaceSession };
 
 const workflowSpec =
   "# Local testing workflow\n\nOne command, a seeded corpus, a signed-in browser.\n\n" +
@@ -97,22 +118,9 @@ export interface SeededWorkspace {
   >;
   readonly broadcast: { readonly id: string; readonly sessionIds: readonly string[] };
   readonly directMessage: string;
-  /** The pass line of the seed's wait for its Inbox rows:
-   *  `inbox rows: 5 of 5 declared rows matched in 1 read`. */
   readonly inboxLine: string;
 }
 
-/** Seeds the workspace into an empty database and the fake Envoy. Every write goes through the
- *  public API, as alice for a human and through the agent bearer for a session. A session's
- *  write carries its title in `origin`, as an agent's Dispatch tools stamp it (`toolActor` in
- *  `packages/envoy-client/src/dispatch-execute.ts`), so the surfaces that read the stamped title
- *  rather than the live registry (the Inbox's author chip) name it too.
- *
- *  It waits twice for what the document service settles after a write answered: for the spec's
- *  decision block (`awaitDecisionBlock`), and at the end for the Inbox rows it declares
- *  (`awaitSeededInbox`), which every caller reads next. Each wait gets the whole of `boundMs`, the
- *  bound its caller's own checks use, so a browser row's seed gives up before the row's own
- *  clock ends it and hides the wait's message. The abort of `signal` stops the Inbox wait. */
 export async function seedWorkspace({
   boundMs,
   signal,
@@ -120,12 +128,6 @@ export async function seedWorkspace({
   readonly boundMs: number;
   readonly signal?: AbortSignal;
 }): Promise<SeededWorkspace> {
-  const actor = (id: string, origin: Omit<ActorOrigin, "session_title"> = {}): Actor => {
-    const session = workspaceSessions.find((candidate) => candidate.session_id === id);
-    if (session === undefined) throw new Error(`seedWorkspace: no workspace session ${id}`);
-    return { id, kind: "session", origin: { ...origin, session_title: session.title } };
-  };
-  const as = (id: string) => ({ actor: actor(id), as: "agent" as const });
   const alice = { login: "alice" };
 
   await setLiveSessions(workspaceSessions);
@@ -134,15 +136,6 @@ export async function seedWorkspace({
     createProject({ key: "OPS", name: "Ops" }),
   ]);
 
-  // A human's issue is assigned to its creator, so every issue here is alice's.
-  //
-  // The issues are created ONE AT A TIME rather than in one round, and those six round trips
-  // are deliberate: the server numbers an issue's key as it inserts it, so a round of seven
-  // races and the child is CORE-2 on one run and CORE-3 on the next. Nothing read that order
-  // until the visual review began comparing rendered pages against committed baselines
-  // (e2e/visual.e2e.ts), and a key printed on a page is a key in a baseline - the first two
-  // container runs of that layer differed on the Children tab, the project's issue list and
-  // the Inbox, in the key's own digits and nowhere else.
   const workflow = await createIssue({
     project: "CORE",
     spec: workflowSpec,
@@ -168,13 +161,6 @@ export async function seedWorkspace({
     title: "A retracted ask stays in history",
   });
   const rotate = await createIssue({ project: "OPS", title: "Rotate the agent token" });
-  // Before the patch below, not after the whole seed: the ask the workflow issue's spec
-  // declares is written by the document service on its own, some time after `createIssue`
-  // answered, and the patch writes an event of its own against the same issue. Each lands with
-  // the sequence number of the moment it happened, and the Activity tab is that sequence
-  // newest first, so without this the "asked" and "updated the issue" rows swapped places
-  // between two runs of the drift probe. Waiting here puts the ask before the patch in every
-  // run.
   const decisionBlockId = await awaitDecisionBlock(
     workflow.key,
     async () => (await getIssue(workflow.key)).open_asks ?? [],
@@ -188,10 +174,6 @@ export async function seedWorkspace({
     patchIssue(rotate.key, { status: "triage" }),
   ]);
 
-  // Five asks and the runbook, one at a time for the reason the issues above are: an Inbox row
-  // is ordered by its ask's own creation, so a round of six ties and two rows of equal urgency
-  // swap places between runs. The visual review's baseline of the Inbox is what reads that
-  // order, and the first two container runs differed by exactly those two rows.
   const blocking = await createAsk(
     folds.key,
     { question: "Fold a session unseen for ten minutes under Inactive?", urgency: "blocking" },
@@ -270,7 +252,6 @@ export async function seedWorkspace({
     actor(sessionIds.planner)
   );
 
-  // Not alphabetical on purpose: the broadcast page must list its recipients in the order sent.
   const broadcast = await createBroadcast(
     {
       body: "Stand down and report status.",
@@ -292,9 +273,6 @@ export async function seedWorkspace({
     actor(sessionIds.planner)
   );
 
-  // The rows the unfiltered Inbox read returns for alice once the seed has settled: the open asks
-  // on open issues and documents, the snoozed one among them. Every issue here is alice's, and the
-  // document's question waits on CORE's default assignee, alice too, so her default list is these.
   const inbox: readonly SeededInboxRow[] = [
     { askId: blocking.id, kind: "ask", made: `the blocking ask on ${folds.key}` },
     { askId: snoozed.id, kind: "ask", made: `the snoozed ask on ${snooze.key}` },
@@ -307,10 +285,6 @@ export async function seedWorkspace({
       made: `the spec decision block on ${workflow.key}`,
     },
   ];
-  // Every caller reads the Inbox next, and it can list other rows for a moment after the writes
-  // above answered: a 25 ms sampler read five wrong rows here about 230 ms before these five
-  // stood (dispatch://INFRA-3052, comment 169c05c4-ab16-4a28-a470-e703dcee23ac). So the seed is
-  // done only once these rows stand.
   const matched = await awaitSeededInbox(inbox, () => getInbox({ login: "alice" }), {
     boundMs,
     signal,

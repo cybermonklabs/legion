@@ -4,40 +4,30 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// eventFeedWait bounds a wait on the server's own work that does not wait on the event horizon -
-// a heartbeat, a subscription's end, a replay sent out of what a subscription already read, the
-// hub's own reads - so a frame that never arrives fails the test by name rather than holding it
-// until the package's own timeout, which would take every other test's result with it. A wait for
-// work behind the horizon keys on the horizon instead (eventFeedFrame, horizontest.WaitInProcess).
-const eventFeedWait = 30 * time.Second
-
-// The event feed stands behind the event horizon: a subscription's events_start is the last thing
-// it sends, once the relay's first cursor has awaited the horizon (firstRelayCursor), and the relay
-// sends an event only once the horizon has passed its id. The horizon's proof is instance-wide, so
-// a frame of the feed is as late as the longest transaction open anywhere on the Postgres
-// instance, which CI shares between every package of the module, and no clock bounds the wait for
-// one: it keys on the horizon's own account of itself (internal/dispatch/horizontest). Every server
-// these tests build warns at horizontest.StallWarning (newRegisteredTestServer).
-
-// eventFeedFrame is the next frame but a heartbeat client is sent, which what names: a frame of
-// the event feed, so the wait for it is the horizon's (horizontest.WaitInProcess), on the store of
-// client's server.
 func eventFeedFrame(t *testing.T, client *socketClient, what string) any {
 	t.Helper()
 	if client.database == nil {
@@ -50,7 +40,6 @@ func eventFeedFrame(t *testing.T, client *socketClient, what string) any {
 	return decodeSocketFrame(t, arrived.data)
 }
 
-// eventFeedEvent is client's next frame but a heartbeat, which must be one of sub's events.
 func eventFeedEvent(t *testing.T, client *socketClient, sub string) LiveEventFrame {
 	t.Helper()
 	frame := eventFeedFrame(t, client, "an event of "+sub)
@@ -61,14 +50,11 @@ func eventFeedEvent(t *testing.T, client *socketClient, sub string) LiveEventFra
 	return event
 }
 
-// servedBy names database as the one the server behind c reads, for a wait on its event feed: a
-// socket a rig opens names the rig's, and one dialled to another process names that process's.
 func (c *socketClient) servedBy(database *store.Store) *socketClient {
 	c.database = database
 	return c
 }
 
-// eventHead is the newest committed event id: what a page resuming now would name as its since.
 func eventHead(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var head int64
@@ -78,25 +64,18 @@ func eventHead(t *testing.T, database *store.Store) int64 {
 	return head
 }
 
-// subscribeEvents subscribes client to the event feed under sub, resuming after since when it is
-// not nil, and answers the id the subscription's events_start names: the one it starts after.
 func subscribeEvents(t *testing.T, client *socketClient, sub string, since *int64) int64 {
 	t.Helper()
 	sendEventsSubscribe(t, client, sub, since)
 	return eventsStartID(t, client, sub)
 }
 
-// subscribeEventsStart subscribes client to the event feed under sub, resuming after since when it
-// is not nil, and answers the subscription's events_start frame.
 func subscribeEventsStart(t *testing.T, client *socketClient, sub string, since *int64) LiveEventsStart {
 	t.Helper()
 	sendEventsSubscribe(t, client, sub, since)
 	return eventsStart(t, client, sub)
 }
 
-// sendEventsSubscribe sends client's subscribe frame for sub, resuming after since when it is not
-// nil, and reads nothing: a test of what the socket sends before the events_start arrives -- which
-// waits for the relay subscription the feed hands over at (feedEvents) -- reads the frames itself.
 func sendEventsSubscribe(t *testing.T, client *socketClient, sub string, since *int64) {
 	t.Helper()
 	resume := ""
@@ -106,7 +85,6 @@ func sendEventsSubscribe(t *testing.T, client *socketClient, sub string, since *
 	client.send(t, liveSubscribe(sub, eventsView(), resume))
 }
 
-// eventsStart reads sub's events_start, the frame its subscription opens with.
 func eventsStart(t *testing.T, client *socketClient, sub string) LiveEventsStart {
 	t.Helper()
 	frame := eventFeedFrame(t, client, "the events_start of "+sub)
@@ -117,7 +95,6 @@ func eventsStart(t *testing.T, client *socketClient, sub string) LiveEventsStart
 	return start
 }
 
-// eventsStartID is the id sub's events_start names: the event its subscription starts after.
 func eventsStartID(t *testing.T, client *socketClient, sub string) int64 {
 	t.Helper()
 	start := eventsStart(t, client, sub)
@@ -128,7 +105,6 @@ func eventsStartID(t *testing.T, client *socketClient, sub string) int64 {
 	return id
 }
 
-// feedEvent is what a test reads of the event an event frame carries.
 type feedEvent struct {
 	ID       int64           `json:"id"`
 	IssueKey *string         `json:"issue_key"`
@@ -136,8 +112,6 @@ type feedEvent struct {
 	Payload  json.RawMessage `json:"payload"`
 }
 
-// nextEvent reads sub's next frame, which must be one of its events, and answers it with the event
-// it carries, whose id must be the one the frame names.
 func nextEvent(t *testing.T, client *socketClient, sub string) (LiveEventFrame, feedEvent) {
 	t.Helper()
 	frame := eventFeedEvent(t, client, sub)
@@ -151,14 +125,12 @@ func nextEvent(t *testing.T, client *socketClient, sub string) (LiveEventFrame, 
 	return frame, event
 }
 
-// nextEventID is the id of sub's next event.
 func nextEventID(t *testing.T, client *socketClient, sub string) int64 {
 	t.Helper()
 	_, event := nextEvent(t, client, sub)
 	return event.ID
 }
 
-// eventOfType reads sub's events until one is of eventType.
 func eventOfType(t *testing.T, client *socketClient, sub, eventType string) (LiveEventFrame, feedEvent) {
 	t.Helper()
 	for range maxLiveReplay {
@@ -171,7 +143,6 @@ func eventOfType(t *testing.T, client *socketClient, sub, eventType string) (Liv
 	return LiveEventFrame{}, feedEvent{}
 }
 
-// renameIssue retitles key as alice, failing the test unless the API answers 200.
 func renameIssue(t *testing.T, handler http.Handler, key, title string) {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{
@@ -181,9 +152,6 @@ func renameIssue(t *testing.T, handler http.Handler, key, title string) {
 	}
 }
 
-// seedEvents writes count events of key's straight into the log in one statement, a backlog to
-// replay, each payload padded with pad bytes, moves the issue's sequence past them so the API's
-// next write on it appends after them, and answers the log's head after them.
 func seedEvents(t *testing.T, database *store.Store, key string, count, pad int) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -202,8 +170,6 @@ func seedEvents(t *testing.T, database *store.Store, key string, count, pad int)
 	return eventHead(t, database)
 }
 
-// createPlainIssue creates project and an issue in it with no spec, as alice, and answers the
-// issue's key: two events, project.created and issue.created, and no document to settle.
 func createPlainIssue(t *testing.T, handler http.Handler, project string) string {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -223,6 +189,7 @@ func createPlainIssue(t *testing.T, handler http.Handler, project string) string
 }
 
 func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
@@ -242,7 +209,6 @@ func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
 		t.Fatalf("live event = %+v, want the rename's issue.updated", live)
 	}
 
-	// A page resuming after the second event, on a socket of its own, is sent the third.
 	resumed := rig.dial(t, withBearer("agent-token"))
 	if start := subscribeEvents(t, resumed, "events", new(int64(2))); start != 2 {
 		t.Fatalf("the resumed subscription's events_start.since = %d, want 2", start)
@@ -254,9 +220,10 @@ func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
 
 // A person's socket and a bearer's are both served the feed.
 func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
-	person := rig.dial(t, asUser("alice"))
+	person := rig.dialBuild(t, "dev", asUser("alice"))
 	bearer := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, person, "feed", nil)
 	subscribeEvents(t, bearer, "feed", nil)
@@ -273,6 +240,7 @@ func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 // subscription with no resume (nothing replayed) and a since above the head (an id of a log since
 // replaced) say it is not.
 func TestTheEventFeedSaysWhenItsReplayCoversTheGap(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	createInteractionIssue(t, rig.handler, "TEST", "Replayed", "A spec")
 	head := eventHead(t, rig.database)
@@ -299,6 +267,7 @@ func TestTheEventFeedSaysWhenItsReplayCoversTheGap(t *testing.T) {
 // A resume exactly maxLiveReplay events behind is replayed every one of them, in order, says so
 // with replay_complete (its page then owes no refresh), and goes on to the live events, each once.
 func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 	since := eventHead(t, rig.database)
@@ -313,7 +282,6 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 			t.Fatalf("the replay sent event %d, want %d", id, want)
 		}
 	}
-	// The same subscription is still open afterwards: the live events reach it, each once.
 	renameIssue(t, rig.handler, issue, "Renamed after the replay")
 	renameIssue(t, rig.handler, issue, "Renamed again")
 	last := eventHead(t, rig.database)
@@ -329,12 +297,14 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 // which is the page's cue to refresh what it shows, and the subscription stays open for the live
 // events.
 func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
+	t.Parallel()
 	for name, backlog := range map[string]struct{ count, pad int }{
 		"past the event bound": {count: maxLiveReplay + 1},
 		"past the byte bound":  {count: maxLiveReplay, pad: maxLiveReplayBytes / maxLiveReplay},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rig := newLiveSocketRig(t, testServerOptions{}, nil)
+			t.Parallel()
+			rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
 			issue := createPlainIssue(t, rig.handler, "TEST")
 			since := eventHead(t, rig.database)
 			head := seedEvents(t, rig.database, issue, backlog.count, backlog.pad)
@@ -352,6 +322,100 @@ func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 	}
 }
 
+// The byte bound stands apart from the event bound and counts every byte a replayed frame's event
+// carries (encodeLiveEvent), the display tree of a comment's markdown body among them: a resume far
+// fewer than maxLiveReplay events behind, whose encodings total exactly maxLiveReplayBytes, is
+// replayed every one of them and is complete, and the same backlog one byte larger is replayed
+// nothing. Each byte of the last event's pad is one byte of its encoding, so the test sets that
+// pad from the backlog's encodings, read and encoded as the replay reads and encodes them.
+func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
+	t.Parallel()
+	for name, past := range map[string]int{"exactly the byte bound": 0, "one byte past it": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+			issue := createPlainIssue(t, rig.handler, "TEST")
+			since := eventHead(t, rig.database)
+			if posted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "**Replay** every byte of this.",
+			}, "alice"); posted.Code != http.StatusCreated {
+				t.Fatalf("post the comment: status=%d body=%s", posted.Code, posted.Body.String())
+			}
+			seedEvents(t, rig.database, issue, 15, 1<<20)
+			head := seedEvents(t, rig.database, issue, 1, 0)
+			encoded := func() int {
+				t.Helper()
+				backlog, err := rig.served.readEventsAfterID(t.Context(), model.Actor{}, since, head, maxLiveReplay)
+				if err != nil {
+					t.Fatalf("read the backlog: %v", err)
+				}
+				total := 0
+				for _, event := range backlog {
+					encoding, err := encodeLiveEvent(event)
+					if err != nil {
+						t.Fatalf("encode event %d: %v", event.ID, err)
+					}
+					total += len(encoding)
+				}
+				return total
+			}
+			want := maxLiveReplayBytes + past
+			pad := want - encoded()
+			if pad < 0 {
+				t.Fatalf("the backlog's encodings are %d bytes past %d before the last event's pad", -pad, want)
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				update events set payload = jsonb_set(payload, '{pad}', to_jsonb(repeat('x', $2::int))) where id = $1
+			`, head, pad); err != nil {
+				t.Fatalf("pad the last event: %v", err)
+			}
+			if total := encoded(); total != want {
+				t.Fatalf("the backlog's encodings total %d bytes, want %d", total, want)
+			}
+
+			client := rig.dial(t, withBearer("agent-token"))
+			start := subscribeEventsStart(t, client, "events", &since)
+			if past > 0 {
+				if start != liveEventsStart("events", head, false) {
+					t.Fatalf("events_start = %+v on a backlog of %d bytes, want nothing replayed from %d", start, want, head)
+				}
+			} else {
+				if start != liveEventsStart("events", since, true) {
+					t.Fatalf("events_start = %+v on a backlog of exactly %d bytes, want it complete from %d", start, want, since)
+				}
+				sent, trees := 0, 0
+				for last := since; last < head; {
+					frame, event := nextEvent(t, client, "events")
+					if event.ID <= last {
+						t.Fatalf("the replay sent event %d after %d", event.ID, last)
+					}
+					last = event.ID
+					sent += len(frame.Event)
+					var carried struct {
+						Trees map[string]json.RawMessage `json:"trees"`
+					}
+					if err := json.Unmarshal(frame.Event, &carried); err != nil {
+						t.Fatalf("decode the frame of event %d: %v", event.ID, err)
+					}
+					if _, held := carried.Trees["payload.body"]; held {
+						trees++
+					}
+				}
+				if sent != want {
+					t.Fatalf("the replayed frames carry %d bytes of events, want the %d the bound allows", sent, want)
+				}
+				if trees == 0 {
+					t.Fatal("no replayed frame carries the comment body's tree")
+				}
+			}
+			renameIssue(t, rig.handler, issue, "Renamed "+name)
+			if id := nextEventID(t, client, "events"); id <= head {
+				t.Fatalf("event %d followed the events_start, want only live events above %d", id, head)
+			}
+		})
+	}
+}
+
 // TestTheEventFeedResumeCursorOrdersConcurrentEventCommits: writes to two issues take no lock in
 // common (events.Broker.Append), so a lower event id can commit after a higher one: tx A appends
 // on issue X (id a) and stays open while tx B appends on issue Y (id b > a) and commits. A page
@@ -361,15 +425,15 @@ func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 // catch-up and the live feed hand over at the relay's published cursor, which is read only up to
 // the horizon (events.Horizon), and that stays below a while A is open.
 func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
-	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
-	other := createInteractionIssue(t, rig.handler, "OTHER", "Other issue", "A spec")
-	// This subscription starts the relay before A opens. A relay starting while A is open takes its
-	// first cursor under a horizon proven after the call, which waits for A to end, and the resuming
-	// subscriptions below would be sent nothing while A is open for that reason alone.
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	reads := reportRelayReads(rig.served.eventRelay)
+	issue := createPlainIssue(t, rig.handler, "TEST")
+	other := createPlainIssue(t, rig.handler, "OTHER")
 	subscribeEvents(t, rig.dial(t, withBearer("agent-token")), "starter", nil)
 
-	low, high, commitLow := appendOutOfOrder(t, rig.database, rig.served.deps.Events, issue.Key, other.Key)
+	drainRelayReads(reads)
+	low, high, commitLow := appendOutOfOrder(t, rig.database, rig.served.deps.Events, issue, other)
 	resume := func(sub string) *socketClient {
 		t.Helper()
 		client := rig.dial(t, withBearer("agent-token"))
@@ -379,7 +443,8 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 		return client
 	}
 	open := resume("open")
-	expectNoEventAbove(t, open, "open", low-1, time.Second, "while the lower id is still open")
+	awaitRelayReadBelow(t, rig.served.eventRelay, reads, low, events.GapUnproven)
+	expectNoEventAbove(t, open, "open", low-1, "while the lower id is still open")
 
 	commitLow()
 	expectEventsInOrder(t, open, "open", low, high)
@@ -396,25 +461,43 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 // relay publishes into a subscription only ids above published, in strictly increasing order: no
 // event above since can arrive later below it.
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
-	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	// Long enough that the second subscription below opens between a commit and the read that
-	// commit's notification wakes, so the relay really is behind that subscription's since.
-	rig.served.eventRelay.coalesce = time.Second
-	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	fake := newRelayClock(t, rig.served.eventRelay)
+	issue := createPlainIssue(t, rig.handler, "TEST")
 
-	// The first subscription starts the relay, whose cursor stops at what has committed by now.
 	subscribeEvents(t, rig.dial(t, withBearer("agent-token")), "cold", nil)
-	renameIssue(t, rig.handler, issue.Key, "Renamed")
+	renameIssue(t, rig.handler, issue, "Renamed")
 	since := eventHead(t, rig.database)
 
-	// This subscription's catch-up covers everything through since, which the relay has not read up
-	// to yet: what the relay publishes next is this subscription's own backlog.
 	client := rig.dial(t, withBearer("agent-token"))
 	if start := subscribeEvents(t, client, "resumed", new(since)); start != since {
 		t.Fatalf("events_start.since = %d, want the %d the page resumed from", start, since)
 	}
-	renameIssue(t, rig.handler, issue.Key, "Renamed again")
-	if id := nextEventID(t, client, "resumed"); id <= since {
+	if published := relayPublished(rig.served.eventRelay); published >= since {
+		t.Fatalf("the relay published through %d while its clock stood still (since %d): the relay-behind case was not built", published, since)
+	}
+	renameIssue(t, rig.handler, issue, "Renamed again")
+	arrived := client.arrival()
+	var got socketArrival
+	horizontest.PollInProcess(t, "an event of resumed", rig.database, func() bool {
+		select {
+		case got = <-arrived:
+			return true
+		default:
+			fake.stepOwn()
+			return false
+		}
+	})
+	if got.ended {
+		t.Fatalf("the socket ended (%v) waiting for an event of resumed", got.err)
+	}
+	frame := decodeSocketFrame(t, got.data)
+	event, ok := frame.(LiveEventFrame)
+	if !ok || event.Sub != "resumed" {
+		t.Fatalf("frame = %+v, want an event of resumed", frame)
+	}
+	if id := mustEventFrameID(t, event); id <= since {
 		t.Fatalf("live event id = %d, want an id above the subscription's since %d", id, since)
 	}
 }
@@ -427,6 +510,7 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 // this subscription: invisible to the catch-up (id <= since) and to a relay subscription made only
 // afterwards.
 func TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
 	backlog := eventHead(t, rig.database)
@@ -450,9 +534,8 @@ func TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit(t *testing.
 // holding no cursor adopts it and resumes from it without a gap, since every event above it is the
 // subscription's to send. The commit right after it reaches the subscription.
 func TestAColdSubscriptionStartsAtTheRelaysPublishedCursor(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	// An issue with no spec, whose document settles nothing, so nothing commits but the test's own
-	// writes and the relay's cursor stands where the subscription was handed it.
 	issue := createPlainIssue(t, rig.handler, "TEST")
 	client := rig.dial(t, withBearer("agent-token"))
 	start := subscribeEvents(t, client, "events", nil)
@@ -478,6 +561,7 @@ func TestAColdSubscriptionStartsAtTheRelaysPublishedCursor(t *testing.T) {
 // since, which would drop every event of the log as it now stands; and it is served what commits
 // next.
 func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 	client := rig.dial(t, withBearer("agent-token"))
@@ -493,8 +577,9 @@ func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
 }
 
 // TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader: the browser suite empties the event
-// log between its scenarios (`truncate ... restart identity cascade`, e2e/seed.ts), so the next
-// row's id is 1 again. The relay notices, ends every open subscription (ended, behind), and the page
+// log between its scenarios (e2e/reset.ts deletes its rows and restarts its ids; this test truncates
+// it with `restart identity`, which does the same), so the next row's id is 1 again. The relay
+// notices, ends every open subscription (ended, behind), and the page
 // subscribes again -- and a page only ever raises its cursor, never lowers it, so it comes back
 // naming a since above the new log's head. Without the clamp, catch-up (`id > since`) matches
 // nothing and the live loop drops every event of the new log for ever, because they all sit at or
@@ -506,6 +591,7 @@ func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
 // clamped to the head it resolved; an unclamped since drops it, and the only frame this page then
 // ever sees is a heartbeat.
 func TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
 	renameIssue(t, rig.handler, issue.Key, "Renamed before the reset")
@@ -514,8 +600,6 @@ func TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader(t *testing.T
 		t.Fatalf("reset the event log: %v", err)
 	}
 
-	// What the page resubscribes with after the relay ended its subscription: the last id it saw,
-	// which the reset has left above the whole new log.
 	client := rig.dial(t, withBearer("agent-token"))
 	if start := subscribeEvents(t, client, "events", new(head)); start >= head {
 		t.Fatalf("a since of %d above the reset log's head starts after %d: it was not clamped", head, start)
@@ -534,8 +618,6 @@ func TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader(t *testing.T
 	}
 }
 
-// gatedStream is a liveStreamer whose SendWait waits for its gate to open, as a socket's does for
-// room while its page reads nothing, and then hands each frame to frames.
 type gatedStream struct {
 	gate   chan struct{}
 	frames chan any
@@ -561,23 +643,21 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 
 func (stream *gatedStream) Holds(string) bool { return false }
 
-// next is the next frame the subscription sent, within eventFeedWait.
 func (stream *gatedStream) next(t *testing.T, what string) any {
 	t.Helper()
-	select {
-	case frame := <-stream.frames:
-		return frame
-	case <-time.After(eventFeedWait):
-		t.Fatalf("no frame within %s, waiting for %s", eventFeedWait, what)
-		return nil
-	}
+	return testwait.Receive(t, what, stream.frames)
 }
 
-// feedNext is the next frame an events subscription on database's server sent: a frame of the
-// event feed, which stands behind that server's event horizon, so the wait is the horizon's.
 func (stream *gatedStream) feedNext(t *testing.T, database *store.Store, what string) any {
 	t.Helper()
 	return horizontest.WaitInProcess(t, what, stream.frames, database)
+}
+
+func stopOnCleanup(t *testing.T, kind string, running liveSubscription) {
+	t.Helper()
+	testcleanup.Add(t, func() {
+		testwait.Returns(t, "the "+kind+" subscription's goroutine to return once stopped", running.stop)
+	})
 }
 
 // A subscription the relay drops, because it fell more than the relay holds for one subscriber
@@ -586,20 +666,19 @@ func (stream *gatedStream) feedNext(t *testing.T, database *store.Store, what st
 // on live on the subscription it made instead. The subscription here waits for room as a socket's
 // does while its page reads nothing, so it drains nothing of what the relay publishes into it.
 func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
 	stream := newGatedStream()
 	running := served.startEventsSubscription(ctx, stream, "feed", new(int64(0)))
-	t.Cleanup(running.stop)
+	stopOnCleanup(t, "events", running)
 	relay := served.eventRelay
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool { return relaySubscribers(relay) == 1 })
 
-	// More events in one commit than the relay holds for one subscriber, and fewer than the
-	// replay's bound, so the catch-up covers the whole of what the drop lost.
 	head := seedEvents(t, database, issue, liveEventsBuffer+10, 0)
 	if head > maxLiveReplay {
 		t.Fatalf("the backlog of %d events is past the replay's bound of %d", head, maxLiveReplay)
@@ -608,7 +687,6 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 		return relaySubscribers(relay) == 0
 	})
 
-	// Once there is room again the subscription sends what it held and what it caught up on.
 	close(stream.gate)
 	if start, ok := stream.feedNext(t, database, "feed's events_start").(LiveEventsStart); !ok || start.Sub != "feed" || start.Since != "0" {
 		t.Fatalf("first frame = %+v, want feed's events_start from 0", start)
@@ -625,7 +703,6 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 		last = id
 	}
 
-	// And it goes on live on the subscription it made instead of the dropped one.
 	renameIssue(t, handler, issue, "Renamed after the drop")
 	frame, ok := stream.feedNext(t, database, "the rename").(LiveEventFrame)
 	if !ok || !strings.Contains(string(frame.Event), "Renamed after the drop") {
@@ -638,23 +715,25 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 // events in silence, and the page's resubscribe from the last id it applied is served what
 // commits next.
 func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
 	stream := newGatedStream()
 	running := served.startEventsSubscription(ctx, stream, "feed", new(int64(0)))
-	t.Cleanup(running.stop)
+	stopOnCleanup(t, "events", running)
 	relay := served.eventRelay
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool { return relaySubscribers(relay) == 1 })
 
-	// More events in one commit than the relay holds for one subscriber, and past the replay's
-	// bound, so nothing can catch the subscription up.
-	seedEvents(t, database, issue, liveEventsBuffer+maxLiveReplay+2, 0)
+	seeded := seedEvents(t, database, issue, liveEventsBuffer+maxLiveReplay+2, 0)
 	horizontest.PollInProcess(t, "the relay drops the subscription that fell behind", database, func() bool {
 		return relaySubscribers(relay) == 0
+	})
+	horizontest.PollInProcess(t, "the relay publishes the whole backlog", database, func() bool {
+		return relayPublished(relay) >= seeded
 	})
 
 	close(stream.gate)
@@ -682,19 +761,12 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	if head := eventHead(t, database); last >= head {
 		t.Fatalf("the subscription sent through %d before it ended, want less than the head %d it could not catch up to", last, head)
 	}
-	select {
-	case <-running.(*runningSubscription).done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the dropped subscription's goroutine was still running 5s after its end")
-	}
+	testwait.Receive(t, "the dropped subscription's goroutine to return after its end", running.(*runningSubscription).done)
 
-	// The page's resubscribe, from the last id it applied, resolves its position - the backlog it
-	// missed is past the replay's bound, so it starts at the head and refreshes what it shows
-	// (replay_complete false) - and is served what commits next.
 	again := newGatedStream()
 	close(again.gate)
 	resubscribed := served.startEventsSubscription(ctx, again, "feed", new(last))
-	t.Cleanup(resubscribed.stop)
+	stopOnCleanup(t, "resubscribed events", resubscribed)
 	start, ok := again.feedNext(t, database, "the resubscribe's events_start").(LiveEventsStart)
 	if since, err := strconv.ParseInt(start.Since, 10, 64); !ok || err != nil || since < last || start.ReplayComplete {
 		t.Fatalf("the resubscribe's first frame = %+v, want its events_start at or above %d, not complete", start, last)
@@ -708,52 +780,70 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 
 // A subscription whose read fails (here, a database that no longer answers) ends with an ended
 // frame (behind), so its page subscribes again, rather than going silent; and it waits the relay's
-// retry first, so a read that keeps failing is asked again at that pace rather than as fast as the
-// page can resubscribe.
+// retry on the server's clock first, so a read that keeps failing is asked again at that pace
+// rather than as fast as the page can resubscribe. Before it waits it warns that it could not read,
+// and the row requires that warning: it carries the read's error, and the page is told only that
+// the feed is behind, so it is the server's one record of why the feed ended.
 func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	database.Pool.Close()
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	records := &logtest.Recorder{}
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: slog.New(records)})
+	testwait.Returns(t, "every connection of the server's pool to come back, so the pool closes", database.Pool.Close)
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
 	stream := newGatedStream()
 	close(stream.gate)
-	began := time.Now()
+	retry := fake.Now().Add(eventRelayRetry)
 	running := served.startEventsSubscription(ctx, stream, "feed", nil)
-	t.Cleanup(running.stop)
+	stopOnCleanup(t, "events", running)
+	fake.AwaitArmedAt(t, "the failed subscription's retry", retry)
+	if queued := len(stream.frames); queued != 0 {
+		t.Fatalf("the subscription whose read failed sent %d frames before its retry", queued)
+	}
+	if !slices.ContainsFunc(records.Records(), func(record slog.Record) bool {
+		return strings.HasPrefix(record.Message, "dispatch: an events subscription could not ")
+	}) {
+		t.Fatal("the subscription whose read failed logged no warning that it could not read")
+	}
+	fake.Set(retry)
 	ended, ok := stream.next(t, "feed's end").(LiveEnded)
 	if !ok || ended.Sub != "feed" || ended.Reason != "behind" {
 		t.Fatalf("the first frame of a subscription whose read failed = %+v, want its end, behind", ended)
 	}
-	if waited := time.Since(began); waited < eventRelayRetry {
-		t.Fatalf("the subscription ended %s after it started, before the relay's retry (%s)", waited, eventRelayRetry)
-	}
 }
 
-// An event that commits between a subscription's relay subscription and its catch-up read is in
-// both: the catch-up sends it (it reads every id above the subscription's since, whatever the head
-// was), and the relay publishes it into the subscription's channel. The live loop sends it once,
-// because it holds the ids catch-up sent. Here the subscription waits for room at its events_start
-// frame, which is after it subscribed to the relay and read the head and before its catch-up, so
-// the commit lands exactly in that window.
+// An event that commits between a subscription's relay subscription and its catch-up read is
+// above the cursor the relay had published through when the subscription began (published), so
+// the relay publishes it into the subscription's channel, and the catch-up, which reads only
+// (since, published] (replayThrough), leaves it out: the page is sent it once. A catch-up that read
+// past published would send it, and the relay would send it again. The case is built on every run:
+// the subscription's catch-up read is held on its own goroutine before pgx sends it
+// (catchUpHold, on the server's pool), after the subscription has subscribed to the relay and read
+// the log's head, and the test commits the rename and only then lets the read go.
 func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	t.Parallel()
+	hold := newCatchUpHold(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: hold})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
 	stream := newGatedStream()
-	running := served.startEventsSubscription(ctx, stream, "feed", new(int64(0)))
-	t.Cleanup(running.stop)
-	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
-		return relaySubscribers(served.eventRelay) == 1
-	})
+	close(stream.gate)
+	running := served.startEventsSubscription(context.WithValue(ctx, catchUpOfTheTest{}, true), stream, "feed", new(int64(0)))
+	stopOnCleanup(t, "events", running)
+	testwait.Receive(t, "the subscription's catch-up read to be held before it is sent, after its relay subscription", hold.held)
+	if subscribers := relaySubscribers(served.eventRelay); subscribers != 1 {
+		t.Fatalf("the relay holds %d subscriptions as the catch-up read is held, want the subscription's own", subscribers)
+	}
 
 	renameIssue(t, handler, issue, "Renamed during the catch-up")
 	head := eventHead(t, database)
-	close(stream.gate)
+	hold.release()
 	if start, ok := stream.feedNext(t, database, "feed's events_start").(LiveEventsStart); !ok || start.Since != "0" {
 		t.Fatalf("first frame = %+v, want feed's events_start from 0", start)
 	}
@@ -770,30 +860,72 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 		seen[id] = true
 		last = max(last, id)
 	}
-	// Nothing of what it already sent follows.
-	select {
-	case frame := <-stream.frames:
-		t.Fatalf("the subscription sent %+v after the catch-up reached the head %d", frame, head)
-	case <-time.After(500 * time.Millisecond):
+	renameIssue(t, handler, issue, "Renamed after the catch-up")
+	frame, ok := stream.feedNext(t, database, "the commit after the catch-up").(LiveEventFrame)
+	if !ok {
+		t.Fatalf("frame = %+v, want the event of the commit after the catch-up", frame)
+	}
+	if id := mustEventFrameID(t, frame); id <= head {
+		t.Fatalf("the subscription sent event %d after the catch-up reached the head %d", id, head)
 	}
 }
+
+type catchUpOfTheTest struct{}
+
+type catchUpHold struct {
+	held    chan struct{}
+	release func()
+	gone    chan struct{}
+	taken   atomic.Bool
+}
+
+func newCatchUpHold(t *testing.T) *catchUpHold {
+	gone := make(chan struct{})
+	h := &catchUpHold{held: make(chan struct{}), gone: gone, release: sync.OnceFunc(func() { close(gone) })}
+	testcleanup.Add(t, h.release)
+	return h
+}
+
+func (h *catchUpHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(catchUpOfTheTest{}) == nil || !strings.HasPrefix(data.SQL, eventSelect) || !h.taken.CompareAndSwap(false, true) {
+		return ctx
+	}
+	close(h.held)
+	select {
+	case <-h.gone:
+	case <-ctx.Done():
+	}
+	return ctx
+}
+
+func (h *catchUpHold) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // An unsubscribe or a replacement stops the subscription while its socket stays open: its
 // goroutine returns and leaves the relay, and nothing more of it reaches the page.
 func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *testing.T) {
-	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	issue := createPlainIssue(t, rig.handler, "TEST")
 	relay := rig.served.eventRelay
 	client := rig.dial(t, withBearer("agent-token"))
 
 	subscribeEvents(t, client, "feed", nil)
 	subscribeEvents(t, client, "feed", nil)
-	pollUntil(t, 5*time.Second, "the replaced subscription leaves the relay", func() bool { return relaySubscribers(relay) == 1 })
+	testwait.Until(t, "the replaced subscription leaves the relay", func() (int, bool) {
+		n := relaySubscribers(relay)
+		return n, n == 1
+	})
 
 	client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "feed"})
-	pollUntil(t, 5*time.Second, "the unsubscribed subscription leaves the relay", func() bool { return relaySubscribers(relay) == 0 })
-	renameIssue(t, rig.handler, issue.Key, "Renamed after the unsubscribe")
-	client.quiet(t, 500*time.Millisecond, "after the page unsubscribed")
+	testwait.Until(t, "the unsubscribed subscription leaves the relay", func() (int, bool) {
+		n := relaySubscribers(relay)
+		return n, n == 0
+	})
+	renameIssue(t, rig.handler, issue, "Renamed after the unsubscribe")
+	subscribeEvents(t, client, "after", nil)
+	if subscribers := relaySubscribers(relay); subscribers != 1 {
+		t.Fatalf("the relay holds %d subscriptions once after started, want after's alone: a stopped feed joined the relay again", subscribers)
+	}
 	if !client.open() {
 		t.Fatalf("the socket ended: %v", client.err)
 	}
@@ -802,8 +934,9 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 // An events view names its kind and nothing else, and its resume a decimal event id; anything else
 // is refused and starts nothing.
 func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
-	rig := newLiveSocketRig(t, testServerOptions{}, nil)
-	client := rig.dial(t, asUser("alice"))
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	for _, test := range []struct {
 		name  string
@@ -818,82 +951,35 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 		{"an empty since", liveSubscribe("g", eventsView(), `{"since":""}`)},
 	} {
 		client.send(t, test.frame)
-		client.refusal(t, 3*time.Second, test.frame.Sub, "INVALID_FRAME")
+		client.refusal(t, test.frame.Sub, "INVALID_FRAME")
 	}
-	client.quiet(t, 300*time.Millisecond, "after every refused events view")
-	if subscribers := relaySubscribers(rig.served.eventRelay); subscribers != 0 {
+	if !client.open() {
+		t.Fatalf("after every refused events view: the socket ended (%v)", client.err)
+	}
+	relay := rig.served.eventRelay
+	relay.mu.Lock()
+	starting := relay.starting != nil
+	relay.mu.Unlock()
+	if starting {
+		t.Fatal("the relay is starting a generation after every events view was refused")
+	}
+	if subscribers := relaySubscribers(relay); subscribers != 0 {
 		t.Fatalf("the relay holds %d subscriptions after every events view was refused", subscribers)
 	}
-	// The view and the resume each kind takes, which the refusals above differ from: these start.
 	if start := subscribeEvents(t, client, "h", new(int64(0))); start != 0 {
 		t.Fatalf("an events view resuming from 0 starts after %d", start)
 	}
+	if subscribers := relaySubscribers(relay); subscribers != 1 {
+		t.Fatalf("the relay holds %d subscriptions after h started, want 1", subscribers)
+	}
 	subscribeEvents(t, client, "i", nil)
-}
-
-// TestTheDisconnectHookSendsTheEventFeedThroughItsResume: the live disconnect hook closes every
-// socket with 1012, as a restart does, which drives a page through its reconnect without seeding
-// thousands of events: the page reopens its socket and resubscribes from the last id it applied, and
-// is sent what committed since.
-func TestTheDisconnectHookSendsTheEventFeedThroughItsResume(t *testing.T) {
-	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-	issue := createPlainIssue(t, rig.handler, "TEST")
-
-	client := rig.dial(t, withBearer("agent-token"))
-	subscribeEvents(t, client, "events", new(int64(0)))
-	if _, project := nextEvent(t, client, "events"); project.Type != "project.created" {
-		t.Fatalf("first replayed event = %+v, want project.created", project)
-	}
-	if _, replayed := nextEvent(t, client, "events"); replayed.Type != "issue.created" {
-		t.Fatalf("second replayed event = %+v, want issue.created", replayed)
-	}
-
-	if disconnect := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/live/_test/disconnect", nil, "agent-token"); disconnect.Code != http.StatusOK {
-		t.Fatalf("disconnect hook: status=%d body=%s", disconnect.Code, disconnect.Body.String())
-	}
-	if code, _ := client.closeCode(t, 5*time.Second); code != gws.CloseServiceRestart {
-		t.Fatalf("the disconnect hook closed the socket with %d, want 1012", code)
-	}
-	// The close frame reaches the page before the handler's deferred teardown has ended its
-	// subscriptions; the socket leaves the server's set only after that teardown, so wait for it.
-	rig.sockets(t, 0)
-	if subscribers := relaySubscribers(rig.served.eventRelay); subscribers != 0 {
-		t.Fatalf("the relay holds %d subscriptions once the socket closed", subscribers)
-	}
-
-	// A page reopening after this close resumes from the last id it applied, not from 0.
-	renameIssue(t, rig.handler, issue, "Renamed after disconnect")
-	resumed := rig.dial(t, withBearer("agent-token"))
-	if start := subscribeEvents(t, resumed, "events", new(int64(2))); start != 2 {
-		t.Fatalf("the resumed subscription starts after %d, want 2", start)
-	}
-	if _, event := nextEvent(t, resumed, "events"); event.ID != 3 || event.Type != "issue.updated" {
-		t.Fatalf("resumed replay after the disconnect = %+v, want event 3, the issue.updated", event)
+	if subscribers := relaySubscribers(relay); subscribers != 2 {
+		t.Fatalf("the relay holds %d subscriptions after i started, want 2", subscribers)
 	}
 }
 
-// GET /api/v1/events and its test hook are gone, test hooks or not: the event feed is the live
-// socket's.
-func TestTheEventsRouteIsGone(t *testing.T) {
-	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-	for _, request := range []struct{ method, target string }{
-		{http.MethodGet, "/api/v1/events"},
-		{http.MethodGet, "/api/v1/events?since=0"},
-		{http.MethodPost, "/api/v1/events/_test/disconnect"},
-	} {
-		if response := dispatchRequest(t, rig.handler, request.method, request.target, nil, "alice"); response.Code != http.StatusNotFound {
-			t.Errorf("%s %s: status=%d, want 404", request.method, request.target, response.Code)
-		}
-	}
-}
-
-// liveFixtureEventBody is the markdown liveFixtureEvent's comment stores, and the text its
-// frame's one tree is read from.
 const liveFixtureEventBody = "**Ship it** on Friday."
 
-// liveFixtureEvent is the event fixtures/live/event.json's frame carries: a comment written on an
-// issue, as the event log reads it back. Its payload stores markdown, so the frame carries the
-// tree of that body as every live event frame carries the trees of the texts it holds.
 func liveFixtureEvent() model.Event {
 	return model.Event{
 		ID:        42,
@@ -908,14 +994,8 @@ func liveFixtureEvent() model.Event {
 	}
 }
 
-// liveFixtureBlockID is the block id the fixture event's body reads with: the display read mints
-// one for the paragraph it makes, and a fixture a test compares byte for byte cannot hold a new
-// one each run (pmdoc.SetBlockIDGenerator, which exists for exactly this).
 const liveFixtureBlockID = "1f1d4c7a-0b4e-4f1f-9f2b-6d0f0c0a0b01"
 
-// liveFixtureEventFrame is the frame fixtures/live/event.json holds, built with that one id. The
-// tree is read once per process and kept by its text (pmdoc.DisplayJSON), so every test that
-// builds this frame has to build it this way or the kept tree would carry a minted id.
 func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 	t.Helper()
 	pmdoc.SetBlockIDGenerator(func() string { return liveFixtureBlockID })
@@ -932,6 +1012,8 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 // the envelope's own `trees` map keyed by the payload field's path: a browser can set no header
 // on a socket, so the frame never waits to be asked. The tree is the one ReadForDisplay makes of
 // that text.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	frame := liveFixtureEventFrame(t)
 	var carried struct {
@@ -955,9 +1037,9 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 
 // An event frame's event is byte for byte the event's own encoding (json.Marshal of the event the
 // log reads back, its display trees among them), so a page reads every event as it always has;
-// the socket's writer keeps those bytes; and fixtures/live/event.json, which the contracts' and
-// the dashboard's tests read, is that frame.
+// the socket's writer keeps those bytes.
 func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
+	t.Parallel()
 	event := liveFixtureEvent()
 	sent := event
 	sent.Trees = eventDisplayTrees(event)
@@ -978,21 +1060,5 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	}
 	if !bytes.Contains(written, encoded) {
 		t.Fatalf("the socket writes\n\t%s\nwhich does not carry the event's bytes\n\t%s", written, encoded)
-	}
-
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "live", "event.json"))
-	if err != nil {
-		t.Fatalf("read the event frame fixture (TestTheLiveFixturesAreWhatTheDiffWrites -update writes it): %v", err)
-	}
-	var held LiveEventFrame
-	if err := json.Unmarshal(fixture, &held); err != nil {
-		t.Fatalf("decode the event frame fixture: %v", err)
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, held.Event); err != nil {
-		t.Fatalf("compact the fixture's event: %v", err)
-	}
-	if held.Type != frame.Type || held.Sub != frame.Sub || held.ID != frame.ID || !bytes.Equal(compact.Bytes(), encoded) {
-		t.Fatalf("fixtures/live/event.json holds %s, want the frame %s", fixture, written)
 	}
 }

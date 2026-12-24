@@ -4,12 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// sequentialBlockIDs makes Parse stamp b1, b2, … in document order so tests can name
-// untyped blocks.
 func sequentialBlockIDs(t *testing.T) {
 	t.Helper()
 	next := 0
@@ -31,7 +30,6 @@ func parseFixture(t *testing.T, markdown string) *Node {
 
 func TestDeleteBlockRemovesAnyBlockByID(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 heading, b2 ask body paragraph, b3 paragraph, b4 ordered list, b5 item, b6 item paragraph.
 	doc := parseFixture(t, "# Title\n\n:::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n:::\n\nBody.\n\n1. one\n")
 	for _, test := range []struct {
 		name, id, want string
@@ -69,9 +67,106 @@ func TestDeleteBlockReportsUnknownAndUnremovableBlocks(t *testing.T) {
 	if _, err := DeleteBlock(doc, "missing"); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("unknown block error = %v, want ErrTargetNotFound", err)
 	}
-	// b1 is the ask's only paragraph; removing it leaves an ask with no body.
 	if _, err := DeleteBlock(doc, "b1"); !errors.Is(err, ErrSchema) {
 		t.Fatalf("emptied typed block error = %v, want ErrSchema", err)
+	}
+}
+
+func heldExcept(t *testing.T, doc *Node, blockID string, except ...string) map[string]struct{} {
+	t.Helper()
+	valid, err := ValidateDocument(doc, "BlockDescendantIDs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := valid.BlockDescendantIDs(blockID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		held[id] = struct{}{}
+	}
+	for _, id := range except {
+		delete(held, id)
+	}
+	return held
+}
+
+func TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName(t *testing.T) {
+	t.Parallel()
+	id := func(node *Node) string {
+		blockID, _ := storedBlockID(node)
+		return blockID
+	}
+	items := parseFixture(t, "Intro.\n\n- one\n- two\n- three\n")
+	list := items.Children[1]
+	nested := parseFixture(t, "- one\n  - nested\n")
+	item := nested.Children[0].Children[0]
+	nestedItem := item.Children[1].Children[0]
+	requirement := parseFixture(t, ":::requirement{#r1}\nThe read succeeds.\n\nIt answers within a second.\n:::\n\nAfter.\n")
+	for _, test := range []struct {
+		name, block string
+		doc         *Node
+		held        map[string]struct{}
+		want        string
+	}{
+		{
+			name: "a list keeps an item it did not hold as a list of its own", doc: items, block: id(list),
+			held: heldExcept(t, items, id(list), id(list.Children[2]), id(list.Children[2].Children[0])),
+			want: "Intro.\n\n- three\n",
+		},
+		{
+			name: "a nil held keeps nothing", doc: items, block: id(list),
+			want: "Intro.\n",
+		},
+		{
+			name: "a list item whose kept blocks are a list gives way to its items", doc: nested, block: id(item),
+			held: heldExcept(t, nested, id(item), id(nestedItem), id(nestedItem.Children[0])),
+			want: "- nested\n",
+		},
+		{
+			name: "a typed block gives way to its kept paragraph", doc: requirement, block: "r1",
+			held: heldExcept(t, requirement, "r1", id(requirement.Children[0].Children[1])),
+			want: "It answers within a second.\n\nAfter.\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			valid, err := ValidateDocument(test.doc, "DeleteBlockKeeping")
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := valid.DeleteBlockKeeping(test.block, test.held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRenderedMarkdown(t, out, test.want)
+			if _, _, found := findBlock(out, test.block); found {
+				t.Fatalf("the deleted block %q is still in %#v", test.block, out.Children)
+			}
+		})
+	}
+	loose := parseFixture(t, "- one\n- two\n\n  Detail.\n")
+	second := loose.Children[0].Children[1]
+	valid, err := ValidateDocument(loose, "DeleteBlockKeeping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := valid.DeleteBlockKeeping(id(second), heldExcept(t, loose, id(second), id(second.Children[1])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := out.Children[0].Children
+	if len(kept) != 2 || kept[1].Type != "list_item" || id(kept[1]) == "" || id(kept[1]) == id(second) || TextContent(kept[1]) != "Detail." {
+		t.Fatalf("after deleting the item holding Detail. = %#v, want Detail. an item under a new id", kept)
+	}
+	table := parseFixture(t, "| a |\n| --- |\n| b |\n| c |\n")
+	valid, err = ValidateDocument(table, "DeleteBlockKeeping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = valid.DeleteBlockKeeping(id(table.Children[0]), heldExcept(t, table, id(table.Children[0]), id(table.Children[0].Children[2])))
+	if !errors.Is(err, ErrKeptBlocksDoNotFit) || !errors.Is(err, ErrSchema) {
+		t.Fatalf("a table's kept row = %v, want ErrKeptBlocksDoNotFit and ErrSchema", err)
 	}
 }
 
@@ -106,8 +201,6 @@ func TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted(t *testing.T) {
 	}
 }
 
-// Deleting a parent bullet's text hoists its nested list's items into its place, the way an
-// outliner does; the hoisted items keep their ids.
 func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T) {
 	for _, test := range []struct {
 		name, markdown, want string
@@ -117,8 +210,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 			name:     "bullet list",
 			markdown: "- Parent\n  - child one\n  - child two\n- Sibling\n",
 			want:     "- child one\n- child two\n- Sibling\n",
-			// b1 list, b2 Parent item, b3 paragraph, b4 nested list, b5 child one, b6, b7 child two, b8, b9 Sibling.
-			hoisted: []string{"b5", "b7", "b9"},
+			hoisted:  []string{"b5", "b7", "b9"},
 		},
 		{
 			name:     "ordered list with a nested bullet list",
@@ -140,7 +232,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 			}
 			assertRenderedMarkdown(t, out, test.want)
 			for index, want := range test.hoisted {
-				if got := out.Children[0].Children[index].Attrs[BlockIDAttr]; got != want {
+				if got := out.Children[0].Children[index].ID(); got != want {
 					t.Fatalf("hoisted item %d id = %v, want %s", index, got, want)
 				}
 			}
@@ -150,7 +242,6 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 
 func TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 list, b2 Parent item, b3 paragraph, b4 extra paragraph, b5 Sibling item.
 	doc := parseFixture(t, "- Parent\n\n  Extra paragraph.\n\n- Sibling\n")
 	r, err := FindQuote(doc, "Parent", nil, nil)
 	if err != nil {
@@ -169,7 +260,6 @@ func TestBlockRangeCoversTheBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// "Intro." paragraph is 8 positions; the list wraps the item.
 	if r != (Range{From: 8, To: 8 + nodeSize(doc.Children[1])}) {
 		t.Fatalf("list range = %#v", r)
 	}
@@ -191,7 +281,7 @@ func TestMoveBlockRelocatesTheBlockWithItsIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRenderedMarkdown(t, out, "# Context\n\nThe context ends with no drift.\n\n"+ask+"\n## Next\n")
-	if got := out.Children[2].Attrs[BlockIDAttr]; got != "decision" {
+	if got := out.Children[2].ID(); got != "decision" {
 		t.Fatalf("moved block id = %v, want decision", got)
 	}
 
@@ -236,7 +326,6 @@ func TestMoveBlockRejectsAnAnchorInsideTheMovedBlock(t *testing.T) {
 
 func TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 list, b2 item, b3 item paragraph, b4 paragraph.
 	doc := parseFixture(t, "- item\n\nAfter.\n")
 	anchor, err := FindQuote(doc, "After.", nil, nil)
 	if err != nil {
@@ -247,13 +336,8 @@ func TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel(t *testing.T) {
 	}
 }
 
-// A list item moved onto an anchor inside a list is relocated inside that list, beside the item
-// holding the anchor: the boundary an insert of list content takes there. The document-level move
-// could not take the item at all.
 func TestMoveBlockRelocatesAListItemInsideTheAnchorsList(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
-	// b7 item y, b8 its paragraph, b9 item b, b10 its paragraph.
 	doc := parseFixture(t, "- a\n  - x\n  - y\n- b\n")
 	anchor, err := blockRange(doc, "b6")
 	if err != nil {
@@ -271,11 +355,8 @@ func TestMoveBlockRelocatesAListItemInsideTheAnchorsList(t *testing.T) {
 	assertRenderedMarkdown(t, out, "- a\n  - b\n  - x\n  - y\n")
 }
 
-// A move onto a list's own block takes the item as that list's last or first item.
 func TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
-	// b7 item b, b8 its paragraph.
 	doc := parseFixture(t, "- a\n  - x\n- b\n")
 	nested, err := blockRange(doc, "b4")
 	if err != nil {
@@ -288,14 +369,8 @@ func TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt(t *testing.T) {
 	assertRenderedMarkdown(t, out, "- a\n  - x\n  - b\n")
 }
 
-// A caller names a list's item by the paragraph a listing shows it as (documentBlocks lists no
-// list_item of its own), so a move written against that paragraph moves the item. An item that
-// holds more than that paragraph is not taken that way: moving it by the paragraph's id would
-// carry the nested list nobody named, so it keeps the document-level move.
 func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
-	// b7 item y, b8 its paragraph, b9 item b, b10 its paragraph.
 	doc := parseFixture(t, "- a\n  - x\n  - y\n- b\n")
 	anchor, err := blockRange(doc, "b6")
 	if err != nil {
@@ -307,17 +382,13 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	}
 	assertRenderedMarkdown(t, out, "- a\n  - x\n  - b\n  - y\n")
 
-	// Item a holds its paragraph and the nested list, so naming its paragraph names that
-	// paragraph alone, which cannot stand at document level between two list items.
 	if _, err := MoveBlock(doc, "b3", anchor, true); !errors.Is(err, ErrSchema) {
 		t.Fatalf("moving the paragraph of an item that holds a nested list = %v, want ErrSchema", err)
 	}
 }
 
-// A move that empties the very list it anchored on has nowhere to put the item, and says so.
 func TestMoveBlockRejectsAListAnchorTheMoveEmpties(t *testing.T) {
 	sequentialBlockIDs(t)
-	// b1 list, b2 item, b3 its paragraph, b4 paragraph.
 	doc := parseFixture(t, "- only\n\nAfter.\n")
 	list, err := blockRange(doc, "b1")
 	if err != nil {
@@ -329,10 +400,51 @@ func TestMoveBlockRejectsAListAnchorTheMoveEmpties(t *testing.T) {
 	}
 }
 
+func TestMoveBlockRejectsAQuoteAnchorTheMoveEmpties(t *testing.T) {
+	t.Parallel()
+	const (
+		atDocumentLevel = "> > Only.\n\nAfter.\n"
+		inACallout      = ":::callout{#c1 kind=\"note\"}\n> > Only.\n\nKeep.\n:::\n"
+	)
+	for _, test := range []struct {
+		name, markdown string
+		after          bool
+	}{
+		{name: "after a nested quote at the document's level", markdown: atDocumentLevel, after: true},
+		{name: "before a nested quote at the document's level", markdown: atDocumentLevel},
+		{name: "after a nested quote in a callout", markdown: inACallout, after: true},
+		{name: "before a nested quote in a callout", markdown: inACallout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := parseFixture(t, test.markdown)
+			before := renderedMarkdown(t, doc)
+			moved, _ := blockOfText(t, doc, "Only.")
+			var quote string
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "blockquote" && node.Children[0].Type == "paragraph" {
+					quote = node.ID()
+				}
+				return quote == ""
+			})
+			anchor, err := blockRange(doc, quote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := MoveBlock(doc, moved, anchor, test.after)
+			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "the anchor block was emptied") || out != nil {
+				t.Fatalf("moving a nested quote's only paragraph beside that quote = %v, %v; want ErrSchema naming the emptied anchor", out, err)
+			}
+			if after := renderedMarkdown(t, doc); after != before {
+				t.Fatalf("the refused move left the document %q, want %q", after, before)
+			}
+		})
+	}
+}
+
 func TestRetypeBlockRetypesATypedBlock(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: first\n:::\n")
-	out, err := RetypeBlock(doc, "decision", "callout", Attrs{"kind": "note"})
+	out, err := RetypeBlock(doc, "decision", "callout", map[string]any{"kind": "note"})
 	if err != nil {
 		t.Fatalf("retype ask block: %v", err)
 	}
@@ -355,7 +467,7 @@ func TestPadTablesBoundsShortRowsBeforeAllocation(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	padded, err := PadTables(doc, 0, 0, NewWriteBudget())
+	padded, err := PadTables(doc, 0, 0, CutRows{}, NewWriteBudget())
 	runtime.ReadMemStats(&after)
 	allocated := after.TotalAlloc - before.TotalAlloc
 	t.Logf("allocated=%d", allocated)
@@ -371,14 +483,277 @@ func TestPadTablesBoundsShortRowsBeforeAllocation(t *testing.T) {
 }
 
 func TestPadTablesSharesThePaddingBudgetAcrossTables(t *testing.T) {
+	t.Parallel()
 	doc := shortTableForPadding(70, 70)
 	doc.Children = append(doc.Children, shortTableForPadding(70, 70).Children...)
 	doc.Children = append(doc.Children, shortTableForPadding(70, 70).Children...)
 
-	_, err := PadTables(doc, 0, 2, NewWriteBudget())
+	_, err := PadTables(doc, 0, 2, CutRows{}, NewWriteBudget())
 	if !errors.Is(err, ErrTablePadding) || !strings.Contains(err.Error(), "table 3") {
 		t.Fatalf("PadTables error = %v, want ErrTablePadding naming table 3", err)
 	}
+}
+
+func TestPadTablesPlacesOnlyTheCellsOfTheRowsTheSpliceCut(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+		short, empty   []int
+		duplicateIDs   bool
+		from, to       string
+		want           [][]string
+	}{
+		{
+			name:     "a paragraph into the header row, above two rows already short",
+			markdown: "Intro QQ\n\n| ZZH1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| X | x |\n| C | D |\n",
+			short:    []int{2, 3},
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"", "H2"}, {"A", "B"}, {"X", ""}, {"X", ""}, {"C", "D"}},
+		},
+		{
+			name:     "one body row into the next, above a row already short",
+			markdown: "| H1 | H2 | H3 |\n| --- | --- | --- |\n| A | BQQ | E |\n| ZZC | D | F |\n| X | x | x |\n",
+			short:    []int{3},
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"H1", "H2", "H3"}, {"A", "BC", ""}, {"", "D", "F"}, {"X", "", ""}},
+		},
+		{
+			name:     "text inside a row already short, below another",
+			markdown: "| H1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| YQ | y |\n| C | D |\n",
+			short:    []int{2, 3},
+			from:     "Q",
+			to:       "Q",
+			want:     [][]string{{"H1", "H2"}, {"A", "B"}, {"X", ""}, {"Y", ""}, {"C", "D"}},
+		},
+		{
+			name:         "a paragraph into the header row, above an empty row, with repeated ids",
+			markdown:     "Intro QQ\n\n| ZZH1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| C | D |\n",
+			short:        []int{2},
+			empty:        []int{1},
+			duplicateIDs: true,
+			from:         "QQ",
+			to:           "ZZ",
+			want:         [][]string{{"", "H2"}, {"", ""}, {"X", ""}, {"C", "D"}},
+		},
+		{
+			name:     "a paragraph into the first body row",
+			markdown: "Intro QQ\n\n| H1 | H2 |\n| --- | --- |\n| ZZC | D |\n| E | F |\n",
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"", ""}, {"", "D"}, {"E", "F"}},
+		},
+		{
+			name:     "a paragraph into the first body row, above a row already short",
+			markdown: "Intro QQ\n\n| H1 | H2 |\n| --- | --- |\n| ZZC | D |\n| E | F |\n| G | g |\n",
+			short:    []int{3},
+			from:     "QQ",
+			to:       "ZZ",
+			want:     [][]string{{"", ""}, {"", "D"}, {"E", "F"}, {"G", ""}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := parseFixture(t, test.markdown)
+			Walk(doc, func(node *Node) bool {
+				if node.Type != "table" {
+					return true
+				}
+				for _, index := range test.short {
+					node.Children[index].Children = node.Children[index].Children[:1]
+				}
+				for _, index := range test.empty {
+					node.Children[index].Children = nil
+				}
+				Walk(node, func(inside *Node) bool {
+					inside.Attrs = inside.Attrs.withoutID()
+					if test.duplicateIDs && inside.Type != "text" {
+						inside.SetID("same")
+					}
+					return true
+				})
+				return false
+			})
+			start, err := FindQuote(doc, test.from, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end, err := FindQuote(doc, test.to, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cut := Range{From: start.From, To: end.To}
+			valid, err := ValidateDocument(doc, "Splice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spliced, rows, err := valid.SpliceCut(cut, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, last, err := valid.BlockIndexes(cut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unpadded := tableCellTexts(t, spliced)
+			padded, err := PadTables(spliced, first, last+len(spliced.Children)-len(doc.Children), rows, NewWriteBudget())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := tableCellTexts(t, padded); !slices.EqualFunc(got, test.want, slices.Equal[[]string]) {
+				t.Fatalf("padded rows = %q, want %q", got, test.want)
+			}
+			if got := tableCellTexts(t, spliced); !slices.EqualFunc(got, unpadded, slices.Equal[[]string]) {
+				t.Fatalf("PadTables changed the tree it padded from %q to %q", unpadded, got)
+			}
+		})
+	}
+}
+
+func TestPadTablesDoesNotTreatAFollowingTableAsCutAfterAnAttributeFallback(t *testing.T) {
+	t.Parallel()
+	doc := parseFixture(t, "| H1 | H2 |\n| --- | --- |\n| A | B |\n\nEnd\n\n| L | M |\n| --- | --- |\n| P | Q |\n")
+	doc.Children[2].Children[0].Children = doc.Children[2].Children[0].Children[:1]
+	left, right := doc.Children[0].Children[0].Children[0].Children[0], doc.Children[1]
+	left.Attrs.carried = carriedAttrs{"alignment": "left"}
+	right.Attrs.carried = carriedAttrs{"alignment": "right"}
+	start, err := FindQuote(doc, "H1", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := FindQuote(doc, "End", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := ValidateDocument(doc, "Splice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, cut, err := valid.SpliceCut(Range{From: start.From, To: end.To}, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Children) != 1 || after.Children[0].Type != "table" {
+		t.Fatalf("the splice left %v, want the following table alone", after)
+	}
+	if got, want := tableCellTexts(t, after), [][]string{{"L"}, {"P", "Q"}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("after the splice the following table holds %q, want %q", got, want)
+	}
+	padded, err := PadTables(after, 0, 0, cut, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tableCellTexts(t, padded), [][]string{{"L", ""}, {"P", "Q"}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("the following table's padded rows = %q, want %q", got, want)
+	}
+}
+
+func TestSpliceKeepsTheEmptyRowOfATableItKeepsWhole(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	paragraph := func(value string) *Node { return &Node{Type: "paragraph", Children: []*Node{text(value)}} }
+	table := &Node{Type: "table", Children: []*Node{
+		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{paragraph("a")}}}},
+		{Type: "table_row"},
+	}}
+	doc := &Node{Type: "doc", Children: []*Node{
+		paragraph("Intro QQ"),
+		{Type: "blockquote", Children: []*Node{paragraph("ZZx"), table}},
+	}}
+	start, err := FindQuote(doc, "QQ", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := FindQuote(doc, "ZZ", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := ValidateDocument(doc, "Splice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, cut, err := valid.SpliceCut(Range{From: start.From, To: end.To}, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
+	if err != nil {
+		t.Fatalf("splicing beside a table whose body row is empty: %v", err)
+	}
+	if got, want := tableCellTexts(t, after), [][]string{{"a"}, {}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("after the splice the kept table holds %q, want %q", got, want)
+	}
+	padded, err := PadTables(after, 0, len(after.Children)-1, cut, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tableCellTexts(t, padded), [][]string{{"a"}, {""}}; !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("the kept table's padded rows = %q, want %q", got, want)
+	}
+}
+
+func TestPadTablesPadsEveryTableInsideAChangedBlock(t *testing.T) {
+	t.Parallel()
+	first := shortTableForPadding(2, 1).Children[0]
+	second := shortTableForPadding(3, 1).Children[0]
+	untouched := &Node{Type: "paragraph"}
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: []*Node{first, second}}, untouched}}
+	padded, err := PadTables(doc, 0, 0, CutRows{}, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, width := range []int{2, 3} {
+		table := padded.Children[0].Children[index]
+		if got := len(table.Children[1].Children); got != width {
+			t.Errorf("nested table %d's body row holds %d cells, want %d", index, got, width)
+		}
+		if got := len(doc.Children[0].Children[index].Children[1].Children); got != 1 {
+			t.Errorf("padding changed nested input table %d's body row to %d cells", index, got)
+		}
+	}
+	if padded.Children[1] != untouched {
+		t.Fatal("padding copied a document-level block outside the changed range")
+	}
+}
+
+func TestPadTablesStopsAtTheFirstNestedTablePastTheBudget(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "blockquote", Children: []*Node{
+		shortTableForPadding(70, 70).Children[0],
+		shortTableForPadding(80, 80).Children[0],
+		shortTableForPadding(2, 1).Children[0],
+	}}}}
+	budget := NewWriteBudget()
+	padded, err := PadTables(doc, 0, 0, CutRows{}, budget)
+	if !errors.Is(err, ErrTablePadding) || !strings.Contains(err.Error(), "table 2") || padded != nil {
+		t.Fatalf("padding nested tables = %v, %v, want nil and ErrTablePadding naming table 2", padded, err)
+	}
+	if budget.tables != 2 {
+		t.Fatalf("padding charged %d tables, want 2, stopping at the refused table", budget.tables)
+	}
+	for index, table := range doc.Children[0].Children {
+		if got := len(table.Children[1].Children); got != 1 {
+			t.Errorf("padding changed nested input table %d's body row to %d cells", index, got)
+		}
+	}
+}
+
+func tableCellTexts(t *testing.T, doc *Node) [][]string {
+	t.Helper()
+	var rows [][]string
+	Walk(doc, func(node *Node) bool {
+		if node.Type != "table" {
+			return true
+		}
+		for _, row := range node.Children {
+			cells := make([]string, 0, len(row.Children))
+			for _, cell := range row.Children {
+				cells = append(cells, TextContent(cell))
+			}
+			rows = append(rows, cells)
+		}
+		return false
+	})
+	if rows == nil {
+		t.Fatal("the document holds no table")
+	}
+	return rows
 }
 
 func shortTableForPadding(width, bodyRows int) *Node {
@@ -397,14 +772,12 @@ func emptyTableCellForPadding(kind string) *Node {
 	return &Node{Type: kind, Children: []*Node{{Type: "paragraph"}}}
 }
 
-// Each table with a block id lists every block id below it once, in document order: not its own,
-// not an inline node's, and not twice for an id two of its blocks carry. A table without an id has
-// no entry.
 func TestTableDescendantIDsListsEachTablesBlockIDsOnce(t *testing.T) {
+	t.Parallel()
 	block := func(typ, id string, children ...*Node) *Node {
 		node := &Node{Type: typ, Children: children}
 		if id != "" {
-			node.Attrs = Attrs{BlockIDAttr: id}
+			node.Attrs.BlockID = Some(id)
 		}
 		return node
 	}
@@ -414,7 +787,7 @@ func TestTableDescendantIDsListsEachTablesBlockIDsOnce(t *testing.T) {
 		}
 		return block(typ, cellID, block("paragraph", paragraphID, inline...))
 	}
-	image := &Node{Type: "image", Attrs: Attrs{BlockIDAttr: "image", "src": "https://example.com/i.png"}}
+	image := &Node{Type: "image", Attrs: Attrs{BlockID: Some("image"), Core: ImageAttrs{Src: Some("https://example.com/i.png")}}}
 	first := block("table", "t1",
 		block("table_header_row", "t1-head", cell("table_header", "t1-h1", "t1-h1-p"), cell("table_header", "", "t1-h2-p")),
 		block("table_row", "t1-row1", cell("table_cell", "dup", "t1-c1-p", image), cell("table_cell", "dup", "t1-c2-p")),

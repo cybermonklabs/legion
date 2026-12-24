@@ -15,7 +15,7 @@ see the same issues, in the same state, as they change. Every change Dispatch re
 event that agents can subscribe to; [how the pieces fit together](/legion/how-it-fits/) shows where
 Dispatch sits beside Legion and the Secrets Broker.
 
-![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, a decision block, open in its own document on the right.](/legion/media/dispatch/inbox.png)
+![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.](/legion/media/dispatch/inbox.png)
 
 ## Who uses it
 
@@ -36,7 +36,7 @@ Dispatch sits beside Legion and the Secrets Broker.
 | **Agents** | The agents connected right now. You can message one, or broadcast to many. |
 | **Delivery** | How work reaches production: a timeline of merges and deploys, with the delivery measures and their targets above it. **Pipeline**, beside it, times each CI and deploy step over the last seven days. |
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |
-| **Settings** | Projects, repository mappings, architecture sources, and the tokens your agents use. |
+| **Settings** | Projects with their default assignees and default repositories, architecture sources, and the tokens your agents use. |
 
 The sidebar links the Inbox, Agents, your pinned issues, every project, and Settings. The Inbox
 entry shows one count: the open asks that wait on you, plus the
@@ -53,6 +53,16 @@ has replied to you and you have not read it.
    **Ask back** instead. [The Inbox and asks](/legion/dispatch/inbox-and-asks/) explains both.
 3. **Open its issue.** Choose the issue name at the top of the ask, or press `o` on a focused row.
    Read the Spec tab, then press `?` to see every keyboard shortcut on that page.
+
+## Install Dispatch
+
+On Android, open Dispatch in Chrome and choose the install option in the browser menu.
+On a computer, open Dispatch in Chrome or Edge and choose the install option in the browser menu.
+On an iPhone running iOS 16.4 or later, open Dispatch in Safari and choose **Share**, then **Add to Home Screen**.
+The Dispatch icon opens the same pages in a separate window.
+
+If you open a link while signed out, Dispatch returns to that page after you sign in.
+If you cannot sign in again from the Home Screen app, sign in to Dispatch in Safari, then remove and add the Home Screen icon again.
 
 ## Where to go next
 

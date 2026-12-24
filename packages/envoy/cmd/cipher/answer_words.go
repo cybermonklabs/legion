@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/answer_words.go
-//
-// How the request, status and exec forms word a broker's answer about a request: who decides it and
-// where, the broker's sentence about it, and its id, each as the broker's address lets its answer
-// print (cipheraddr.Address.Words), and the command that reads it again.
 package main
 
 import (
@@ -15,12 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// reportPending says, once, before the exec form's wait, who decides the request — a person, or
-// the model judge while it holds the request — where the secrets it would inject come from (src),
-// and on which page of the broker a person decides it when its answer names one (waitingOn).
-// shownID is the request's id as the exec form prints it.
 func reportPending(stderr io.Writer, base cipheraddr.Address, shownID string, approver *string, brokerPage string, judging bool, wait time.Duration, src source) {
 	fmt.Fprintf(stderr, "agent-secrets: request %s to %s is waiting for approval; waiting up to %s\n", shownID, src, wait)
 	fmt.Fprintf(stderr, "agent-secrets: %s\n", waitingOn(base, approver, brokerPage, judging))
@@ -79,11 +71,27 @@ func deniedBecause(base cipheraddr.Address, detail *string) string {
 	return ": " + base.Words(*detail)
 }
 
-// printDetail writes the broker's own sentence about a request, the one the request row keeps as
-// its decision_detail, as the "detail: <text>" line the request and status forms both end with,
-// as the broker's address base lets its answer print (cipheraddr.Address.Words). A broker that
-// recorded none, and one from before the field, writes no line at all, so such an answer reads
-// exactly as it always has.
+func pilotGrantDecisionWords(base cipheraddr.Address, result RequestResult) string {
+	switch result.State {
+	case "pending":
+		return "the pilot grant is pending approval; the relay will not wait"
+	case "denied":
+		detail := result.Detail
+		if detail != nil {
+			detail = new(record.ClipArgument(*detail))
+		}
+		return "the broker denied the pilot grant" + deniedBecause(base, detail)
+	case "cancelled":
+		return "the broker cancelled the pilot grant request"
+	case "expired":
+		return "the pilot grant request expired"
+	case "granted":
+		return "the broker granted the request without a valid grant ID"
+	default:
+		return "the broker returned an unexpected state for the pilot grant request"
+	}
+}
+
 func printDetail(stdout io.Writer, base cipheraddr.Address, detail *string) {
 	if detail == nil {
 		return
@@ -91,19 +99,8 @@ func printDetail(stdout io.Writer, base cipheraddr.Address, detail *string) {
 	fmt.Fprintf(stdout, "detail: %s\n", base.Words(*detail))
 }
 
-// brokerIDShape is the shape of an id the broker makes: a lower-case UUID, which it gives every
-// request, grant and enrollment (uuid.NewString, uuid.New) and every launcher credential.
 var brokerIDShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// idWords is id, a request's, grant's, enrollment's or launcher credential's id the broker
-// answered, as a message prints it: as base lets the broker's words print
-// (cipheraddr.Address.Words), and beside an address that does not let them print, still whole where
-// it has the shape of an id the broker makes (brokerIDShape), the address could carry no
-// credential (plainAddress) and it does not hold the id (addressHolds). Such an id is no
-// credential, and a person needs it to follow the request (statusHint) beside an address Clean
-// refuses only for its host, such as one with an underscore or a trailing dot. An id the address
-// holds is the one value an answerer there could echo to have it print - a password that is a
-// UUID, as many API tokens are - so it prints as Words.
 func idWords(base cipheraddr.Address, id string) string {
 	if !base.Clean() && brokerIDShape.MatchString(id) && plainAddress(base) && !addressHolds(base, id) {
 		return id
@@ -111,10 +108,6 @@ func idWords(base cipheraddr.Address, id string) string {
 	return base.Words(id)
 }
 
-// plainAddress reports whether base, as written, has no user info, no query, no fragment and no
-// percent sign: the places a credential goes, and the one escape that would let the text this
-// checks differ from what the client sends (url.Parse takes a malformed escape in a query, and
-// net/http sends the decoded user info). The hosts the id exception is for carry none of these.
 func plainAddress(base cipheraddr.Address) bool {
 	raw := base.Raw()
 	parsed, err := url.Parse(raw)
@@ -122,24 +115,16 @@ func plainAddress(base cipheraddr.Address) bool {
 		parsed.Fragment == "" && !strings.ContainsAny(raw, "%@?#")
 }
 
-// addressHolds reports whether id, a UUID, occurs in the address's own text (base.Raw, its path
-// among it), in any case and with or without its dashes: the forms in which an answerer there
-// could echo a part of the address as an id.
 func addressHolds(base cipheraddr.Address, id string) bool {
 	bare := strings.ReplaceAll(id, "-", "")
 	return strings.Contains(strings.ReplaceAll(strings.ToLower(base.Raw()), "-", ""), bare)
 }
 
-// statusHint is the command that reads requestID's state again, as a person pastes it: agent-secrets
-// status and the id, quoted for the shell, where the id prints as it is (idWords); beside a clean
-// address, an id with a control character in it Go-quoted, as the lines before it print it; and
-// beside an address that is not clean, for an id that does not print, the form to run and that
-// its id is not printed, since a command with no id would not run.
 func statusHint(base cipheraddr.Address, requestID string) string {
 	shown := idWords(base, requestID)
 	switch {
 	case shown == requestID:
-		return "Check it with: agent-secrets status " + shellWord(requestID)
+		return "Check it with: agent-secrets status " + shellword.Word(requestID)
 	case base.Clean():
 		return "Check it with: agent-secrets status " + shown
 	}

@@ -7,13 +7,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// readInvariant counts, per room, the settlements whose version reused the rendering of the tree
-// they read and those that rendered their version again (requireReadUnchangedWhenReused), and
-// requireCounts checks those counts. read holds, per room, the tree its latest settlement read, as
-// Node.JSON encoded it then.
-// Settlements run on timer goroutines as well as the test's, so mu guards every field.
 type readInvariant struct {
 	mu       sync.Mutex
 	read     map[string][]byte
@@ -21,12 +17,6 @@ type readInvariant struct {
 	rendered map[string]int
 }
 
-// requireReadUnchangedWhenReused fails the test whenever a settlement of service versions the
-// rendering it made of the tree it read while that tree has changed since the read. The version
-// takes that rendering only when nothing changed the tree in place, so a settlement that changes
-// it without recording the change (changedTree) would version a document the tree no longer
-// holds. A tree Node.JSON cannot encode fails the test as well. The returned readInvariant counts
-// the settlements that reused the rendering and those that rendered again, for requireCounts.
 func requireReadUnchangedWhenReused(t *testing.T, service *Service) *readInvariant {
 	t.Helper()
 	invariant := &readInvariant{
@@ -67,15 +57,13 @@ func requireReadUnchangedWhenReused(t *testing.T, service *Service) *readInvaria
 			t.Errorf("a settlement of room %s reused the rendering of the tree it read, which changed after the read:\nread:    %s\nversion: %s", room, before, after)
 		}
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		service.afterSettleTreeRead = nil
 		service.beforeSettleVersionRender = nil
 	})
 	return invariant
 }
 
-// requireCounts fails the test unless exactly reuses of room's settlements reused the rendering of
-// their read and exactly renders of them rendered their version again.
 func (i *readInvariant) requireCounts(t *testing.T, room string, reuses, renders int) {
 	t.Helper()
 	i.mu.Lock()
@@ -86,15 +74,12 @@ func (i *readInvariant) requireCounts(t *testing.T, room string, reuses, renders
 	}
 }
 
-// A settlement that writes nothing into the room versions the rendering it made of the tree it
-// read, and the tree is unchanged by the step it takes before that: its reconciliation of an ask
-// block that matches its row, which repairs nothing. The document holds that block, and the
-// settlement under test versions a plain text edit.
+// If this test fails because it is brittle, delete it.
 func TestSettlementReusesTheRenderOnlyOfAnUntouchedRead(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nThe quick brown fox.\n")
-	// The first settlement stamps the blocks' ids and indexes the ask block's row.
 	settleCurrentGeneration(t, service, artifactID)
 	if ask := blockAskOn(t, service, artifactID, "ask-block"); ask.State != "open" {
 		t.Fatalf("the ask block's row is %q, want open", ask.State)

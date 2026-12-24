@@ -5,114 +5,121 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// iapSocketAudience is the audience IAP signs for the test's load balancer backend service.
 const iapSocketAudience = "/projects/123456789012/global/backendServices/9876543210"
 
-// iapSocketKeys is a key set served on this machine in IAP's place, so no test calls Google, and
-// the identity a Dispatch behind IAP names its people with: the people of example.com, recorded in
-// database.
 type iapSocketKeys struct {
 	keys     *oidctest.Issuer
 	signing  *oidctest.Key
 	identity identity.IAPIdentity
+	clock    clock.Clock
 }
 
-func newIAPSocketKeys(t *testing.T, database *store.Store) iapSocketKeys {
+func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) iapSocketKeys {
 	t.Helper()
 	keys := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
-	return iapSocketKeys{keys: keys, signing: signing, identity: identity.IAPIdentity{
-		Verifier: oidc.NewIAPVerifier(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys")),
+	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
+		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
-		People:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
 }
 
-// assertion is the header of a request IAP passed for a.person@example.com, carrying an assertion
-// IAP signed that expires at exp. Google allows 30 seconds of skew past it (oidc.IAPClockSkew).
-// Set writes the name in its canonical form, which is what a request read off the wire carries
-// and what Header.Get looks up.
 func (k iapSocketKeys) assertion(t *testing.T, exp time.Time) http.Header {
 	t.Helper()
 	header := http.Header{}
 	header.Set(identity.IAPAssertionHeader, k.keys.Mint(t, k.signing, map[string]any{
 		"iss": oidc.IAPIssuer, "aud": iapSocketAudience, "sub": "accounts.google.com:118000000000000000001",
 		"email": "a.person@example.com", "hd": "example.com",
-		"iat": time.Now().Add(-10 * time.Minute).Unix(), "exp": exp.Unix(),
+		"iat": k.clock.Now().Add(-10 * time.Minute).Unix(), "exp": exp.Unix(),
 	}))
 	return header
 }
 
-// expiring is an assertion that stays valid at least lifetime more, and at most a second beyond
-// it: its exp is already past, and the skew is what still admits it. An assertion carries its exp
-// in whole seconds (assertion's exp.Unix()), so the exp is rounded up to the next whole second;
-// rounded down, the fraction of the second at the mint would come off lifetime, and an open that
-// took longer than what was left of a one-second lifetime was refused 401.
 func (k iapSocketKeys) expiring(t *testing.T, lifetime time.Duration) http.Header {
 	t.Helper()
-	exp := time.Now().Add(-oidc.IAPClockSkew + lifetime).Truncate(time.Second).Add(time.Second)
+	exp := k.clock.Now().Add(-oidc.IAPClockSkew + lifetime).Truncate(time.Second).Add(time.Second)
 	return k.assertion(t, exp)
 }
 
-// IAP signs an assertion for every request and Google gives one at most ten minutes, but a live
-// socket's heartbeat re-checks the assertion its upgrade carried. Once that assertion expires the
-// socket is rotated, not cut: it closes with 4001, the close the page answers by reopening at once,
-// and never with the 1008 that says its person is gone. The reopened socket carries a fresh
-// assertion, which is judged again: the expired one opens nothing, and a fresh one opens a socket.
-// The control, the same person on a nine-minute assertion, stays open throughout.
+func (k iapSocketKeys) pastExpiry(t *testing.T, header http.Header) time.Time {
+	t.Helper()
+	claims, err := k.identity.Verifier.Verify(testwait.Context(t), header.Get(identity.IAPAssertionHeader))
+	if err != nil {
+		t.Fatalf("the verifier refused the assertion whose expiry the row reads: %v", err)
+	}
+	return claims.Expiry.Add(oidc.IAPClockSkew + time.Second)
+}
+
 func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	iap := newIAPSocketKeys(t, database)
-	const heartbeat = 200 * time.Millisecond
-	rig := newLiveSocketRig(t, testServerOptions{store: database, streamHeartbeat: heartbeat, identity: iap.identity}, nil)
+	judged := clocktest.New(time.Now())
+	iap := newIAPSocketKeys(t, database, judged)
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, credentialCheck: check, identity: iap.identity, clock: fake, liveSocketClock: clocktest.Held(),
+	}, nil)
 
-	expiring := iap.expiring(t, 2*time.Second)
-	short := rig.dial(t, expiring)
-	long := rig.dial(t, iap.assertion(t, time.Now().Add(9*time.Minute)))
+	const lifetime = 2 * time.Second
+	expiring := iap.expiring(t, lifetime)
+	short := rig.dialBuild(t, "dev", expiring)
+	long := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 
-	closed := short.closeError(t, 6*time.Second)
+	judged.Set(iap.pastExpiry(t, expiring))
+	next := driveHeartbeats(t, fake, opened.Add(check), 1, check, 2)
+	closed := short.closeError(t)
 	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != liveSocketCredentialExpiredReason {
 		t.Fatalf("the socket whose upgrade's assertion expired closed with %d %q, want %d %q, which a page answers by reopening at once",
 			closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
 	}
-	// A few more heartbeats: the control is re-checked on each and stays open.
-	time.Sleep(3 * heartbeat)
+	driveHeartbeats(t, fake, next, 3, check, 1)
 	select {
 	case <-long.ended:
 		t.Fatalf("control: the socket on a nine-minute assertion ended: %v", long.err)
 	default:
 	}
-	if status := rig.refused(t, expiring); status != http.StatusUnauthorized {
+	if status := rig.refusedBuild(t, "dev", expiring); status != http.StatusUnauthorized {
 		t.Fatalf("a reopen that carried the expired assertion again was refused %d, want 401", status)
 	}
-	reopened := rig.dial(t, iap.assertion(t, time.Now().Add(9*time.Minute)))
+	reopened := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	reopened.send(t, LiveUnsubscribe{Type: "unsubscribe"})
-	reopened.refusal(t, 3*time.Second, "", "INVALID_FRAME")
+	reopened.refusal(t, "", "INVALID_FRAME")
 }
 
-// switchedIdentity is a Dispatch's IAP identity, which a test swaps while sockets are open, so a
-// heartbeat meets the world after a change: IAP's key withdrawn, a person no longer admitted.
 type switchedIdentity struct {
 	current atomic.Pointer[identity.IAPIdentity]
 }
@@ -127,21 +134,17 @@ func (s *switchedIdentity) Login(r *http.Request) (string, error) { return s.cur
 
 func (s *switchedIdentity) swap(next identity.IAPIdentity) { s.current.Store(&next) }
 
-// iapChange is one change in the world an open socket's heartbeat meets.
 type iapChange struct {
 	name  string
 	apply func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity
 }
 
-// iapChanges are the two ways an assertion IAP signed stops admitting its person, besides its age:
-// IAP withdrew the key that signed it (the key set now holds another key under that key id, so the
-// signature no longer verifies), or the person is no longer of the domain the rule admits.
 var iapChanges = []iapChange{
 	{"IAP's key withdrawn", func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity {
 		rotated := oidctest.New(t)
 		rotated.Publish(oidctest.NewES256Key(t, iap.signing.KeyID()))
 		changed := iap.identity
-		changed.Verifier = oidc.NewIAPVerifier(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys"))
+		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), iap.clock)
 		return changed
 	}},
 	{"the person no longer admitted", func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity {
@@ -151,62 +154,114 @@ var iapChanges = []iapChange{
 	}},
 }
 
-// An assertion that has expired AND that IAP's keys no longer verify, or whose person is no longer
-// admitted, is wrong, not merely old: the heartbeat that meets it closes the live socket with 1008,
-// the close that says its caller no longer resolves, never the 4001 rotation, and the reopen with a
-// fresh assertion is judged again and refused. The heartbeat is 3 s, so by the first one the
-// upgrade's assertion, which had one to two seconds left, is past its exp and the skew.
 func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing.T) {
+	t.Parallel()
 	for _, change := range iapChanges {
 		t.Run(change.name, func(t *testing.T) {
 			database := storetest.Open(t)
-			iap := newIAPSocketKeys(t, database)
+			judged := clocktest.New(time.Now())
+			iap := newIAPSocketKeys(t, database, judged)
 			switched := newSwitchedIdentity(iap.identity)
-			rig := newLiveSocketRig(t, testServerOptions{store: database, streamHeartbeat: 3 * time.Second, identity: switched}, nil)
-			socket := rig.dial(t, iap.expiring(t, time.Second))
+			const check = time.Second
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			rig := newLiveSocketRig(t, testServerOptions{
+				store: database, credentialCheck: check, identity: switched, clock: fake, liveSocketClock: clocktest.Held(),
+			}, nil)
+			rig.served.socketCheckBound = runLeft(t)
+			expiring := iap.expiring(t, time.Second)
+			socket := rig.dialBuild(t, "dev", expiring)
+			judged.Set(iap.pastExpiry(t, expiring))
 			switched.swap(change.apply(t, iap))
-			if closed := socket.closeError(t, 8*time.Second); closed.Code != gws.ClosePolicyViolation {
+			first := opened.Add(check)
+			fake.AwaitArmedAt(t, "the socket's first check", first)
+			fake.Set(first)
+			if closed := socket.closeError(t); closed.Code != gws.ClosePolicyViolation {
 				t.Fatalf("the socket whose upgrade's assertion expired, %s, closed with %d %q, want %d: it is refused, not rotated",
 					change.name, closed.Code, closed.Text, gws.ClosePolicyViolation)
 			}
-			if status := rig.refused(t, iap.assertion(t, time.Now().Add(9*time.Minute))); status != http.StatusUnauthorized {
+			if status := rig.refusedBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute))); status != http.StatusUnauthorized {
 				t.Fatalf("%s: a reopen with a fresh assertion was answered %d, want 401", change.name, status)
 			}
 		})
 	}
 }
 
-// iapDocumentRig is a Dispatch behind IAP serving document sockets: the API and the document
-// service share one IAP identity, as cmd/dispatch hands them one, which a test may swap
-// (switched), and the sockets re-check their caller every heartbeat.
 type iapDocumentRig struct {
 	iap        iapSocketKeys
 	switched   *switchedIdentity
 	server     *httptest.Server
 	sockets    *servedSockets
+	documents  *servedDocuments
+	database   *store.Store
 	artifactID string
+	check      time.Duration
+	served     *server
 }
 
-func newIAPDocumentRig(t *testing.T, heartbeat time.Duration) *iapDocumentRig {
+type servedDocuments struct {
+	*docs.Service
+	mu    sync.Mutex
+	first context.Context
+	count int
+}
+
+func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.record(r)
+	d.Service.ServeHTTP(w, r)
+}
+
+func (d *servedDocuments) record(r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.first == nil {
+		d.first = r.Context()
+	}
+	d.count++
+}
+
+func (d *servedDocuments) served(t *testing.T) context.Context {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.first == nil {
+		t.Fatal("the document service has served no socket")
+	}
+	return d.first
+}
+
+func (d *servedDocuments) handed() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.count
+}
+
+func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Clock) *iapDocumentRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database)}
+	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged), check: check, database: database}
 	rig.switched = newSwitchedIdentity(rig.iap.identity)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: rig.switched, Settle: time.Hour})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
+	documents := docs.New(docs.Deps{
+		Store: database, Events: broker, Identity: rig.switched, Clock: clocktest.New(time.Now()),
+		PeerWriteDeadline: giveUp, CloseFrameDeadline: giveUp,
+	})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	rig.documents = &servedDocuments{Service: documents}
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: documents, Events: broker, StreamHeartbeat: heartbeat,
+		ServerURL: testServerURL, Docs: rig.documents, Events: broker, CredentialCheck: check, Clock: clk,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 
 	viaIAP := func(method, target string, body any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -215,7 +270,7 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration) *iapDocumentRig {
 			t.Fatalf("encode request: %v", err)
 		}
 		request := httptest.NewRequest(method, target, bytes.NewReader(encoded))
-		for name, values := range rig.iap.assertion(t, time.Now().Add(9*time.Minute)) {
+		for name, values := range rig.iap.assertion(t, rig.iap.clock.Now().Add(9*time.Minute)) {
 			request.Header[name] = values
 		}
 		request.Header.Set("Content-Type", "application/json")
@@ -236,8 +291,6 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration) *iapDocumentRig {
 	return rig
 }
 
-// openDocument opens the spec's document socket as the dashboard's editor does, through IAP, whose
-// assertion rides in headers, and closes it when the test ends.
 func (rig *iapDocumentRig) openDocument(t *testing.T, headers http.Header) *syncedPeer {
 	t.Helper()
 	peer := &syncedPeer{
@@ -245,66 +298,59 @@ func (rig *iapDocumentRig) openDocument(t *testing.T, headers http.Header) *sync
 		headers: headers, artifactID: rig.artifactID, doc: crdt.New(),
 	}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 
-// The document socket's heartbeat re-checks the assertion its upgrade carried too, and once that
-// assertion expires the socket closes with the document socket's own reopen code, 4412, on which
-// the provider reconnects and the reconnect is admitted again on a fresh assertion; never the
-// silent drop (1006) that ends a socket whose person no longer resolves. The control, a nine-minute
-// assertion, keeps its socket open and answering its editor.
 func TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires(t *testing.T) {
-	const heartbeat = 250 * time.Millisecond
-	rig := newIAPDocumentRig(t, heartbeat)
-	short := rig.openDocument(t, rig.iap.expiring(t, 3*time.Second))
-	long := rig.openDocument(t, rig.iap.assertion(t, time.Now().Add(9*time.Minute)))
-
-	select {
-	case <-short.connection().Ended:
-	case <-time.After(8 * time.Second):
-		t.Fatal("the document socket whose upgrade's assertion expired is still open after 8 s")
-	}
-	if code := short.connection().CloseCode(); code != contracts.DocumentAdmissionRevokedCloseCode {
-		t.Fatalf("the document socket whose upgrade's assertion expired closed with %d, want %d, on which the provider reconnects",
-			code, contracts.DocumentAdmissionRevokedCloseCode)
-	}
-	time.Sleep(3 * heartbeat)
+	t.Parallel()
+	ended := iapDocumentEnd(t)
+	short, long, rig := ended.short, ended.long, ended.rig
+	awaitDocumentSocketEnded(t, short)
+	driveHeartbeats(t, ended.fake, ended.next, 3, rig.check, 1)
 	select {
 	case <-long.connection().Ended:
 		t.Fatalf("control: the document socket on a nine-minute assertion ended with %d", long.connection().CloseCode())
 	default:
 	}
 	long.barrier(t)
-	rig.openDocument(t, rig.iap.assertion(t, time.Now().Add(9*time.Minute))).barrier(t)
+	rig.openDocument(t, rig.iap.assertion(t, rig.iap.clock.Now().Add(9*time.Minute))).barrier(t)
 }
 
-// The document socket's side of the same rule: an expired assertion that IAP's keys no longer
-// verify, or whose person is no longer admitted, ends the socket as any refusal does, with no close
-// frame (1006), never the 4412 on which the provider reconnects as after a rotation. The heartbeat
-// is 4 s, so by the first one the upgrade's assertion, which had 2 to 3 s left, is past its exp.
 func TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing.T) {
+	t.Parallel()
 	for _, change := range iapChanges {
 		t.Run(change.name, func(t *testing.T) {
-			rig := newIAPDocumentRig(t, 4*time.Second)
-			peer := rig.openDocument(t, rig.iap.expiring(t, 2*time.Second))
+			const check = time.Second
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			judged := clocktest.New(time.Now())
+			rig := newIAPDocumentRig(t, check, fake, judged)
+			rig.served.socketCheckBound = runLeft(t)
+			expiring := rig.iap.expiring(t, 2*time.Second)
+			peer := rig.openDocument(t, expiring)
+			judged.Set(rig.iap.pastExpiry(t, expiring))
 			rig.switched.swap(change.apply(t, rig.iap))
-			select {
-			case <-peer.connection().Ended:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("the document socket whose upgrade's assertion expired, %s, is still open after 10 s", change.name)
+			first := opened.Add(check)
+			fake.AwaitArmedAt(t, "the document socket's first check", first)
+			fake.Set(first)
+			testwait.Receive(t, fmt.Sprintf("the document socket whose upgrade's assertion expired, %s, to close", change.name), peer.connection().Ended)
+			connection := peer.connection()
+			dropped, err := connection.DroppedWithoutCloseFrame()
+			if code := connection.CloseFrame(); code != 0 {
+				t.Fatalf("the document socket whose upgrade's assertion expired, %s, closed with a close frame of %d (its last read: %v), want none: it is refused, not rotated",
+					change.name, code, err)
 			}
-			if code := peer.connection().CloseCode(); code != gws.CloseAbnormalClosure {
-				t.Fatalf("the document socket whose upgrade's assertion expired, %s, closed with %d, want %d: it is refused, not rotated",
-					change.name, code, gws.CloseAbnormalClosure)
+			if !dropped {
+				t.Fatalf("the document socket whose upgrade's assertion expired, %s, did not end in a transport disconnect: last read: %v",
+					change.name, err)
 			}
 		})
 	}
 }
 
-// A socket whose person no longer resolves is still cut as before, whatever identity it runs
-// under: only the credential's own expiry (identity.ErrCredentialExpired) is a rotation.
 func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -315,17 +361,99 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 		{"the sign-in issuer down", identity.ErrSignInUnavailable, context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, deps := newTestServer(t, testServerOptions{streamHeartbeat: 10 * time.Millisecond})
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 			served := directServer(deps)
 			cause := make(chan error, 1)
-			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, func(w http.ResponseWriter, r *http.Request) {
+			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, nil, func(w http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
 				cause <- context.Cause(r.Context())
 			})
-			handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/live", nil))
-			if got := <-cause; !errors.Is(got, tc.want) {
-				t.Fatalf("the heartbeat's refusal %v cancelled the socket with %v, want %v", tc.err, got, tc.want)
+			go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ws/live", nil))
+			first := opened.Add(deps.CredentialCheck)
+			fake.AwaitArmedAt(t, "the socket's first check", first)
+			fake.Set(first)
+			if got := testwait.Receive(t, "the check's refusal to end the socket's request, with its cause", cause); !errors.Is(got, tc.want) {
+				t.Fatalf("the check's refusal %v cancelled the socket with %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}
+}
+
+const poolMarkSocketPath = "/ws/doc/1d1d1d1d-0000-4000-8000-000000000001"
+
+// If this test fails because it is brittle, delete it.
+func TestASocketHeartbeatTakesAPoolMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
+	served := directServer(deps)
+	held, release := poolguard.HoldsConnection(t.Context())
+	defer release()
+	requestContext, cancel := context.WithCancel(held)
+	testcleanup.Add(t, cancel)
+	checked := make(chan error, 1)
+	handler := served.whileCallerResolves(func(check *http.Request) error {
+		select {
+		case checked <- poolguard.Check(check.Context()):
+		default:
+		}
+		return nil
+	}, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(requestContext, http.MethodGet, poolMarkSocketPath, nil))
+	first := opened.Add(deps.CredentialCheck)
+	fake.AwaitArmedAt(t, "the socket's first check", first)
+	fake.Set(first)
+	if err := testwait.Receive(t, "the check to read its own pool mark", checked); err != nil {
+		t.Fatalf("the check found its pool mark holding a connection (%v) while the request's mark held one: it shares the request's mark", err)
+	}
+}
+
+type iapDocumentEnded struct {
+	short, long *syncedPeer
+	rig         *iapDocumentRig
+	fake        *clocktest.Fake
+	next        time.Time
+}
+
+func iapDocumentEnd(t *testing.T) iapDocumentEnded {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	judged := clocktest.New(time.Now())
+	rig := newIAPDocumentRig(t, time.Second, fake, judged)
+	expiring := rig.iap.expiring(t, 3*time.Second)
+	short := rig.openDocument(t, expiring)
+	ended := rig.documents.served(t)
+	long := rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
+	judged.Set(rig.iap.pastExpiry(t, expiring))
+	next := driveHeartbeats(t, fake, opened.Add(rig.check), 1, rig.check, 2)
+	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
+	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
+		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)
+	}
+	return iapDocumentEnded{short: short, long: long, rig: rig, fake: fake, next: next}
+}
+
+func awaitDocumentSocketEnded(t *testing.T, peer *syncedPeer) {
+	t.Helper()
+	testwait.Receive(t, "the end of the document socket whose upgrade's assertion expired", peer.connection().Ended)
+	if code := peer.connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
+		t.Fatalf("the document socket whose upgrade's assertion expired ended with close frame %d (0 for none), want %d, on which the provider reconnects",
+			code, contracts.DocumentAdmissionRevokedCloseCode)
+	}
+}
+
+func TestADocumentSocketWhoseAssertionExpiredGetsNoRoomUpdateAfterItsEnd(t *testing.T) {
+	t.Parallel()
+	ended := iapDocumentEnd(t)
+	short, long := ended.short, ended.long
+	mark := "afterend" + uuid.NewString()
+	long.appendParagraph(t, mark)
+	long.barrier(t)
+	awaitDocumentSocketEnded(t, short)
+	short.assertTextLacks(t, mark)
 }

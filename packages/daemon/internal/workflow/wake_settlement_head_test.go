@@ -12,15 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// wakeRecordAt records the wake rig's pull request at head, as newWakeRig records it at head1:
-// open, with no settlement and no head run.
 func wakeRecordAt(t *testing.T, rig wakeRig, head string) {
 	t.Helper()
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: head, Failing: []string{}})
 }
 
-// noWake fails the test unless the outbox holds no start row and LEGION-208 no resume, after what.
 func noWake(t *testing.T, rig wakeRig, what string) {
 	t.Helper()
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
@@ -31,29 +28,11 @@ func noWake(t *testing.T, rig wakeRig, what string) {
 	}
 }
 
-// A settlement wakes a released worker only where it is the settlement checks applies for the
-// record's head (dispatch://INFRA-4135 R4), on the wake rig (LEGION-208 implementing, its pull
-// request #42 at head1, its implementer released), in each way the record comes to stand at head1:
-// as the rig records it, from head0 by its push and its synchronize, and from head0 by a
-// synchronize whose push has not arrived, which opens a head run and already makes head1 the
-// record's head, so a settlement of head1 stands on arrival:
-//
-//   - a settlement of head0, an old head, queues no start row and records no resume;
-//   - a settlement of head1 then wakes the implementer once;
-//   - with the pod released again after that wake (a new release, the claim released once more),
-//     the same settlement delivered again wakes nobody, since it applies nothing;
-//   - and a settlement of head1 at a later generation then wakes the implementer a second time,
-//     so the release did let a wake through and the redelivery was turned away by the rule alone.
-//
-// Negative control: at ac57d598 the wake reads no head, so the settlement of head0 wakes the
-// implementer with a task naming head0 the head, and the redelivery after the second release
-// wakes it a second time.
 func TestWakeOnSettlementOfAnOldHeadWakesNobody(t *testing.T) {
+	t.Parallel()
 	const dev = "legion-implementer[bot]"
 	for _, tc := range []struct {
-		name string
-		// from is the head the record is put at before the facts of before, "" for the rig's own
-		// head1.
+		name    string
 		from    string
 		before  []intake.Fact
 		runOpen bool
@@ -83,16 +62,20 @@ func TestWakeOnSettlementOfAnOldHeadWakesNobody(t *testing.T) {
 			rig.apply("head", settlement("head1", "build"))
 			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
 
-			// The pod comes back and is released again: a release that suspends the implementer,
-			// recorded after the wake's resume, which the next wake's take closes as the resume of
-			// a pod gone away (wakeReleased), and the claim released once more.
+			ran := wakeStarts(t, rig.pool)
+			outboxRan(t, rig.pool)
 			seedRelease(t, rig.pool, "implementer", wakeAt.Add(time.Minute))
 			claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "released")
 			rig.apply("head-again", settlement("head1", "build"))
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("supervise start rows after the settlement of head1 delivered again = %+v, want none: a redelivery applies nothing", starts)
+			}
+			if resumes := wakeResumes(t, rig.pool); len(resumes) != 1 || resumes[0] != [2]string{string(claim.RoleImplementer), pods.WakeChecks} {
+				t.Fatalf("pod resumes after the settlement of head1 delivered again = %v, want the first wake's alone", resumes)
+			}
 
 			rig.apply("head-later", laterSettlement("head1", 2))
-			if starts := wakeStarts(t, rig.pool); len(starts) != 2 || starts[1].Role != claim.RoleImplementer || !strings.Contains(starts[1].Task, "head1") {
+			if starts := append(ran, wakeStarts(t, rig.pool)...); len(starts) != 2 || starts[1].Role != claim.RoleImplementer || !strings.Contains(starts[1].Task, "head1") {
 				t.Fatalf("supervise start rows after a later settlement of head1 = %+v, want the first wake's and a second of the implementer naming head1", starts)
 			}
 			if resumes := wakeResumes(t, rig.pool); len(resumes) != 2 || resumes[1] != [2]string{string(claim.RoleImplementer), pods.WakeChecks} {
@@ -102,27 +85,12 @@ func TestWakeOnSettlementOfAnOldHeadWakesNobody(t *testing.T) {
 	}
 }
 
-// A settlement of a head the record has not reached yet, one that arrives before that head's
-// synchronize, stands for no head the record holds, so it wakes nobody (dispatch://INFRA-4135 R4),
-// on the wake rig with the implementer released and the record at head0, in each way it stands
-// there: with no head run open, and reached by a synchronize whose push has not arrived, so a head
-// run is open. The settlement of head1 queues no start row, records no resume and tells no role,
-// and checks' drop line names it as a settlement that stands for no head the record holds, with
-// the recorded head head0 and whether a head run is open (R6). Applying it once its head arrives
-// is dispatch://INFRA-4665's R3, not this rule's.
-//
-// The control is a settlement of head0, the head the record holds, which then wakes the
-// implementer once.
-//
-// Negative control: at ac57d598 the wake reads no head, so the settlement of head1 wakes the
-// implementer, and checks writes no drop line.
 func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
+	t.Parallel()
 	const dev = "legion-implementer[bot]"
-	// priorHead is the head the record held before head0's synchronize arrived.
 	const priorHead = "head-prior"
 	for _, tc := range []struct {
-		name string
-		// from is the head the record is put at before the facts of before.
+		name    string
 		from    string
 		before  []intake.Fact
 		runOpen bool
@@ -169,5 +137,106 @@ func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
 			rig.apply("head", settlement("head0", "build"))
 			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head0", "build")
 		})
+	}
+}
+
+func TestASettlementThatOnlyAddsSkippedChecksWakesNobody(t *testing.T) {
+	t.Parallel()
+	titled := func(id int64) []record.AttemptRun {
+		return []record.AttemptRun{{Name: "build", ID: 1}, wordedRun("pr-title", id, "success")}
+	}
+	rig := newWakeRig(t)
+	head := settlement("head1")
+	head.CheckRuns = titled(2)
+	rig.apply("head", head)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
+
+	ran := wakeStarts(t, rig.pool)
+	outboxRan(t, rig.pool)
+	seedRelease(t, rig.pool, "implementer", wakeAt.Add(time.Minute))
+	claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "released")
+	told := roleMessageCount(t, rig.pool)
+
+	for _, step := range []struct {
+		name       string
+		generation int64
+		runs       []record.AttemptRun
+	}{
+		{"(a) a settlement that adds the three skipped runs", 2, append(titled(2), lanesSkipped(3)...)},
+		{"(g) a settlement that names the same three under newer run ids", 3, append(titled(2), lanesSkipped(6)...)},
+		{"(h) a settlement that adds the label job's skipped run beside a newer pr-title run that stays success", 4,
+			append(append(titled(9), lanesSkipped(6)...), skippedRun(laneLabel, 10))},
+	} {
+		lanes := laterSettlement("head1", step.generation)
+		lanes.CheckRuns = step.runs
+		rig.apply(fmt.Sprintf("lanes-%d", step.generation), lanes)
+		if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+			t.Fatalf("supervise start rows after %s = %+v, want none", step.name, starts)
+		}
+		if resumes := wakeResumes(t, rig.pool); len(resumes) != 1 {
+			t.Fatalf("pod resumes after %s = %v, want the first wake's alone", step.name, resumes)
+		}
+		if got := roleMessageCount(t, rig.pool); got != told {
+			t.Fatalf("%s queued %d role messages, want none", step.name, got-told)
+		}
+		if pr := probePullRequest(t, rig.pool); pr.Generation != step.generation {
+			t.Fatalf("after %s the pull request keeps generation %d, want %d: the settlement is recorded", step.name, pr.Generation, step.generation)
+		}
+	}
+
+	edited := func(build, title int64) []record.AttemptRun {
+		return append([]record.AttemptRun{{Name: "build", ID: build}, wordedRun("pr-title", title, "success"), skippedRun(laneLabel, 10)},
+			lanesSkipped(6)...)
+	}
+	failed := laterSettlement("head1", 5, "build")
+	failed.CheckRuns = edited(11, 9)
+	rig.apply("failed", failed)
+	if starts := append(ran, wakeStarts(t, rig.pool)...); len(starts) != 2 || starts[1].Role != claim.RoleImplementer ||
+		!strings.Contains(starts[1].Task, "head1") || !strings.Contains(starts[1].Task, "build") {
+		t.Fatalf("supervise start rows after build failed = %+v, want the first wake's and a second of the implementer naming head1 and build", starts)
+	}
+	if resumes := wakeResumes(t, rig.pool); len(resumes) != 2 || resumes[1] != [2]string{string(claim.RoleImplementer), pods.WakeChecks} {
+		t.Fatalf("pod resumes after build failed = %v, want the first wake's and a second %s wake of the implementer", resumes, pods.WakeChecks)
+	}
+
+	ran = append(ran, wakeStarts(t, rig.pool)...)
+	outboxRan(t, rig.pool)
+	seedRelease(t, rig.pool, "implementer", wakeAt.Add(2*time.Minute))
+	claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "released")
+	told = roleMessageCount(t, rig.pool)
+
+	retitled := laterSettlement("head1", 6, "build")
+	retitled.CheckRuns = edited(11, 12)
+	rig.apply("retitled", retitled)
+	if starts := append(ran, wakeStarts(t, rig.pool)...); len(starts) != 3 || starts[2].Role != claim.RoleImplementer ||
+		!strings.Contains(starts[2].Task, "head1") || !strings.Contains(starts[2].Task, "build") {
+		t.Fatalf("supervise start rows after (i) a newer pr-title run alone = %+v, want the two wakes' and a third of the implementer naming head1 and build", starts)
+	}
+	if resumes := wakeResumes(t, rig.pool); len(resumes) != 3 || resumes[2] != [2]string{string(claim.RoleImplementer), pods.WakeChecks} {
+		t.Fatalf("pod resumes after (i) a newer pr-title run alone = %v, want the two wakes' and a third %s wake of the implementer", resumes, pods.WakeChecks)
+	}
+	if got := roleMessageCount(t, rig.pool); got != told {
+		t.Fatalf("(i) a newer pr-title run alone queued %d role messages, want none", got-told)
+	}
+
+	ran = append(ran, wakeStarts(t, rig.pool)...)
+	outboxRan(t, rig.pool)
+	seedRelease(t, rig.pool, "implementer", wakeAt.Add(3*time.Minute))
+	claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "released")
+	told = roleMessageCount(t, rig.pool)
+
+	rerun := laterSettlement("head1", 7, "build")
+	rerun.CheckRuns = append([]record.AttemptRun{{Name: "build", ID: 13}, wordedRun("pr-title", 12, "success"), skippedRun(laneLabel, 17)},
+		lanesSkipped(14)...)
+	rig.apply("rerun", rerun)
+	if starts := append(ran, wakeStarts(t, rig.pool)...); len(starts) != 4 || starts[3].Role != claim.RoleImplementer ||
+		!strings.Contains(starts[3].Task, "head1") || !strings.Contains(starts[3].Task, "build") {
+		t.Fatalf("supervise start rows after (j) build failed again beside newer skipped runs = %+v, want the three wakes' and a fourth of the implementer naming head1 and build", starts)
+	}
+	if resumes := wakeResumes(t, rig.pool); len(resumes) != 4 || resumes[3] != [2]string{string(claim.RoleImplementer), pods.WakeChecks} {
+		t.Fatalf("pod resumes after (j) build failed again beside newer skipped runs = %v, want the three wakes' and a fourth %s wake of the implementer", resumes, pods.WakeChecks)
+	}
+	if got := roleMessageCount(t, rig.pool); got != told {
+		t.Fatalf("(j) build failed again beside newer skipped runs queued %d role messages, want none: its line is the one told already", got-told)
 	}
 }

@@ -1,15 +1,9 @@
-// The Codex plugin's MCP server presents the session's broker token on its NATS CONNECT, with a
-// proof of the key that token is bound to over the server's own nonce: the connection proof the
-// NATS auth service checks (`ciphertoken.VerifyConnectionProof`). The server runs in a process of
-// its own (tests/codex-server-process.ts) and dials a stand-in hub that sends a nonce and keeps
-// the CONNECT it is sent, after trading at a stand-in broker that keeps the DPoP key each trade
-// proved. Both ways a Codex session is told to use its broker token run: `NATS_AUTH=broker` in
-// the environment, and `natsAuth: broker` in its envoy.json.
 import { afterEach, describe, expect, test } from "bun:test"
 import { createHash, createPublicKey, type JsonWebKeyInput, randomBytes, verify } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { TCPSocketListener } from "bun"
 import {
@@ -19,34 +13,27 @@ import {
   startCodexServer,
   until,
 } from "./codex-server-process"
+import { fakeHost } from "./fake-nats-server"
 
 const stops: (() => Promise<void> | void)[] = []
-// Registered before the directories' removal below, which bun runs after it: a server still alive
-// in its directory slows that removal past the removal hook's 5 s. Twenty seconds here, since a
-// server's stop alone may take 5 s, SIGTERM to its SIGKILL (`CodexServer.stop`).
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
 }, 20_000)
 const makeDirectory = temporaryDirectories("codex-connection-proof")
 
-/** One part of a compact JWS as JSON. */
 function part(compact: string, at: number): Record<string, unknown> {
   return JSON.parse(Buffer.from(compact.split(".")[at] ?? "", "base64url").toString("utf8"))
 }
 
-/** A JWK's RFC 7638 thumbprint, for the EC keys DPoP proofs carry. */
 function thumbprint(jwk: Record<string, unknown>): string {
   const members = JSON.stringify({ crv: jwk["crv"], kty: jwk["kty"], x: jwk["x"], y: jwk["y"] })
   return createHash("sha256").update(members).digest("base64url")
 }
 
-/** A broker whose token exchange mints a random DPoP-bound token, keeping the key each trade's
- *  DPoP proof named, as the broker binds the token it mints to that key, and the session the trade
- *  named (its `session` form parameter), which the token it mints is for. */
 function broker() {
   const minted: { token: string; jkt: string; session: string | null }[] = []
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     port: 0,
     fetch: async (request) => {
       const proof = request.headers.get("dpop") ?? ""
@@ -63,15 +50,14 @@ function broker() {
     },
   })
   stops.push(() => server.stop(true))
-  return { minted, url: `http://127.0.0.1:${server.port}` }
+  return { minted, url: server.url.origin }
 }
 
-/** A hub that runs an auth service as far as a client can tell: its INFO names a nonce of this
- *  connection's own. It keeps each CONNECT it is sent, with the nonce it sent that connection. */
 function hub() {
   const connects: { nonce: string; connect: Record<string, unknown> }[] = []
+  const host = fakeHost("127.86.1.4")
   const listener: TCPSocketListener<{ nonce: string; buffered: string }> = Bun.listen({
-    hostname: "127.0.0.1",
+    hostname: host,
     port: 0,
     socket: {
       open(socket) {
@@ -99,7 +85,7 @@ function hub() {
     },
   })
   stops.push(() => listener.stop(true))
-  return { connects, url: `nats://127.0.0.1:${listener.port}` }
+  return { connects, url: `nats://${host}:${listener.port}` }
 }
 
 describe("the Codex server's NATS CONNECT", () => {
@@ -115,7 +101,6 @@ describe("the Codex server's NATS CONNECT", () => {
       const session = crypto.randomUUID()
       const homes = codexHomes(root, {
         enabled: true,
-        // No listener answers: the CONNECT is made before the session registers.
         url: "http://127.0.0.1:9",
         natsUrls: [nats.url],
         ...(way === "file" ? { natsAuth: "broker" } : {}),
@@ -140,10 +125,8 @@ describe("the Codex server's NATS CONNECT", () => {
       const { nonce, connect } = nats.connects[0] ?? { nonce: "", connect: {} }
       const token = connect["auth_token"]
       expect(typeof token).toBe("string")
-      // The token the broker minted for this session's trade, and no other.
       const minted = trades.minted.find((entry) => entry.token === token)
       expect(minted).toBeDefined()
-      // Traded for the session the Codex session's record names, and no other.
       expect(minted?.session).toBe(session)
       expect(typeof connect["sig"]).toBe("string")
       const proof = Buffer.from(String(connect["sig"]), "base64url").toString("utf8")
@@ -155,8 +138,6 @@ describe("the Codex server's NATS CONNECT", () => {
       expect(said["htu"]).toBe("nats:connect")
       expect(said["nonce"]).toBe(nonce)
       expect(said["ath"]).toBe(createHash("sha256").update(String(token)).digest("base64url"))
-      // Signed by the key the proof embeds, and that key is the one the token was bound to.
-      // The proof's header names it as a JWK, which the key object reads.
       const jwk = part(proof, 0)["jwk"] as JsonWebKeyInput["key"] & Record<string, unknown>
       const signed = verify(
         "sha256",

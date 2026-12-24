@@ -1,4 +1,8 @@
+/** @stack real the new card arrives over the live socket; a read-mark write moves under the
+ *  reader */
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
+import { holdFirstRequest } from "./editor";
+import { focusLabel } from "./focus";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -7,12 +11,6 @@ const session = {
   as: "agent" as const,
 };
 
-/**
- * The row the reader is on, read the way `ViewportAnchor` reads it: the row nearest the visible
- * centre of the list, probed through `elementFromPoint`. `root` is the list's own labelled box
- * and `item` the attribute each of its rows carries - `data-turn` in the Conversation,
- * `data-event-seq` in the Activity tab.
- */
 async function readingAnchor(page: Page, root: string, item: string): Promise<string> {
   const value = await page.evaluate(
     ({ itemAttribute, rootSelector }) => {
@@ -40,8 +38,7 @@ async function readingAnchor(page: Page, root: string, item: string): Promise<st
   return value ?? "";
 }
 
-// @pr: A delivery arriving: a new card must not move the Conversation under a reader who scrolled up.
-test("a reader scrolled up keeps their Conversation viewport when a new card arrives @pr", async ({
+test("a reader scrolled up keeps their Conversation viewport when a new card arrives", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -66,6 +63,43 @@ test("a reader scrolled up keeps their Conversation viewport when a new card arr
     await expect(page.getByTestId("jump-to-latest")).toBeVisible();
     await expect(page.getByText("Arrived while reading")).toBeVisible();
     await expect.poll(async () => (await anchor.boundingBox())?.y).toBe(before);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Jump to latest stays away while any part of a tall newest card is on the screen", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A tall newest card" });
+  for (let index = 0; index < 30; index += 1) {
+    await createMessage(issue.key, { body: `Older message ${index}` }, session);
+  }
+  const tall = Array.from({ length: 90 }, (_, line) => `Line ${line} of the tall card.`).join(
+    "\n\n"
+  );
+  await createMessage(issue.key, { body: tall }, session);
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(page.getByText("Line 89 of the tall card.")).toBeVisible();
+    const pill = page.getByTestId("jump-to-latest");
+    const card = page.locator("[data-turn]").first();
+    const box = await card.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { bottom: rect.bottom + window.scrollY, top: rect.top + window.scrollY };
+    });
+    const height = await page.evaluate(() => window.innerHeight);
+    expect(box.bottom - box.top).toBeGreaterThan(2 * height);
+
+    await page.evaluate((y) => window.scrollTo(0, y), box.bottom + 40);
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(box.bottom);
+    await expect(pill).toBeVisible();
+    await page.evaluate((y) => window.scrollTo(0, y), (box.top + box.bottom - height) / 2);
+    await expect(pill).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -100,13 +134,9 @@ test("a reader at the Conversation top follows a new card", async ({ browser }) 
   }
 });
 
-// Paging is the Activity tab's: the Conversation reads each of its three lists whole and offers
-// no `Load older` at all. Older events land beneath the rows already on screen, so the row the
-// reader is on does not move.
 test("loading older Activity rows keeps the reader anchor", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Older events" });
-  // One more than the Activity tab's 200-row page (`ActivityTab.tsx`), so a second page exists.
   for (let index = 0; index < 205; index += 1) {
     await createMessage(issue.key, { body: `Older message ${index}` }, session);
   }
@@ -139,9 +169,6 @@ test("loading older Activity rows keeps the reader anchor", async ({ browser }) 
     const before = (await anchor.boundingBox())?.y;
     await loadOlder.click();
 
-    // An Activity row reads the event's description, not a message's body, so the proof the
-    // older page landed is the oldest row of all: the issue's own creation, which only the
-    // page beneath the first 200 holds.
     await expect(
       page
         .getByRole("list", { name: "Issue activity" })
@@ -154,10 +181,42 @@ test("loading older Activity rows keeps the reader anchor", async ({ browser }) 
   }
 });
 
-// The read mark is the Conversation's, and the only thing it draws is each card's own `New`:
-// a mark that moves adds or removes a row above every unread card, so the reader's own card has
-// to stay where it was. The reader is parked over a gap between two cards, where
-// `ViewportAnchor`'s probe has to fall back to the card below.
+// SLOW(>=2s): Write enough real events to cross the Activity tab's 200-row page boundary.
+test("Load older keeps the focus while the older Activity rows are read", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Older events" });
+  for (let index = 0; index < 200; index += 1) {
+    await createMessage(issue.key, { body: `Older message ${index}` }, session);
+  }
+
+  const { held } = await holdFirstRequest(
+    page,
+    new RegExp(`/api/v1/issues/${issue.key}/events\\?(?:[^#]*&)?before=\\d+(?:&|$)`, "u"),
+    { method: "GET" }
+  );
+  await page.goto(`/issues/${issue.key}/activity`);
+  const activity = page.getByRole("list", { name: "Issue activity" });
+  const events = activity.locator("[data-event-seq]");
+  const created = events.filter({ hasText: "created the issue" });
+  const older = page
+    .getByRole("region", { name: "Activity", exact: true })
+    .getByRole("button", { name: /^(?:Load older|Loading…)$/u });
+  await expect(events).toHaveCount(200);
+  await expect(created).toHaveCount(0);
+  await events.last().getByRole("button", { name: "Pin", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(older).toHaveText("Load older");
+  await expect(older).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const read = await held;
+  await expect(older).toHaveText("Loading…");
+  await expect.poll(() => focusLabel(older, "Load older")).toBe("Load older");
+  await expect(older).toHaveAttribute("aria-disabled", "true");
+  await read.continue();
+  await expect(created).toBeVisible();
+});
+
 async function verifyGapDetection(
   browser: Parameters<typeof asUser>[0],
   viewport?: { height: number; width: number }
@@ -167,7 +226,6 @@ async function verifyGapDetection(
   for (let index = 0; index < 20; index += 1) {
     await createComment(issue.key, { body: `Gap comment ${index}` }, session);
   }
-  // Far beyond the issue's head, so nothing is unread and no card carries the mark yet.
   await putIssueState(issue.key, { last_read_seq: 10_000 });
 
   const context = await asUser(browser, "alice");
@@ -184,7 +242,6 @@ async function verifyGapDetection(
       20
     );
 
-    // The count above drew all twenty cards, so the gaps measured here are the whole list's.
     const gap = await page.evaluate(() => {
       const conversation = document.querySelector('[aria-label="Conversation"]');
       if (conversation === null) {
@@ -221,8 +278,6 @@ async function verifyGapDetection(
       (midPage) => window.scrollTo(0, midPage - window.innerHeight / 2),
       gap.gapMidPage
     );
-    // The column holds the cards waited for above, and the scroll above ran in the page before
-    // this read, so the box read here is the column's as it now stands.
     const conversationCenter = await page.evaluate(() => {
       const conversation = document.querySelector('[aria-label="Conversation"]');
       if (conversation === null) {
@@ -246,8 +301,6 @@ async function verifyGapDetection(
 
     const lowerCard = page.locator(`[data-turn="${gap.lowerId}"]`);
     const before = (await lowerCard.boundingBox())?.y;
-    // The reader's mark moves back to the start of the issue, so every card above them gains a
-    // `New` row. Only a refocus re-reads it, as a tab left open overnight would.
     await putIssueState(issue.key, { last_read_seq: 0 });
     await page.evaluate(() => {
       const now = Date.now();

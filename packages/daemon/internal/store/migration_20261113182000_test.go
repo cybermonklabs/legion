@@ -9,78 +9,41 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// architectUpgradeVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const architectUpgradeVersion = 20261113182000
 
-// 20261113182000 settles every root architect the release before this one left running: the
-// architect's phases row at entry 1 with no task and no moment raised, its claim queued that
-// entry and confirming it, and the first and third stall arms marked told for that root and run.
-// A release that read those claims as owed their entry would send a first task to an architect
-// that is writing its tree's spec, and the record cannot tell that architect from a stuck one.
-//
-// The rows are read on the shape the older release leaves: a root at admitted whose architect
-// claim exists and whose architect has no phases row at all. Three negative controls stand with
-// it, each the same shape with one thing changed, so the fill is read as the rule it is and not
-// as a sweep of the table: a child's own sub-architect claim, which the rule leaves outside; a
-// root with no architect claim, which the daemon never started; and a role of the same root that
-// is not its architect, whose own entry the earlier migration decides.
-//
-// The marks are read on three more roots, and the status of each says whether its run has
-// started: readmit sets a root it takes back to todo, and the promotion that starts the run sets
-// it to in_progress, the status record.QueuedRoot reads too. The architect claim's generation
-// says nothing of the run, since it counts the claim's launches and a claim is kept across runs.
-// One root the older daemon re-admitted still waits in the line at generation 4, and its
-// architect claim has launched four times, so the two numbers are equal: the fill marks no arm of
-// it, and the arms of its next run wake the controller as any run's do. A root carried out of
-// another tree waits in the line too, holding the slot of the tree it left, and the fill marks no
-// arm of it either. The third root was re-admitted and then promoted: it holds its slot in
-// in_progress and the start of its architect is queued, so its run started under the older
-// release, and the fill marks it as it marks every root standing in a run.
 func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, architectUpgradeVersion-1)
 
 	for _, seed := range []string{
-		// The root the fill repairs: its architect claim stands, its architect holds no row.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'admitted', 3, 'in_progress', 'A', 1)`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 			values ('legion-LEGION-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 3, 'ses_a', '',
 				'working', 0, 0, 0, 0, 3)`,
-		// A worker of that same root, whose phases row the phase entry migration already settled.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task)
 			values ('LEGION-208', 'implementer', 'legion-LEGION-208-implementer', '', 0, '', 4, 'Implement the change.')`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, given_entry, served_entry)
 			values ('legion-LEGION-208-implementer', 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 3, 'ses_i', '',
 				'working', 0, 0, 0, 0, 3, 4, 4)`,
-		// A child of that tree whose own sub-architect claim an operator started: outside the
-		// rule, because a child's architect is owed no entry, its starts carrying none.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, parent)
 			values ('LEGION-209', 'LEGION-208', 'LEGION', 'child', 'admitted', 3, 'in_progress', 'B', 1, 'LEGION-208')`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 			values ('legion-LEGION-209-architect', 'legion', 'LEGION-208', 'LEGION-209', 'architect', 3, 'ses_c', '',
 				'working', 0, 0, 0, 0, 3)`,
-		// A root the daemon holds no architect claim of: nothing of it was ever started.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-210', 'LEGION-210', 'LEGION', 'unstarted root', 'admitted', 1, 'in_progress', 'C', 1)`,
-		// A root the older daemon re-admitted, still waiting in the line: its generation is
-		// raised to 4 and its status is todo, while its architect claim is the retired one that
-		// served run 3, the run that ended. That claim has launched four times, so its launch
-		// count equals the generation the root now stands at.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-211', 'LEGION-211', 'LEGION', 'queued root', 'admitted', 4, 'todo', 'D', 1)`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 			values ('legion-LEGION-211-architect', 'legion', 'LEGION-211', 'LEGION-211', 'architect', 4, 'ses_q', '',
 				'retired', 0, 0, 0, 0, 3)`,
-		// A root the older daemon re-admitted and then promoted: it holds its slot at generation
-		// 5, and the start of its architect is queued, so the claim is still the one that served
-		// run 4.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-212', 'LEGION-212', 'LEGION', 'promoted root', 'admitted', 5, 'in_progress', 'E', 1)`,
 		`insert into slots (issue, index, admitted_at) values ('LEGION-212', 0, now())`,
@@ -88,9 +51,6 @@ func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testi
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 			values ('legion-LEGION-212-architect', 'legion', 'LEGION-212', 'LEGION-212', 'architect', 4, 'ses_p', '',
 				'retired', 0, 0, 0, 0, 4)`,
-		// A root carried out of the tree LEGION-214 in the phase it ran there, waiting in the line
-		// at todo for its own tree to be opened. It still holds the slot of the tree it left, and
-		// the sub-architect claim an operator started for it there.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 				handed_over, handed_over_from)
 			values ('LEGION-213', 'LEGION-213', 'LEGION', 'carried root', 'implementing', 2, 'todo', 'F', 1, true, 'LEGION-214')`,
@@ -205,9 +165,6 @@ func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testi
 	}
 }
 
-// architectUpgradeMarks is every stall arm issue is marked told for at generation, in arm order,
-// whatever tree the mark names. A mark of a child names the tree the child stands in, so a read
-// of the marks whose tree is the issue's own key would pass over it.
 func architectUpgradeMarks(t *testing.T, store *Store, issue string, generation uint64) []record.ArchitectStallArm {
 	t.Helper()
 	rows, err := store.Pool().Query(context.Background(), `select arm from architect_stalled_notices

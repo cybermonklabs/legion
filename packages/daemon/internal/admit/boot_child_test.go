@@ -21,11 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The grandchild's key sorts before its parent's, so neither the listing's order nor the keys'
-// records the parent first.
 const bootRoot, bootChild, bootGrandchild = "LEGION-1", "LEGION-20", "LEGION-12"
 
-// seedLiveTree records bootRoot as a running tree: slotted, implementing, its design gate approved.
 func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedSlotted(t, pool, bootRoot, "A")
@@ -38,7 +35,7 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 		}
 		root.Phase, root.LastDispatchSeq = phase.Implementing, 1
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, *root),
+			seedPut(ctx, tx, records, *root),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: bootRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved}),
 		} {
 			if put != nil {
@@ -48,8 +45,6 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// bootListing is Dispatch's listing at boot: the running root, a child its architect released to
-// todo, and that child's own todo child, listed before its parent. Neither child has a record.
 func bootListing(labelled bool) []dispatch.IssueSummary {
 	root, child := bootRoot, bootChild
 	return []dispatch.IssueSummary{
@@ -59,9 +54,6 @@ func bootListing(labelled bool) []dispatch.IssueSummary {
 	}
 }
 
-// sortedEffects is effects in a fixed order of their own, for a comparison of two runs that
-// queue the same rows in an order their number of admission passes decides rather than the rows
-// themselves.
 func sortedEffects(got []effect) []effect {
 	sorted := slices.Clone(got)
 	slices.SortStableFunc(sorted, func(a, b effect) int {
@@ -70,8 +62,6 @@ func sortedEffects(got []effect) []effect {
 	return sorted
 }
 
-// echoed is the record and outbox the two children's own todo events leave, applied live through
-// intake as the Dispatch consumer applies them, from the same tree: what the boot read must leave.
 func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -84,20 +74,8 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
 
-// A child its architect released to todo that no event of it ever recorded — the event never
-// reached the daemon, or reached it while the child's parent had no record — is
-// recorded into its running tree by the boot read, from the parent the listing shows, exactly as
-// that event would have recorded it; so is its own todo child, whichever the listing shows first.
-// The boot read holds both while the Dispatch consumer is behind and records them on the release.
-// A labelled child of a running tree is recorded into it too, as its event would, not admitted as a
-// tree of its own.
-//
-// What the two must agree on is the record and the outbox, not the phase either reaches: a child
-// now stands at admitted until the waiting line gives it a slot, so with the root holding one of
-// the two slots only the first child starts. The guard below therefore pins the tree each child
-// lands in, which is the thing the boot read could get wrong, and leaves the phase to the
-// comparison with the live events, which is the subject.
 func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		labelled bool
@@ -121,7 +99,7 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 				if got := maybeIssue(t, pool, bootChild); got != nil {
 					t.Fatalf("%s recorded while the consumer is behind = %#v, want it held for the consumer", bootChild, got)
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact position-reached: %v", err)
 				}
 			} else {
@@ -139,12 +117,6 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 			}
 			got, want := effects(t, pool), wantEffects
 			if tc.behind {
-				// A boot read held for the Dispatch consumer makes two passes: the held one,
-				// which sees the root alone and repairs the task its slot owes it
-				// (resumeSlottedWorkers), and the release, which records the children and
-				// starts the first of them. The live events make one pass per child, so that
-				// repair lands after their rows rather than before. The rows must be the same
-				// rows; their order here is the boot's own, and says nothing about either.
 				got, want = sortedEffects(got), sortedEffects(want)
 			}
 			if !reflect.DeepEqual(got, want) {
@@ -155,9 +127,8 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 	}
 }
 
-// A labelled todo child whose parent is in no running tree is still an orphan at boot: the
-// workflow records nothing of it, and admission records it as a root of its own, as before.
 func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	parent := "LEGION-GONE"
@@ -170,10 +141,8 @@ func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: bootChild, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A child whose parent is recorded but whose tree is not live is no member of it at boot either:
-// the workflow records nothing of it, so one without the label stays unrecorded and a labelled one
-// is admitted as a root of its own, as its live event leaves it.
 func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		labelled bool
@@ -208,10 +177,8 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 	}
 }
 
-// A child the boot read records that waits on an unfinished Dispatch issue is recorded admitted and
-// not started, as its own todo event records it: what it waits on is read from the mirror the boot
-// writes before admission decides anything (daemon's reconcile, blockers.Reconcile).
 func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedLiveTree(t, pool)

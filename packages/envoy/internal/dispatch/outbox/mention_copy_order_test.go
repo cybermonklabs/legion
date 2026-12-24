@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// describeHolder is what a test log says of the event a copy waits behind.
 func describeHolder(by *model.MentionCopyHolder) string {
 	switch {
 	case by == nil:
@@ -30,9 +32,6 @@ func describeHolder(by *model.MentionCopyHolder) string {
 	return fmt.Sprintf("event %d (publish error %q)", by.EventID, *by.PublishError)
 }
 
-// earlierEventAndComment writes, on issue T-1 routed to s1, an earlier event the outbox has not
-// published - a person's message - and then a comment of the same issue that mentions s1, whose
-// mention's send failed, and answers both events and the comment's id.
 func earlierEventAndComment(t *testing.T, database *store.Store, broker *events.Broker) (earlier, comment model.Event, commentID string) {
 	t.Helper()
 	route := "session:s1"
@@ -54,16 +53,8 @@ func earlierEventAndComment(t *testing.T, database *store.Store, broker *events.
 	return earlier, comment, commentID
 }
 
-// The rule a mention's copy waits on reads what the outbox recorded an earlier event still owes
-// (events.owed_keys), as of the owner's last_seq the recording batch read (events.owed_seq). An
-// event no record has written that for - null, as every new event is until the outbox's first
-// batch of it - holds the copy: it owes its topic family at least, and a copy let past it would
-// reach the session before it, which is the case the order exists for. So does an event whose
-// record read the owner before its last event: a write since may have made the session one of
-// its destinations. The controls in the same run are the same event recorded, as of the owner's
-// last event, as owing nothing, or owing another session's subject only, which hold no copy of
-// s1's; and the words that do hold it.
 func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	earlier, comment, _ := earlierEventAndComment(t, database, events.NewBroker())
@@ -111,25 +102,16 @@ func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 			}
 		})
 	}
-	// Control: the rule reads earlier events only - the comment holds no copy of the event before it.
 	if by, err := copyHolder(ctx, deps, earlier.ID, s1, "s1"); err != nil || by != nil {
 		t.Fatalf("a copy of the earlier event itself waits behind %+v (%v), want nothing: no event of T-1 comes before it", by, err)
 	}
 }
 
-// The rule reads the owner's newest event through the owner's own column: a document's for a
-// comment on a document no issue owns (events.artifact_id), and a project's for an event of a
-// project (events.project_key), as it reads an issue's for an issue's comment. An earlier event
-// recorded owing nothing as of a seq before the owner's newest event holds s1's copy - a write
-// since may have made s1 one of its destinations - and the control, the same record as of the
-// owner's newest event, holds nothing. A rule that read no newest event for either owner would
-// hold nothing in either row.
 func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
+	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, owner := range []struct {
 		name string
-		// seed writes the owner and answers an event of it, its type and payload to be set, and
-		// the statement that reads the owner's last_seq.
 		seed func(t *testing.T, database *store.Store) (model.Event, string)
 	}{
 		{name: "a document no issue owns", seed: func(t *testing.T, database *store.Store) (model.Event, string) {
@@ -177,7 +159,6 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 	}
 }
 
-// seedProject inserts the project TT, which seedIssue inserts beside its issue.
 func seedProject(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
@@ -185,12 +166,8 @@ func seedProject(t *testing.T, database *store.Store) {
 	}
 }
 
-// A pending subscription command (subscription.remove_requested, which api/subscribers.go writes
-// pending) moves its owner's last_seq, but no batch reads it and it makes no session a
-// destination, so it leaves an earlier event's record current: s1's copy waits behind nothing for
-// it. The control is the same event appended not pending, a write the record did not see, which
-// holds the copy behind the earlier event.
 func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		pending bool
@@ -200,6 +177,7 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 		{name: "control: the same event, not pending", holds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
@@ -228,7 +206,6 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 	}
 }
 
-// heldGauges scrapes registry and answers its body.
 func heldGauges(t *testing.T, registry *metrics.Registry) string {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -236,14 +213,9 @@ func heldGauges(t *testing.T, registry *metrics.Registry) string {
 	return response.Body.String()
 }
 
-// A fallback copy that waits behind an earlier event of its owner shows: the gauges count it and
-// read how long the oldest has waited, naming no owner, since /metrics answers whoever reaches the
-// port; and once it has waited past the warn threshold the pass logs one WARN naming the owner,
-// the event it waits behind and that event's last publish error - once, however many passes find
-// it waiting. When the event is published the row's copy goes and the gauges read none: the
-// control, as is the scrape before any pass.
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	database := storetest.Open(t)
@@ -261,8 +233,9 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 	}
 	registry := metrics.New()
 	publisher := &recordingPublisher{}
+	fake := clocktest.New(time.Time{})
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker, Metrics: registry,
-		held: newHeldCopies(), heldCopyWarnAfter: time.Second}
+		held: newHeldCopies(fake)}
 	holder := holding(t, deps).instance
 	due := func() {
 		t.Helper()
@@ -277,7 +250,7 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 		t.Fatalf("the gauges read %q before any pass, want no held copy", body)
 	}
 
-	publishFallbackCopies(ctx, deps, unfenced{}, holder)
+	bareOutbox(deps, holder).publishFallbackCopies(ctx, unfenced{})
 	if row := readHeldCopy(t, database, commentID, s1); row.settled || row.published {
 		t.Fatalf("the row is settled %v and published %v while event %d owes its topic family, want it waiting", row.settled, row.published, earlier.ID)
 	}
@@ -289,15 +262,21 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 		t.Fatalf("%d WARN lines before the threshold, want none", got)
 	}
 
-	time.Sleep(1100 * time.Millisecond)
+	fake.Advance(model.MentionCopyHeldWarnAfter - time.Nanosecond)
 	due()
-	publishFallbackCopies(ctx, deps, unfenced{}, holder)
+	bareOutbox(deps, holder).publishFallbackCopies(ctx, unfenced{})
+	if got := warnings(); got != 0 {
+		t.Fatalf("%d WARN lines one tick before the threshold, want none", got)
+	}
+	fake.Advance(time.Nanosecond)
 	due()
-	publishFallbackCopies(ctx, deps, unfenced{}, holder)
+	bareOutbox(deps, holder).publishFallbackCopies(ctx, unfenced{})
+	due()
+	bareOutbox(deps, holder).publishFallbackCopies(ctx, unfenced{})
 	body := heldGauges(t, registry)
-	if !strings.Contains(body, "envoy_dispatch_outbox_fallback_copies_held 1\n") ||
-		!strings.Contains(body, "envoy_dispatch_outbox_fallback_copy_held_oldest_seconds 1\n") {
-		t.Fatalf("the gauges read %q, want one copy held for a second", body)
+	oldest := fmt.Sprintf("envoy_dispatch_outbox_fallback_copy_held_oldest_seconds %d\n", model.MentionCopyHeldWarnAfter/time.Second)
+	if !strings.Contains(body, "envoy_dispatch_outbox_fallback_copies_held 1\n") || !strings.Contains(body, oldest) {
+		t.Fatalf("the gauges read %q, want one copy held for %s", body, model.MentionCopyHeldWarnAfter)
 	}
 	for line := range strings.SplitSeq(body, "\n") {
 		if strings.HasPrefix(line, "envoy_dispatch_outbox_fallback_cop") && (strings.Contains(line, "{") || strings.Contains(line, "T-1")) {
@@ -315,12 +294,11 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 		}
 	}
 
-	// Control: the earlier event is published, so the copy goes and nothing is held.
 	if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, earlier.ID); err != nil {
 		t.Fatalf("publish the earlier event: %v", err)
 	}
 	due()
-	publishFallbackCopies(ctx, deps, unfenced{}, holder)
+	bareOutbox(deps, holder).publishFallbackCopies(ctx, unfenced{})
 	if row := readHeldCopy(t, database, commentID, s1); !row.settled || !row.published {
 		t.Fatalf("the row is settled %v and published %v once the earlier event was published, want both", row.settled, row.published)
 	}
@@ -332,25 +310,23 @@ func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 	}
 }
 
-// The read load of fallback copies held behind an earlier event is bounded by mentionPendingDelay:
-// a waiting row is released for that long after each pass that decides it, and a pass claims only
-// the rows that are due, so the rule is read at most once per row per delay, whatever wakes the
-// holder meanwhile. Measured with the outbox running for eight seconds over 50 rows held behind
-// one event whose topic send the stream keeps refusing, the holder woken every 100 ms beside its
-// own timers: the rule's reads are counted on a traced pool, and so is every statement.
 func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
+	t.Parallel()
 	const rows = 50
-	const window = 8 * time.Second
-	ctx := context.Background()
+	const readEvery = 2 * time.Second
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	earlier, _, _ := earlierEventAndComment(t, database, broker)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	s1 := contracts.LegacyAgentSubject("s1")
+	rowOf := map[int64]string{}
+	comments := make([]model.Event, 0, rows)
+	commentIDs := make([]string, 0, rows)
 	for index := range rows {
 		body := fmt.Sprintf("@s1 comment %d", index)
 		commentID := seedComment(t, database, "T-1", alice, body, nil)
-		comment := appendEvent(t, database, broker, model.Event{
+		comments = append(comments, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 			Payload: model.CommentEventPayload{Comment: model.Comment{
 				ID: commentID, IssueKey: new("T-1"), Body: body,
@@ -358,58 +334,195 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 			}},
 		})
 		seedDelivery(t, database, commentID, "session:s1", "s1", "failed")
-		if _, err := database.Pool.Exec(ctx, `
-			insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, 's1')
-		`, commentID, s1, comment.ID); err != nil {
-			t.Fatalf("hold copy %d: %v", index, err)
+		commentIDs = append(commentIDs, commentID)
+	}
+	eventIDs := make([]int64, 0, rows)
+	for i, comment := range appendEvents(t, database, broker, comments...) {
+		eventIDs = append(eventIDs, comment.ID)
+		rowOf[comment.ID] = fmt.Sprintf("%s %s", commentIDs[i], s1)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+		select comment_id::uuid, $3, event_id, 's1' from unnest($1::text[], $2::bigint[]) as copies(comment_id, event_id)
+	`, commentIDs, eventIDs, s1); err != nil {
+		t.Fatalf("hold the fallback copies: %v", err)
+	}
+	for _, statement := range []string{
+		`create table fallback_due_writes (
+			id bigserial primary key, row_key text not null, written_at timestamptz not null, next_attempt_at timestamptz
+		)`,
+		`create function record_fallback_due_write() returns trigger language plpgsql as $$
+		begin
+			insert into fallback_due_writes (row_key, written_at, next_attempt_at)
+			values (new.comment_id::text || ' ' || new.destination, now(), new.next_attempt_at);
+			return null;
+		end
+		$$`,
+		`create trigger record_fallback_due_write after update of next_attempt_at on comment_fallback_copies
+			for each row execute function record_fallback_due_write()`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("record each write of a fallback row's next_attempt_at: %v", err)
 		}
 	}
-	recorder := &storetest.StatementRecorder{}
-	traced := storetest.TracedStore(t, database, recorder)
-	publisher := &failingPublisher{topic: "notifications.dispatch.issue.T-1.message.created", answer: fmt.Errorf("no responders")}
-	started := time.Now()
-	stop := runDeps(t, withHeldRoles(Deps{Store: traced, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener}), 5*time.Second)
-	// A wake every 100 ms - what an event committed beside the outbox gives it - so each wake
-	// runs a pass, and only the rows' own delay keeps the reads down.
-	waking, stopWaking := context.WithCancel(ctx)
-	woken := make(chan struct{})
-	go func() {
-		defer close(woken)
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-waking.Done():
-				return
-			case <-ticker.C:
-				broker.Publish(model.Event{ID: earlier.ID, IssueKey: new("T-1"), Type: "message.created"})
+	sent := &storetest.SentStatements{}
+	publisher := &recordingPublisher{}
+	deps := withHeldRoles(Deps{Store: storetest.SentStore(t, database, sent), Publisher: publisher, Broker: broker})
+	holder := holding(t, deps).instance
+	passStatements := map[string]bool{
+		fallbackClaimQuery: true, fallbackEventsQuery: true, mentionDeliveryQuery: true,
+		mentionFallbackHoldsQuery: true, model.MentionCopyRuleSQL: true, fallbackWithdrawnQuery: true,
+		fallbackRecordQuery: true, storetest.PoolPing: true,
+	}
+	due := map[string]*time.Time{}
+	keys, err := database.Pool.Query(ctx, `select comment_id::text || ' ' || destination from comment_fallback_copies`)
+	if err != nil {
+		t.Fatalf("read the rows: %v", err)
+	}
+	for keys.Next() {
+		var row string
+		if err := keys.Scan(&row); err != nil {
+			t.Fatalf("read a row: %v", err)
+		}
+		due[row] = nil
+	}
+	keys.Close()
+	if len(due) != rows {
+		t.Fatalf("%d rows held, want %d", len(due), rows)
+	}
+	var written int64
+	var problems []string
+	pass := func(name string) (claimed, reads int) {
+		t.Helper()
+		var started time.Time
+		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		before := len(sent.Statements())
+		bareOutbox(deps, holder).publishFallbackCopies(ctx, unfenced{})
+		readsOf := map[string]int{}
+		for _, statement := range sent.Statements()[before:] {
+			switch {
+			case statement.Failed:
+				problems = append(problems, fmt.Sprintf("%s: a statement the server answered with error %s, which may have read the rule in part: %q",
+					name, statement.Code, statementText(statement.SQL, 160)))
+			case statement.SQL == model.MentionCopyRuleSQL:
+				reads++
+				event, readEvent := statement.Int8(0)
+				destination, readDestination := statement.Text(1)
+				row, held := rowOf[event]
+				if !readEvent || !readDestination || !held || destination != fmt.Sprint(s1) {
+					problems = append(problems, fmt.Sprintf("%s: a read of the rule for no held row (event %d, destination %q)", name, event, destination))
+					continue
+				}
+				readsOf[row]++
+			case !passStatements[statement.SQL]:
+				problems = append(problems, fmt.Sprintf("%s: a statement that is none of a pass's own: %q", name, statementText(statement.SQL, 160)))
 			}
 		}
-	}()
-	time.Sleep(window)
-	stopWaking()
-	<-woken
-	stop()
-	elapsed := time.Since(started)
-	if at := publishedAt(t, database, earlier.ID); at != nil {
-		t.Fatalf("the earlier event was published at %v, want its topic send refused throughout", at)
-	}
-	statements := recorder.Statements()
-	reads := 0
-	for _, statement := range statements {
-		if strings.Contains(statement, "k.owed_keys &&") {
-			reads++
+		var writes []fallbackDueWrite
+		writes, written = fallbackDueWritesSince(t, database, written)
+		byRow := map[string][]fallbackDueWrite{}
+		for _, write := range writes {
+			byRow[write.row] = append(byRow[write.row], write)
 		}
+		waits := map[time.Duration]int{}
+		for row, rowWrites := range byRow {
+			if len(rowWrites) != 2 {
+				problems = append(problems, fmt.Sprintf("%s: %s written %d times, want its claim and its record", name, row, len(rowWrites)))
+				continue
+			}
+			claimed++
+			claim, record := rowWrites[0], rowWrites[1]
+			if was := due[row]; was != nil && was.After(claim.at) {
+				problems = append(problems, fmt.Sprintf("%s: %s claimed at %v, due only at %v", name, row, claim.at, *was))
+			}
+			if record.due == nil {
+				problems = append(problems, fmt.Sprintf("%s: %s written due at once", name, row))
+			} else if wait := record.due.Sub(record.at); wait < readEvery {
+				problems = append(problems, fmt.Sprintf("%s: %s due %v after its record, want at least %v", name, row, wait, readEvery))
+			} else {
+				waits[wait]++
+			}
+			due[row] = record.due
+		}
+		dueAtStart := 0
+		for row, at := range due {
+			if _, read := byRow[row]; read {
+				continue
+			}
+			if at == nil || !at.After(started) {
+				dueAtStart++
+				problems = append(problems, fmt.Sprintf("%s: %s was due by the database's clock when the pass started and was not claimed", name, row))
+			}
+		}
+		for row, rowReads := range readsOf {
+			if _, claimedRow := byRow[row]; !claimedRow {
+				problems = append(problems, fmt.Sprintf("%s: %s read the rule %d times, and the pass did not claim it", name, row, rowReads))
+			} else if rowReads > 1 {
+				problems = append(problems, fmt.Sprintf("%s: %s read the rule %d times, want at most once a row", name, row, rowReads))
+			}
+		}
+		if claimed > 0 && reads == 0 {
+			problems = append(problems, fmt.Sprintf("%s: %d rows claimed and held with no read of the rule", name, claimed))
+		}
+		most := 0
+		for _, rowReads := range readsOf {
+			most = max(most, rowReads)
+		}
+		t.Logf("%s: %d rows claimed, %d reads of the rule over %d rows, at most %d for one row, the claimed rows due again after %v; %d rows due at its start left unclaimed",
+			name, claimed, reads, len(readsOf), most, waits, dueAtStart)
+		return claimed, reads
 	}
-	bound := rows * (int(elapsed/mentionPendingDelay) + 1)
-	t.Logf("%d rows held for %v: %d reads of the rule (%.1f a second, %.2f a row a second), %d statements in all (%.1f a second); bound %d reads",
-		rows, elapsed.Round(time.Millisecond), reads, float64(reads)/elapsed.Seconds(), float64(reads)/elapsed.Seconds()/rows,
-		len(statements), float64(len(statements))/elapsed.Seconds(), bound)
-	if reads == 0 {
-		t.Fatal("the rule was never read: the rows were not decided, so this measures nothing")
+
+	if claimed, _ := pass("the first pass"); claimed != rows {
+		t.Fatalf("the first pass claimed %d of the %d fresh rows, want all: a row it did not decide shows no wait", claimed, rows)
 	}
-	if reads > bound {
-		t.Fatalf("%d reads of the rule for %d rows over %v, want at most %d: one a row each %v", reads, rows, elapsed, bound, mentionPendingDelay)
+	if _, err := database.Pool.Exec(ctx, `
+		update comment_fallback_copies set next_attempt_at = now() + interval '1 hour'
+		where (comment_id, destination) in (
+			select comment_id, destination from comment_fallback_copies order by comment_id limit $1
+		)
+	`, rows/2); err != nil {
+		t.Fatalf("write half the rows due an hour on: %v", err)
+	}
+	var later []fallbackDueWrite
+	later, written = fallbackDueWritesSince(t, database, written)
+	if len(later) != rows/2 {
+		t.Fatalf("%d rows written due an hour on, want %d", len(later), rows/2)
+	}
+	for _, write := range later {
+		due[write.row] = write.due
+	}
+	pass("a second pass, half the rows due an hour on")
+	if _, err := database.Pool.Exec(ctx, `
+		update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where settled_at is null
+	`); err != nil {
+		t.Fatalf("make the rows due: %v", err)
+	}
+	var madeDue []fallbackDueWrite
+	madeDue, written = fallbackDueWritesSince(t, database, written)
+	for _, write := range madeDue {
+		due[write.row] = write.due
+	}
+	if claimed, _ := pass("control: a third pass once the rows are due"); claimed != rows {
+		t.Errorf("control: once the rows were made due a pass claimed %d of them, want all %d", claimed, rows)
+	}
+	for _, what := range sent.Blind() {
+		problems = append(problems, "the recorder could not read a statement the pass's connections sent: "+what)
+	}
+	slices.Sort(problems)
+	for _, problem := range problems[:min(10, len(problems))] {
+		t.Error(problem)
+	}
+	if len(problems) > 10 {
+		t.Errorf("and %d more", len(problems)-10)
+	}
+	if at := publishedAt(t, database, earlier.ID); at != nil {
+		t.Fatalf("the earlier event was published at %v, want it unpublished throughout", at)
+	}
+	if published := publisher.all(); len(published) != 0 {
+		t.Fatalf("the passes published %d messages while every row waited behind the earlier event, want none", len(published))
 	}
 	var settled int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from comment_fallback_copies where settled_at is not null`).Scan(&settled); err != nil {
@@ -418,4 +531,42 @@ func TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay(t *testing.T) {
 	if settled != 0 {
 		t.Fatalf("%d rows settled while the earlier event was unpublished, want none", settled)
 	}
+}
+
+func statementText(statement string, n int) string {
+	text := strings.Join(strings.Fields(statement), " ")
+	if len(text) > n {
+		return text[:n] + "..."
+	}
+	return text
+}
+
+type fallbackDueWrite struct {
+	row string
+	at  time.Time
+	due *time.Time
+}
+
+func fallbackDueWritesSince(t *testing.T, database *store.Store, since int64) ([]fallbackDueWrite, int64) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select id, row_key, written_at, next_attempt_at from fallback_due_writes where id > $1 order by id
+	`, since)
+	if err != nil {
+		t.Fatalf("read the writes of next_attempt_at: %v", err)
+	}
+	defer rows.Close()
+	last := since
+	var writes []fallbackDueWrite
+	for rows.Next() {
+		var write fallbackDueWrite
+		if err := rows.Scan(&last, &write.row, &write.at, &write.due); err != nil {
+			t.Fatalf("read a write of next_attempt_at: %v", err)
+		}
+		writes = append(writes, write)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the writes of next_attempt_at: %v", err)
+	}
+	return writes, last
 }

@@ -1,8 +1,13 @@
+import type { WriteMethod } from "../api/client";
 import type { KeptFiles } from "../features/writes/kept-files";
-import { WriteStorage } from "../features/writes/write-storage";
+import {
+  KEPT_SEND_RESUME_MS,
+  type KeptState,
+  resetWriteStorage,
+  WriteStorage,
+} from "../features/writes/write-storage";
+import { plainWrite } from "../features/writes/write-store";
 
-/** A browser's kept upload files, in memory: what IndexedDB holds for the page across a reload,
- *  with `rows` the files it holds now. */
 export interface MemoryFiles extends KeptFiles {
   readonly rows: Map<string, File>;
 }
@@ -33,8 +38,6 @@ export function memoryFiles(): MemoryFiles {
   };
 }
 
-/** A `beforeunload` target that counts its listeners: the page asks to confirm leaving exactly
- *  while it holds one. */
 export class UnloadTarget extends EventTarget {
   listeners = 0;
 
@@ -56,7 +59,6 @@ export class UnloadTarget extends EventTarget {
     super.removeEventListener(type, listener, options);
   }
 
-  /** Whether leaving now asks the reader to confirm: a listener cancelled the event. */
   asks(): boolean {
     const leaving = new Event("beforeunload", { cancelable: true });
     this.dispatchEvent(leaving);
@@ -64,15 +66,10 @@ export class UnloadTarget extends EventTarget {
   }
 }
 
-/** One browser tab's sessionStorage, which a reload keeps, and the pages it holds in turn: each
- *  `page` is the kept writes of one load of the app, the last one after a reload. */
 export interface KeptTab {
   readonly storage: Storage;
-  /** The kept writes of the next page load, asking on `unload` to confirm leaving. */
   page: (unload?: EventTarget) => WriteStorage;
-  /** What the tab keeps for the write under `key`, as written. */
   kept: (key: string) => unknown;
-  /** Ends every page, its kept sends with it. */
   close: () => void;
 }
 
@@ -110,8 +107,62 @@ export function keptTab(): KeptTab {
   };
 }
 
-/** A v7 key minted at `at`, as `newSendKey` mints one: its first twelve hex digits are that
- *  millisecond, which `keyExpired` reads back. */
+export function pressedLongAgo(tab: KeptTab, key: string): void {
+  const kept = tab.kept(key) as object;
+  tab.storage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1 })
+  );
+}
+
+export function keptLongAgo(
+  key: string,
+  label: string,
+  made: string,
+  carried: WriteMethod | null,
+  state: KeptState
+): void {
+  window.sessionStorage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({
+      carried,
+      detail: null,
+      key,
+      keyed: true,
+      kind: plainWrite.name,
+      label,
+      login: "alice",
+      made,
+      presentation: "indicator",
+      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
+      request: { body: { body: "Yes" }, method: "POST", path: "/api/v1/asks/ask-1/comments" },
+      sent: carried !== null,
+      state,
+      target: null,
+      version: 1,
+    })
+  );
+}
+
+export const sameKeyRetryWords = (made: string): string =>
+  `Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be ${made} twice.`;
+
+export function keptWrites(): string[] {
+  return Array.from({ length: window.sessionStorage.length }, (_, index) =>
+    window.sessionStorage.key(index)
+  ).filter((name): name is string => name?.startsWith("dispatch.write:") === true);
+}
+
+export function reloadKeepingWrites(leave: () => void, pressedAgo = 0): void {
+  const kept = keptWrites().map((name) => {
+    const write = JSON.parse(window.sessionStorage.getItem(name) ?? "") as { pressedAt: number };
+    return [name, { ...write, pressedAt: write.pressedAt - pressedAgo }] as const;
+  });
+  leave();
+  resetWriteStorage();
+  for (const [name, write] of kept) window.sessionStorage.setItem(name, JSON.stringify(write));
+}
+
 export function keyMinted(at: number): string {
   const hex = at.toString(16).padStart(12, "0");
   return `${hex.slice(0, 8)}-${hex.slice(8)}-7abc-9def-0123456789ab`;

@@ -1,0 +1,611 @@
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const heldParentChild = "LEGION-209"
+
+const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
+	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
+	record.StatusNotTakenYet + " " + record.EndChildRule
+
+func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	approvesReviewOf(t, pool, engine, "LEGION-208")
+}
+
+func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, rows int) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `select coalesce(max(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
+		t.Fatalf("read the retro's starts of %s: %v", key, err)
+	}
+	return starts, rows
+}
+
+func startsIn(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, p phase.Phase) []record.SuperviseRequest {
+	t.Helper()
+	var in []record.SuperviseRequest
+	for _, start := range roleStartsOf(t, pool, key, role) {
+		if start.Phase == p {
+			in = append(in, start)
+		}
+	}
+	return in
+}
+
+func childLeavesDone(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	fact := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
+		Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
+	if result := applyFacts(t, pool, engine)("child-done", fact); result.Refusal != nil {
+		t.Fatalf("the done of %s was refused: %+v", heldParentChild, result.Refusal)
+	}
+}
+
+func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
+	t.Helper()
+	result := ""
+	for _, write := range stepWrites(t, pool, key) {
+		if write.Role == role && write.EndedAt != nil && write.Result != nil {
+			result = *write.Result
+		}
+	}
+	return result
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []bool{true, false} {
+		name := "unbound"
+		if bound {
+			name = "bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, phase.Held)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+			seedAt(t, pool, root, phase.Held)
+			if bound {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().BindSlot(t.Context(), tx, root.Key, record.SlotBinding{
+						Tree: root.Tree, Generation: root.Generation, Task: "a", PullRequest: 42,
+						ReviewEntry: 1, Head: "head", ApprovedAt: stepClock,
+					})
+				})
+			}
+			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				moved, err := engine.StartHeldRetro(ctx, tx, issue)
+				if err == nil && !moved {
+					t.Fatal("the released parent did not start its retro")
+				}
+				return err
+			})
+			released := issueOf(t, pool, engine, root.Key)
+			if released.Phase != phase.Retro || released.Hold != nil {
+				t.Fatalf("the released parent stands at %s with hold %+v, want retro without a hold", released.Phase, released.Hold)
+			}
+			if binding := released.LiveSlotBinding(); (binding != nil && binding.Owed) != bound {
+				t.Fatalf("the released parent's binding = %+v, want slot owed %t", binding, bound)
+			}
+			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
+			if len(starts) != 1 || starts[0].NeedsSlot != bound {
+				t.Fatalf("the released retro's starts = %+v, want one start with needsSlot %t", starts, bound)
+			}
+		})
+	}
+}
+
+func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
+	t.Parallel()
+	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine, *bytes.Buffer) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine, logged := loggedEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+		if child {
+			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+		}
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+		return pool, engine, logged
+	}
+
+	pool, engine, _ := parent(t, false)
+	approveReview(t, pool, engine)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	controlStarts := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
+	if len(controlStarts) != 1 {
+		t.Fatalf("the control's approval wrote %d starts of the retro, want one", len(controlStarts))
+	}
+	if starts, rows := retroStarts(t, pool, "LEGION-208"); starts != 1 || rows != 1 {
+		t.Fatalf("the control's retro counts %d starts in %d rows, want one start", starts, rows)
+	}
+	if notices := noticesOf(t, pool, "LEGION-208", "retro-held"); len(notices) != 0 {
+		t.Fatalf("the control told %+v, want no retro-held notice", notices)
+	}
+
+	t.Run("the approval holds the parent before its retro, and the child's leave starts it", func(t *testing.T) {
+		pool, engine, logged := parent(t, true)
+		implementerEntry := entryOf(t, pool, "LEGION-208", claim.RoleImplementer).Entry.Entry
+		statuses := statusWrites(t, pool, "LEGION-208")
+
+		approveReview(t, pool, engine)
+
+		held := issueOf(t, pool, engine, "LEGION-208")
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(stepClock)}) {
+			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children since %s", held.Phase, held.Hold, stepClock)
+		}
+		if task := taskOf(t, pool, engine, "LEGION-208"); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
+			task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+			t.Fatalf("task a after the approval is %s (hold reason %q) at %+v, want held at its retro for its children", task.State, task.HoldReason, task.Place)
+		}
+		if record.KeepsSlot(held) {
+			t.Fatal("the held parent keeps a slot, want none: its retro holds none, and its child may need the slot")
+		}
+		if got := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(got) != 0 {
+			t.Fatalf("the approval wrote the retro's starts %+v, want none", got)
+		}
+		if entry := entryOf(t, pool, "LEGION-208", claim.RoleImplementer).Entry.Entry; entry != implementerEntry {
+			t.Fatalf("the implementer's entry after the approval is %d, want %d: no retro started", entry, implementerEntry)
+		}
+		if starts, rows := retroStarts(t, pool, "LEGION-208"); rows != 0 {
+			t.Fatalf("the approval counted %d starts of the retro, want none", starts)
+		}
+		if result := lastStepEnd(t, pool, "LEGION-208", "reviewer"); result != "passed" {
+			t.Fatalf("the reviewer's step ended %q, want passed: the step passed, and the hold stands after it", result)
+		}
+		if got := statusWrites(t, pool, "LEGION-208"); len(got) != len(statuses) {
+			t.Fatalf("the approval queued the status writes %+v, want none: a hold has no status", got[len(statuses):])
+		}
+		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: heldParentReason}}
+		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
+		}
+		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro") != 1 || !strings.Contains(line, "hold="+signOffChildInWorkflow) || !strings.Contains(line, heldParentChild) {
+			t.Fatalf("the log of the approval = %q, want one line of the hold naming %s", line, heldParentChild)
+		}
+		statuses = statusWrites(t, pool, "LEGION-208")
+
+		childLeavesDone(t, pool, engine)
+
+		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		released := issueOf(t, pool, engine, "LEGION-208")
+		if released.Status != "retro" {
+			t.Fatalf("LEGION-208 after the release has status %q, want retro", released.Status)
+		}
+		starts := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
+		if len(starts) != 1 {
+			t.Fatalf("the release wrote %d starts of the retro, want one", len(starts))
+		}
+		if starts[0].Entry != implementerEntry+1 || starts[0].ResendEntry {
+			t.Fatalf("the retro's start is at entry %d (resend %v), want a raised entry %d", starts[0].Entry, starts[0].ResendEntry, implementerEntry+1)
+		}
+		if starts[0].Task != controlStarts[0].Task {
+			t.Fatalf("the retro's task = %q, want the task the approval starts it with: %q", starts[0].Task, controlStarts[0].Task)
+		}
+		if count, rows := retroStarts(t, pool, "LEGION-208"); count != 1 || rows != 1 {
+			t.Fatalf("the release counted %d starts of the retro in %d rows, want one start", count, rows)
+		}
+		if got, want := statusWrites(t, pool, "LEGION-208")[len(statuses):], []record.StatusWrite{record.OrdinaryStatusWrite("retro", "needs_review", "")}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the release queued the status writes %+v, want %+v: the retro's, over the review's Dispatch shows", got, want)
+		}
+		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 {
+			t.Fatalf("the release told %d more retro-held notices, want none", len(got)-1)
+		}
+		if line := logged.String(); !strings.Contains(line, "act=children_done") {
+			t.Fatalf("the log of the release = %q, want the act children_done", line)
+		}
+	})
+
+	t.Run("a child at admitted beneath the held parent is not held under it, and the hold waits for it", func(t *testing.T) {
+		pool, engine, _ := parent(t, false)
+		stepChild(t, pool, heldParentChild, phase.Admitted, nil)
+
+		approveReview(t, pool, engine)
+
+		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
+			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
+		}
+		if record.Accepted(*issueRecord(t, pool, "LEGION-208")) {
+			t.Fatalf("the parent held before retro reads as accepted")
+		}
+		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
+			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)
+		}
+		childLeavesDone(t, pool, engine)
+		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	})
+
+	t.Run("a task held with its parent runs again when the child's leave starts the retro", func(t *testing.T) {
+		pool, engine, _ := parent(t, true)
+		approveReview(t, pool, engine)
+		holdTask(t, pool, engine, "LEGION-208", record.HoldForChildren)
+
+		childLeavesDone(t, pool, engine)
+
+		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		assertNoHeldStep(t, pool, engine, "LEGION-208", 1)
+	})
+
+	t.Run("an issue with no plan rows goes to accepting, and the child's leave starts nothing", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, logged := loggedEngine()
+		seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+
+		approveReview(t, pool, engine)
+
+		if got := issueOf(t, pool, engine, "LEGION-208"); got.Phase != phase.Accepting || got.Hold != nil {
+			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want accepting with none", got.Phase, got.Hold)
+		}
+		childLeavesDone(t, pool, engine)
+		if got := issueOf(t, pool, engine, "LEGION-208"); got.Phase != phase.Accepting || got.Hold != nil {
+			t.Fatalf("LEGION-208 after the child's leave stands in %s with hold %+v, want accepting still", got.Phase, got.Hold)
+		}
+		if got := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(got) != 0 {
+			t.Fatalf("the child's leave wrote the retro's starts %+v, want none", got)
+		}
+		if notices := noticesOf(t, pool, "LEGION-208", "retro-held"); len(notices) != 0 {
+			t.Fatalf("an issue with no plan rows was told %+v, want no retro-held notice", notices)
+		}
+		if line := logged.String(); strings.Contains(line, "children_done") || strings.Contains(line, "held before its retro") {
+			t.Fatalf("the log = %q, want no hold and no release of one", line)
+		}
+	})
+}
+
+func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	walksTodaysLine(t, pool, root.Key, root.Generation)
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	approveReview(t, pool, engine)
+	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+
+	if result := applyFacts(t, pool, engine)("merger-moves-back", intake.BackwardMove{Issue: root.Key, Requester: claim.RoleMerger, To: phase.Retro,
+		Reason: "the retro missed a finding"}); result.Refusal != nil {
+		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
+	}
+
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("LEGION-208 after the merger's move back stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
+	}
+	const movedBack = "LEGION-208 moved back from merging, and Legion holds it before its retro while "
+	beneath := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
+		"these issues beneath it are still in the workflow: LEGION-209. " +
+		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
+		record.StatusNotTakenYet + " " + record.EndChildRule}
+	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
+		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
+	}
+
+	seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", root.Key)
+	childLeavesDone(t, pool, engine)
+
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("LEGION-208 after its child's leave stands in %s with hold %+v, want held for %s", held.Phase, held.Hold, heldParentNeverReleased)
+	}
+	open := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
+		"these Dispatch children of it are open: LEGION-211 (backlog). " +
+		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"once it has the legion label, and its own architect or a person moves it. " +
+		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
+		record.StatusNotTakenYet + " " + record.EndChildRule}
+	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath, open}) {
+		t.Fatalf("the retro-held notices after the child's leave = %+v, want %+v", got, []record.Notice{beneath, open})
+	}
+}
+
+func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
+	t.Parallel()
+	t.Run("the approval after the sign-off holds the parent before its retro, and the child's leave starts it", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, logged := loggedEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
+		}
+		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+
+		approveReview(t, pool, engine)
+
+		held := issueOf(t, pool, engine, root.Key)
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(stepClock)}) {
+			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children since %s", root.Key, held.Phase, held.Hold, stepClock)
+		}
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
+			task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+			t.Fatalf("task a after the approval is %s (hold reason %q) at %+v, want held at its retro for its children", task.State, task.HoldReason, task.Place)
+		}
+		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 0 {
+			t.Fatalf("the approval wrote the retro's starts %+v, want none", got)
+		}
+		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: heldParentReason}}
+		if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
+		}
+		if line := logged.String(); strings.Count(line, "workflow: a parent is held before its retro") != 1 || !strings.Contains(line, "hold="+signOffChildInWorkflow) || !strings.Contains(line, heldParentChild) {
+			t.Fatalf("the log of the approval = %q, want one line of the hold naming %s", line, heldParentChild)
+		}
+
+		childLeavesDone(t, pool, engine)
+
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
+		if len(starts) != 1 {
+			t.Fatalf("the release wrote %d starts of the retro, want one", len(starts))
+		}
+		if !strings.Contains(starts[0].Task, "Handoff: review version 1") || strings.Contains(starts[0].Task, "Handoff: implement") {
+			t.Fatalf("the retro's start = %+v, want it told Handoff: review version 1 and no Handoff: implement", starts[0])
+		}
+		if got := noticesOf(t, pool, root.Key, "retro-held"); len(got) != 1 {
+			t.Fatalf("the release told %d more retro-held notices, want none", len(got)-1)
+		}
+		if line := logged.String(); !strings.Contains(line, "act=children_done") {
+			t.Fatalf("the log of the release = %q, want the act children_done", line)
+		}
+	})
+
+	t.Run("control: the same plan with no child beneath moves into its retro at the approval with no hold", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, logged := loggedEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
+		}
+		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
+
+		approveReview(t, pool, engine)
+
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 1 {
+			t.Fatalf("the approval wrote %d starts of the retro, want one", len(got))
+		}
+		if notices := noticesOf(t, pool, root.Key, "retro-held"); len(notices) != 0 {
+			t.Fatalf("the approval told %+v, want no retro-held notice", notices)
+		}
+		if line := logged.String(); strings.Contains(line, "held before its retro") {
+			t.Fatalf("the log = %q, want no hold", line)
+		}
+	})
+
+	t.Run("the known pass: a sign-off that is the last step moves the parent into its retro with no hold", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, logged := loggedEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		approveReview(t, pool, engine)
+		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
+
+		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
+		}
+
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 1 {
+			t.Fatalf("the sign-off wrote %d starts of the retro, want one", len(got))
+		}
+		if notices := noticesOf(t, pool, root.Key, "retro-held"); len(notices) != 0 {
+			t.Fatalf("the sign-off told %+v, want no retro-held notice", notices)
+		}
+		if line := logged.String(); strings.Contains(line, "held before its retro") {
+			t.Fatalf("the log = %q, want no hold", line)
+		}
+	})
+}
+
+func TestAHeldRetroAfterAPlanRoleStepGetsItsReport(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Step)
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "checker-claim", HandoffCommit: sha, Verdict: "pass",
+		StepTask: "a", StepPlace: 2})
+
+	move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || held.Hold.Reason != record.HoldForChildren {
+		t.Fatalf("%s after the checker's pass stands in %s with hold %+v, want held before its retro for its children", root.Key, held.Phase, held.Hold)
+	}
+
+	childLeavesDone(t, pool, engine)
+
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
+	if len(starts) != 1 {
+		t.Fatalf("the release wrote %d starts of the retro, want one", len(starts))
+	}
+	for _, says := range []string{" Handoff commit: " + sha + ".", " Step 2 (checker) reported: pass."} {
+		if !strings.Contains(starts[0].Task, says) {
+			t.Fatalf("the retro's task = %q, want it to say %q", starts[0].Task, says)
+		}
+	}
+	if strings.Contains(starts[0].Task, testerVerdictLabel) {
+		t.Fatalf("the retro's task = %q, want no %s: the report is the checker's", starts[0].Task, testerVerdictLabel)
+	}
+}
+
+func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	rootPR := recordedPR(t, pool, root.Key)
+	rootPR.HeadSHA = headOne
+	seedPR(t, pool, rootPR)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+	task := taskOf(t, pool, engine, root.Key)
+	run := taskRoleRun(t, pool, engine, root.Key, task.Task, claim.RoleReviewer)
+	pr := recordedPR(t, pool, root.Key)
+	applyRefusingNothing(t, pool, engine,
+		intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded},
+		intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: run.Ref.Starts(), State: "approved",
+			CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: engine.cfg.ReviewAppLogin, SubmittedAt: engine.now(),
+			Body: "approved", Submitted: submittedAt(reviewClaim, pr.HeadSHA, run.Entry.Entry)})
+	finishRetroWalkAncestry(t, pool, engine, root.Key, task.Task)
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
+	}
+	report := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "approved",
+		Commit: "c0ffee", HandoffRecord: "review-late", HandoffVersion: 1}
+
+	if result := complete(t, pool, engine, "the reviewer's report", report); result.Refusal != nil {
+		t.Fatalf("the reviewer's report after its approval held %s was refused %+v, want it taken", root.Key, result.Refusal)
+	}
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); !row.Completed() || row.HandoffRecord != "review-late" {
+		t.Fatalf("the reviewer's row = %+v, want its report recorded, naming review-late", row)
+	}
+	writes := stepWrites(t, pool, root.Key)
+	if last := writes[len(writes)-1]; last.Role != "reviewer" || last.Report == nil || *last.Report != "review-late" {
+		t.Fatalf("the last step record write = %+v, want the reviewer's ended step reporting review-late", last)
+	}
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("%s after the reviewer's report stands in %s with hold %+v, want it still held from retro for its children", root.Key, held.Phase, held.Hold)
+	}
+
+	again := report
+	again.HandoffRecord = "review-again"
+	want := &intake.Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE",
+		Message: fmt.Sprintf("the reviewer does not run phase held of %s; this completion changed nothing", root.Key)}
+	if result := complete(t, pool, engine, "the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
+	}
+}
+
+func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+		t.Fatalf("store the type of the checker: %v", err)
+	}
+	if child {
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	if todaysLine {
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+	}
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
+	return pool, engine
+}
+
+func TestAHeldRetroNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
+	t.Parallel()
+	const says = " Step 2 (checker) reported: pass. All clear."
+
+	pool, engine := checkerParent(t, false, true)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	control := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
+	if len(control) != 1 || !strings.Contains(control[0].Task, says) {
+		t.Fatalf("the control's retro starts = %+v, want one whose task says %q", control, says)
+	}
+
+	pool, engine = checkerParent(t, true, true)
+	if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
+		t.Fatalf("LEGION-208 after the checker's pass stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
+	}
+	childLeavesDone(t, pool, engine)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	starts := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
+	if len(starts) != 1 || !strings.Contains(starts[0].Task, says) {
+		t.Fatalf("the held retro's starts = %+v, want one whose task says %q", starts, says)
+	}
+	if starts[0].Task != control[0].Task {
+		t.Fatalf("the held retro's task = %q, want the task the pass into the retro starts it with: %q", starts[0].Task, control[0].Task)
+	}
+}
+
+func TestAHeldMergeNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
+	t.Parallel()
+	const (
+		says  = " Step 2 (checker) reported: pass. All clear."
+		steps = " Task: a. Steps: 1 implementer, 2 checker then Legion's merge, with Legion's retro beside it."
+	)
+	started := func(t *testing.T, pool *pgxpool.Pool, which string) (merger, retro record.SuperviseRequest) {
+		t.Helper()
+		supervises := supervisesSince(t, pool, "LEGION-208", 0)
+		mergers, retros := phaseStartsOf(supervises, phase.Merging), retroStartsOf(supervises)
+		if len(mergers) != 1 || mergers[0].Role != claim.RoleMerger || !strings.Contains(mergers[0].Task, says) {
+			t.Fatalf("%s: the starts of the merge = %+v, want the merger's one, whose task says %q", which, mergers, says)
+		}
+		if len(retros) != 1 || retros[0].Role != claim.RoleImplementer || retros[0].RetroRun != 1 || !strings.Contains(retros[0].Task, steps) ||
+			strings.Contains(retros[0].Task, " "+reportedLabel+": ") {
+			t.Fatalf("%s: the starts of the retro = %+v, want the implementer's one of run 1, whose task says %q and names no report", which, retros, steps)
+		}
+		return mergers[0], retros[0]
+	}
+
+	pool, engine := checkerParent(t, false, false)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	controlMerger, controlRetro := started(t, pool, "the control")
+
+	pool, engine = checkerParent(t, true, false)
+	if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) || held.Hold.From != phase.Merging {
+		t.Fatalf("LEGION-208 after the checker's pass stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
+	}
+	if supervises := supervisesSince(t, pool, "LEGION-208", 0); len(phaseStartsOf(supervises, phase.Merging)) != 0 || len(retroStartsOf(supervises)) != 0 {
+		t.Fatalf("the hold wrote the supervise rows %+v, want no start of the merger and none of the retro", supervises)
+	}
+	childLeavesDone(t, pool, engine)
+	assertWalksAt(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	merger, retro := started(t, pool, "the held parent's release")
+	if merger.Task != controlMerger.Task {
+		t.Fatalf("the held merger's task = %q, want the task the pass into merging starts it with: %q", merger.Task, controlMerger.Task)
+	}
+	if retro.Task != controlRetro.Task {
+		t.Fatalf("the held parent's retro's task = %q, want the task the pass into merging gives it: %q", retro.Task, controlRetro.Task)
+	}
+}

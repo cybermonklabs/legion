@@ -1,8 +1,8 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,38 +11,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// GET /v1/sessions lists every live session the session bucket holds, even one whose id the
-// interest bucket refuses as a key (bus.ErrRefused): the listing joins the interest copy
-// (store.Registry.Cached) and reads no key of the bucket, so there is no read to refuse, and a
-// session the copy holds no record for, as each one here, is listed with no roles and its topics
-// as the empty list, never null, which a client iterating the row's topics would have to check
-// for. A null decodes into a nil []string and an empty list into a non-nil one, so the rows'
-// topics are held non-nil as well as empty. An
-// earlier listener stored session ids past this one's write bound (testnats.LegacyKeys); the
-// unreadable one, 3,987 bytes in envoy_sessions, is past envoy_interests' 3,974-byte get bound,
-// so a read of its interest record would be bus.ErrTooLarge, while the readable one, 3,969 bytes,
-// still fits it and reads as no record. A direct bucket write can also store an id outside
-// nats.go's key alphabet, `ses:bad`, whose interest read would be bus.ErrInvalidKey. The listing
-// logs nothing for any of them, because it makes none of those reads: a line here would mean the
-// list had gone back to one bucket read per row, which over a slow KV leader holds the answer for
-// seconds per row (TestTheListsMakeNoNATSReadWhileNATSStalls). GET /v1/registry/<session_id>,
-// which does read the one record, answers such a live session 200 with no roles and its topics
-// the empty list, held non-nil the same way, and logs it at WARN once, and Dispatch's envoy
-// client finds it through that route rather than reading a 413 or 400 as a session that cannot
-// exist. GET /v1/interests/<session_id>, which asks for the interest record by that key, still
-// answers the refused key as the caller's own input: 413 for the too-long id and 400 for the
-// invalid one, with no Retry-After, since a retry sends the same key.
 func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T) {
+	t.Parallel()
 	const (
 		ordinary   = "ses_refused_list_ordinary"
 		invalidKey = "ses:bad"
@@ -53,39 +39,42 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
 	logs := &lockedBuffer{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
+	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1),
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	t.Cleanup(registry.StopWatch)
+	fresh := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(fresh.Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := sessions.Put(ordinary, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ordinary", Title: ordinary}); err != nil {
+	if _, _, err := sessions.PutWithin(ctx, ordinary, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ordinary", Title: ordinary}, nil); err != nil {
 		t.Fatalf("register %s: %v", ordinary, err)
 	}
-	if _, err := registry.Upsert(store.Interest{SessionID: ordinary, MachineID: "test-machine", Dir: "/test/ordinary"},
-		[]string{contracts.LegacyAgentSubject(ordinary), topic}); err != nil {
+	if _, err := registry.UpsertWithin(ctx, store.Interest{SessionID: ordinary, MachineID: "test-machine", Dir: "/test/ordinary"},
+		[]string{contracts.LegacyAgentSubject(ordinary), topic}, nil); err != nil {
 		t.Fatalf("write %s's interest record: %v", ordinary, err)
 	}
-	if _, err := registry.SetRole(ordinary, "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: ordinary, MachineID: "test-machine", Role: "reviewer"}); err != nil {
 		t.Fatalf("claim reviewer for %s: %v", ordinary, err)
 	}
-	waitForRegistry(t, registry)
+	if err := registry.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("wait for the interest and role claim caches: %v", err)
+	}
 
-	// The keys this listener refuses to write go in as an earlier listener or another writer put
-	// them: the legacy ids through nats.go's own KV put, and `ses:bad`, which nats.go refuses as a
-	// key, as a publish to the bucket's subject.
 	raw, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
 	stored := func(id string) []byte {
-		value, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, MachineID: "earlier", Dir: "/test/refused", Title: "refused", UpdatedAt: time.Now().UnixMilli()})
+		value, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, MachineID: "earlier", Dir: "/test/refused", Title: "refused", UpdatedAt: fresh.Now().UnixMilli()})
 		if err != nil {
 			t.Fatalf("encode %d-byte session %.16s's entry: %v", len(id), id, err)
 		}
@@ -96,34 +85,29 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 			t.Fatalf("store the %d-byte session as an earlier listener did: %v", len(id), err)
 		}
 	}
-	if _, err := client.JS().Publish("$KV."+bus.SessionBucket+"."+invalidKey, stored(invalidKey)); err != nil {
+	if _, err := client.JS().Publish("$KV."+bus.SessionBucket+"."+invalidKey, stored(invalidKey), nats.Context(ctx)); err != nil {
 		t.Fatalf("store session %s by a direct bucket write: %v", invalidKey, err)
 	}
 	listed := []string{ordinary, readableLegacy, unreadableLegacy, invalidKey}
-	deadline := time.Now().Add(5 * time.Second)
 	for _, id := range listed {
-		for {
-			if _, err := sessions.Get(id); err == nil {
-				break
-			} else if time.Now().After(deadline) {
-				t.Fatalf("the session cache never held the %d-byte session %.16s: %v", len(id), id, err)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		_ = testwait.Until(t, fmt.Sprintf("the session cache to hold the %d-byte session %.16s", len(id), id), func() (error, bool) {
+			_, err := sessions.Get(id)
+			return err, err == nil
+		})
 	}
-	// The listing answers the refilling 503 until the session copy has completed a read of its
-	// bucket, whatever the copy already holds.
-	waitForSessions(t, sessions)
+	if err := sessions.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("wait for the session cache: %v", err)
+	}
 
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
 	get := func(handler http.HandlerFunc, path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 		return recorder
 	}
 
 	before := len(logs.String())
-	recorder := get(sessionsHandler(registry, sessions), "/v1/sessions")
+	recorder := get(sessionsHandler(registry, sessions, nil, nil), "/v1/sessions")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %.300s; want 200 listing every session", recorder.Code, recorder.Body.String())
 	}
@@ -159,8 +143,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		t.Fatalf("GET /v1/sessions logged %d WARN lines %v, want none: the listing joins the interest copy and reads no key of the bucket, so a refused id gives it nothing to report", len(warned), warned)
 	}
 
-	// GET /v1/registry/<session_id> answers each live session the interest bucket refuses as the list
-	// shows it, and logs it once.
 	for _, id := range []string{unreadableLegacy, invalidKey} {
 		t.Run("registry/"+id[:min(len(id), 8)], func(t *testing.T) {
 			before := len(logs.String())
@@ -185,16 +167,14 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		})
 	}
 
-	// Dispatch's envoy client reads a 413 or 400 from that route as a session that cannot exist
-	// (envoy.ErrNotFound), so it is asked through the real route too: it must find each session.
 	mux := http.NewServeMux()
 	registerV1Routes(mux, state, "test-machine", logging.New("test"))
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	dispatch := envoy.New(server.URL)
+	dispatch := envoy.New(server.URL, envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	for _, id := range []string{unreadableLegacy, invalidKey} {
 		t.Run("dispatch/"+id[:min(len(id), 8)], func(t *testing.T) {
-			found, err := dispatch.Session(context.Background(), id)
+			found, err := dispatch.Session(testwait.Context(t), id)
 			if err != nil {
 				t.Fatalf("Dispatch's envoy client asked for the live %d-byte session %.16s: %v; want it found", len(id), id, err)
 			}
@@ -212,7 +192,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		{invalidKey, http.StatusBadRequest},
 	} {
 		t.Run("interests/"+refused.id[:min(len(refused.id), 8)], func(t *testing.T) {
-			recorder := get(adminInterestsHandler(registry, sessions, nil, logging.New("test")), "/v1/interests/"+refused.id)
+			recorder := get(adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil), "/v1/interests/"+refused.id)
 			if recorder.Code != refused.want {
 				t.Fatalf("GET /v1/interests/<the %d-byte id %.16s>: status %d, body %.300s; want %d", len(refused.id), refused.id, recorder.Code, recorder.Body.String(), refused.want)
 			}

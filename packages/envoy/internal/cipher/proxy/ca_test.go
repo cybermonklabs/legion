@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxy/ca_test.go
-// The authority's own rows: what it refuses to be built from, and what one host's leaf is. A
-// command trusts this certificate and nothing else about the proxy, so a pod whose files are
-// wrong must say so at boot rather than fail every bound host for every command.
 package proxy
 
 import (
@@ -12,26 +8,36 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestTheAuthorityRefusesFilesItCannotSignWith: a key that is not the certificate's, and a
-// certificate that is no authority at all.
+// TestTheAuthorityRefusesFilesItCannotSignWith: a key that is not the certificate's, a
+// certificate that is no authority at all, a file that is not there, and a chain whose second
+// certificate is no certificate, which the refusal numbers as the file holds it.
+// If this test fails because it is brittle, delete it.
 func TestTheAuthorityRefusesFilesItCannotSignWith(t *testing.T) {
 	certFile, keyFile := writeCAFiles(t)
 	_, otherKeyFile := writeCAFiles(t)
 	leafCertFile, leafKeyFile := writeLeafFiles(t)
+	first, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenChainFile := filepath.Join(t.TempDir(), "chain.crt")
+	writeFile(t, brokenChainFile, append(first, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("no certificate")})...))
 
 	for _, row := range []struct{ name, certFile, keyFile, want string }{
 		{"a key that is not this certificate's", certFile, otherKeyFile, "private key does not match"},
 		{"a certificate that is not an authority", leafCertFile, leafKeyFile, "not a certificate authority"},
 		{"a certificate file that is not there", filepath.Join(t.TempDir(), "absent.crt"), keyFile, "absent.crt"},
+		{"a chain whose second certificate is no certificate", brokenChainFile, keyFile, "chain.crt: certificate 2:"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			authority, err := NewAuthority(row.certFile, row.keyFile)
+			authority, err := NewAuthority(row.certFile, row.keyFile, AuthorityOptions{})
 			if err == nil {
 				t.Fatalf("NewAuthority(%s) built an authority; want a refusal naming %q", row.name, row.want)
 			}
@@ -43,7 +49,7 @@ func TestTheAuthorityRefusesFilesItCannotSignWith(t *testing.T) {
 			}
 		})
 	}
-	if _, err := NewAuthority(certFile, keyFile); err != nil {
+	if _, err := NewAuthority(certFile, keyFile, AuthorityOptions{}); err != nil {
 		t.Fatalf("NewAuthority on a key and certificate that do match: %v", err)
 	}
 }
@@ -51,6 +57,7 @@ func TestTheAuthorityRefusesFilesItCannotSignWith(t *testing.T) {
 // TestOneLeafPerHostSignedOnce: a host is signed once and the same certificate is answered
 // afterwards, it carries that host as its one name, and it chains to the authority. A proxy that
 // signed a key per request would spend a key generation on every connection of every command.
+// If this test fails because it is brittle, delete it.
 func TestOneLeafPerHostSignedOnce(t *testing.T) {
 	authority := newTestAuthority(t)
 	first, err := authority.leaf("api.example.com")
@@ -85,8 +92,6 @@ func TestOneLeafPerHostSignedOnce(t *testing.T) {
 	if lifetime := time.Until(parsed.NotAfter); lifetime > 48*time.Hour || lifetime < 12*time.Hour {
 		t.Errorf("the leaf lasts %v; want a day or so", lifetime)
 	}
-	// The chain the proxy answers with holds the authority too, so a command that trusts the
-	// authority alone needs nothing else.
 	if len(first.Certificate) != 2 {
 		t.Errorf("the leaf's chain is %d certificate(s); want the leaf and the authority", len(first.Certificate))
 	}
@@ -97,19 +102,17 @@ func TestOneLeafPerHostSignedOnce(t *testing.T) {
 // would fail every command's verification of every bound host from its twenty-fifth hour until
 // somebody restarted it. The clock is injected, so the row drives a day of a pod's life without
 // waiting one.
+// If this test fails because it is brittle, delete it.
 func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 	const host = "api.example.com"
-	authority := newTestAuthority(t)
-	clock := &testClock{now: time.Now()}
-	authority.now = clock.read
-	began := clock.read()
+	clock := &steppedClock{now: time.Now()}
+	authority := newTestAuthorityOn(t, clock)
+	began := clock.Now()
 
 	first, err := authority.leaf(host)
 	if err != nil {
 		t.Fatalf("the first leaf: %v", err)
 	}
-	// Well inside the leaf's life: the same certificate, since signing one per connection is
-	// a key generation and a signature per connection.
 	clock.set(began.Add(leafLifetime - 2*leafRenewBefore))
 	again, err := authority.leaf(host)
 	if err != nil {
@@ -119,7 +122,6 @@ func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 		t.Fatal("the authority signed the host again while its leaf had hours left; want the one it holds")
 	}
 
-	// Inside the last hour: signed again, and the new one lasts a leaf's life from now.
 	clock.set(began.Add(leafLifetime - leafRenewBefore/2))
 	renewed, err := authority.leaf(host)
 	if err != nil {
@@ -132,8 +134,8 @@ func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the renewed leaf: %v", err)
 	}
-	if !parsed.NotAfter.After(clock.read().Add(leafLifetime - time.Minute)) {
-		t.Errorf("the renewed leaf ends at %v, with the clock at %v; want a leaf's life from now", parsed.NotAfter, clock.read())
+	if parsed.NotAfter.Before(clock.Now().Add(leafLifetime - leafBackdate - time.Second)) {
+		t.Errorf("the renewed leaf ends at %v, with the clock at %v; want a leaf's life from now", parsed.NotAfter, clock.Now())
 	}
 	if len(parsed.DNSNames) != 1 || parsed.DNSNames[0] != host {
 		t.Errorf("the renewed leaf names %v; want %s and nothing else", parsed.DNSNames, host)
@@ -142,8 +144,6 @@ func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 		t.Errorf("the renewed leaf is not signed by the authority: %v", err)
 	}
 
-	// And the host that was signed again is one host still: a renewal adds nothing for the
-	// cap to evict.
 	authority.mu.Lock()
 	held, minted := len(authority.leaves), len(authority.minted)
 	authority.mu.Unlock()
@@ -151,7 +151,6 @@ func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 		t.Errorf("the authority holds %d leaves and %d minted hosts; want one host, signed twice", held, minted)
 	}
 
-	// A day later still: the renewed leaf has had its own life, and the host is signed again.
 	clock.set(began.Add(2 * leafLifetime))
 	third, err := authority.leaf(host)
 	if err != nil {

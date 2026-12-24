@@ -1,20 +1,24 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -22,55 +26,22 @@ import (
 // independent of interest records: a listener restart can temporarily age an
 // interest out before its still-running holder re-registers.
 type RoleClaim struct {
-	HolderSessionID   string `json:"holder_session_id"`
-	ClaimedAt         int64  `json:"claimed_at"`
-	PreviousSessionID string `json:"previous_session_id"`
-	// ClientInstanceID is the client instance of the process that holds the claim, which the
-	// claimant named when it took the role. A session id alone does not name that process: a
-	// second process can resume a live session's id, and it carries a client instance of its
-	// own, so this field is what tells the two apart and keeps the second from taking,
-	// releasing or reaping the first's role. Empty where the claimant named none - a claim an
-	// earlier build wrote, or one whose caller has no instance - and an empty instance is
-	// never evidence that two claims come from the same process.
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	// RenewedAt is the wall clock in milliseconds at which the holder's process last answered
-	// for this claim; a claim write stamps it with that write's own ClaimedAt. Zero means the
-	// record carries no renewal, which a claim an earlier build wrote does not, and such a
-	// claim is read at the time it was claimed rather than at the epoch: every reader of a
-	// renewal reads it through LastAnsweredAt, which says so.
-	RenewedAt int64 `json:"renewed_at,omitempty"`
-	// RenewedWithoutProcess is the note a registration that states no process leaves on a
-	// claim that names none when it renews it (Registry.renewRoleClaim): the claim's holder
-	// answers for it without saying which process it is, so from then on no registration that
-	// states a process adopts it. It is absent on every other claim. Every grant writes a fresh
-	// record without it (SetRoleWithPrevious), and a claim an earlier build stored has none
-	// either, so the first registration of its session that states a process adopts it: the
-	// one heartbeat in which a claim that names no process is open to any process of its
-	// session. A note rather than a comparison of RenewedAt with ClaimedAt, because a clock
-	// that does not move, and two listeners whose clocks differ, make those two equal or
-	// reversed for a claim that was renewed.
-	RenewedWithoutProcess bool `json:"renewed_without_process,omitempty"`
-	// HandedBack is the mark a hand-back left on this claim: the release named this role's own
-	// lane topic and stated no process, so it was not authorised to free the claim
-	// (RoleReleaseAuthority.frees) and marked it instead (Registry.markRoleClaimHandedBack),
-	// whether the claim names a process or none. It is written by that release alone - never by
-	// the administrator's force, which frees the claim outright, and never by the empty-topics
-	// deregistration. Its readers are the renewal, which renews and adopts no marked claim
-	// whoever registers (Registry.renewRoleClaim), so the role claim reaper frees the role once
-	// that renewal has lapsed, a live window and up to one reap interval later, and GET
-	// /v1/roles/<role>, which reports it as handed_back. Absent means no hand-back of that shape
-	// has reached this claim: a claim granted since clears the mark, because every grant writes
-	// a fresh record (SetRoleWithPrevious).
-	HandedBack bool `json:"handed_back,omitempty"`
-	// Revision is the role bucket revision the claim was read at, which RoleClaim stamps on
-	// every claim it decodes and nothing stores: it belongs to the entry, not to the record,
-	// so it is never marshalled back into the bucket. Zero means no claim record was read -
-	// an unclaimed role, or a claim built to be written. It is what a conditional
-	// claim names as its precondition (SetRoleWithPrevious's ifClaimRevision) and what GET
-	// /v1/roles/<role> reports as claim_revision, so a caller can read a role and then claim
-	// it only while no other claim has landed.
-	Revision uint64 `json:"-"`
+	HolderSessionID       string `json:"holder_session_id"`
+	ClaimedAt             int64  `json:"claimed_at"`
+	PreviousSessionID     string `json:"previous_session_id"`
+	GrantID               string `json:"grant_id,omitempty"`
+	BoundEpoch            uint64 `json:"holder_epoch,omitempty"`
+	BoundGrantID          string `json:"holder_epoch_grant_id,omitempty"`
+	ClientInstanceID      string `json:"client_instance_id,omitempty"`
+	RenewedAt             int64  `json:"renewed_at,omitempty"`
+	RenewedWithoutProcess bool   `json:"renewed_without_process,omitempty"`
+	HandedBack            bool   `json:"handed_back,omitempty"`
+	Revision              uint64 `json:"-"`
+
+	unknown map[string]json.RawMessage
 }
+
+var roleClaimKeys = JSONKeys(reflect.TypeFor[RoleClaim]())
 
 // LastAnsweredAt is the wall clock in milliseconds at which this claim's holder last answered for
 // it: RenewedAt where the record carries one, and ClaimedAt, the moment the claim was written,
@@ -100,6 +71,36 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 	return instance != "" && c.ClientInstanceID == instance
 }
 
+// HolderEpoch returns the claim's holder epoch: the numeric prefix of a
+// grant_id of the exact form `<epoch>-<32 lower-case hex>`, else BoundEpoch
+// while BoundGrantID equals GrantID (binding holder_epoch to the grant it
+// was set on), else 0.
+func (c RoleClaim) HolderEpoch() uint64 {
+	if ep, _, ok := parseEpochGrantID(c.GrantID); ok {
+		return ep
+	}
+	if c.BoundGrantID == c.GrantID {
+		return c.BoundEpoch
+	}
+	return 0
+}
+
+func (c RoleClaim) epochFloor() uint64 {
+	return max(c.HolderEpoch(), c.BoundEpoch)
+}
+
+func (c RoleClaim) sameGrant(read RoleClaim) bool {
+	if c.GrantID != "" {
+		if _, cID, ok := parseEpochGrantID(c.GrantID); ok {
+			if _, readID, ok := parseEpochGrantID(read.GrantID); ok {
+				return cID == readID
+			}
+		}
+		return c.GrantID == read.GrantID
+	}
+	return c.ClaimedAt == read.ClaimedAt
+}
+
 // ExpiredRoleClaimRelease reports what releaseReadExpiredRoleClaim's conditional delete did to
 // an expired role claim: ExpiredRoleClaimReleased is the delete that landed, the one outcome the
 // sweep counts as reaped (ReapRoleClaims); ExpiredRoleClaimMissing a role whose record was gone
@@ -116,77 +117,332 @@ const (
 	ExpiredRoleClaimRetained
 )
 
-// roleRevisions reads the revision of every role claim kv holds, for the grace a restored claim's
-// holder gets to register again. It takes them from one scan over the bucket's existing keys
-// (kvwatch.ScanExistingKeys), the way the interest, session and CI caches read theirs, so readiness
-// costs one pass over the bucket rather than a round trip per stored claim. A claim whose key this
-// build cannot read gets a revision here; it still gets no grace, because the grace is read by
-// releaseReadExpiredRoleClaim, the only reader of these revisions, over a claim its caller has
-// read from the bucket, and no caller can read that one.
-//
-// A snapshot short of the bucket is missing claims that are in it, and each one it misses is a
-// restored holder that loses its grace and is released a session TTL early, so an incomplete scan
-// fails the caller, and only a complete one logs. A scan that delivers nothing for idle is one.
-func roleRevisions(kv bus.KeyValue, idle time.Duration, log *slog.Logger) (map[string]uint64, error) {
+func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, idleClock clock.Clock, log *slog.Logger, handed func(claims int)) (map[string]uint64, kvwatch.KeyScan, error) {
 	revisions := map[string]uint64{}
-	scan, err := kvwatch.ScanExistingKeys(context.Background(), kv, jetstream.AllKeys, "role revisions", idle, log, func(entry kvwatch.Entry) error {
+	claims := 0
+	scan, err := kvwatch.ScanExistingKeysOn(ctx, kv, jetstream.AllKeys, roleClaimScanName, idle, idleClock, log, func(entry kvwatch.Entry) error {
 		revisions[entry.Key] = entry.Revision
+		claims++
+		if handed != nil {
+			handed(claims)
+		}
 		return nil
-	}, jetstream.MetaOnly())
+	}, kvwatch.ScanMetaOnly())
 	if err != nil {
-		return nil, err
+		if !strings.HasPrefix(err.Error(), roleClaimScanName+": ") {
+			err = fmt.Errorf("%s: the bucket's watch could not be made: %w", roleClaimScanName, err)
+		}
+		return nil, kvwatch.KeyScan{}, err
 	}
-	log.Info("restored role claims", slog.Int("restored", len(revisions)), slog.Int("delete_markers", scan.Markers))
-	return revisions, nil
+	return revisions, scan, nil
 }
 
-// scannedRoleClaim is one role claim record as a scan of the role bucket delivered it: the key it
-// is stored under, the claim decoded from its value with the entry's revision stamped on it, and
-// the error DecodeRoleClaim answered, nil when the record decoded. A sweep reading from the scan
-// has of each record exactly what a Get of its key gave it before - the value and the revision -
-// so the decode failure travels with the record rather than failing the scan: a stored record this
-// build cannot read costs its own role and no more, as it did when each key was read on its own.
+const roleClaimScanName = "role claim scan"
+
+type roleScanSeams struct {
+	clock   clock.Clock
+	watch   func(bus.KeyValue) bus.KeyValue
+	run     func(n int, started time.Time)
+	handed  func(run, claims int)
+	noticed func(run int)
+}
+
+const (
+	roleClaimScanRuns     = 4
+	roleClaimScanDeadline = 70 * time.Second
+	roleClaimScanPoll     = 250 * time.Millisecond
+)
+
+var errRoleClaimScanDeadline = errors.New("the scan's deadline passed")
+
+var errRoleClaimScanLateReconnect = errors.New("the NATS connection reconnected, or began to, after the scan's deadline")
+
+func scanRoleClaims(conn *nats.Conn, kv bus.KeyValue, idle time.Duration, log *slog.Logger, seams roleScanSeams) (map[string]uint64, error) {
+	if seams.watch != nil {
+		kv = seams.watch(kv)
+	}
+	c := cmp.Or[clock.Clock](seams.clock, clock.Real())
+	changes, unfollow := followConn(conn)
+	defer unfollow()
+	stop := make(chan struct{})
+	defer close(stop)
+	scan := &roleClaimScan{kv: kv, idle: idle, clock: c, log: log, seams: seams, readings: readConn(conn, c, stop), changes: changes}
+	before := <-scan.readings
+	scan.started = c.Now()
+	scan.deadline = scan.started.Add(roleClaimScanDeadline)
+	for n := 1; ; n++ {
+		run, err := scan.run(n, before)
+		if err != nil {
+			return nil, err
+		}
+		var again string
+		switch {
+		case run.after.status == nats.CLOSED:
+			return nil, roleClaimScanClosed(n, run.err)
+		case run.after.status != nats.CONNECTED:
+			again = "the run ended while the NATS connection was not connected"
+		case !run.reconnected.IsZero():
+			again = "the NATS connection left its server or reconnected while the run was in progress"
+		case run.err != nil:
+			return nil, run.err
+		default:
+			log.Info("restored role claims", slog.Int("restored", len(run.revisions)), slog.Int("delete_markers", run.scan.Markers))
+			return run.revisions, nil
+		}
+		if n == roleClaimScanRuns {
+			if run.err != nil {
+				return nil, fmt.Errorf("role claim scan: none of its %d runs ended complete with no reconnect of the NATS connection; in the last, %s: %w", roleClaimScanRuns, again, run.err)
+			}
+			return nil, fmt.Errorf("role claim scan: none of its %d runs ended complete with no reconnect of the NATS connection; in the last, %s", roleClaimScanRuns, again)
+		}
+		if !run.reconnected.IsZero() && !run.reconnected.Before(scan.deadline) {
+			return nil, scan.lateReconnect(n)
+		}
+		before = run.after
+		if run.after.status != nats.CONNECTED {
+			if before, err = scan.awaitConnected(n); err != nil {
+				return nil, err
+			}
+		} else if !c.Now().Before(scan.deadline) {
+			return nil, scan.spannedPastDeadline(n)
+		}
+		attrs := []any{slog.Int("run", n), slog.String("reason", again)}
+		if run.err != nil {
+			attrs = append(attrs, slog.String("error", run.err.Error()))
+		}
+		log.Warn("the role claim scan runs again", attrs...)
+	}
+}
+
+type roleClaimScan struct {
+	kv       bus.KeyValue
+	idle     time.Duration
+	clock    clock.Clock
+	log      *slog.Logger
+	seams    roleScanSeams
+	readings <-chan connReading
+	changes  *connChanges
+	started  time.Time
+	deadline time.Time
+}
+
+type roleClaimRun struct {
+	revisions   map[string]uint64
+	scan        kvwatch.KeyScan
+	err         error
+	after       connReading
+	reconnected time.Time
+}
+
+func (s *roleClaimScan) run(n int, before connReading) (roleClaimRun, error) {
+	if s.seams.run != nil {
+		s.seams.run(n, s.started)
+	}
+	var handed func(int)
+	if s.seams.handed != nil {
+		handed = func(claims int) { s.seams.handed(n, claims) }
+	}
+	left, _ := s.changes.read()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan roleClaimRun, 1)
+	go func() {
+		revisions, scan, err := roleRevisions(ctx, s.kv, s.idle, s.clock, s.log, handed)
+		ended <- roleClaimRun{revisions: revisions, scan: scan, err: err}
+	}()
+	end := func(err error) (roleClaimRun, error) {
+		cancel()
+		return roleClaimRun{}, err
+	}
+	var reconnected time.Time
+	spanned := func() bool {
+		reconnected = s.clock.Now()
+		if s.seams.noticed != nil {
+			s.seams.noticed(n)
+		}
+		return !reconnected.Before(s.deadline)
+	}
+	if before.status != nats.CONNECTED {
+		spanned()
+	}
+	deadline := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
+	defer deadline.Stop()
+	for {
+		select {
+		case run := <-ended:
+			run.reconnected = reconnected
+			return s.after(n, before, run)
+		case <-s.changes.changed:
+			now, closed := s.changes.read()
+			if closed {
+				return end(roleClaimScanClosed(n, nil))
+			}
+			if !reconnected.IsZero() || now == left {
+				continue
+			}
+			if spanned() {
+				return end(s.lateReconnect(n))
+			}
+		case reading := <-s.readings:
+			if reading.status == nats.CLOSED {
+				return end(roleClaimScanClosed(n, nil))
+			}
+			if !reconnected.IsZero() || reading.reconnects <= before.reconnects {
+				continue
+			}
+			if spanned() {
+				return end(s.lateReconnect(n))
+			}
+		case <-deadline.C():
+			if !reconnected.IsZero() {
+				return end(s.spannedPastDeadline(n))
+			}
+		}
+	}
+}
+
+func (s *roleClaimScan) after(n int, before connReading, run roleClaimRun) (roleClaimRun, error) {
+	endedAt := s.clock.Now()
+	var deadline <-chan time.Time
+	if !run.reconnected.IsZero() {
+		timer := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
+		defer timer.Stop()
+		deadline = timer.C()
+	}
+	for {
+		select {
+		case reading := <-s.readings:
+			if run.reconnected.IsZero() && reading.reconnects > before.reconnects {
+				run.reconnected = s.clock.Now()
+			}
+			if reading.at.Before(endedAt) {
+				continue
+			}
+			run.after = reading
+			return run, nil
+		case <-s.changes.changed:
+			if _, closed := s.changes.read(); closed {
+				return roleClaimRun{}, roleClaimScanClosed(n, run.err)
+			}
+		case <-deadline:
+			return roleClaimRun{}, s.spannedPastDeadline(n)
+		}
+	}
+}
+
+func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
+	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
+	deadline := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
+	defer deadline.Stop()
+	for {
+		select {
+		case reading := <-s.readings:
+			switch {
+			case reading.status == nats.CLOSED:
+				return connReading{}, roleClaimScanClosed(n, nil)
+			case !s.clock.Now().Before(s.deadline):
+				return connReading{}, notConnected
+			case reading.status == nats.CONNECTED:
+				return reading, nil
+			}
+		case <-s.changes.changed:
+			if _, closed := s.changes.read(); closed {
+				return connReading{}, roleClaimScanClosed(n, nil)
+			}
+		case <-deadline.C():
+			return connReading{}, notConnected
+		}
+	}
+}
+
+func (s *roleClaimScan) spannedPastDeadline(n int) error {
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
+}
+
+func (s *roleClaimScan) lateReconnect(n int) error {
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, roleClaimScanDeadline, errRoleClaimScanLateReconnect)
+}
+
+func roleClaimScanClosed(n int, runErr error) error {
+	if runErr != nil {
+		return fmt.Errorf("role claim scan: run %d ended on a closed NATS connection, which never reconnects (the run: %v): %w", n, runErr, nats.ErrConnectionClosed)
+	}
+	return fmt.Errorf("role claim scan: run %d ended on a closed NATS connection, which never reconnects: %w", n, nats.ErrConnectionClosed)
+}
+
+type connReading struct {
+	status     nats.Status
+	reconnects uint64
+	at         time.Time
+}
+
+func readConn(conn *nats.Conn, c clock.Clock, stop <-chan struct{}) <-chan connReading {
+	readings := make(chan connReading)
+	go func() {
+		for {
+			at := c.Now()
+			status := conn.Status()
+			reading := connReading{status: status, reconnects: conn.Stats().Reconnects, at: at}
+			select {
+			case readings <- reading:
+			case <-stop:
+				return
+			}
+			poll := c.NewTimer(roleClaimScanPoll)
+			select {
+			case <-poll.C():
+			case <-stop:
+				poll.Stop()
+				return
+			}
+		}
+	}()
+	return readings
+}
+
+type connChanges struct {
+	mu      sync.Mutex
+	left    int
+	closed  bool
+	changed chan struct{}
+}
+
+func (c *connChanges) read() (left int, closed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.left, c.closed
+}
+
+func followConn(conn *nats.Conn) (*connChanges, func()) {
+	notices := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
+	c := &connChanges{changed: make(chan struct{}, 1)}
+	go func() {
+		for status := range notices {
+			c.mu.Lock()
+			if status == nats.CLOSED {
+				c.closed = true
+			} else {
+				c.left++
+			}
+			c.mu.Unlock()
+			select {
+			case c.changed <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return c, func() { go conn.RemoveStatusListener(notices) }
+}
+
 type scannedRoleClaim struct {
 	Role  string
 	Claim RoleClaim
 	Err   error
 }
 
-// roleClaimsUntil lists every role claim the role bucket holds, sorted by role, from one scan of
-// its existing keys (kvwatch.ScanExistingKeys) with delete markers left out: nats.go's Keys runs
-// its legacy watcher (bus.KeyValue says why none may run). An empty bucket lists no claim. A scan
-// short of the bucket fails the caller rather than list part of it, where nats.go's Keys would
-// hand over what had arrived when its watcher gave up, so a sweep never takes a partial list for
-// every claim.
-//
-// The scan carries each record's value, and not its metadata alone, because its callers want the
-// claim: a listing of keys costs every caller a Get of its own per key, which is a round trip per
-// stored claim per pass against the bucket whose read load is what this reads one pass of instead.
-//
-// It refuses at the first key it is handed once ctx has ended, so a listing its caller walked
-// away from ends there. The scan must end on its own account, because it has a context of its
-// own (kvwatch.ScanExistingKeys builds one): one left running goes on holding an ordered
-// consumer and appending to a map nobody reads until the bucket's last key arrives or its idle
-// bound elapses (kvwatch.ScanIdleTimeout, 10 s), while the client's retry starts a second scan
-// of the whole bucket - against the bucket already too far behind to serve the claim view, which
-// is the only reason the deregistration's listing runs at all. The error a visit returns ends
-// the scan, and the scan then stops and drains its watcher (kvwatch.drainScan), so the listing
-// costs the bucket nothing past the answer its caller already has.
-//
-// The claims are collected into a map keyed by the stored key, the higher revision winning, and
-// only then sorted into a slice. The map is what makes a key delivered twice one claim: an ordered
-// consumer delivers a key's last-per-subject entry and then any update to it that lands while the
-// scan runs, and a sweep handed that key twice would act on the role twice, the second time at the
-// older of the two revisions. The slice is sorted by role because that is the order a listing of
-// the bucket's keys returned, which the sweeps' callers read their logs and their fixtures in.
-//
-// Nothing an entry's value aliases is retained: kvwatch.Entry.Value shares the read entry's bytes
-// (kvwatch/entry.go), while RoleClaim holds only strings encoding/json allocated out of them. What
-// is held to the end of the scan is one scannedRoleClaim per stored claim - a role string, the
-// claim's two strings and its two numbers - which at the fleet's ~5,000 claims is under about 1 MB.
 func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
-	_, err := kvwatch.ScanExistingKeys(context.Background(), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.logger(), func(entry kvwatch.Entry) error {
+	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -197,7 +453,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		claim.Revision = entry.Revision
 		claims[entry.Key] = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
 		return nil
-	}, jetstream.IgnoreDeletes())
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -209,9 +465,10 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 // failed, and reading it again returns the same record; each error wrapping it names which.
 var ErrMalformedRoleClaim = errors.New("malformed role claim")
 
-// DecodeRoleClaim reads a stored role claim record: a structured claim naming a holder, or a bare
-// session id an earlier build stored. Any other record is ErrMalformedRoleClaim. Dispatch's outbox
-// reads the role bucket through it too (roles.Buckets), so the two readers cannot drift.
+// DecodeRoleClaim reads a stored role claim record: the fields RoleClaim names, every other key
+// into its unknown map, or a bare session id an earlier build stored. Any other record is
+// ErrMalformedRoleClaim. Dispatch's outbox reads the role bucket through it too (roles.Buckets),
+// so the two readers cannot drift.
 //
 // A record that carries no client instance id, no renewal, or neither is read, not refused: a
 // claim an earlier build wrote names no process and no renewal, and both fields are left zero, as
@@ -219,18 +476,17 @@ var ErrMalformedRoleClaim = errors.New("malformed role claim")
 // record this build cannot read at all.
 func DecodeRoleClaim(value []byte) (RoleClaim, error) {
 	var claim RoleClaim
-	err := json.Unmarshal(value, &claim)
+	unknown, err := DecodeKeeping(value, &claim, roleClaimKeys)
 	if err == nil {
 		if strings.TrimSpace(claim.HolderSessionID) == "" {
 			return RoleClaim{}, fmt.Errorf("%w: it names no holder", ErrMalformedRoleClaim)
 		}
+		claim.unknown = unknown
 		return claim, nil
 	}
 	if json.Valid(value) {
 		return RoleClaim{}, fmt.Errorf("%w: %w", ErrMalformedRoleClaim, err)
 	}
-	// Accept bare session-ID records so persisted claims remain routable;
-	// a later claim normalizes the row to the structured format.
 	holder := strings.TrimSpace(string(value))
 	if holder == "" {
 		return RoleClaim{}, fmt.Errorf("%w: a legacy record with an empty holder", ErrMalformedRoleClaim)
@@ -238,11 +494,10 @@ func DecodeRoleClaim(value []byte) (RoleClaim, error) {
 	return RoleClaim{HolderSessionID: holder}, nil
 }
 
-// newRoleHolderCopy is an empty copy of the role claim bucket, which keeps the session each claim
-// it can read names. A claim this build cannot read (ErrMalformedRoleClaim) gives its role to
-// nobody, so the copy keeps no entry for it, as a delete marker leaves none. Each entry it removes
-// is handed to r's repair (roleClaimRepair.swept), which counts the ones a repairing read's sweep
-// took out.
+func encodeRoleClaim(claim RoleClaim) ([]byte, error) {
+	return EncodeKeeping(claim, claim.unknown)
+}
+
 func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 	return kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
 		claim, err := DecodeRoleClaim(entry.Value)
@@ -253,10 +508,6 @@ func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 	}, Removed: r.roleRepair.swept})
 }
 
-// roleCache is the registry as the role claim cache its watcher feeds (kvwatch.Cache). The hooks
-// are its own type's, not the registry's methods, so nothing but the watcher calls them. Beside the
-// copy they count what each whole read of the bucket repaired in it (roleClaimRepair), which
-// RoleClaimRepair reports.
 type roleCache struct{ r *Registry }
 
 // BeginRead starts a read of the role claim bucket (kvwatch.Copy.BeginRead). Every holder stays.
@@ -270,16 +521,27 @@ func (c roleCache) BeginRead(read kvwatch.Read) {
 	r.roleRepair.begin(read)
 }
 
+// EndScan says the read's scan has delivered the bucket's whole snapshot (kvwatch.ScanEnd): a
+// record delivered after it, while the read waits for its consumer to deliver the newest record of
+// the bucket, is a claim written during the read, not drift the read repairs, so it is counted
+// as nothing (roleClaimRepair.endScan).
+func (c roleCache) EndScan(kvwatch.Read) {
+	r := c.r
+	r.holdersMu.Lock()
+	defer r.holdersMu.Unlock()
+	r.roleRepair.endScan()
+}
+
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a claim it could
 // not read, which gave its role to nobody, as the interest watcher logs a value it cannot decode.
 // What the record did to the role's entry is handed to the repair while a read that repairs is
-// under way (roleClaimRepair.delivered); a record delivered while the copy follows its bucket
-// costs no look at the entry beside its own write.
+// scanning (roleClaimRepair.counting); a record delivered while the copy follows its bucket, or
+// after the read's scan ended, costs no look at the entry beside its own write.
 func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	r := c.r
 	r.holdersMu.Lock()
 	var malformed error
-	if r.roleRepair.repairing {
+	if r.roleRepair.counting() {
 		before, held := r.roleHolders.Get(entry.Key)
 		malformed = r.roleHolders.Delivered(entry)
 		after, holds := r.roleHolders.Get(entry.Key)
@@ -320,10 +582,6 @@ func (c roleCache) CompleteRead(read kvwatch.Read) {
 	}
 }
 
-// setOwnRoleHolder records a claim write this registry made through a handle of epoch
-// (kvwatch.Copy.Put): a write through a handle on a bucket since recreated is dropped rather than
-// fencing out the new bucket's lower revisions, and so is one the fence finds older than the
-// holder the copy already took.
 func (r *Registry) setOwnRoleHolder(role, holder string, revision, epoch uint64) {
 	if r.roleWatcher == nil {
 		return
@@ -333,10 +591,6 @@ func (r *Registry) setOwnRoleHolder(role, holder string, revision, epoch uint64)
 	r.roleHolders.Put(r.roleWatcher, epoch, role, holder, revision)
 }
 
-// forgetRoleHolder records that the claim of role at revision was deleted through a handle of
-// epoch. A delete does not return its marker's revision, so the view is fenced one past the
-// revision deleted, as deleteInterest fences the interest cache: a claim written since is later
-// still, and applies.
 func (r *Registry) forgetRoleHolder(role string, revision, epoch uint64) {
 	if r.roleWatcher == nil {
 		return
@@ -346,9 +600,6 @@ func (r *Registry) forgetRoleHolder(role string, revision, epoch uint64) {
 	r.roleHolders.Evict(r.roleWatcher, epoch, role, revision+1)
 }
 
-// roleViewEpoch is the epoch a claim write through the role handle carries, and 0 when no watcher
-// follows the claims, which only a registry a unit test built leaves: such a write reaches no
-// view (setOwnRoleHolder, forgetRoleHolder).
 func (r *Registry) roleViewEpoch() uint64 {
 	if r.roleWatcher == nil {
 		return 0
@@ -357,80 +608,82 @@ func (r *Registry) roleViewEpoch() uint64 {
 	return epoch
 }
 
-// roleClaimWrite is one conditional write of one role's claim, as its caller means it: which
-// records the write may be made over, the write itself, and what the view owes a write that
-// landed. Three callers make such a write - the release's delete (releaseReadRoleClaim), the
-// hand-back's mark (markRoleClaimHandedBack) and the renewal (renewRoleClaim) - and what they
-// share is the protocol, not the meaning: the bounded call, the bucket's answers read one way,
-// the bounded re-read, and the bound on attempts. writeRoleClaim runs that, each caller states
-// the rest here, and nothing is flattened: a lost race means something different to each of
-// them, which each says by what it does with the outcome.
-type roleClaimWrite struct {
-	// role is the claim's key: what the write is sent against and what a re-read reads.
-	role string
-	// attempts is how many conditional writes may be sent in all, counting the first. One is a
-	// write that is never retried, which is what a lost race means to the renewal: the record
-	// is another claimant's now, and a renewal written into it would stamp this process's
-	// heartbeat on a claim it does not hold.
-	attempts int
-	// writes reports whether this write may be made over claim, the record as it was last
-	// read. It is asked before every attempt, so a retry is made only over a record its caller
-	// still means to write, and a caller comparing the re-read against the claim it first read
-	// closes over that one.
-	writes func(claim RoleClaim) bool
-	// send sends the write itself, conditional on the revision claim was read at, and answers
-	// the revision the record stands at after it, as the bucket's writes do; a delete answers
-	// none and its caller reads the revision it deleted off claim.
-	send func(claim RoleClaim) (uint64, error)
-	// landed moves this registry's own copy of the role's holder to what the write left
-	// (setOwnRoleHolder, forgetRoleHolder), over the claim the write was made at, the revision
-	// it answered and the epoch of the handle it was sent through, read before the write.
-	landed func(claim RoleClaim, revision, epoch uint64)
+// HolderEpochs is the holder epoch a holder's request states for each role it acts on, keyed by
+// the role's claim key (RoleClaimKeyOf): the epoch of the claim its holder was granted
+// (RoleClaim.HolderEpoch). POST /v1/interests/subscribe states it for the renewal
+// (RenewRoleClaims) and POST /v1/interests/unsubscribe for the release and the hand-back
+// (RoleReleaseAuthority.HolderEpochs). An effect on a role named here is refused where the claim
+// its conditional write would be made over carries a later epoch (roleClaimWrite.stated), and a
+// role not named here gets the effect's own checks alone. An epoch of 0 is none, since a holder
+// epoch is never 0: a role mapped to 0 is a role not named here. Nil names none.
+type HolderEpochs map[string]uint64
+
+// HolderShown reports whether the request that states holder epochs may learn of the claim
+// holderSessionID holds: an edge listener shows a request only the holders its scope shows, and
+// any other listener shows a broker token only the holders its private rule does not hide. A
+// stated epoch is weighed only against a claim whose holder it shows, since a refusal as
+// superseded, or none, tells the request whether that claim's epoch is later than the one it
+// stated. A holder it cannot tell it may show, a read that did not answer among them, is one it
+// does not show: the effect then gets its own checks alone, which over another session's claim
+// write nothing and fail nothing. Nil shows every holder.
+type HolderShown func(ctx context.Context, holderSessionID string) bool
+
+func (e HolderEpochs) of(role string, shown HolderShown) roleEpochStatement {
+	epoch := e[role]
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: shown}
 }
 
-// roleClaimWriteOutcome is what one run of writeRoleClaim did to the role's record, for the
-// callers that answer for each of them differently. A failure is the zero value and comes with
-// the error that caused it; every other outcome carries none.
+type roleEpochStatement struct {
+	epoch uint64
+	named bool
+	shown HolderShown
+}
+
+func (s roleEpochStatement) supersededBy(ctx context.Context, claim RoleClaim) bool {
+	return s.named && s.epoch < claim.HolderEpoch() && (s.shown == nil || s.shown(ctx, claim.HolderSessionID))
+}
+
+func (s roleEpochStatement) readClaim(ctx context.Context, r *Registry, role string) (RoleClaim, error) {
+	if s.named {
+		return r.RoleClaimFromLeader(ctx, role)
+	}
+	return r.RoleClaim(ctx, role)
+}
+
+type roleClaimWrite struct {
+	role     string
+	attempts int
+	stated   roleEpochStatement
+	writes   func(claim RoleClaim) bool
+	send     func(ctx context.Context, claim RoleClaim) (uint64, error)
+	landed   func(claim RoleClaim, revision, epoch uint64)
+}
+
 type roleClaimWriteOutcome uint8
 
 const (
-	// roleClaimWriteFailed is a bucket call that did not answer, a re-read that failed, or an
-	// answer that is neither a landed write nor a lost race. Nothing was written.
 	roleClaimWriteFailed roleClaimWriteOutcome = iota
-	// roleClaimWriteLanded is the conditional write the bucket took; landed has been called.
 	roleClaimWriteLanded
-	// roleClaimWriteStood is a record this write may not be made over: the caller's own test
-	// refused it, or no record claims the role at all (a zero revision), which no conditional
-	// write can be made over either. The claim writeRoleClaim answers beside it is the record
-	// it stopped at, which is the caller's to read.
 	roleClaimWriteStood
-	// roleClaimWriteMissing is a write the bucket answered nats.ErrKeyNotFound: the record was
-	// gone when it arrived.
 	roleClaimWriteMissing
-	// roleClaimWriteRaced is every attempt lost to a write that landed since the read it was
-	// conditional on (nats.ErrKeyExists), the last of them at the attempt bound.
 	roleClaimWriteRaced
+	roleClaimWriteSuperseded
 )
 
-// writeRoleClaim sends w over claim, the record its caller read, conditional on the revision
-// that read returned, and sends it again over a re-read of the record while the write loses
-// that condition and w allows another attempt. Each bucket call waits no longer than ctx
-// (bus.Bounded); a call ctx abandoned may still land after this answer, and it is conditional on
-// the revision it was sent at, so it touches no record written since - each caller says what
-// that costs it.
-//
-// It answers what became of the record (roleClaimWriteOutcome), the claim it stopped at, and the
-// error of a call that failed. The claim is the caller's own when nothing was re-read, and the
-// re-read's record otherwise, so a caller that must weigh the record it left reads it here
-// rather than reading the bucket again.
 func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleClaimWrite) (roleClaimWriteOutcome, RoleClaim, error) {
 	for attempt := 1; ; attempt++ {
-		if claim.Revision == 0 || !w.writes(claim) {
+		if claim.Revision == 0 {
+			return roleClaimWriteStood, claim, nil
+		}
+		if w.stated.supersededBy(ctx, claim) {
+			return roleClaimWriteSuperseded, claim, nil
+		}
+		if !w.writes(claim) {
 			return roleClaimWriteStood, claim, nil
 		}
 		at := claim
 		epoch := r.roleViewEpoch()
-		revision, answered, err := bus.Bounded(ctx, func() (uint64, error) { return w.send(at) })
+		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(ctx, at) })
 		switch {
 		case !answered:
 			return roleClaimWriteFailed, claim, err
@@ -438,16 +691,30 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 			w.landed(at, revision, epoch)
 			return roleClaimWriteLanded, at, nil
 		case errors.Is(err, nats.ErrKeyNotFound):
-			return roleClaimWriteMissing, claim, nil
-		case !errors.Is(err, nats.ErrKeyExists):
+			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteMissing)
+		case !bus.IsCASConflict(err):
 			return roleClaimWriteFailed, claim, err
 		case attempt == w.attempts:
-			return roleClaimWriteRaced, claim, nil
+			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteRaced)
 		}
-		if claim, err = r.RoleClaim(ctx, w.role); err != nil {
+		if claim, err = w.stated.readClaim(ctx, r, w.role); err != nil {
 			return roleClaimWriteFailed, claim, err
 		}
 	}
+}
+
+func (r *Registry) refusedRoleClaimWrite(ctx context.Context, w roleClaimWrite, claim RoleClaim, outcome roleClaimWriteOutcome) (roleClaimWriteOutcome, RoleClaim, error) {
+	if !w.stated.named {
+		return outcome, claim, nil
+	}
+	standing, err := r.RoleClaimFromLeader(ctx, w.role)
+	if err != nil {
+		return roleClaimWriteFailed, claim, err
+	}
+	if w.stated.supersededBy(ctx, standing) {
+		return roleClaimWriteSuperseded, standing, nil
+	}
+	return outcome, claim, nil
 }
 
 // ErrRoleViewNotReady is RolesHeldBy's answer when its view of the role claims cannot be served,
@@ -491,12 +758,31 @@ func (r *Registry) RolesHeldBy(sessionID string) ([]string, error) {
 // terms, and a session no claim names is simply absent from the map, which a caller reads as no
 // roles.
 func (r *Registry) RolesBySession() (map[string][]string, error) {
+	return r.rolesBySession(nil)
+}
+
+// RolesOf returns the same cached claims as RolesBySession, grouped and sorted for the named
+// holders alone. It refuses on the same terms and omits sessions with no claims.
+func (r *Registry) RolesOf(ids []string) (map[string][]string, error) {
+	only := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		only[id] = struct{}{}
+	}
+	return r.rolesBySession(only)
+}
+
+func (r *Registry) rolesBySession(only map[string]struct{}) (map[string][]string, error) {
 	if err := r.RoleViewErr(); err != nil {
 		return nil, err
 	}
 	held := map[string][]string{}
 	r.holdersMu.RLock()
 	for role, holder := range r.roleHolders.All() {
+		if only != nil {
+			if _, named := only[holder]; !named {
+				continue
+			}
+		}
 		held[holder] = append(held[holder], role)
 	}
 	r.holdersMu.RUnlock()
@@ -532,8 +818,9 @@ func (r *Registry) RoleViewErr() error {
 // ErrRoleHeld reports a soft claim that found the role held by another session.
 // The holder is carried on the error so callers can report who has it.
 type ErrRoleHeld struct {
-	Role   string
-	Holder string
+	Role        string
+	Holder      string
+	HolderEpoch uint64
 }
 
 func (e *ErrRoleHeld) Error() string {
@@ -549,22 +836,36 @@ func (e *ErrRoleHeld) Error() string {
 // there is none. No claim record was written: the role is left exactly as the claim that stands
 // left it, and a claim that lost the write's compare-and-swap rolled its own topic back unless
 // the winning claim names the claimant itself.
+//
+// The two revisions are equal only for a claim whose write lost its compare-and-swap and whose
+// read after that, from the role bucket stream's leader once it holds a record past the one the
+// write was conditional on (readRoleRecordPastFromLeader), found the revision the claim required:
+// 0, when a claim landed after this claim's read and was released before the read after it, so
+// the role has no claim record again but its key a newer entry than the one the write was
+// conditional on (readRoleRecordFromLeader). Error then says the write lost, rather than naming
+// one revision twice as the one held and the one required.
 type ErrRoleClaimRevisionMismatch struct {
-	Role     string
-	Expected uint64
-	Actual   uint64
-	Holder   string
+	Role        string
+	Expected    uint64
+	Actual      uint64
+	Holder      string
+	HolderEpoch uint64
 }
 
 func (e *ErrRoleClaimRevisionMismatch) Error() string {
+	if e.Actual == e.Expected {
+		return fmt.Sprintf("role %s's claim changed after this claim read it at revision %d: its conditional write lost to a write that landed since", e.Role, e.Expected)
+	}
 	return fmt.Sprintf("role %s's claim is at revision %d, not the %d this claim required", e.Role, e.Actual, e.Expected)
 }
 
-// RoleClaim reads role's claim from the bucket, waiting no longer than ctx (bus.Bounded). The
+// RoleClaim reads role's claim from the bucket, waiting no longer than ctx (bus.BoundedOn). The
 // claim it returns carries the entry's revision (RoleClaim.Revision), which is what a conditional
-// claim and GET /v1/roles/<role> compare against; a role with no claim record returns a zero
-// claim without an error, so a zero revision names a role no record claims, and a record that is
-// not a claim returns ErrMalformedRoleClaim.
+// claim compares against and what GET /v1/roles/<role> reports as claim_revision; a role
+// with no claim record returns a zero claim without an error, so a zero revision names a role no
+// record claims, and a JSON record that is not a claim returns ErrMalformedRoleClaim. A value
+// that is not JSON is read as an earlier build's bare holder id (DecodeRoleClaim), not as
+// malformed, unless it is empty or blank, which names no holder and returns ErrMalformedRoleClaim.
 //
 // That revision is the whole of what the entry the read answered says beyond the claim itself,
 // which is why this hands back no entry: a caller testing whether the bucket holds a record for
@@ -572,7 +873,7 @@ func (e *ErrRoleClaimRevisionMismatch) Error() string {
 // claim.Revision, as releaseReadRoleClaim already does.
 func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error) {
 	roles := r.roles()
-	entry, answered, err := bus.Bounded(ctx, func() (nats.KeyValueEntry, error) { return roles.Get(role) })
+	entry, answered, err := bus.BoundedOn(ctx, roles, func() (nats.KeyValueEntry, error) { return roles.Get(role) })
 	if !answered {
 		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
 	}
@@ -582,12 +883,70 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 	if err != nil {
 		return RoleClaim{}, err
 	}
+	return decodeReadRoleClaim(entry)
+}
+
+func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 	claim, err := DecodeRoleClaim(entry.Value())
 	if err != nil {
 		return RoleClaim{}, err
 	}
 	claim.Revision = entry.Revision()
 	return claim, nil
+}
+
+// RoleClaimFromLeader reads role's claim as RoleClaim does, from the role bucket stream's leader
+// (bus.KeyValue.ReadFromLeader) rather than by a direct get, which on a replicated bucket any copy
+// near enough to current answers: a copy that has not applied a takeover answers the previous
+// holder's claim. It is the read for a decision a stale claim would get wrong for good, such as the
+// session relay's judgement of whether a role message still belongs to the session it was stored
+// for. A role with no claim, or a delete or purge marker, is the zero claim without an error; a
+// message the server wrote under the role's key is ErrMalformedRoleClaim, as a value no claim
+// decodes from is.
+//
+// The read is bounded by its connection as RoleClaim's direct get is (bus.BoundedOn): one whose
+// connection is lost before the leader answers fails at the drop with
+// bus.ErrRequestLostWithConnection rather than waiting out ctx, since nats.go fails no request its
+// connection drops. A read that did not answer is an error, never the zero claim of a role no
+// record claims.
+func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleClaim, error) {
+	claim, _, _, err := r.readRoleRecordFromLeader(ctx, role)
+	return claim, err
+}
+
+func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (claim RoleClaim, writeRev uint64, floorEpoch uint64, err error) {
+	roles := r.roles()
+	leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) { return roles.ReadFromLeader(ctx, role) })
+	switch {
+	case answered && ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, ctx.Err())
+	case !answered, err != nil:
+		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+	case leader.Kind == bus.LeaderAbsent:
+		return RoleClaim{}, 0, 0, nil
+	case leader.Kind == bus.LeaderMarker:
+		return RoleClaim{}, leader.Revision, parseHeaderEpoch(leader.Header), nil
+	case leader.Kind == bus.LeaderServerWritten:
+		return RoleClaim{}, 0, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
+	}
+	claim, err = DecodeRoleClaim(leader.Value)
+	if err != nil {
+		return RoleClaim{}, 0, 0, err
+	}
+	claim.Revision = leader.Revision
+	return claim, leader.Revision, claim.epochFloor(), nil
+}
+
+func (r *Registry) readRoleRecordPastFromLeader(ctx context.Context, role string, writeRev uint64) (RoleClaim, uint64, uint64, error) {
+	for {
+		claim, revision, floorEpoch, err := r.readRoleRecordFromLeader(ctx, role)
+		if err != nil || revision != writeRev {
+			return claim, revision, floorEpoch, err
+		}
+		if err := clock.Real().Sleep(ctx, roleEpochWaitMin); err != nil {
+			return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+		}
+	}
 }
 
 // RoleHolder returns the authoritative session ID for role, read with no deadline of its own. Only

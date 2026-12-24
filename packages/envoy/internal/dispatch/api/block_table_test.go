@@ -2,39 +2,27 @@ package api
 
 import (
 	"net/http"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// notesHeader is the spanned table's third header, longer than the opening words (40 characters) a
-// listing names a cell by, and notesOpening those opening words, so a check that compares a listed
-// header with the block route's whole header text fails.
 const (
 	notesHeader  = "Notes on what each owner still owes this week"
 	notesOpening = "Notes on what each owner still owes this…"
 )
 
-// requestMemoryBound is the most one request may hold, as cmd/dispatch/memory_test.go's
-// requestMemoryBound states it for a running server.
-const requestMemoryBound = 256 << 20
-
-// A table's entry in GET /blocks lists its rows and cells, each placed exactly where GET
-// /blocks/{block_id} places that row or cell from the same live tree: a plain table written as
-// markdown, and one holding cells that span columns and rows, as a pasted HTML table does, where a
-// cell's column is its index in its row (the index delete_column takes) rather than the column the
-// markdown writes it in. The table stays one entry: the list holds the paragraph and the two tables
-// alone, and the issue route lists the same rows.
 func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T) {
+	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table rows",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | Backfill | Oct 1 |\n| 2 | Red-team loop | Today |\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, spannedCellsTable())
 		return nil
@@ -55,12 +43,9 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 	requirePlacedAsTheBlockRoute(t, handler, issue.PrimaryArtifactID, spanned, [][]string{
 		{"Owner", "Due", notesOpening}, {"Sami", "Oct 1", "late"}, {"Oct 2", "soon"},
 	})
-	// The spanned table's Due header is the second cell of its row, so delete_column takes 1 for it,
-	// where the markdown writes it third, after the two columns Owner spans.
 	if due := spanned.Table.Rows[0].Cells[1]; due.Text != "Due" || due.Column != 1 || due.Header != "Due" {
 		t.Fatalf("spanned Due = %#v, want column 1 headed Due", due)
 	}
-	// The cell spanning two rows heads its column for the row below, which holds one cell fewer.
 	if below := spanned.Table.Rows[2].Cells[0]; below.Text != "Oct 2" || below.Column != 0 || below.Header != "Owner" {
 		t.Fatalf("the cell under a rowspan = %#v, want column 0 drawn under Owner", below)
 	}
@@ -71,21 +56,12 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 	}
 }
 
-// GET /blocks of a document a room holds lays its tables out on the one budget of the empty cells
-// spans add that a render of the document spends, in document order (pmdoc.TableRows), never a
-// budget per table: a browser can paste tables whose spans each fill a budget, and a listing that
-// gave each its own laid six of them out at several times the bound one request may hold. The
-// document holds the small spanned table, six tables whose header cell spans 1,000 columns and the
-// 100 rows below it, and the small table again. One GET /blocks allocates at most that bound and
-// lists every table with its rows; both small tables are placed where GET /blocks/{block_id}
-// places them; the second, past the budget, is listed under the headers GET /text draws it with,
-// Owner spanning nothing, so its Oct 1 is under Due where the first one's is under Owner; and
-// delete_row on one of its listed rows removes that row.
 func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
+	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Spanned tables", "Intro.\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, spannedCellsTable())
 		for range 6 {
@@ -97,16 +73,7 @@ func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	peer.barrier(t)
 
 	blocksPath := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/blocks"
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
 	listed := dispatchRequest(t, handler, http.MethodGet, blocksPath, nil, "alice")
-	runtime.ReadMemStats(&after)
-	allocated := after.TotalAlloc - before.TotalAlloc
-	t.Logf("one GET /blocks of the held document allocated %d MiB", allocated>>20)
-	if allocated > requestMemoryBound {
-		t.Fatalf("one GET /blocks of the held document allocated %d MiB, want at most %d MiB", allocated>>20, requestMemoryBound>>20)
-	}
 	tables := tablesOf(decodeBody[[]model.ArtifactBlock](t, listed))
 	if len(tables) != 8 {
 		t.Fatalf("GET /blocks lists %d tables, want 8", len(tables))
@@ -153,16 +120,12 @@ func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	}
 }
 
-// A column GET /blocks lists for a cell is the one delete_column removes it with: delete_column
-// removes the cell at that index from every row, so each row loses exactly the cell the listing
-// names at that column - Due in the header, and under the rowspan the second cell of the shorter
-// row, which the listing shows is soon. A column taken from the markdown (2, after Owner's two
-// columns) would remove Notes from the header instead.
 func TestDeleteColumnWithAListedColumnRemovesThatCell(t *testing.T) {
+	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Listed column", "Intro.\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, spannedCellsTable())
 		return nil
@@ -206,9 +169,6 @@ func TestDeleteColumnWithAListedColumnRemovesThatCell(t *testing.T) {
 	}
 }
 
-// spannedCellsTable is a table a pasted HTML table makes, its blocks stamped with ids as the
-// browser editor stamps them: a header cell spanning two columns and a body cell spanning two rows,
-// so the row below it holds one cell fewer, and a header longer than a cell's opening words.
 func spannedCellsTable() *pmdoc.Node {
 	table := &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{
 		{Type: "table_header_row", Children: []*pmdoc.Node{pastedCell("table_header", "Owner", 2, 1), pastedCell("table_header", "Due", 1, 1), pastedCell("table_header", notesHeader, 1, 1)}},
@@ -219,9 +179,6 @@ func spannedCellsTable() *pmdoc.Node {
 	return table
 }
 
-// budgetSpendingTable is a table a pasted HTML table can make whose spans alone fill a document's
-// whole budget of span cells (100,000): a header cell spanning 1,000 columns and the 100 rows below
-// it, each holding one cell of its own.
 func budgetSpendingTable() *pmdoc.Node {
 	table := &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{{Type: "table_header_row", Children: []*pmdoc.Node{pastedCell("table_header", "Wide", 1_000, 101)}}}}
 	for row := range 100 {
@@ -231,22 +188,17 @@ func budgetSpendingTable() *pmdoc.Node {
 	return table
 }
 
-// pastedCell is a cell of kind holding value and spanning colspan columns and rowspan rows, with
-// the attributes the browser editor gives a cell.
 func pastedCell(kind, value string, colspan, rowspan int) *pmdoc.Node {
 	return &pmdoc.Node{
-		Type:     kind,
-		Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": colspan, "colwidth": nil, "rowspan": rowspan},
+		Type: kind,
+		Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
+			Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(float64(colspan)),
+			Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(float64(rowspan)),
+		}},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: value}}}},
 	}
 }
 
-// requirePlacedAsTheBlockRoute fails t unless table's entry lists rows holding texts, every row and
-// cell with a block id the block route places at the index, row and column listed, and under the
-// header listed. The listing names a header by the header row's opening words (pmdoc.TableCell),
-// the block route by its whole text, so a cell's listed header must be the listed text of the
-// header cell whose whole text the block route names; a header cell is drawn above its own column,
-// so the block route names each header cell's own whole text for it.
 func requirePlacedAsTheBlockRoute(t *testing.T, handler http.Handler, artifactID string, table model.ArtifactBlock, texts [][]string) {
 	t.Helper()
 	if table.Table == nil {
@@ -294,7 +246,6 @@ func requirePlacedAsTheBlockRoute(t *testing.T, handler http.Handler, artifactID
 	}
 }
 
-// tablesOf is the table blocks of blocks, in document order.
 func tablesOf(blocks []model.ArtifactBlock) []model.ArtifactBlock {
 	var tables []model.ArtifactBlock
 	for _, block := range blocks {

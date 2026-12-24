@@ -10,19 +10,15 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-// reanchorOutcome is what re-anchoring one mark did: the range its quote resolved to, the error
-// finding the quote returned, and the error writing the mark returned.
 type reanchorOutcome struct {
 	r       Range
 	findErr error
 	markErr error
 }
 
-// skipped is the upload's decision for the mark: a quote that no longer resolves, or a range that
-// holds no text, drops it.
 func (o reanchorOutcome) skipped() bool {
 	return errors.Is(o.findErr, ErrTargetNotFound) || errors.Is(o.markErr, ErrTargetNotFound)
 }
@@ -31,7 +27,6 @@ type reanchorStats struct {
 	placed, reanchored, missed int
 }
 
-// textblockAt is the textblock of doc whose content holds position.
 func textblockAt(doc *Node, position int) *Node {
 	var found *Node
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
@@ -44,7 +39,6 @@ func textblockAt(doc *Node, position int) *Node {
 	return found
 }
 
-// sameError reports whether two errors are both nil or carry one message.
 func sameError(left, right error) bool {
 	if left == nil || right == nil {
 		return left == right
@@ -52,14 +46,6 @@ func sameError(left, right error) bool {
 	return left.Error() == right.Error()
 }
 
-// checkReanchorReuse re-anchors count marks of markdown after an upload the way ReplaceText does,
-// in two Y documents written alike: one asks FindQuote and MarkRange once per mark, the other asks
-// one QuoteFinder and one MarkWriter for every mark, and the two must decide, write and end alike.
-// The upload re-parses markdown, so it holds no anchor mark, replaces the textblock holding every
-// third anchor's start, so that anchor's quote can miss, and appends " edited" to every fifth other
-// paragraph. Its failures name the document, the mark's index, ranges, counts and error types,
-// never the document's text or a miss's nearest blocks: the anchor corpus it also checks is
-// private. corpus skips a document Parse or Update refuses rather than failing on it.
 func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int64, corpus bool) reanchorStats {
 	t.Helper()
 	refuse := t.Fatalf
@@ -83,16 +69,15 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	}
 	anchors := make([]anchor, len(refs))
 	var replacing []*Node
+	found := FindMarks(marked, refs)
 	for index, ref := range refs {
-		r, quote, ok := FindMark(marked, ref.Type, ref.ID)
-		attrs, attrsOK := MarkAttrs(marked, ref.Type, ref.ID)
-		if !ok || !attrsOK {
+		match, ok := found[ref]
+		if !ok {
 			t.Fatalf("%s: mark %d (%s) is not in the tree it was placed in", name, index, ref.Type)
 		}
-		anchors[index] = anchor{quote: quote, near: r.From, mark: Mark{Type: ref.Type, Attrs: attrs}}
+		anchors[index] = anchor{quote: match.Quote, near: match.Range.From, mark: Mark{Type: ref.Type, Attrs: cloneMarkAttrs(match.Attrs)}}
 		if index%3 == 0 {
-			// The anchors' positions are the target's too until it is edited: marks take none.
-			if block := textblockAt(target, r.From); block != nil {
+			if block := textblockAt(target, match.Range.From); block != nil {
 				replacing = append(replacing, block)
 			}
 		}
@@ -142,8 +127,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 
 	reusedOutcomes := make([]reanchorOutcome, len(anchors))
 	err = reused.TransactE(func(txn *crdt.Transaction) error {
-		// The writer is made before Update writes the fragment: it reads nothing of the fragment
-		// until its first mark, so the texts it marks are those Update left, not those it replaced.
 		writer := NewMarkWriter(reusedFragment)
 		finder := NewQuoteFinder(target)
 		if err := Update(txn, reusedFragment, target); err != nil {
@@ -153,8 +136,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 			near := anchor.near
 			outcome := &reusedOutcomes[index]
 			outcome.r, outcome.findErr = finder.Find(anchor.quote, nil, &near)
-			// A row whose quote no longer resolves keeps no mark, so the upload drops its miss; the
-			// finder still describes it exactly as FindQuote does.
 			if !reflect.DeepEqual(outcome.findErr, perCallOutcomes[index].findErr) {
 				t.Errorf("%s: mark %d: the finder's Find returned %T, FindQuote %T", name, index, outcome.findErr, perCallOutcomes[index].findErr)
 			}
@@ -162,8 +143,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 				continue
 			}
 			outcome.markErr = writer.Mark(txn, outcome.r, anchor.mark)
-			// Writing a mark formats texts and changes no range, so the table the writer read at
-			// its first mark must still be the fragment's.
 			fresh, freshErr := yTextRanges(reusedFragment)
 			if !sameError(writer.err, freshErr) {
 				t.Errorf("%s: after mark %d the writer holds refusal %T, the fragment reads %T", name, index, writer.err, freshErr)
@@ -200,9 +179,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	if !bytes.Equal(crdt.EncodeStateAsUpdateV1(perCall, nil), crdt.EncodeStateAsUpdateV1(reused, nil)) {
 		t.Errorf("%s: the two documents' states differ after re-anchoring %d marks", name, len(anchors))
 	}
-	// MarkRange is a MarkWriter, so the two documents agreeing cannot show a mark the writer left
-	// out: each mark is read back as well, one span over exactly the text its quote's range holds
-	// when it was written, and absent when it was not.
 	readBack, err := Read(reusedFragment)
 	if err != nil {
 		t.Fatalf("%s: read the re-anchored document back (%T)", name, err)
@@ -219,8 +195,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	return stats
 }
 
-// textWithin is the part of r its text runs cover in doc: from the first text inside r to the end
-// of the last. A range can start or end on a leaf or a block boundary, where no mark can lie.
 func textWithin(doc *Node, r Range) (Range, bool) {
 	covered, found := Range{}, false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
@@ -240,13 +214,16 @@ func textWithin(doc *Node, r Range) (Range, bool) {
 }
 
 func TestReanchorReuseMatchesPerCall(t *testing.T) {
+	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
+			t.Parallel()
 			checkReanchorReuse(t, document.name, document.markdown, 47, 47, false)
 		})
 	}
 	for _, size := range realSizeDocuments {
 		t.Run(size.name, func(t *testing.T) {
+			t.Parallel()
 			stats := checkReanchorReuse(t, size.name, realSizeMarkdown(size.bytes, size.seed), 47, size.seed, false)
 			if stats.reanchored == 0 || stats.missed == 0 {
 				t.Fatalf("%d marks re-anchored and %d missed: want both", stats.reanchored, stats.missed)
@@ -256,6 +233,7 @@ func TestReanchorReuseMatchesPerCall(t *testing.T) {
 }
 
 func TestReanchorReuseMatchesPerCallOnAnchorCorpus(t *testing.T) {
+	t.Parallel()
 	for _, document := range anchorCorpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
 			var total reanchorStats
@@ -270,10 +248,8 @@ func TestReanchorReuseMatchesPerCallOnAnchorCorpus(t *testing.T) {
 	}
 }
 
-// One finder answers every query as FindQuote answers it alone, however many queries it answered
-// before: the same range, the same description of a miss and the same choice of an ambiguous
-// quote.
 func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse(strings.Join([]string{
 		"# Title of the spec",
 		"The quick brown fox jumps over the lazy dog. The quick brown fox sleeps.",
@@ -365,14 +341,10 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 	}
 }
 
-// A writer refuses a mark with MarkRange's error, checked in MarkRange's order: the range, the
-// mark's type, its attributes' nesting, then the fragment's text ranges, read only once those
-// checks pass.
 func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
-	comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}
-	nested := Attrs{"id": "c1", "nested": crafted.NestedValue(expectedMaxMarkAttrNesting + 1)}
-	// misaligned writes a paragraph "abc" ending in a hard break that holds text, which
-	// yTextRanges refuses, and returns the hard break.
+	t.Parallel()
+	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}
+	nested := MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"nested": crafted.NestedValue(expectedMaxMarkAttrNesting + 1)}}
 	misaligned := func(t *testing.T) (*crdt.Doc, *crdt.YXmlFragment, *crdt.YXmlElement) {
 		t.Helper()
 		doc := crdt.New()
@@ -422,8 +394,6 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 			} {
 				checkSame(t, check.what, writer.Mark(check.txn, check.r, check.mark), MarkRange(check.txn, frag, check.r, check.mark), check.error)
 			}
-			// The hard break no longer holds text, so the fragment reads; a writer that had read
-			// it during the refused marks would still hold its refusal.
 			leaf.Delete(txn, 0, 1)
 			if err := writer.Mark(txn, Range{From: 1, To: 3}, comment); err != nil {
 				t.Fatalf("the first mark that passes the checks: %v", err)
@@ -459,7 +429,7 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ask := Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "q1"}}
+		ask := Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("q1")}}}
 		writer := NewMarkWriter(frag)
 		doc.Transact(func(txn *crdt.Transaction) {
 			checkSame(t, "a mark the code block does not allow", writer.Mark(txn, code, ask), MarkRange(txn, frag, code, ask), "not allowed in a code block")

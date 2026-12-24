@@ -1,49 +1,27 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { SQL, type TransactionSQL } from "bun";
+import {
+  ARCHIVE_ENV,
+  ARCHIVE_TIMEOUT_ENV,
+  type Archive,
+  ArchiveError,
+  archiveTimeoutMs,
+  openArchive,
+  reaches,
+} from "./archive";
 
-/**
- * Measures how long every Envoy message waited, in the role session it
- * reached, for that session's next assistant message, and which tool call was open when it
- * arrived. The source is the project's Oh My Pi session store, a shared database, so it is read
- * through the deployment's read-only login: the connection URL comes from the file
- * `SESSION_READER_DSN_FILE` names, or from `--dsn-file`. The session URL the file
- * `OMP_SESSION_SQL_DSN_FILE` names is never a route for a read: it is what the role's own agent
- * writes its transcript with. Each session is its `omp_session_files.content` row followed
- * by its `omp_session_files_parts` rows in `start_offset` order, which is the shape
- * `packages/daemon/internal/ompsessions/ompsessions.go` defines and reads back, and every read is
- * scoped by `path`, the primary key of both tables, since a scan of the parts table takes
- * minutes.
- *
- * Every read runs in one transaction begun read-only, which this script confirms from the server
- * before it reads and which ends with that transaction. A store behind a pool in transaction mode
- * keeps a read-only setting made for a whole session or a whole connection on the backend the
- * connection goes back to, and the pool's next client's writes then fail.
- *
- * Nothing it prints carries the connection URL, a credential or an exception's text: its lines
- * hold a role name, a session id, a tool name, an instant and a count, and a failure is a fixed
- * category with at most the driver's own error code.
- */
-
-/** An arrival: the record Oh My Pi writes when an Envoy message reaches the session. */
 const ARRIVAL_TYPE = "custom_message";
 const ARRIVAL_CUSTOM_TYPE = "envoy-message";
-/** The answer: the session's next assistant message. */
 const ASSISTANT_ROLE = "assistant";
-/** A call opens with this record and closes with the `toolResult` message of the same id. */
 const TOOL_START_CUSTOM_TYPE = "tool_execution_start";
 const TOOL_RESULT_ROLE = "toolResult";
-/** The role a session claimed, which is the name a message was delivered to. */
 const ROLE_CLAIM_CUSTOM_TYPE = "envoy-role-claim";
-/** The calls that can hold a turn open: the verdict fails only on a wait one of these held. */
 const HOLDING_TOOLS: Readonly<Record<string, true>> = { bash: true, task: true };
 
 const DEFAULT_THRESHOLD_MS = 10 * 60_000;
-/** The launch instant every session path carries, as Oh My Pi names the file. */
 const LAUNCHED_AT = /(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/;
-/** The session file the daemon launches, against a subagent's file in the directory beside it. */
 const ROOT_SESSION = /\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[^/]+\.jsonl$/;
-/** The session's own id, which the launch names its file, or its subagents' directory, with. */
 const SESSION_ID = /_([0-9a-f]{8}-[0-9a-f-]{23,27})(?:\.jsonl$|\/)/;
 const DURATION = /^(\d+)(s|m|h|d)$/;
 const DURATION_MS: Readonly<Record<string, number>> = {
@@ -52,23 +30,12 @@ const DURATION_MS: Readonly<Record<string, number>> = {
   h: 3_600_000,
   d: 86_400_000,
 };
-/** A driver's error code is printed only in this shape, so no message text ever is. */
 const SAFE_CODE = /^[A-Z][A-Z0-9_]*$/;
-/**
- * The host state pi-envoy stamps on a card it hands the host, as the `handOver` field of the
- * `details` the host persists with the message. It is printed only in this shape, a lower-case
- * word of letters and hyphens, starting with a letter and at most 20 long, so no message text
- * ever is, and a state the plugin adds later prints as it stands.
- */
 const SAFE_STATE = /^[a-z][a-z-]{0,19}$/;
-/**
- * What a line prints in place of that state: for a card that carries none in that shape, and for
- * a card written before the plugin stamped the state.
- */
 const UNSTAMPED = "unstamped";
 const SUFFIX = ".jsonl";
 
-const USAGE = `usage: bun scripts/sessions/message-wait.ts --since <duration> [options]
+const USAGE = `usage: bun scripts/sessions/message-wait.ts --since <duration> --dsn-file <path> [options]
 
 Measures, over the project's Oh My Pi session store, how long each Envoy message waited in the
 role session it reached for that session's next assistant message, and which tool call was open
@@ -81,10 +48,8 @@ Options:
   --include-subagents     Measure the sessions a role's own task subagents keep as well. By
                           default only the role sessions themselves are measured: the session
                           file the daemon launches, named for its launch.
-  --path-contains <text>  Measure only the sessions whose path holds this text, e.g. infra-338.
-  --dsn-file <path>       The explicit route: the file holding the store's connection URL.
-                          Without it the URL comes from the file SESSION_READER_DSN_FILE names,
-                          the deployment's read-only login, and there is no other route.
+  --path-contains <text>  Measure only the sessions whose path holds this text, e.g. acme-338.
+  --dsn-file <path>       Required. The file that holds the session store's connection URL.
   --help                  Print this.
 
 Prints one line per wait of at least the threshold, longest first, in two groups: the waits a
@@ -102,36 +67,40 @@ assistant message written after that record. Oh My Pi writes the record when the
 the message in, which is after the call that held the turn returned, so the calls open at the
 arrival are the ones whose own span holds that instant, not the ones open where the record sits.
 
+Environment:
+  SESSION_ARCHIVE         Where the session archive is: gs://BUCKET or dir:PATH. The store keeps
+                          14 days of sessions, and an older session group is copied there and
+                          then deleted from the store. A window that reaches further back than
+                          that reads the archive as well and merges what it holds with the
+                          store's rows, by path: a path the store holds is the store's. Unset,
+                          every read is of the store alone.
+  SESSION_ARCHIVE_TIMEOUT_MS
+                          The most one request to the archive may take, whole, in milliseconds.
+                          Default 120000.
+
 Exit status: 0 when the measurement ran, whatever it found; 2 when it could not run.`;
+
+const NO_DSN_FILE =
+  "unavailable: no --dsn-file: give --dsn-file a file that holds the session store's " +
+  "connection URL";
 
 interface Options {
   readonly sinceMs: number;
   readonly thresholdMs: number;
   readonly includeSubagents: boolean;
   readonly pathContains?: string;
-  readonly dsnFile?: string;
+  readonly dsnFile: string;
 }
 
-/** A command line the script refuses. Its message is the usage, never an argument's text. */
 class UsageError extends Error {}
 
-/** One Envoy message's arrival in a session, and what became of it. */
 interface Arrival {
-  /** The role the session had claimed, the session's id, and a subagent's name. */
   readonly session: string;
   readonly at: number;
-  /** The wait to the session's next assistant message, or null when none followed. */
   readonly waitMs: number | null;
-  /** How long the session went on after the arrival; the wait itself once one answered. */
   readonly openMs: number;
-  /** The tool calls open at the arrival, in the order they opened. */
   readonly open: readonly string[];
-  /**
-   * The call that ran for the longest part of the wait, which is what the wait went on, and how
-   * much of the wait it took. None when no call ran at all: the session sat idle.
-   */
   readonly longest?: { readonly toolName: string; readonly ms: number };
-  /** The host state when the plugin handed the card over, printed in the shape above. */
   readonly handOver: string;
 }
 
@@ -139,23 +108,13 @@ interface Measurement {
   readonly sessions: number;
   readonly sessionsWithArrivals: number;
   readonly arrivals: readonly Arrival[];
-  /** Lines that were no JSON. A session Oh My Pi is mid-write on ends in one. */
   readonly unparsedLines: number;
 }
 
-/**
- * A session record. The store's history is older than today's record shapes, so the cast at the
- * parse names only the fields this measurement reads, each `unknown` and checked before use.
- */
 interface SessionRecord {
   readonly type?: unknown;
   readonly customType?: unknown;
   readonly timestamp?: unknown;
-  /** The card's own fields, which pi-envoy writes and the host persists: `localNotice` marks a
-   *  notice of the plugin's own (`LOCAL_ENVOY_NOTICE`, `packages/pi-shared/src/envoy-notice.ts`,
-   *  written by `packages/pi-envoy/extensions/envoy.ts` and `src/card-wake.ts`), and `handOver`
-   *  the host state at the hand-over. The shapes are read here, never imported: this script
-   *  imports nothing of the packages. */
   readonly details?: { readonly localNotice?: unknown; readonly handOver?: unknown };
   readonly message?: { readonly role?: unknown; readonly toolCallId?: unknown };
   readonly data?: {
@@ -165,7 +124,6 @@ interface SessionRecord {
   };
 }
 
-/** The flags as `parseArgs` reads them, before their rules are checked. */
 interface Flags {
   readonly since?: string;
   readonly threshold?: string;
@@ -190,12 +148,10 @@ function readFlags(argv: readonly string[]): Flags {
       strict: true,
     }).values;
   } catch {
-    // parseArgs names what it refused, so its message is never repeated.
     throw new UsageError(USAGE);
   }
 }
 
-/** A whole number of seconds, minutes, hours or days, in milliseconds. */
 function parseDuration(value: string): number {
   const match = DURATION.exec(value);
   const unit = match === null ? undefined : DURATION_MS[match[2] as string];
@@ -211,17 +167,17 @@ function parseArguments(argv: readonly string[]): Options | "help" {
   const pathContains = flags["path-contains"];
   const dsnFile = flags["dsn-file"];
   if (pathContains === "" || dsnFile === "") throw new UsageError(USAGE);
+  if (dsnFile === undefined) throw new UsageError(NO_DSN_FILE);
   const threshold = flags.threshold;
   return {
     sinceMs: parseDuration(since),
     thresholdMs: threshold === undefined ? DEFAULT_THRESHOLD_MS : parseDuration(threshold),
     includeSubagents: flags["include-subagents"] === true,
     ...(pathContains === undefined ? {} : { pathContains }),
-    ...(dsnFile === undefined ? {} : { dsnFile }),
+    dsnFile,
   };
 }
 
-/** The instant the session at this path was launched, or null when its name carries none. */
 function launchedAt(path: string): number | null {
   const match = LAUNCHED_AT.exec(path);
   if (match === null) return null;
@@ -229,7 +185,6 @@ function launchedAt(path: string): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-/** The sessions to measure: launched inside the window, and named as the options ask. */
 function sessionsInScope(
   paths: readonly string[],
   options: Options,
@@ -244,7 +199,6 @@ function sessionsInScope(
   });
 }
 
-/** What the reader calls a session: the role it claimed, its own id, and a subagent's name. */
 function sessionLabel(path: string, role: string | undefined): string {
   const id = SESSION_ID.exec(path)?.[1] ?? "unknown-session";
   const name = path.slice(path.lastIndexOf("/") + 1, -SUFFIX.length);
@@ -257,42 +211,23 @@ interface SessionMeasurement {
   readonly unparsed: number;
 }
 
-/** A tool call's own span, from its start record to the `toolResult` message that closed it. */
 interface ToolCall {
   readonly toolName: string;
   readonly from: number;
-  /** The result's instant, or `Infinity` while the text shows the call still running. */
   to: number;
 }
 
-/**
- * An arrival as the walk holds it: its instant, the host state the card was handed over in, and
- * the wait once an assistant message lands.
- */
 interface PendingArrival {
   readonly at: number;
   readonly handOver: string;
   waitMs: number | null;
 }
 
-/** The host state the card carries, in the shape above, or `UNSTAMPED` when it carries none. */
 function handOverState(details: SessionRecord["details"]): string {
   const state = details?.handOver;
   return typeof state === "string" && SAFE_STATE.test(state) ? state : UNSTAMPED;
 }
 
-/**
- * Every arrival in one session's text.
- *
- * The two halves of an arrival are read differently, because Oh My Pi writes the record when the
- * session folds the message into its context, which is after the call that held the turn
- * returned, while the record's `timestamp` is the message's own arrival. So the wait runs from
- * that timestamp to the first assistant message *written after* the record — the first answer
- * that could have read the message — and the calls open at the arrival are the ones whose own
- * span, start record to `toolResult` of the same id, holds that timestamp. Reading the open call
- * off the record's position instead would find every wait unheld, since the call that held it
- * has closed by then. The arrivals no assistant message follows are the ones nothing answered.
- */
 function measureSession(path: string, text: string): SessionMeasurement {
   const calls: ToolCall[] = [];
   const running = new Map<string, ToolCall>();
@@ -305,7 +240,6 @@ function measureSession(path: string, text: string): SessionMeasurement {
     if (line === "") continue;
     let record: SessionRecord;
     try {
-      // The store's own JSONL, read field by field below: every field is checked before use.
       record = JSON.parse(line) as SessionRecord;
     } catch {
       unparsed += 1;
@@ -328,8 +262,6 @@ function measureSession(path: string, text: string): SessionMeasurement {
       continue;
     }
     if (record.type === ARRIVAL_TYPE) {
-      // A record the plugin marked as a notice of its own is no arrival at all: it is left out of
-      // every count and every line, and it ends nobody's wait.
       if (
         record.customType === ARRIVAL_CUSTOM_TYPE &&
         !Number.isNaN(at) &&
@@ -385,7 +317,6 @@ function measureSession(path: string, text: string): SessionMeasurement {
   return { arrivals, unparsed };
 }
 
-/** The store, read one session at a time: every statement is scoped by `path`. */
 interface SessionStore {
   paths(): Promise<readonly string[]>;
   text(path: string): Promise<string>;
@@ -413,7 +344,6 @@ function formatDuration(ms: number): string {
   return hours > 0 ? `${hours}h${rest}` : rest;
 }
 
-/** What a wait line says held it: the calls open at the arrival, then what the wait went on. */
 function describe(arrival: Arrival): string {
   const open = arrival.open.length === 0 ? "none" : arrival.open.join(" + ");
   const longest =
@@ -423,7 +353,6 @@ function describe(arrival: Arrival): string {
   return `open: ${open}  ${longest}  hand-over: ${arrival.handOver}`;
 }
 
-/** The report, line by line, so a reader and a test see the same run. */
 function report(measurement: Measurement, options: Options): string[] {
   const { arrivals } = measurement;
   const answered = arrivals.filter((arrival) => arrival.waitMs !== null);
@@ -490,50 +419,71 @@ interface LiveStore extends SessionStore {
   close(): Promise<void>;
 }
 
-/** A read the store refused to run, because the transaction it was to run in was not read-only. */
 class NotReadOnlyError extends Error {}
 
-/** The transaction options every read is begun with, so the server holds it read-only. */
 const READ_ONLY = "read only";
 
-/**
- * Runs `read` in one transaction begun read-only, after confirming from the server, inside that
- * transaction and before anything is read in it, that the begin took. A deployment can point this
- * script at a server or a route that dropped it, and reading on a write-capable connection is what
- * the shared store's pool cannot take. Every read of the store goes through here, so a read added
- * later cannot be the one that skips the confirmation.
- */
 async function readOnly<T>(sql: SQL, read: (tx: TransactionSQL) => Promise<T>): Promise<T> {
   return await sql.begin(READ_ONLY, async (tx) => {
+    await tx`set local search_path = pg_catalog, pg_temp`;
+    await tx`set local row_security = off`;
+    await tx`set local restrict_nonsystem_relation_kind = 'view, foreign-table'`;
     const rows: { transaction_read_only: string }[] = await tx`show transaction_read_only`;
     if (rows[0]?.transaction_read_only !== "on") throw new NotReadOnlyError();
     return await read(tx);
   });
 }
 
-/**
- * The live store. Each read is one read-only transaction, which drops that state when it commits;
- * both statements are scoped by `path`, and neither scans the parts table.
- */
-function liveStore(dsn: string): LiveStore {
+interface ArchiveRead {
+  readonly spec: string;
+  readonly sinceMs: number;
+  readonly timeoutMs: number;
+}
+
+function liveStore(dsn: string, archived: ArchiveRead | null): LiveStore {
   const sql = new SQL(dsn);
+  let archive: Archive | null = null;
+  const opened = async (read: ArchiveRead): Promise<Archive> => {
+    if (archive === null) {
+      const database = await readOnly(sql, async (tx) => {
+        const rows: { name: string }[] = await tx`select current_database() as name`;
+        return rows[0]?.name ?? "";
+      });
+      if (database === "") {
+        throw new ArchiveError("the session store named no database, so its archive is unknown");
+      }
+      archive = openArchive(read.spec, database, read.timeoutMs);
+    }
+    return archive;
+  };
   return {
     async paths() {
-      return await readOnly(sql, async (tx) => {
-        const rows: { path: string }[] = await tx`select path from omp_session_files order by path`;
-        return rows.map((row) => row.path);
+      const held = await readOnly(sql, async (tx) => {
+        const rows: { path: string }[] =
+          await tx`select path from public.omp_session_files order by path`;
+        return rows.map((row) => row.path).sort();
       });
+      if (archived === null) return held;
+      const there = new Set(held);
+      const rows = await (await opened(archived)).rows(archived.sinceMs);
+      const added = rows.map((row) => row.key).filter((key) => !there.has(key));
+      return [...held, ...added].sort();
     },
     async text(path) {
-      return await readOnly(sql, async (tx) => {
-        const rows: { text: string | null }[] = await tx`
+      const rows = await readOnly(sql, async (tx) => {
+        const found: { text: string | null }[] = await tx`
           select f.content || coalesce(
             (select string_agg(p.content, '' order by p.start_offset)
-               from omp_session_files_parts p where p.path = f.path), '') as text
-          from omp_session_files f where f.path = ${path}
+               from public.omp_session_files_parts p where p.path = f.path), '') as text
+          from public.omp_session_files f where f.path = ${path}
         `;
-        return rows[0]?.text ?? "";
+        return found;
       });
+      const held = rows[0]?.text;
+      if (held !== undefined || archived === null) return held ?? "";
+      const copies = await opened(archived);
+      const row = await copies.row(path);
+      return row === null ? "" : await copies.text(row);
     },
     async close() {
       await sql.close().catch(() => undefined);
@@ -541,11 +491,16 @@ function liveStore(dsn: string): LiveStore {
   };
 }
 
-/** The driver's own error code, when it gave one in the shape above; never a message's text. */
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+
 function errorCode(error: unknown): string {
   if (typeof error !== "object" || error === null || !("code" in error)) return "";
   const code = error.code;
-  return typeof code === "string" && SAFE_CODE.test(code) ? ` (${code})` : "";
+  if (typeof code !== "string" || !SAFE_CODE.test(code)) return "";
+  const state = "errno" in error ? error.errno : undefined;
+  return typeof state === "string" && SQLSTATE.test(state)
+    ? ` (${code}, SQLSTATE ${state})`
+    : ` (${code})`;
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -561,18 +516,9 @@ async function main(argv: readonly string[]): Promise<number> {
     console.log(USAGE);
     return 0;
   }
-  const dsnFile = options.dsnFile ?? process.env.SESSION_READER_DSN_FILE;
-  if (dsnFile === undefined || dsnFile === "") {
-    console.error(
-      "unavailable: SESSION_READER_DSN_FILE names no file, so this deployment gives no read " +
-        "route to the session store, which is a fault of the deployment to report; --dsn-file " +
-        "names the file holding the URL of a read-only login where you have one"
-    );
-    return 2;
-  }
   let dsn: string;
   try {
-    dsn = (await readFile(dsnFile, "utf8")).trim();
+    dsn = (await readFile(options.dsnFile, "utf8")).trim();
   } catch (error) {
     console.error(`unavailable: that file could not be read${errorCode(error)}`);
     return 2;
@@ -581,9 +527,18 @@ async function main(argv: readonly string[]): Promise<number> {
     console.error("unavailable: that file is empty");
     return 2;
   }
-  const store = liveStore(dsn);
+  const timeoutMs = archiveTimeoutMs((process.env[ARCHIVE_TIMEOUT_ENV] ?? "").trim());
+  if (timeoutMs === null) {
+    console.error(`unavailable: ${ARCHIVE_TIMEOUT_ENV} is no whole number of milliseconds`);
+    return 2;
+  }
+  const now = Date.now();
+  const spec = (process.env[ARCHIVE_ENV] ?? "").trim();
+  const sinceMs = now - options.sinceMs;
+  const reads = spec !== "" && reaches(sinceMs, now);
+  const store = liveStore(dsn, reads ? { spec, sinceMs, timeoutMs } : null);
   try {
-    for (const line of report(await measure(store, options, Date.now()), options)) {
+    for (const line of report(await measure(store, options, now), options)) {
       console.log(line);
     }
     return 0;
@@ -592,6 +547,10 @@ async function main(argv: readonly string[]): Promise<number> {
       console.error(
         "unavailable: that transaction is not read-only, so the run stopped and reported nothing"
       );
+      return 2;
+    }
+    if (error instanceof ArchiveError) {
+      console.error(`unavailable: ${error.message}`);
       return 2;
     }
     console.error(`unavailable: the session store could not be read${errorCode(error)}`);

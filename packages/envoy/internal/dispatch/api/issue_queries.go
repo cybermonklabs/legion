@@ -5,93 +5,188 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle.
-func issueStatusOrderSQL() string {
+func issueStatusOrderSQL(column string, placeOutside bool) string {
 	var order strings.Builder
-	order.WriteString("case i.status")
+	order.WriteString("case " + column)
 	for index, status := range model.IssueStatuses {
 		fmt.Fprintf(&order, "\n\t\twhen '%s' then %d", status, index+1)
+	}
+	if placeOutside {
+		fmt.Fprintf(&order, "\n\t\telse %d", issueStatusOutsidePlace)
 	}
 	order.WriteString("\n\t\tend")
 	return order.String()
 }
 
-var issueStatusCase = issueStatusOrderSQL()
+var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
-// The listing has four statement texts: unpaged and paged, each of them pinned or not
-// (issueSummaryQuery writes them). A request that names a page and no route_status filter runs
-// the paged text, which cuts the page in SQL and answers `total` beside it; a route_status
-// request keeps the unpaged text and listIssues' own page cut, because that filter runs in Go
-// after the Envoy roster enrichment and total must count what is left after it. pgx caches a
-// plan for each text, so neither shape replans the other's.
+var issueStatusCase = issueStatusOrderSQL("i.status", false)
+
+// a cut is refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no
 var (
-	listIssuesQuery           = issueSummaryQuery(false, false, true)
-	listPinnedIssuesQuery     = issueSummaryQuery(true, false, true)
-	listIssuesPageQuery       = issueSummaryQuery(false, true, true)
-	listPinnedIssuesPageQuery = issueSummaryQuery(true, true, true)
+	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
+	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
 )
 
-// issueSummaryQuery writes one listing statement. `filtered` applies every filter to `issues i`
-// alone, so `total` is a count over it with no join and the paged text orders and cuts it before
-// anything else is resolved: the six joins then run for the page's rows alone, and a listing of
-// twenty rows costs twenty issues' blockers, specs, open asks, children, components and
-// repository rather than every matching issue's. Both counts come from the one statement, since
-// two statements read two snapshots and can disagree about a table a write is moving.
-//
-// An empty page still carries the count the caller asked for, so `listed` answers one issue of
-// the filtered set marked `in_page` false when the page holds nothing, and scanIssuePage drops
-// it without resolving it; an empty filtered set answers no row at all, and the total is then 0.
-// The order ends on the key, the one column no two issues share, so it is total and consecutive
-// offsets cannot show a row twice or never while the listing does not change between the reads
-// (issuePage.of says what a change does). Without the key they could: ranks repeat across
-// projects (every project's first issue is "U"), nothing makes one unique within a project, and
-// created_at is the creating transaction's start.
-// readAdvances false is the one listing text that answers no `advances` relation: it leaves out
-// the relation read, the inheritance walk it climbs and the columns' join, and answers the three
-// columns as the constants an issue with no relation reads as, so one scan and one argument list
-// serve both texts. Its one caller is the speed test that holds the relation read to twice the
-// time of the same page without it; every text the server runs passes true. The `advances`
-// filter term stays in both, because it is a filter rather than a read: a request that names no
-// `advances` key leaves its seed gated off (issueAdvancesFilterTerms), so the text without the
-// read measures the read alone. The move into `backlog` or `icebox` stays in both for the same
-// reason: it is read only under `?moved=true` ($14), and a request without it reads no event.
-func issueSummaryQuery(pinned, paged, readAdvances bool) string {
-	parameter := 15
+type listingShapes struct {
+	unpaged, pinned, paged, pinnedPaged string
+}
+
+func (shapes listingShapes) pick(pinned, paged bool) string {
+	switch {
+	case pinned && paged:
+		return shapes.pinnedPaged
+	case pinned:
+		return shapes.pinned
+	case paged:
+		return shapes.paged
+	}
+	return shapes.unpaged
+}
+
+func listingShapesV1(source issueListingSource) listingShapes {
+	return listingShapesOf(func(pinned, paged bool) string { return issueSummaryQuery(pinned, paged, true, source) })
+}
+
+func listingShapesV2(source issueListingSource) listingShapes {
+	return listingShapesOf(func(pinned, paged bool) string {
+		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, true, source)
+	})
+}
+
+func listingShapesOf(write func(pinned, paged bool) string) listingShapes {
+	return listingShapes{unpaged: write(false, false), pinned: write(true, false), paged: write(false, true), pinnedPaged: write(true, true)}
+}
+
+type listingTexts struct {
+	walk, stored, resolved listingShapes
+}
+
+var (
+	listingTextsV1 = listingTexts{
+		walk:     listingShapesV1(listingWalk),
+		stored:   listingShapesV1(listingStored),
+		resolved: listingShapesV1(listingResolved),
+	}
+	listingTextsV2 = listingTexts{
+		walk:     listingShapesV2(listingWalk),
+		stored:   listingShapesV2(listingStored),
+		resolved: listingShapesV2(listingResolved),
+	}
+)
+
+func (texts listingTexts) selectText(pinned, paged bool, source issueListingSource) string {
+	switch source {
+	case listingStored:
+		return texts.stored.pick(pinned, paged)
+	case listingResolved:
+		return texts.resolved.pick(pinned, paged)
+	}
+	return texts.walk.pick(pinned, paged)
+}
+
+func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueListingSource {
+	switch {
+	case !namesAdvances || !s.priorityMembersFilled(ctx):
+		return listingWalk
+	case !s.issueResolvedFilled(ctx):
+		return listingStored
+	}
+	return listingResolved
+}
+
+func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource) string {
+	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source)
+}
+
+type issueListingSource int
+
+const (
+	listingWalk issueListingSource = iota
+	listingStored
+	listingAtCut
+	listingResolved
+)
+
+type listingValues struct {
+	priorityColumns, repoColumns, joins string
+}
+
+var listingValuesWalked = listingValues{
+	priorityColumns: refs.IssuePriorityColumns,
+	repoColumns:     refs.IssueRepoColumns,
+	joins: issueComponentsJoin + `
+	` + refs.IssueRepoJoin + `
+	` + refs.IssuePriorityJoin,
+}
+
+var listingValuesResolved = listingValues{
+	priorityColumns: `res.priority, res.priority_source`,
+	repoColumns:     refs.IssueRepoColumnsOver(`res.repo`, `res.repo_too_deep`),
+	joins: issueComponentsJoin + `
+	` + issueResolvedJoin,
+}
+
+const issueResolvedTerms = `listed_resolved as materialized (
+		select r.issue_key, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
+		from issue_resolved r
+		where r.issue_key in (select key from subjects)
+	)`
+
+const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.key
+	` + refs.IssueRepoDefaultJoin
+
+func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource) string {
+	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, source, issueListOrder, "")
+}
+
+func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string) string {
+	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
 		pinnedJoin = fmt.Sprintf("\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $%d and s.pinned", parameter)
 		parameter++
 	}
-	query := `with recursive ` + issueAdvancesFilterTerms + `, filtered as (
-		select i.key, i.status, i.rank, i.created_at
-		from issues i` + pinnedJoin + `
-		left join advancing on advancing.key = i.key
-		` + issueListFilters + `
-	)`
+	seed := "filtered i"
+	if paged {
+		seed = listingPageSeed
+	}
+	reads := listingReadsOf(source, seed)
+	values := reads.values
 	advancesColumns := issueAdvancesColumns
-	terms := issueComponentsTerms + `, ` + refs.IssueRepoTerms
-	if readAdvances {
-		terms = issueAdvancesTerms + `, ` + terms
-	} else {
+	if !readAdvances {
 		advancesColumns = issueAdvancesColumnsUnread
 	}
-	rows, columns := "filtered", issueSummaryColumns(advancesColumns)
+	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
+	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values)
 	if paged {
-		query += fmt.Sprintf(`, page as (
+		rowColumns, rows, from = `i.key, i.status, i.rank, i.created_at`, "listed", "listed join issues i on i.key = listed.key"
+		pageTerms = fmt.Sprintf(`, page as (
 		select i.key from filtered i
 		order by %s
 		limit $%d offset $%d
@@ -99,290 +194,391 @@ func issueSummaryQuery(pinned, paged, readAdvances bool) string {
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, parameter, parameter+1)
-		rows = "listed"
+	)`, order, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	return query + `, subjects as (
+	filteredTerms := reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms
+	if paged && pageFilters != "" {
+		filteredTerms, columns = indexedPageTerms(filters, pageFilters, pinnedJoin, order, parameter, issueSummaryColumns(advancesColumns, values))
+	}
+	terms := reads.valueTerms
+	if readAdvances {
+		terms = reads.advancesTerms + `, ` + terms
+	}
+	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
-	), ` + terms + `
+	), ` + reads.walk + terms + `
 	select ` + columns + `
-	from ` + rows + ` join issues i on i.key = ` + rows + `.key
-	` + issueSummaryJoins(readAdvances) + `
-	order by ` + issueListOrder + `
+	from ` + from + `
+	` + issueSummaryJoins(readAdvances, values, listingProgressJoin(source, paged), issueMovedJoin) + `
+	order by ` + order + `
 `
 }
 
-// issueListFilters are the ten filters a listing request carries, written as thirteen parameters
-// (the priority filter takes a list and a flag for the unset, and the `advances` filter a list
-// and a flag for each of its two keywords), every one but the last written against `issues i`
-// alone, so the filtered term joins nothing. The status filter ($2) is a list of the statuses
-// named, an issue standing in any of them, and the empty list is every status. The closed
-// window ($9, $10) is [closed_since, closed_before), and an open issue, closed at no time, is
-// outside every window. The last is the `advances` filter, which no column of an issue holds and
-// whose answer a relation of an issue above it can decide: it reads one term computed once per
-// request (issueAdvancesFilterTerms), joined to the issue by its key, so the filtered term still
-// resolves nothing per row and the page and the count both read it. Its four arms are a union:
-// the ids named ($11), the work under none ($12), and the work under any ($13), which is every
-// issue `advancing` holds and so exactly the issues the arm for none leaves out.
-//
-// $14, `?moved=true`, is no filter: it is the gate on the move read the joins make
-// (issueSummaryJoins), and the parameters after it are the pinned login and the page.
-const issueListFilters = `where ($1 = '' or i.project_key = $1)
+const listingPageSeed = "subjects s join issues i on i.key = s.key"
+
+type listingReads struct {
+	filterTerms, advancesTerms, walk, valueTerms string
+	values                                       listingValues
+	filtered                                     func(filters, columns, pinnedJoin string) string
+}
+
+func listingProgressJoin(source issueListingSource, paged bool) string {
+	if source == listingAtCut && paged {
+		return issueProgressLateralAtCut
+	}
+	return issueProgressGroupedJoin
+}
+
+func listingReadsOf(source issueListingSource, seed string) listingReads {
+	const chain = "subjects_chain"
+	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
+		return refs.IssueChainTerm(chain, seed) + `, `,
+			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+	}
+	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered}
+	switch source {
+	case listingStored:
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
+	case listingResolved:
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		reads.values, reads.valueTerms = listingValuesResolved, issueResolvedTerms+`, `+issueComponentsTermsResolved
+	case listingAtCut:
+		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
+		reads.advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
+		reads.filtered = issueListFilteredAtCut
+		reads.walk, reads.valueTerms = walked(issueComponentsTermsAtCutOn)
+	default:
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
+		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
+	}
+	return reads
+}
+
+func issueListFiltered(filters, columns, pinnedJoin string) string {
+	return `matched as (
+		select i.ctid as address
+		from issues i` + pinnedJoin + `
+		` + filters + `
+	), filtered as (
+		select ` + columns + `
+		from (select array_agg(address) as addresses from matched) m
+		cross join generate_subscripts(m.addresses, 1) as place(n)
+		join issues i on i.ctid = m.addresses[place.n]
+	)`
+}
+
+func issueListFilteredAtCut(filters, columns, pinnedJoin string) string {
+	return `filtered as (
+		select ` + columns + `
+		from issues i` + pinnedJoin + `
+		` + filters + `
+	)`
+}
+
+const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
+
+const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerms
+
+const issueListFiltersParameters = 17
+
+const issueListFilterTerms = `
 		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
 		  and ($3 = '' or i.parent_key = $3)
 		  and ($4::timestamptz is null or i.updated_at >= $4)
-		  and ($5::text[] = '{}' or (select array_agg(lower(label)) from unnest(i.labels) as label) @> $5)
-		  and (not $6::boolean or i.closed_at is null)
+		  and ($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)
+		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
-		       or ($8::boolean and i.priority is null))
+		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
+		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))
 		  and ($9::timestamptz is null or i.closed_at >= $9)
 		  and ($10::timestamptz is null or i.closed_at < $10)
 		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
-		       or coalesce(advancing.named, false)
-		       or ($12::boolean and advancing.key is null)
-		       or ($13::boolean and advancing.key is not null))`
+		       or (not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
+		           or ($12::boolean and i.key not in (select key from advancing))))
+		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
 
-// issueListOrder is the listing's order, over the issue aliased `i`: the lifecycle status, the
-// rank, the creation time, then the key. The paged text orders the filtered keys by it and the
-// statement orders its answer by it again, since a join keeps no order of its own.
+const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
+		  and ($18::timestamptz is null or i.updated_at < $18)
+		  and ($19::text[] is null or i.key = any($19::text[]))
+		  and ($20::text = ''
+		    or strpos(lower(i.key collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0
+		    or strpos(lower(i.title collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0)
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and (not $23::boolean or i.parent_key is null)
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
+
+const issueListFiltersV2Parameters = 25
+
+const (
+	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
+	issueListProjectFilterV2 = `(cardinality($1::text[]) = 0 or i.project_key = any($1::text[]))`
+	issueListOpenFilter      = `(not $6::boolean or i.closed_at is null)`
+)
+
 var issueListOrder = issueStatusCase + `, i.rank asc, i.created_at asc, i.key asc`
 
-// issueClaimColumns is the claim half of an issue select, named once like
-// issueComponentsColumns so every read scans the two columns in one order.
 const issueClaimColumns = `i.claimed_by, i.claimed_at`
 
-// issueProgressColumns are an issue's progress in one order (progressScan): the task counts a
-// version write stored on the row, and its direct children counted on this read, every status,
-// done being `status = 'done'`. A grouped read answers no row for an issue with no child, where
-// the single-issue lateral answers 0, so both coalesce to the count progressScan expects.
 const issueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`
 
-// issueProgressLateral counts one issue's direct children in one pass over the partial
-// issues_parent_key index, for the single-issue read; a listing counts the children of its whole
-// page in one grouped read instead (issueSummaryJoins).
+const issueProgressColumnsUnread = `null::integer, null::integer, 0::bigint, 0::bigint`
+
 const issueProgressLateral = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
 		from issues c where c.parent_key = i.key
 	) progress on true`
 
-// issueAdvancesColumns are the three values every issue read answers for its `advances`
-// relations, in advancesScan's order: the live priority ids the issue's own row states now, the
-// revision a whole-set write of them carries, and the live ids it inherits from the issues above
-// it. An issue that states none and inherits none reads as two empty lists and revision 0. The
-// revision is the issue's own relations alone, inheritance counted in neither: it is what a
-// write of this issue's own set is held against, and no write of this issue states or retracts
-// an inherited relation.
+var issueProgressLateralAtCut = `
+	left join lateral (
+		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from ` + issueCandidateChildren(`i.key`, `c.status`, `c`) + `
+	) progress on true`
+
+func issueCandidates(candidates string) string {
+	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
+}
+
+func issueCandidateChildren(parent, columns, alias string) string {
+	return issueCandidates(asof.IssuesNamingParent(parent)) + `
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + ` offset 0) ` + alias
+}
+
 const issueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-// issueAdvancesColumnsUnread answers those three columns as the constants an issue with no
-// relation reads as, for the one listing text that leaves the relation read out
-// (issueSummaryQuery's readAdvances): the row keeps its shape, so one scan serves both texts.
 const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 
-// issueAdvancesTerms are the `advances` relations of every issue of `subjects` — its own and
-// the ones it inherits — which both the listing and the single-issue read splice into their
-// `with recursive` list and join to (issueAdvancesJoin). An issue advances a priority when its
-// own row names it or when any issue on its parent chain does, so the answer is read every time
-// and stored nowhere; a relation on a child places no issue above it, which is why the walk
-// climbs and never descends.
-//
-// `advances_chain` is that climb, one row per (subject, issue whose relations the subject
-// reads): the subject itself at depth 0 and each issue above it one deeper, bounded by
-// parentDepthCap like legionManagedStatusSQL's walk of the same chain for the `legion` label,
-// so it terminates even if a raced reparent ever commits a cycle. One walk climbs every
-// subject's chain together, as refs.IssueRepoTerms' does, so a page of issues pays one walk
-// rather than one per row.
-//
-// `advances_current` is prioritystore.AdvancesTupleRead's reading of the log for every issue
-// those chains name at once (over priority_tuples_current): the newest tuple per (issue,
-// priority), asserted or not, read once however many subjects inherit from that issue.
-//
-// `advances` groups the two back onto the subject. The ids are the asserted relations to live
-// priorities alone: a relation whose last word is a retraction is no relation now, and a priority
-// whose state is `gone` is no priority, so the join to priority_nodes leaves it out of both
-// lists, as issueAdvancesFilterTerms' join leaves it out of the filter and priorityRelationsQuery
-// out of the priorities read. Without it the issue read and every listing row would name a
-// priority that `advances=none` and the first fault already count as none. Depth 0 answers the
-// issue's own ids and the revision, and every greater depth answers what it inherits.
-//
-// The revision is the greatest seq of the issue's own set, retractions and relations to a gone
-// priority counted, because it is what the store holds for the issue rather than what it answers,
-// and a tuple a writer did not see must move it whichever of the two it is. The join to the live
-// priorities is a left join on their key, so it drops no tuple from the max. A tuple that is the
-// greatest of the issue is the newest of its own pair as well, so the max over these rows is the
-// max over every tuple.
-//
-// Both lists come back in the byte order of the id, whatever the database's collation, which is
-// the order advancesScan merges them in with Go's own comparison of the strings. The `collate
-// "C"` names that order, as prioritystore's rankKey does for the rank: to_id is plain `text`, and
-// left to the default collation an order that weighs punctuation last (glibc's en_US, which a
-// deployment's database was created with) answers `cicd` before `ci-fixes` where Go puts
-// `ci-fixes` first, and the merge then lists an id the issue holds both ways twice.
-var issueAdvancesTerms = `advances_chain as (
+var issueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
+
+var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, issueAdvancesLiveAtCut)
+
+const issueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
+
+var issueAdvancesWalk = `advances_chain as (
 		select s.key as start, s.key as issue_key, 0 as depth
 		from subjects s
 		union all
 		select c.start, p.parent_key, c.depth + 1
 		from advances_chain c join issues p on p.key = c.issue_key
 		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + `
-	), advances_current as (
-		` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `
-	), advances as (
-		select c.start as issue_key,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
-		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
-		from advances_chain c
-		left join advances_current cu on cu.from_id = c.issue_key
-		left join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = cu.to_id
-			and live.state = '` + prioritystore.StateLive + `'
-		group by c.start
 	)`
 
-// issueAdvancesJoin attaches issueAdvancesTerms' answer to the issue aliased `i`, one row per
-// subject.
+func issueAdvancesTermsOn(chain, live string) string {
+	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
+}
+
+var issueAdvancesTermsStored = `advances_held as materialized (
+		select m.issue_key, m.priority_id, m.own, m.inherited
+		from priority_members m
+		` + priorityMembersLive + `
+		where m.issue_key in (select key from subjects)
+	), advances_revision as materialized (
+		select t.from_id as issue_key, max(t.seq) as revision
+		from priority_tuples t
+		where t.from_kind = '` + prioritystore.KindIssue + `' and t.kind = '` + prioritystore.RelationAdvances + `'
+			and t.to_kind = '` + prioritystore.KindPriority + `'
+			and t.from_id in (select key from subjects)
+		group by t.from_id
+	), advances as materialized (
+		select s.key collate "C" as issue_key,
+		       coalesce(array_agg(h.priority_id collate "C" order by h.priority_id collate "C") filter (where h.own), '{}') as ids,
+		       coalesce(max(r.revision), 0) as revision,
+		       coalesce(array_agg(h.priority_id collate "C" order by h.priority_id collate "C") filter (where h.inherited), '{}') as inherited
+		from subjects s
+		left join advances_held h on h.issue_key = s.key
+		left join advances_revision r on r.issue_key = s.key
+		group by s.key collate "C"
+	)`
+
+const priorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
+			and live.state = '` + prioritystore.StateLive + `'`
+
+const prioritiesLiveAtCutTerm = `priorities_live_at_cut as (
+		select stated.id from (
+			select distinct on (t.from_id) t.from_id as id, t.to_id as state
+			from priority_tuples t
+			where t.from_kind = '` + prioritystore.KindPriority + `' and t.kind = '` + prioritystore.AttributeState + `'
+				and t.to_kind = '` + prioritystore.KindValue + `'
+			order by t.from_id, t.seq desc
+		) stated
+		where stated.state = '` + prioritystore.StateLive + `'
+	)`
+
 const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
-// issueAdvancesFilterTerms answer the listing's `advances` query keys, as one term computed once
-// per request rather than a read per row: $11 is the priority ids the request named, $12 is
-// whether it asked for the work that advances none and $13 whether it asked for the work that
-// advances any. `advancing` holds one row per issue that advances a live priority by either
-// route, `named` saying whether one of them is an id the request asked for, so `filtered`
-// decides every key by one join on the issue's key (issueListFilters) and still resolves nothing
-// per row.
-//
-// `advances_stated` is the issues whose own rows state an asserted relation now, by the reading
-// of the log issueAdvancesTerms makes for a page. A priority whose state is `gone` is no
-// priority, so the join to priority_nodes drops it and the work under it advances none. The seed
-// is gated on the request naming an `advances` key at all: the clause holds no column, so the
-// planner makes it a one-time filter and a listing that asks for no priority reads no tuple.
-//
-// `advances_spread` carries each seed down to the issues below it, which is the same
-// inheritance the read climbs, written as one descent per request instead of one climb per row;
+const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
+
 // it is bounded by parentDepthCap, which no chain passes (refuseParentTooDeep), so a descendant
-// the cap cuts off is one no chain could have reached anyway.
-var issueAdvancesFilterTerms = `advances_stated as (
-		select newest.from_id as key, bool_or(newest.to_id = any($11::text[])) as named
+var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+			and n.state = '` + prioritystore.StateLive + `'`)
+
+var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_live_at_cut n on n.id = newest.to_id`)
+
+func issueAdvancesFilterTermsJoining(live string) string {
+	return `advances_relations as (
+		select newest.from_id as key, newest.to_id as priority
 		from (
 			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`) + `
 		) newest
-		join priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
-			and n.state = '` + prioritystore.StateLive + `'
+		join ` + live + `
 		where newest.asserted
-		group by newest.from_id
+	), advances_stated as (
+		select key, bool_or(priority = any($11::text[])) as named
+		from advances_relations
+		group by key
 	), advances_spread as (
-		select s.key, s.named, 0 as depth from advances_stated s
+		select s.key, s.named, 0 as depth from advances_stated s where not $15::boolean and (s.named or $12::boolean or $13::boolean)
 		union all
 		select c.key, a.named, a.depth + 1
 		from advances_spread a join issues c on c.parent_key = a.key
 		where a.depth < ` + parentDepthCapSQL + `
 	), advancing as (
 		select key, bool_or(named) as named from advances_spread group by key
+	), advances_origin_keys as (
+		select key from advances_stated where $15::boolean and (named or $13::boolean)
+	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys") + `, advances_originating as (
+		select key, bool_or(priority = any($11::text[])) as named
+		from advances_origins
+		group by key
+	)`
+}
+
+var issueAdvancesFilterTermsStored = `advances_originating as (
+		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where $15::boolean and (cardinality($11::text[]) > 0 or $13::boolean) and m.own and not m.inherited
+			and (m.priority_id = any($11::text[]) or $13::boolean)
+		group by m.issue_key
+	), advancing as (
+		select m.issue_key as key, true as named
+		from priority_members m
+		` + priorityMembersLive + `
+		where not $15::boolean and cardinality($11::text[]) > 0 and m.priority_id = any($11::text[])
+		union all
+		select m.issue_key, false
+		from priority_members m
+		` + priorityMembersLive + `
+		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
 	)`
 
-// issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around
-// the three `advances` columns the text was built with: either the relation read's
-// (issueAdvancesColumns) or the constants of the text that leaves it out
-// (issueAdvancesColumnsUnread), which is why they are a parameter rather than spliced in here.
-// The two cells of the move (issueMovedColumns) stand right behind them.
-func issueSummaryColumns(advances string) string {
+func advancesOriginTerms(relations, keys string) string {
+	return `advances_above as (
+		select k.key, i.parent_key as above, 1 as depth
+		from ` + keys + ` k join issues i on i.key = k.key
+		where i.parent_key is not null
+		union all
+		select a.key, p.parent_key, a.depth + 1
+		from advances_above a join issues p on p.key = a.above
+		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
+	), advances_origins as (
+		select r.key, r.priority
+		from ` + relations + ` r
+		where r.key in (select key from ` + keys + `)
+			and not exists (
+				select 1
+				from advances_above a
+				join ` + relations + ` up on up.key = a.above and up.priority = r.priority
+				where a.key = r.key
+			)
+	)`
+}
+
+func issuePriorityFilterTermsOver(projectFilter string) string {
+	return `priority_candidates as (
+		select i.key from issues i
+		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
+		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
+	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+}
+
+var (
+	issuePriorityFilterTerms   = issuePriorityFilterTermsOver(issueListProjectFilter)
+	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListProjectFilterV2)
+)
+
+func issueSummaryColumns(advances string, values listingValues) string {
+	return issueSummaryColumnsWithMoved(advances, issueMovedColumns, values)
+}
+
+func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) string {
 	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce(blockers.keys, '{}'),
 	       ` + advances + `,
-	       ` + issueMovedColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       ` + moved + `,
+	       ` + values.priorityColumns + `,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
 	       ` + issueProgressColumns + `,
 	       ` + issueComponentsColumns + `,
-	       ` + refs.IssueRepoColumns + `,
+	       ` + values.repoColumns + `,
+	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at`
 }
 
-// issueMovedColumns are the two cells `?moved=true` answers on a listing row, in
-// issueSummaryRow's order: when the issue was moved into `backlog` or `icebox` and who moved it
-// (parkedMoveLateral). Both are null on every row of a request that did not ask for them, and on
-// a row the read finds no move for.
 const issueMovedColumns = `moved.created_at, moved.actor`
 
-// issueMovedJoin is that read for the issue aliased `i`, gated on the request asking for it ($14)
-// and on the issue standing in one of the two statuses now. A row the gate is false for reads no
-// event, so a listing without the key pays nothing for the read and one with it pays for its
-// parked rows alone. An issue standing in any other status answers null although it may once
-// have been moved there, since the cells say how the issue came to stand where it stands.
-var issueMovedJoin = parkedMoveLateral("i", `$14::boolean and i.status in (`+sqlStringList(priorityParkedStatuses)+`)`)
+var issueMovedJoin = backlogMoveLateral("i", `$14::boolean and i.status in (`+store.QuoteLiterals(priorityBacklogStatuses)+`)`)
 
-// issueSummaryJoins resolve the seven values a listing row carries beside the issue's own
-// columns, each for every issue of `subjects` at once rather than for one row at a time, and the
-// move a request asked for (issueMovedJoin), one issue at a time. The open-ask read keeps the
-// state filter in its own where clause, so it matches the partial asks_open(issue_key) where
-// state = 'open' index instead of scanning asks, and the closed-issue rule stays in the select
-// list: a closed issue reports 0 open asks however many it has. The `advances` join is the one a
-// text may leave out (issueSummaryQuery's readAdvances), since nothing else reads its terms.
-func issueSummaryJoins(readAdvances bool) string {
+const issueSummaryPrimaryArtifactJoin = `left join (
+		select a.issue_key, a.id::text as id
+		from artifacts a
+		where a.is_primary
+	) spec on spec.issue_key = i.key`
+
+const issueProgressGroupedJoin = `left join (
+		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c
+		where c.parent_key in (select key from subjects)
+		group by c.parent_key
+	) progress on progress.parent_key = i.key`
+
+func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
-	left join (
-		select a.issue_key, a.id::text as id
-		from artifacts a
-		where a.is_primary and a.issue_key in (select key from subjects)
-	) spec on spec.issue_key = i.key
+	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
 		select a.issue_key, count(*) as total
 		from asks a
 		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key
-	left join (
-		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c
-		where c.parent_key in (select key from subjects)
-		group by c.parent_key
-	) progress on progress.parent_key = i.key
+	` + progress + `
 	`
 	if readAdvances {
-		joins += issueAdvancesJoin + `
+		joins += issueListAdvancesJoin + `
 	`
 	}
-	return joins + issueComponentsJoin + `
-	` + refs.IssueRepoJoin + `
-	` + issueMovedJoin
+	return joins + values.joins + `
+	` + moved
 }
 
 const (
-	maxIssueLabels  = 20
-	maxIssueLabel16 = 40
-	// unsetPriorityFilter is the `priority` query value that matches an issue with no priority.
+	maxRepoLabel16      = len(repoLabelPrefix) + 39 + 1 + 100
 	unsetPriorityFilter = "none"
-	// noAdvancesFilter is the `advances` query value that matches an issue advancing no live
-	// priority, by its own row or by an issue above it, and anyAdvancesFilter the one that
-	// matches an issue advancing at least one, which is every other issue. A priority create
-	// refuses each as an id, given or derived (priorityIDRefusal), so a keyword can never also
-	// name a priority.
-	noAdvancesFilter  = "none"
-	anyAdvancesFilter = "any"
+	noAdvancesFilter    = "none"
+	anyAdvancesFilter   = "any"
 )
 
-// parseStatusFilter reads the repeated `status` query parameter: the listing answers the issues
-// standing in any status named. No value means every status, and so does a blank one, which is
-// what `status=` has always answered; one value means what it meant when the key took one. Each
-// value is matched as written, so one the lifecycle does not hold (model.IssueStatuses), or one
-// spelled in another case, is a status no issue stands in: alone it answers no issue, as the
-// listing always has, and beside a status of the lifecycle it adds nothing. None is refused, so
-// every request that names at most one status is answered as it was before the key repeated;
-// a repeated key, which the listing read as its first value alone, now answers the union.
-// The list is never nil: pgx writes a nil slice as NULL, which the statement's empty-list test
-// does not read as every status.
 func parseStatusFilter(values []string) []string {
 	statuses := make([]string, 0, len(values))
 	for _, raw := range values {
@@ -394,8 +590,6 @@ func parseStatusFilter(values []string) []string {
 	return slices.Compact(statuses)
 }
 
-// parsePriorityFilter reads the repeated `priority` query parameter: each value is 0..3, or
-// "none" for an issue with no priority. No values means no priority filter.
 func parsePriorityFilter(values []string) (priorities []int16, unset bool, err error) {
 	priorities = []int16{}
 	for _, raw := range values {
@@ -408,19 +602,12 @@ func parsePriorityFilter(values []string) (priorities []int16, unset bool, err e
 		case "0", "1", "2", "3":
 			priorities = append(priorities, int16(value[0]-'0'))
 		default:
-			return nil, false, errorf(http.StatusBadRequest, "INVALID_PRIORITY", "priority filter values must be 0 to 3 or %s, got %q", unsetPriorityFilter, raw)
+			return nil, false, errorf(apicode.InvalidPriority, "priority filter values must be 0 to 3 or %s, got %q", unsetPriorityFilter, raw)
 		}
 	}
 	return priorities, unset, nil
 }
 
-// parseAdvancesFilter reads the repeated `advances` query parameter: each value is a priority
-// id, "none" for an issue that advances none, or "any" for an issue that advances one. No values
-// means no advances filter, and several together are a union, as the `priority` filter's two
-// halves are, so "none" and "any" together are every issue. An id no priority carries, and one
-// of a priority that is gone, matches no issue rather than refusing: the listing answers what
-// the store holds now. A blank value is refused, since it names neither a priority nor a
-// keyword.
 func parseAdvancesFilter(values []string) (ids []string, none, some bool, err error) {
 	ids = []string{}
 	for _, raw := range values {
@@ -431,7 +618,7 @@ func parseAdvancesFilter(values []string) (ids []string, none, some bool, err er
 		case anyAdvancesFilter:
 			some = true
 		case "":
-			return nil, false, false, errorf(http.StatusBadRequest, "INVALID_ADVANCES",
+			return nil, false, false, errorf(apicode.InvalidAdvances,
 				"advances filter values must be a priority id, %s or %s, got %q", noAdvancesFilter, anyAdvancesFilter, raw)
 		default:
 			ids = append(ids, value)
@@ -441,8 +628,6 @@ func parseAdvancesFilter(values []string) (ids []string, none, some bool, err er
 	return slices.Compact(ids), none, some, nil
 }
 
-// claimScan reads an issue's two claim columns as one nullable claim. A row has both or
-// neither (the issues_claim_complete constraint), so either absent means unclaimed.
 type claimScan struct {
 	actor []byte
 	at    *time.Time
@@ -451,20 +636,24 @@ type claimScan struct {
 func (c *claimScan) targets() []any { return []any{&c.actor, &c.at} }
 
 func (c *claimScan) resolve(key string) (*model.IssueClaim, error) {
+	return c.resolveWith(key, nil)
+}
+
+func (c *claimScan) resolveWith(key string, actors actorDecodeCache) (*model.IssueClaim, error) {
 	if len(c.actor) == 0 || c.at == nil {
 		return nil, nil
 	}
-	claim := model.IssueClaim{At: *c.at}
-	if err := json.Unmarshal(c.actor, &claim.Actor); err != nil {
+	actor, err := actors.decode(c.actor)
+	if err != nil {
 		return nil, fmt.Errorf("decode issue %s claim actor: %w", key, err)
+	}
+	claim := model.IssueClaim{At: *c.at}
+	if actor != nil {
+		claim.Actor = *actor
 	}
 	return &claim, nil
 }
 
-// progressScan reads issueProgressColumns for one issue. The task columns are null together on an
-// issue whose spec was never counted (issues_task_progress_complete), and a counted spec with no
-// task item is total 0: both answer nil, so the API's `tasks: null` means "no task list" either
-// way. Children is nil for an issue with no child.
 type progressScan struct {
 	tasksDone, tasksTotal       *int
 	childrenDone, childrenTotal int
@@ -485,9 +674,6 @@ func (p *progressScan) resolve() model.IssueProgress {
 	return progress
 }
 
-// advancesScan reads issueAdvancesColumns for one issue: the priority ids of its own current
-// `advances` relations, the revision the store holds for them, and the ids it inherits from the
-// issues above it.
 type advancesScan struct {
 	ids       []string
 	revision  int64
@@ -496,12 +682,13 @@ type advancesScan struct {
 
 func (a *advancesScan) targets() []any { return []any{&a.ids, &a.revision, &a.inherited} }
 
-// resolve answers one entry per priority the issue advances, in the byte order of the id: the
-// issue's own marked Inherited false, the rest true. An id the issue holds both ways is one entry
-// marked own, since a write of this issue's set states and retracts that one. Both lists arrive
-// in that byte order whatever the database's collation (issueAdvancesTerms' `collate "C"`), which
-// is the order `<=` compares in, so this is one merge rather than a sort.
 func (a *advancesScan) resolve() []model.IssueAdvance {
+	if len(a.ids) > 1 {
+		slices.Sort(a.ids)
+	}
+	if len(a.inherited) > 1 {
+		slices.Sort(a.inherited)
+	}
 	entries := make([]model.IssueAdvance, 0, len(a.ids)+len(a.inherited))
 	own, inherited := a.ids, a.inherited
 	for len(own) > 0 || len(inherited) > 0 {
@@ -519,18 +706,77 @@ func (a *advancesScan) resolve() []model.IssueAdvance {
 	return entries
 }
 
+func labelKey(label string) string {
+	return strings.Map(leastFold, label)
+}
+
+func leastFold(r rune) rune {
+	least := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		least = min(least, f)
+	}
+	return least
+}
+
+func labelFoldMap(labels []string) (from, to string) {
+	var fromRunes, toRunes strings.Builder
+	seen := make(map[rune]struct{})
+	for _, label := range labels {
+		for _, r := range label {
+			if _, added := seen[r]; added {
+				continue
+			}
+			least := leastFold(r)
+			f := r
+			for {
+				seen[f] = struct{}{}
+				fromRunes.WriteRune(f)
+				toRunes.WriteRune(least)
+				if f = unicode.SimpleFold(f); f == r {
+					break
+				}
+			}
+		}
+	}
+	return fromRunes.String(), toRunes.String()
+}
+
 func normalizeIssueLabels(values []string) ([]string, error) {
-	if len(values) > maxIssueLabels {
-		return nil, countExceededError("LABELS_INPUT", "labels", len(values), maxIssueLabels)
+	return normalizeLabels(values, callerLabelLimit)
+}
+
+type labelLimit func(key string) (units int, counted bool)
+
+func callerLabelLimit(string) (int, bool) {
+	return contracts.IssueLabelMax, true
+}
+
+func labelFilterLimit(key string) (int, bool) {
+	if strings.HasPrefix(key, repoLabelPrefix) {
+		return maxRepoLabel16, true
+	}
+	return contracts.IssueLabelMax, true
+}
+
+func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
+	counted := 0
+	for _, value := range values {
+		if _, counts := limit(strings.ToLower(strings.TrimSpace(value))); counts {
+			counted++
+		}
+	}
+	if counted > contracts.MaxIssueLabels {
+		return nil, countExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
 	labels := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		label := strings.TrimSpace(value)
-		if length := itemblocks.Units16(label); length == 0 || length > maxIssueLabel16 {
-			return nil, errorf(http.StatusBadRequest, "LABELS_INPUT", "each label must be 1 to %d characters", maxIssueLabel16)
+		units, _ := limit(strings.ToLower(label))
+		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
+			return nil, errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
 		}
-		key := strings.ToLower(label)
+		key := labelKey(label)
 		if _, duplicate := seen[key]; duplicate {
 			continue
 		}
@@ -541,7 +787,15 @@ func normalizeIssueLabels(values []string) ([]string, error) {
 }
 
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+	if refuseListingFilterAtCut(w, r) {
+		return
+	}
 	query := r.URL.Query()
+	order := strings.TrimSpace(query.Get("order"))
+	if order != "" && order != issuelist.SortStatus && order != issuelist.SortRank {
+		writeError(w, r, apicode.InvalidQuery, "order must be status or rank")
+		return
+	}
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
@@ -556,21 +810,21 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
-	labels, err := normalizeIssueLabels(query["label"])
+	warnOfALoneCR(r, "label", query["label"]...)
+	labels, err := normalizeLabels(query["label"], labelFilterLimit)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	for index, label := range labels {
-		labels[index] = strings.ToLower(label)
+		labels[index] = labelKey(label)
 	}
-	// Each time bound is read under its literal key rather than through a helper taking the key,
-	// so routes_query_keys_test.go's walk can tie each one to issueListQuery.
+	labelsFrom, labelsTo := labelFoldMap(labels)
 	var updatedSince *time.Time
 	if query.Has("updated_since") {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(query.Get("updated_since")))
 		if err != nil {
-			writeError(w, "INVALID_UPDATED_SINCE", http.StatusBadRequest, "updated_since must be an RFC3339 timestamp")
+			writeError(w, r, apicode.InvalidUpdatedSince, "updated_since must be an RFC3339 timestamp")
 			return
 		}
 		updatedSince = &parsed
@@ -579,7 +833,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if query.Has("closed_since") {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(query.Get("closed_since")))
 		if err != nil {
-			writeError(w, "INVALID_CLOSED_SINCE", http.StatusBadRequest, "closed_since must be an RFC3339 timestamp")
+			writeError(w, r, apicode.InvalidClosedSince, "closed_since must be an RFC3339 timestamp")
 			return
 		}
 		closedSince = &parsed
@@ -588,125 +842,593 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if query.Has("closed_before") {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(query.Get("closed_before")))
 		if err != nil {
-			writeError(w, "INVALID_CLOSED_BEFORE", http.StatusBadRequest, "closed_before must be an RFC3339 timestamp")
+			writeError(w, r, apicode.InvalidClosedBefore, "closed_before must be an RFC3339 timestamp")
 			return
 		}
 		closedBefore = &parsed
 	}
-	// The window is judged as the caller wrote it, before rounding: two bounds inside one
-	// microsecond are a valid window, not a backwards one, and the statement answers whatever
-	// stored times fall between their rounded values (none, unless the lower bound is whole).
 	if closedSince != nil && closedBefore != nil && !closedSince.Before(*closedBefore) {
-		writeError(w, "INVALID_CLOSED_WINDOW", http.StatusBadRequest, "closed_since must be before closed_before")
+		writeError(w, r, apicode.InvalidClosedWindow, "closed_since must be before closed_before")
 		return
 	}
 	priorities, unsetPriority, err := parsePriorityFilter(query["priority"])
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	advances, noAdvances, anyAdvances, err := parseAdvancesFilter(query["advances"])
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	routeStatus, err := parseRouteStatusFilter(query.Get("route_status"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	page, err := parseIssuePage(query)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A route matters only while there is work to reach, so the route_status filter reads open
-	// issues alone: the owner audit is every open issue whose route reaches nobody.
 	open := query.Get("open") == "true" || routeStatus != ""
-	// The move into `backlog` or `icebox` is read only when the request asks for it, and a row
-	// carries its two cells only then (model.IssueSummary's MovedAt and MovedBy).
 	moved := query.Get("moved") == "true"
+	own := query.Get("own") == "true"
 	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
-		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved}
+		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
+		labelsFrom, labelsTo}
 	if pinned {
 		arguments = append(arguments, login)
 	}
-	// SQL cuts the page only when no route_status filter runs after the read: that filter needs
-	// the Envoy roster, which this read cannot reach, and total counts what is left after it.
 	inSQL := page != nil && routeStatus == ""
-	listQuery := listIssuesQuery
-	switch {
-	case pinned && inSQL:
-		listQuery = listPinnedIssuesPageQuery
-	case pinned:
-		listQuery = listPinnedIssuesQuery
-	case inSQL:
-		listQuery = listIssuesPageQuery
+	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
+	_, atCut := asof.CutFrom(r.Context())
+	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
+		if source, served := s.priorityPageSource(r.Context()); served {
+			s.listPriorityPage(w, r, source, priority, open, page)
+			return
+		}
+		if page != nil && page.after != nil {
+			writeError(w, r, apicode.InvalidQuery, priorityPageAfterUnserved)
+			return
+		}
+	} else if page != nil && page.after != nil {
+		refusal := priorityPageAfterRefused
+		if atCut {
+			refusal = priorityPageAfterAtCut
+		}
+		writeError(w, r, apicode.InvalidQuery, refusal)
+		return
 	}
-	var issues []model.IssueSummary
-	total := 0
+	var listQuery string
+	var listed *routeRoster
+	var argument []byte
+	switch {
+	case order == issuelist.SortRank:
+		source := listingAtCut
+		if !atCut {
+			source = s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		}
+		scope := rankScopeOneProject
+		if project == "" {
+			scope = rankScopeAll
+		}
+		var ok bool
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus, nil); !ok {
+			return
+		}
+		if listed != nil {
+			inSQL, routeStatus = true, ""
+		}
+	case atCut && inSQL:
+		listQuery = listIssuesPageQueryAtCut
+	case atCut:
+		listQuery = listIssuesQueryAtCut
+	default:
+		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
+	}
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
+	}
+	if argument != nil {
+		arguments = append(arguments, argument)
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
+	if !ok {
+		return
+	}
+	if inSQL {
+		s.shapeComponentsReasons(r, issues)
+		WriteJSON(w, http.StatusOK, page.holding(issues, total))
+		return
+	}
+	if page != nil {
+		answer := page.of(issues)
+		s.shapeComponentsReasons(r, answer.Issues)
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	s.shapeComponentsReasons(r, issues)
+	WriteJSON(w, http.StatusOK, issues)
+}
+
+func (s *server) readIssueListing(
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
+) ([]displaymodel.IssueSummary, int, bool) {
+	var issues []displaymodel.IssueSummary
+	total := 0
+	var err error
+	if inSQL {
 		issues, total, err = s.scanIssuePage(r.Context(), listQuery, arguments)
 	} else {
 		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments)
 	}
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return nil, 0, false
 	}
-	if routed := slices.ContainsFunc(issues, func(issue model.IssueSummary) bool { return issue.Route != nil }); routed {
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, listed)
+	return issues, total, ok
+}
+
+func (s *server) finishIssueListing(
+	w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
+) ([]displaymodel.IssueSummary, bool) {
+	var err error
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		// (refuseListingFilterAtCut), so the page is cut in SQL whenever it is paged.
+		prefix := ""
+		if inSQL {
+			prefix = "/issues"
+		}
+		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
+		}
+	} else if issueSummariesNeedRoster(issues) {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
 		var roster routeRoster
-		if judged {
-			// A filter for a judged state cannot be cut from an answer it could not read: a failed
-			// read of the stored answer is the database's failure and is answered as one, and only
-			// a listener that did not answer is the listener's.
+		if listed != nil {
+			roster = *listed
+		} else if judged {
 			if roster, err = s.readRouteRoster(r.Context()); err != nil {
-				s.writeHandlerError(w, err)
-				return
+				s.writeHandlerError(w, r, err)
+				return nil, false
 			}
 		} else {
 			roster = s.routeRosterOrUnknown(r.Context())
 		}
 		if judged && !roster.answered {
-			// No route can be judged, so a filter for a judged state refuses rather than answer
-			// a list that would read as "every route reaches someone" (or "nobody's does").
 			if roster.reason == model.RouteReasonRefilling {
-				writeEnvoyRefilling(w, roster.retryAfter)
-				return
+				writeEnvoyRefilling(w, r, roster.retryAfter)
+				return nil, false
 			}
-			writeError(w, "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+			writeError(w, r, apicode.EnvoyUnavailable,
 				"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
-			return
+			return nil, false
 		}
+		now := s.clock().Now()
 		for index := range issues {
 			issues[index].IssueRouteReach = roster.reach(issues[index].Route)
+			if claim := issues[index].Claim; claim != nil && claim.Actor.Kind == "session" {
+				liveness := roster.claimLiveness(claim, now)
+				issues[index].ClaimLiveness = &liveness
+			}
 		}
 	}
 	if routeStatus != "" {
-		issues = slices.DeleteFunc(issues, func(issue model.IssueSummary) bool {
+		issues = slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
-	if inSQL {
-		WriteJSON(w, http.StatusOK, page.holding(issues, total))
-		return
+	if err := projectIssueSummaries(r.Context(), s.deps.Store.Pool, issues); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
 	}
-	// A route_status page is cut from the listing every filter has narrowed, that one included,
-	// so total counts what the caller's filters match.
-	if page != nil {
-		WriteJSON(w, http.StatusOK, page.of(issues))
-		return
-	}
-	WriteJSON(w, http.StatusOK, issues)
+	return issues, true
 }
 
-// issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
-// two steps because a paged read answers one row that is no part of its page (issueSummaryQuery
-// says why), and resolving that row would refuse a page over a parent chain of its own.
+func (s *server) shapeComponentsReasons(r *http.Request, rows []displaymodel.IssueSummary) {
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range rows {
+		if rows[index].Components.Mode == "none" {
+			reader.textOf(&rows[index].ComponentsReasonTree, rows[index].Components.Reason)
+		}
+	}
+	reader.resolve()
+}
+
+type actorDecodeCache map[string]*model.Actor
+
+func (c actorDecodeCache) decode(raw []byte) (*model.Actor, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if c != nil {
+		if cached, ok := c[string(raw)]; ok {
+			return cloneActor(cached), nil
+		}
+	}
+	var decoded *model.Actor
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil, err
+	}
+	if c != nil {
+		c[string(raw)] = decoded
+	}
+	return cloneActor(decoded), nil
+}
+
+type ownedActor struct {
+	actor  model.Actor
+	origin model.ActorOrigin
+	act    model.ActorAct
+}
+
+func cloneActor(src *model.Actor) *model.Actor {
+	if src == nil {
+		return nil
+	}
+	buf := &ownedActor{actor: *src}
+	if src.Origin != nil {
+		buf.origin = *src.Origin
+		buf.actor.Origin = &buf.origin
+	}
+	if src.Owner != nil {
+		owner := *src.Owner
+		buf.actor.Owner = &owner
+	}
+	if src.Service != nil {
+		service := *src.Service
+		buf.actor.Service = &service
+	}
+	if src.Project != nil {
+		project := *src.Project
+		buf.actor.Project = &project
+	}
+	if src.Act != nil {
+		buf.act = *src.Act
+		if src.Act.Scopes != nil {
+			buf.act.Scopes = slices.Clone(src.Act.Scopes)
+		}
+		buf.actor.Act = &buf.act
+	}
+	if src.Credential != nil {
+		credential := *src.Credential
+		credential.Scopes = slices.Clone(src.Credential.Scopes)
+		credential.Projects = slices.Clone(src.Credential.Projects)
+		if src.Credential.CI != nil {
+			run := *src.Credential.CI
+			credential.CI = &run
+		}
+		buf.actor.Credential = &credential
+	}
+	if src.Viewer != nil {
+		viewer := *src.Viewer
+		viewer.Sees = slices.Clone(src.Viewer.Sees)
+		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		buf.actor.Viewer = &viewer
+	}
+	return &buf.actor
+}
+
+func issueSummariesNeedRoster(issues []displaymodel.IssueSummary) bool {
+	for index := range issues {
+		if issues[index].Route != nil || issues[index].Claim != nil && issues[index].Claim.Actor.Kind == "session" {
+			return true
+		}
+	}
+	return false
+}
+
+func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []displaymodel.IssueSummary) {
+	if issues == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if _, err := w.Write([]byte("null\n")); err != nil {
+			slog.Warn("dispatch: write json failed", "error", err)
+		}
+		return
+	}
+	enc := entryJSON{out: make([]byte, 0, max(len(issues)*1024, 64))}
+	enc.out = append(enc.out, '[')
+	for index := range issues {
+		if index > 0 {
+			enc.out = append(enc.out, ',')
+		}
+		writeIssueSummaryJSON(&enc, &issues[index])
+		if enc.err != nil {
+			WriteJSON(w, status, issues)
+			return
+		}
+	}
+	enc.out = append(enc.out, ']', '\n')
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(enc.out); err != nil {
+		slog.Warn("dispatch: write json failed", "error", err)
+	}
+}
+
+func appendJSONStringPtr(out []byte, p *string) []byte {
+	if p == nil {
+		return append(out, "null"...)
+	}
+	return appendJSONString(out, *p)
+}
+
+func appendJSONIntPtr(out []byte, p *int) []byte {
+	if p == nil {
+		return append(out, "null"...)
+	}
+	return strconv.AppendInt(out, int64(*p), 10)
+}
+
+func appendJSONStringSlice(out []byte, items []string) []byte {
+	if items == nil {
+		return append(out, "null"...)
+	}
+	out = append(out, '[')
+	for i, item := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = appendJSONString(out, item)
+	}
+	return append(out, ']')
+}
+
+func appendActorJSON(out []byte, actor *model.Actor) []byte {
+	if actor == nil {
+		return append(out, "null"...)
+	}
+	out = append(out, `{"kind":`...)
+	out = appendJSONString(out, actor.Kind)
+	out = append(out, `,"id":`...)
+	out = appendJSONString(out, actor.ID)
+	if actor.Origin != nil {
+		out = append(out, `,"origin":{`...)
+		o := actor.Origin
+		first := true
+		writeField := func(name, val string) {
+			if val == "" {
+				return
+			}
+			if !first {
+				out = append(out, ',')
+			}
+			first = false
+			out = append(out, name...)
+			out = appendJSONString(out, val)
+		}
+		writeField(`"host":`, o.Host)
+		writeField(`"machine":`, o.Machine)
+		writeField(`"cwd":`, o.Cwd)
+		writeField(`"tmux":`, o.Tmux)
+		writeField(`"pane":`, o.Pane)
+		writeField(`"session_title":`, o.SessionTitle)
+		out = append(out, '}')
+	}
+	if actor.Owner != nil {
+		out = append(out, `,"owner":`...)
+		out = appendJSONString(out, *actor.Owner)
+	}
+	if actor.Service != nil {
+		out = append(out, `,"service":`...)
+		out = appendJSONString(out, *actor.Service)
+	}
+	if actor.Project != nil {
+		out = append(out, `,"project":`...)
+		out = appendJSONString(out, *actor.Project)
+	}
+	if actor.Act != nil {
+		out = append(out, `,"act":{`...)
+		a := actor.Act
+		first := true
+		comma := func() {
+			if !first {
+				out = append(out, ',')
+			}
+			first = false
+		}
+		if a.Session != "" {
+			comma()
+			out = append(out, `"session":`...)
+			out = appendJSONString(out, a.Session)
+		}
+		if a.SessionProven {
+			comma()
+			out = append(out, `"session_proven":true`...)
+		}
+		if a.TokenID != "" {
+			comma()
+			out = append(out, `"token_id":`...)
+			out = appendJSONString(out, a.TokenID)
+		}
+		if a.TokenName != "" {
+			comma()
+			out = append(out, `"token_name":`...)
+			out = appendJSONString(out, a.TokenName)
+		}
+		if len(a.Scopes) > 0 {
+			comma()
+			out = append(out, `"scopes":`...)
+			out = appendJSONStringSlice(out, a.Scopes)
+		}
+		if a.Agent != "" {
+			comma()
+			out = append(out, `"agent":`...)
+			out = appendJSONString(out, a.Agent)
+		}
+		if a.Run != "" {
+			comma()
+			out = append(out, `"run":`...)
+			out = appendJSONString(out, a.Run)
+		}
+		out = append(out, '}')
+	}
+	if actor.Proven {
+		out = append(out, `,"proven":true`...)
+	}
+	return append(out, '}')
+}
+
+func appendProgressCountJSON(out []byte, p *model.ProgressCount) []byte {
+	if p == nil {
+		return append(out, "null"...)
+	}
+	out = append(out, `{"done":`...)
+	out = strconv.AppendInt(out, int64(p.Done), 10)
+	out = append(out, `,"total":`...)
+	out = strconv.AppendInt(out, int64(p.Total), 10)
+	return append(out, '}')
+}
+
+func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
+	w.out = append(w.out, `{"key":`...)
+	w.out = appendJSONString(w.out, issue.Key)
+	w.out = append(w.out, `,"title":`...)
+	w.out = appendJSONString(w.out, issue.Title)
+	w.out = append(w.out, `,"status":`...)
+	w.out = appendJSONString(w.out, issue.Status)
+	w.out = append(w.out, `,"priority":`...)
+	w.out = appendJSONIntPtr(w.out, issue.Priority)
+	w.out = append(w.out, `,"resolved_priority":`...)
+	w.out = appendJSONIntPtr(w.out, issue.ResolvedPriority)
+	w.out = append(w.out, `,"priority_from":`...)
+	w.out = appendJSONStringPtr(w.out, issue.PriorityFrom)
+	w.out = append(w.out, `,"rank":`...)
+	w.out = appendJSONString(w.out, issue.Rank)
+	w.out = append(w.out, `,"labels":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Labels)
+	w.out = append(w.out, `,"parent":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Parent)
+	w.out = append(w.out, `,"blocked_by":`...)
+	w.out = appendJSONStringSlice(w.out, issue.BlockedBy)
+	w.out = append(w.out, `,"needs":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Needs)
+	w.out = append(w.out, `,"advances":`...)
+	if issue.Advances == nil {
+		w.out = append(w.out, "null"...)
+	} else {
+		w.out = append(w.out, '[')
+		for i, adv := range issue.Advances {
+			if i > 0 {
+				w.out = append(w.out, ',')
+			}
+			w.out = append(w.out, `{"id":`...)
+			w.out = appendJSONString(w.out, adv.ID)
+			if adv.Inherited {
+				w.out = append(w.out, `,"inherited":true}`...)
+			} else {
+				w.out = append(w.out, `,"inherited":false}`...)
+			}
+		}
+		w.out = append(w.out, ']')
+	}
+	w.out = append(w.out, `,"advances_revision":`...)
+	w.out = strconv.AppendInt(w.out, issue.AdvancesRevision, 10)
+	if issue.MovedAt != nil {
+		w.out = append(w.out, `,"moved_at":`...)
+		w.time(*issue.MovedAt)
+	}
+	if issue.MovedBy != nil {
+		w.out = append(w.out, `,"moved_by":`...)
+		w.out = appendActorJSON(w.out, issue.MovedBy)
+	}
+	w.out = append(w.out, `,"assignee":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Assignee)
+	w.out = append(w.out, `,"claim":`...)
+	if issue.Claim == nil {
+		w.out = append(w.out, "null"...)
+	} else {
+		w.out = append(w.out, `{"actor":`...)
+		w.out = appendActorJSON(w.out, &issue.Claim.Actor)
+		w.out = append(w.out, `,"at":`...)
+		w.time(issue.Claim.At)
+		w.out = append(w.out, '}')
+	}
+	if claim := issue.ClaimLiveness; claim != nil {
+		w.out = append(w.out, `,"claim_liveness":{"holder_state":`...)
+		w.out = appendJSONStringPtr(w.out, claim.HolderState)
+		w.out = append(w.out, `,"last_seen":`...)
+		if claim.LastSeen != nil {
+			w.time(*claim.LastSeen)
+		} else {
+			w.out = append(w.out, "null"...)
+		}
+		w.out = append(w.out, `,"takeable_at":`...)
+		if claim.TakeableAt != nil {
+			w.time(*claim.TakeableAt)
+		} else {
+			w.out = append(w.out, "null"...)
+		}
+		w.out = append(w.out, '}')
+	}
+	w.out = append(w.out, `,"components":{"mode":`...)
+	w.out = appendJSONString(w.out, issue.Components.Mode)
+	w.out = append(w.out, `,"ids":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Components.IDs)
+	w.out = append(w.out, `,"unknown":`...)
+	w.out = appendJSONStringSlice(w.out, issue.Components.Unknown)
+	w.out = append(w.out, `,"reason":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Components.Reason)
+	w.out = append(w.out, `,"inherited_from":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Components.InheritedFrom)
+	w.out = append(w.out, `},"route":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Route)
+	w.out = append(w.out, `,"repo":`...)
+	w.out = appendJSONStringPtr(w.out, issue.Repo)
+	w.out = append(w.out, `,"resolved_repo":`...)
+	w.out = appendJSONStringPtr(w.out, issue.ResolvedRepo)
+	w.out = append(w.out, `,"due_date":`...)
+	w.out = appendJSONStringPtr(w.out, issue.DueDate)
+	w.out = append(w.out, `,"route_status":`...)
+	w.out = appendJSONStringPtr(w.out, issue.RouteStatus)
+	w.out = append(w.out, `,"route_holder":`...)
+	w.out = appendJSONStringPtr(w.out, issue.RouteHolder)
+	w.out = append(w.out, `,"route_status_reason":`...)
+	w.out = appendJSONStringPtr(w.out, issue.RouteStatusReason)
+	w.out = append(w.out, `,"created_by":`...)
+	w.out = appendActorJSON(w.out, issue.CreatedBy)
+	w.out = append(w.out, `,"created_at":`...)
+	w.time(issue.CreatedAt)
+	w.out = append(w.out, `,"updated_at":`...)
+	w.time(issue.UpdatedAt)
+	w.out = append(w.out, `,"closed_at":`...)
+	w.moment(issue.ClosedAt)
+	w.out = append(w.out, `,"last_seq":`...)
+	w.out = strconv.AppendInt(w.out, int64(issue.LastSeq), 10)
+	if issue.RankRevision != nil {
+		w.out = append(w.out, `,"rank_revision":`...)
+		w.out = strconv.AppendInt(w.out, *issue.RankRevision, 10)
+	}
+	w.out = append(w.out, `,"primary_artifact_id":`...)
+	w.out = appendJSONString(w.out, issue.PrimaryArtifactID)
+	w.out = append(w.out, `,"open_asks":`...)
+	w.out = strconv.AppendInt(w.out, int64(issue.OpenAsks), 10)
+	w.out = append(w.out, `,"progress":{"tasks":`...)
+	w.out = appendProgressCountJSON(w.out, issue.Progress.Tasks)
+	w.out = append(w.out, `,"children":`...)
+	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
+	w.out = append(w.out, '}')
+	if len(issue.ComponentsReasonTree) > 0 {
+		tree, err := json.Marshal(issue.ComponentsReasonTree)
+		if err != nil {
+			w.err = err
+			return
+		}
+		w.out = append(w.out, `,"components_reason_tree":`...)
+		w.out = append(w.out, tree...)
+	}
+	w.out = append(w.out, '}')
+}
+
 type issueSummaryRow struct {
-	issue      model.IssueSummary
+	issue      displaymodel.IssueSummary
+	createdBy  []byte
+	movedBy    []byte
 	advances   advancesScan
 	claim      claimScan
 	progress   progressScan
@@ -714,32 +1436,35 @@ type issueSummaryRow struct {
 	repo       repoScan
 }
 
-// targets are the row's scan targets, after leading, which a paged read fills with the columns
-// it carries ahead of the issue's own.
 func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
 	targets = append(targets, r.advances.targets()...)
-	targets = append(targets, &r.issue.MovedAt, &r.issue.MovedBy)
-	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.CreatedBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
+	targets = append(targets, &r.issue.MovedAt, &r.movedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
+	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.RankRevision, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
 	targets = append(targets, r.claim.targets()...)
 	targets = append(targets, &r.issue.OpenAsks)
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
 }
 
-// resolve turns the scanned row into the summary the response carries, refusing an issue whose
-// parent chain the repository walk could not finish (repoScan.resolve).
-func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
+func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
 	issue := r.issue
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	var err error
-	if issue.Repo, issue.ResolvedRepo, err = r.repo.resolve(issue.Key); err != nil {
-		return model.IssueSummary{}, err
+	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
+		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
 	}
-	claim, err := r.claim.resolve(issue.Key)
+	if issue.MovedBy, err = actors.decode(r.movedBy); err != nil {
+		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s moved_by actor: %w", issue.Key, err)
+	}
+	if issue.Repo, issue.ResolvedRepo, err = r.repo.resolve(issue.Key); err != nil {
+		return displaymodel.IssueSummary{}, err
+	}
+	claim, err := r.claim.resolveWith(issue.Key, actors)
 	if err != nil {
-		return model.IssueSummary{}, err
+		return displaymodel.IssueSummary{}, err
 	}
 	issue.Claim = claim
 	issue.Advances = r.advances.resolve()
@@ -749,101 +1474,119 @@ func (r *issueSummaryRow) resolve() (model.IssueSummary, error) {
 	return issue, nil
 }
 
-// scanIssueSummaries runs an unpaged list query and returns its rows with the pooled connection
-// already released, so the listener read that follows holds nothing.
-func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, error) {
+func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		batch := &pgx.Batch{}
+		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
+		batch.Queue(listQuery, arguments...).Query(scan)
+		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if err := scan(rows); err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}
+
+func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {
+	issues := []displaymodel.IssueSummary{}
+	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		targets := row.targets()
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	issues := []model.IssueSummary{}
-	for rows.Next() {
-		var row issueSummaryRow
-		if err := rows.Scan(row.targets()...); err != nil {
-			return nil, err
-		}
-		issue, err := row.resolve()
-		if err != nil {
-			return nil, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, rows.Err()
+	return issues, nil
 }
 
-// scanIssuePage runs a paged list query and returns the page's rows and the count of every issue
-// the filters match, which the same statement made of the same snapshot. The row the statement
-// answers for an empty page carries that count alone: it is dropped before it is resolved, so a
-// parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
-// whose count is 0.
-func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
+	total := 0
+	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		var inPage bool
+		targets := row.targets(&total, &inPage)
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			if !inPage {
+				continue
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-	issues := []model.IssueSummary{}
-	total := 0
-	for rows.Next() {
-		var row issueSummaryRow
-		var inPage bool
-		if err := rows.Scan(row.targets(&total, &inPage)...); err != nil {
-			return nil, 0, err
-		}
-		if !inPage {
-			continue
-		}
-		issue, err := row.resolve()
-		if err != nil {
-			return nil, 0, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, total, rows.Err()
+	return issues, total, nil
 }
 
-// getIssue answers the issue page's read. Its database work is two batches, each one round trip
-// on one pooled connection once that connection has prepared their statements (pgx prepares a
-// statement it has not cached in a round trip of its own first, as before a single query), where
-// it was a statement at a time: the issue row, its links, its artifacts, a version query per
-// artifact, its documents' reviews and approval requests, its open asks with their events and
-// counts, its children and its own backlink count, every one of them a connection taken and
-// given back in turn (store.sharedPoolSize says what that costs a loaded server).
-//
-// Batch 1 is everything keyed on the issue key alone: the issue row, its external links, its
-// artifacts, its open asks, its children and its backlink count. A key no issue carries is what
-// the issue row's callback records, answered as that row's pgx.ErrNoRows - 404 NOT_FOUND - once
-// the batch has closed: a callback that returned the error would close the batch on it, and pgx
-// invalidates every statement of a batch whose Close answers an error in the connection's
-// statement and description caches (invalidateCachesOnBatchResultsError), so one 404 would cost
-// that connection the whole read's prepared statements. The other callbacks run against an issue
-// with no row, answer empty lists, and readIssue drops them with the rest of the read.
-//
-// Batch 2 is what only batch 1's answers name: every artifact's versions in one statement, the
-// documents' latest reviews and open approval requests, and the open asks' identity events and
-// backlink counts. An issue with no artifact and no open ask names nothing, so it makes no
-// second round trip at all.
-//
-// Each batch's results are closed before anything else reads: a batch holds its connection until
-// then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
-// to stop. The pool would not refuse it here: store.Pool.SendBatch checks the request's mark when
-// the batch is sent but sets none while the batch is open, so no callback below reads the database.
-// The route's reach is read after both (routeRosterOrUnknown), and only for an issue with a route:
-// a statement of its own for the listener's stored answer (storedRouteRoster), and a shared listener
-// fetch only when that answer is stale, so a routed issue's read is one round trip more.
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
-	read, err := s.readIssue(r.Context(), r.PathValue("key"), wantsDisplayTrees(r))
+	query := r.URL.Query()
+	var shape readShape
+	parts := everyIssueReadPart
+	for _, option := range []struct {
+		key, value string
+		apply      func()
+	}{
+		{"referenced_by_count", "none", func() { parts.referencedByCount = false }},
+		{"artifacts", "documents", func() { parts.documentsOnly = true }},
+		{"versions", "latest", func() { parts.artifacts = issueArtifactsWithLatest }},
+	} {
+		given, err := singleReadForm(query[option.key], option.key, option.value)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if given {
+			option.apply()
+			shape.members = append(shape.members, readShapeMember{option.key, option.value})
+		}
+	}
+	noteReadShape(r.Context(), shape)
+	trees := wantsDisplayTrees(r)
+	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, parts)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// One roster read serves both answers beside the issue: where its route reaches, and what
-	// state the session holding its claim is in. An issue with neither costs no listener call.
-	if read.Route != nil || issueClaimSession(read.Claim) != "" {
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		if err := s.issueAtTheCut(r.Context(), &read, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
 		roster := s.routeRosterOrUnknown(r.Context())
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
@@ -851,55 +1594,124 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// issueDetail is everything GET /api/v1/issues/{key} answers, in the shape its response carries:
-// readIssue fills every field but the route's reach and the claim's liveness, which getIssue takes
-// from the roster, and the batch test builds one from the sequential loaders, so one type is the
-// encoding all three answer.
-type issueDetail struct {
-	model.Issue
-	model.IssueRouteReach
-	// IssueClaimLiveness sits beside the issue rather than inside its claim: model.IssueClaim
-	// is the payload of issue.claimed and issue.released, and a state read at this moment
-	// must never be stored in one (model.IssueClaimLiveness carries the rest of the reason).
-	model.IssueClaimLiveness
-	Progress  model.IssueProgress `json:"progress"`
-	Artifacts []artifactRead      `json:"artifacts"`
-	OpenAsks  []issueOpenAsk      `json:"open_asks"`
-	Children  []model.IssueChild  `json:"children"`
-	// DesignGates is the document each of this issue's Legion design-gate steps records
-	// (design_gates, PUT /api/v1/issues/{key}/design-gates), in the order a gate runs the
-	// steps. An issue whose gates record nothing carries [], as the route's own answer does:
-	// the record Dispatch holds is part of the issue, and a missing list would say the read
-	// never asked rather than that no gate names a document here.
-	DesignGates []issueDesignGate `json:"design_gates"`
-	// ReferencedByCount is what the header's `Referenced by (N)` control names. The page
-	// pays for it here, with the detail it already reads, instead of a graph request of
-	// its own; the edges themselves are read only when the reader opens the panel.
-	ReferencedByCount int `json:"referenced_by_count"`
+func singleReadForm(values []string, key, value string) (bool, error) {
+	switch {
+	case len(values) == 0:
+		return false, nil
+	case len(values) == 1 && values[0] == value:
+		return true, nil
+	}
+	return false, errorf(apicode.InvalidQuery, "%s must be given once, as %s", key, value)
 }
 
-// readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
-// loaders run - loadIssueWithProgress, loadArtifacts, queryOwnerAsks with issueOpenAsksOf,
-// issueChildrenStatement with scanIssueChildren and refs.BacklinkCounts - so the two paths answer
-// the same bytes. trees is what the request asked for (wantsDisplayTrees): the display trees of
-// the documents' approval reasons and of the open asks' texts, which only the dashboard reads.
-func (s *server) readIssue(ctx context.Context, key string, trees bool) (issueDetail, error) {
-	var read issueDetail
+type issueDetail struct {
+	model.Issue
+	Blocks []string `json:"blocks,omitzero"`
+	model.IssueRouteReach
+	model.IssueClaimLiveness
+	Progress             model.IssueProgress             `json:"progress"`
+	PullRequest          *issuePullRequest               `json:"pull_request,omitzero"`
+	ApprovalGate         []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+	CommentCount         int                             `json:"comment_count,omitempty"`
+	Artifacts            []artifactRead                  `json:"artifacts"`
+	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
+	OpenAsks             []issueOpenAsk                  `json:"open_asks"`
+	Children             []model.IssueChild              `json:"children"`
+	DesignGates          []issueDesignGate               `json:"design_gates"`
+	ReferencedByCount    *int                            `json:"referenced_by_count"`
+	ComponentsReasonTree displaymodel.DisplayTree        `json:"components_reason_tree,omitempty"`
+}
+
+type issuePullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	State  string `json:"state" enum:"open,merged,closed"`
+	URL    string `json:"url"`
+}
+
+type issueReadParts struct {
+	artifacts     issueArtifactsRead
+	documentsOnly bool
+
+	progress bool
+
+	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+}
+
+type issueArtifactsRead int
+
+const (
+	issueArtifactsUnread issueArtifactsRead = iota
+	issueArtifactsWithVersions
+	issueArtifactsWithHeads
+	issueArtifactsWithLatest
+)
+
+var everyIssueReadPart = issueReadParts{
+	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, openAsks: true, children: true,
+	commentCount: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
+}
+
+type issueRead struct {
+	issue             model.Issue
+	progress          model.IssueProgress
+	blocks            []string
+	artifacts         []model.Artifact
+	heads             map[string]artifactHead
+	artifactCount     int
+	versionCounts     map[string]int
+	asks              []model.Ask
+	replies           map[string]model.AskLastReply
+	children          []model.IssueChild
+	commentCount      int
+	designGates       []issueDesignGate
+	gatedSteps        []string
+	referencedByCount int
+	pullRequest       *issuePullRequest
+}
+
+func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (issueDetail, error) {
+	parts, err := s.readIssueParts(ctx, who, key, requested)
+	if err != nil {
+		return issueDetail{}, err
+	}
+	read := issueDetail{
+		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
+		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
+		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
+	}
+	if requested.referencedByCount {
+		read.ReferencedByCount = &parts.referencedByCount
+	}
+	if requested.documentsOnly {
+		read.ArtifactCount = &parts.artifactCount
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	registerApprovalGateTrees(reader, read.ApprovalGate)
+	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
+	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
+	if read.Issue.Components.Mode == "none" {
+		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
+	}
+	reader.resolve()
+	return read, nil
+}
+
+func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
+	var read issueRead
 	var links []model.ExternalLink
-	var artifacts []model.Artifact
-	var asks []model.Ask
-	var replies map[string]model.AskLastReply
 	issueCounts := map[string]int{}
 	missing := false
 
 	first := &pgx.Batch{}
-	first.Queue(issueRowStatement, key).QueryRow(func(row pgx.Row) error {
+	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
+	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
 		}
-		read.Issue, read.Progress = issue, progress
+		read.issue, read.progress = issue, progress
 		return err
 	})
 	first.Queue(issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
@@ -907,60 +1719,106 @@ func (s *server) readIssue(ctx context.Context, key string, trees bool) (issueDe
 		links = scanned
 		return err
 	})
-	first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
-		scanned, err := collectArtifacts(rows)
-		artifacts = scanned
-		return err
-	})
-	first.Queue(listIssueAsksQueryOpen, key).Query(func(rows pgx.Rows) error {
-		scannedAsks, scannedReplies, err := scanAskReads(rows)
-		asks, replies = scannedAsks, scannedReplies
-		return err
-	})
-	first.Queue(issueChildrenStatement, key).Query(func(rows pgx.Rows) error {
-		scanned, err := scanIssueChildren(rows)
-		read.Children = scanned
-		return err
-	})
-	first.Queue(issueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
-		scanned, err := scanIssueDesignGates(rows)
-		read.DesignGates = scanned
-		return err
-	})
-	if err := refs.QueueBacklinkCounts(first, "issue", []string{key}, nil, issueCounts); err != nil {
-		return issueDetail{}, err
+	if parts.blocks {
+		first.Queue(issueBlocksStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&read.blocks)
+		})
+	}
+	if parts.artifacts != issueArtifactsUnread {
+		statement := issueArtifactsStatement
+		if parts.documentsOnly {
+			statement = issueDocumentsStatement
+			first.Queue(issueArtifactCountStatement, key).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&read.artifactCount)
+			})
+		}
+		first.Queue(statement, key).Query(func(rows pgx.Rows) error {
+			scanned, err := collectArtifacts(rows)
+			read.artifacts = scanned
+			return err
+		})
+	}
+	if parts.openAsks {
+		first.Queue(listIssueAsksQueryOpen, key).Query(func(rows pgx.Rows) error {
+			scannedAsks, scannedReplies, err := scanAskReads(rows)
+			read.asks, read.replies = scannedAsks, scannedReplies
+			return err
+		})
+	}
+	if parts.children {
+		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
+			scanned, err := scanIssueChildren(rows)
+			read.children = scanned
+			return err
+		})
+	}
+	_, atCut := asof.CutFrom(ctx)
+	if parts.pullRequest && !atCut {
+		first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
+			pullRequest, err := scanIssuePullRequest(row)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			read.pullRequest = pullRequest
+			return err
+		})
+	}
+	if parts.designGates && !atCut {
+		first.Queue(issueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
+			scanned, err := scanIssueDesignGates(rows)
+			read.designGates = scanned
+			return err
+		})
+	}
+	if parts.approvalGate {
+		first.Queue(issueGatedStepsStatement, key).Query(func(rows pgx.Rows) error {
+			steps, err := scanIssueGatedSteps(rows)
+			read.gatedSteps = steps
+			return err
+		})
+	}
+	if parts.commentCount {
+		first.Queue(issueCommentCountStatement, key).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&read.commentCount)
+		})
+	}
+	if parts.referencedByCount && !atCut {
+		queueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
+		queueLocalSetting(first, "work_mem", "8MB")
+		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+			return issueRead{}, err
+		}
 	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
-		return issueDetail{}, err
+		return issueRead{}, err
 	}
 	if missing {
-		return issueDetail{}, pgx.ErrNoRows
+		return issueRead{}, pgx.ErrNoRows
 	}
-	read.Issue.ExternalLinks = links
-	read.ReferencedByCount = issueCounts[read.Issue.Key]
+	read.issue.ExternalLinks = links
+	read.referencedByCount = issueCounts[read.issue.Key]
 
-	if err := s.readIssueDetails(ctx, artifactPointers(artifacts), askReadPointers(asks)); err != nil {
-		return issueDetail{}, err
+	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
+		return issueRead{}, err
 	}
-	// The approvals are read by the second batch, so their reasons are registered after it,
-	// where the sequential loader read them after loadArtifacts. The reasons and the open asks'
-	// texts are one query of the stored trees, and what it did not hold is stored on a goroutine
-	// of its own, beside the rest of the request.
-	reader := s.readDisplayTrees(ctx, trees)
-	read.Artifacts = artifactReads(artifacts, reader)
-	read.OpenAsks = issueOpenAsksOf(asks, replies, reader)
-	reader.resolve()
 	return read, nil
 }
 
-// readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
-// into the artifacts and asks it read, by the one queue-and-apply each of them has
-// (queueArtifactDetails, queueAskDetails). An issue with no artifact and no open ask names
-// nothing, so it queues nothing and sends no batch.
-func (s *server) readIssueDetails(ctx context.Context, artifacts []*model.Artifact, asks []*model.Ask) error {
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
 	batch := &pgx.Batch{}
-	applyArtifacts := queueArtifactDetails(batch, artifacts)
-	applyAsks := queueAskDetails(batch, asks)
+	listed := artifactPointers(read.artifacts)
+	var applyArtifacts func()
+	switch artifacts {
+	case issueArtifactsWithHeads:
+		read.heads = make(map[string]artifactHead, len(listed))
+		applyArtifacts = queueArtifactHeads(ctx, batch, listed, read.heads)
+	case issueArtifactsWithLatest:
+		read.versionCounts = make(map[string]int, len(listed))
+		applyArtifacts = queueLatestArtifactDetails(ctx, batch, listed, read.versionCounts)
+	default:
+		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
+	}
+	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -971,17 +1829,11 @@ func (s *server) readIssueDetails(ctx context.Context, artifacts []*model.Artifa
 	return applyAsks()
 }
 
-// issueOpenAsk is an open ask on the issue detail together with the newest
-// comment in its thread — the same last_reply the inbox row carries — so the
-// issue header can show who spoke last beside the ask's waiting_on.
 type issueOpenAsk struct {
 	shapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
 }
 
-// issueOpenAsksOf pairs each ask with the newest reply in its thread, the shape the detail
-// response lists; an ask nobody has replied to carries a null last_reply. Each ask is read as
-// the dashboard reads one (shapedAsk.shape), its texts registered with the request's reader.
 func issueOpenAsksOf(asks []model.Ask, replies map[string]model.AskLastReply, reader *displayTreeReader) []issueOpenAsk {
 	openAsks := make([]issueOpenAsk, len(asks))
 	for index, ask := range asks {
@@ -999,45 +1851,226 @@ func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Is
 	return issue, err
 }
 
-// issueRowStatement reads one issue with its progress, $1 its key; scanIssueRow decodes it. It
-// is the issue read's first queued statement (getIssue), whose callback records a missing issue
-// for the read to answer as this row's pgx.ErrNoRows whatever the rest of the batch found. The
-// text is built once, at start, rather than on every read: its component and repository terms
-// are package-level values of their own, so the concatenation is work a request would repeat
-// for a statement that never differs, and pgx caches a prepared plan per statement text.
-var issueRowStatement = `
-		with recursive subjects as (select $1::text as key),
-		` + issueAdvancesTerms + `,
-		` + issueComponentsTerms + `,
-		` + refs.IssueRepoTerms + `
-		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[string]model.Issue, error) {
+	issues := make(map[string]model.Issue, len(keys))
+	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	return issues, err
+}
+
+func loadIssueEventPayloads(ctx context.Context, q queryer, keys []string) (map[string]model.IssueEventPayload, error) {
+	payloads := make(map[string]model.IssueEventPayload, len(keys))
+	var ancestors []string
+	err := readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		payload.Ancestors = ancestors
+		if payload.Ancestors == nil {
+			payload.Ancestors = []string{}
+		}
+		payloads[issue.Key] = payload
+	}, &ancestors)
+	return payloads, err
+}
+
+func readIssueRows(ctx context.Context, q queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, statement, keys)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var links []byte
+	columns := append([]any{&links}, extra...)
+	for rows.Next() {
+		issue, _, err := scanIssueRow(rows, columns...)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
+			return fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
+		}
+		each(issue)
+	}
+	return rows.Err()
+}
+
+var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
+
+var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+var issueRowAdvancesTermsAtCut = prioritiesLiveAtCutTerm + `,
+		` + issueAdvancesTermsAtCut
+
+var (
+	issueRowStatementAtCut             = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true)
+	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
+)
+
+var (
+	issueRowVisible                  = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, "$2")
+	issueRowWithProgressVisible      = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "$2")
+	issueRowVisibleAtCut             = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, "$2")
+	issueRowWithProgressVisibleAtCut = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, "$2")
+)
+
+func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return issueRowStatementAt(ctx, progress), []any{key}
+	}
+	_, atCut := asof.CutFrom(ctx)
+	query := issueRowVisible
+	switch {
+	case atCut && progress:
+		query = issueRowWithProgressVisibleAtCut
+	case atCut:
+		query = issueRowVisibleAtCut
+	case progress:
+		query = issueRowWithProgressVisible
+	}
+	return query, []any{key, access.VisibilityArgument(viewer)}
+}
+
+func issueRowStatementAt(ctx context.Context, progress bool) string {
+	_, atCut := asof.CutFrom(ctx)
+	switch {
+	case atCut && progress:
+		return issueRowWithProgressStatementAtCut
+	case atCut:
+		return issueRowStatementAtCut
+	case progress:
+		return issueRowWithProgressStatement
+	}
+	return issueRowStatement
+}
+
+var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+		       `+issueRowLinksColumn+`,
+		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
+		                 from issue_external_links l where l.issue_key = i.key), '[]')`
+
+func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
+	return issueRowSelectForViewer(subjects, links, where, advances, components, progress, atCut, "")
+}
+
+func issueRowSelectForViewer(subjects, links, where, advances, components, progress string, atCut bool, viewerParam string) string {
+	progressColumns := issueProgressColumnsUnread
+	if progress != "" {
+		progressColumns = issueProgressColumns
+	}
+	columns := issueRowLiveColumns
+	switch {
+	case viewerParam != "":
+		columns = issueRowColumnsBeforeParent + visibleIssueKeyColumn("i.parent_key", viewerParam) +
+			issueRowColumnsAfterParent + refs.IssuePriorityResolved + ", " +
+			visibleIssueKeyColumn(refs.IssuePrioritySource, viewerParam) + issueRowColumnsAfterPriority +
+			refs.DecisionsDocumentOf("i.key", atCut) + issueRowColumnsAfterDecisions
+	case atCut:
+		columns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", true) + issueRowColumnsAfterDecisions
+	}
+	return issueRowCTEsStart + subjects + `),
+		` + advances + `,
+		` + components + issueRowCTEsEnd + columns + progressColumns +
+		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
+}
+
+const issueRowCTEsStart = `
+		with recursive subjects as (`
+
+var issueRowCTEsEnd = `,
+		` + refs.IssueRepoTerms + `,
+		` + refs.IssuePriorityTerms
+
+const issueRowColumnsBeforeParent = `
+		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, `
+
+var issueRowColumnsAfterParent = `,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 		       ` + issueAdvancesColumns + `,
+		       `
+
+var issueRowColumnsAfterPriority = `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
+		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedDecisionsRole + `), ''),
-		       i.last_seq, ` + issueClaimColumns + `,
-		       ` + issueProgressColumns + `,
+		       coalesce((select a.id::text `
+
+var issueRowColumnsBeforeDecisions = issueRowColumnsBeforeParent + "i.parent_key" +
+	issueRowColumnsAfterParent + refs.IssuePriorityColumns + issueRowColumnsAfterPriority
+
+var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
+		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
+		       `
+
+var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", false) + issueRowColumnsAfterDecisions
+
+var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')`
+
+const issueRowFrom = `
 		from issues i
-		` + issueProgressLateral + `
+		`
+
+var issueRowJoins = `
 		` + issueAdvancesJoin + `
 		` + issueComponentsJoin + `
 		` + refs.IssueRepoJoin + `
-		where i.key = $1
-	`
+		` + refs.IssuePriorityJoin + `
+		where `
 
-// issueExternalLinksStatement reads an issue's external links, $1 its key, in the order the
-// response lists them; scanExternalLinks decodes them.
 const issueExternalLinksStatement = `select url, kind from issue_external_links where issue_key = $1 order by url`
 
-// scanIssueRow decodes one issueRowStatement row into the issue and the progress the read
-// carries beside it. ExternalLinks is left nil: issueExternalLinksStatement carries them, run
-// after this row or queued beside it.
-func scanIssueRow(row pgx.Row) (model.Issue, model.IssueProgress, error) {
+var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
+
+var issueBlocksStatementAtCut = issueBlocksSelect(issueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
+		cross join lateral (
+			select l.issue_key from issue_links l
+			where l.issue_key = candidate.candidate_key and l.target_key = $1 and l.kind = 'blocked_by' offset 0
+		) l`)
+
+func issueBlocksStatementAt(ctx context.Context) string {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return issueBlocksStatementAtCut
+	}
+	return issueBlocksStatement
+}
+
+func issueBlocksSelect(from string) string {
+	return `
+		select coalesce(array_agg(issue_key order by issue_key), '{}')
+		from ` + from + `
+	`
+}
+
+const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
+
+const issuePullRequestStatement = `
+		select repo, number, state, url from pull_request_heads
+		where issue_key = $1
+		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
+		limit 1
+	`
+
+func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
+	var pullRequest issuePullRequest
+	if err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL); err != nil {
+		return nil, err
+	}
+	if pullRequest.URL == "" {
+		pullRequest.URL = "https://github.com/" + pullRequest.Repo + "/pull/" + strconv.Itoa(pullRequest.Number)
+	}
+	return &pullRequest, nil
+}
+
+func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {
 	var issue model.Issue
 	var createdBy []byte
 	var components componentsScan
@@ -1050,14 +2083,17 @@ func scanIssueRow(row pgx.Row) (model.Issue, model.IssueProgress, error) {
 		&issue.Parent, &issue.BlockedBy,
 	}
 	targets = append(targets, advances.targets()...)
+	targets = append(targets, &issue.ResolvedPriority, &issue.PriorityFrom)
 	targets = append(targets,
 		&issue.Assignee, &issue.Route, &createdBy, &issue.CreatedAt, &issue.UpdatedAt, &issue.ClosedAt,
-		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq,
+		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq, &issue.RankRevision,
 	)
 	targets = append(targets, claim.targets()...)
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
-	if err := row.Scan(append(targets, repo.targets()...)...); err != nil {
+	targets = append(targets, repo.targets()...)
+	targets = append(targets, &issue.DueDate)
+	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
 	own, resolvedRepo, err := repo.resolve(issue.Key)
@@ -1065,6 +2101,7 @@ func scanIssueRow(row pgx.Row) (model.Issue, model.IssueProgress, error) {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
 	issue.Repo, issue.ResolvedRepo = own, resolvedRepo
+	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	issue.Advances = advances.resolve()
 	issue.AdvancesRevision = advances.revision
 	issue.Components = components.resolve(issue.Key)
@@ -1079,8 +2116,6 @@ func scanIssueRow(row pgx.Row) (model.Issue, model.IssueProgress, error) {
 	return issue, progress.resolve(), nil
 }
 
-// scanExternalLinks reads the rows issueExternalLinksStatement returns. An issue with none keeps
-// a non-nil empty list, which the response carries as [].
 func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 	links := []model.ExternalLink{}
 	for rows.Next() {
@@ -1096,10 +2131,8 @@ func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 	return links, nil
 }
 
-// loadIssueWithProgress is loadIssue together with the issue's progress, which the read response
-// carries beside the issue (model.IssueProgress says why it is not a field of it).
 func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key string) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatement, key))
+	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatementAt(ctx, true), key))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
@@ -1116,34 +2149,36 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 	return issue, progress, nil
 }
 
-// issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over
-// its whole subtree (the child itself included, every status): done/total counts and the newest
-// updated_at. The recursive walk uses `union` with parentDepthCap like refs.Closure, so it
-// terminates even if a raced reparent ever commits a cycle. scanIssueChildren decodes its rows.
-//
-// The walk reads each subtree issue's row already, so it carries that row's status and
-// updated_at and the rollup counts them where it stands. Joining the walk's keys back to issues
-// instead read the whole table: the planner has no estimate of a recursive CTE's size, so it
-// hashed all 20,000 issues rather than key 1,834 primary-key lookups, which was 2,499 of the
-// statement's 8,097 buffers on the measurement database. The two columns are functionally
-// determined by the key the walk already carries, so `union` removes exactly the rows it
-// removed before.
-//
-// A child's `needs`, the keys of the issues it waits on, are one lateral over issue_links keyed
-// by the child's own key, which the table's primary key (issue_key, kind, target_key) leads
-// with, so the statement makes one keyed read per child and no read of the table by anything
-// else: this is the single-issue read, where issueProgressLateral counts one issue's children
-// the same way and the listing counts its whole page's in one grouped read instead
-// (issueSummaryJoins). Written as that grouped read, over the direct children the rollup
-// already names, the planner dropped the child keys from the condition and read issue_links by
-// kind alone. The claim is two columns of the child's own row, which this statement already
-// reads, so it costs no join at all.
-var issueChildrenStatement = `
+var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
+			join lateral (
+				select key, status, updated_at
+				from issues where parent_key = s.key
+				offset 0
+			) i on true`,
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
+
+var issueChildrenStatementAtCut = issueChildrenSelect(
+	issueCandidateChildren(`$1`, `c.key, c.status, c.updated_at`, `c`),
+	`subtree s
+			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
+	`rollup r
+		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
+	``)
+
+func issueChildrenStatementAt(ctx context.Context) string {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return issueChildrenStatementAtCut
+	}
+	return issueChildrenStatement
+}
+
+func issueChildrenSelect(children, step, answers, answered string) string {
+	return `
 		with recursive subtree as (
-			select key as root, key, 1 as depth, status, updated_at from issues where parent_key = $1
+			select key as root, key, 1 as depth, status, updated_at from ` + children + `
 			union
 			select s.root, i.key, s.depth + 1, i.status, i.updated_at
-			from issues i join subtree s on i.parent_key = s.key
+			from ` + step + `
 			where s.depth < ` + parentDepthCapSQL + `
 		), rollup as (
 			select s.root,
@@ -1154,34 +2189,41 @@ var issueChildrenStatement = `
 			group by s.root
 		)
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
-		       coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
-		                 from issue_external_links l where l.issue_key = i.key), '[]'),
-		       blockers.keys,
+		       ` + issueRowLinksColumn + `,
+		       blockers.keys, blockers.details,
 		       ` + issueClaimColumns + `
-		from issues i join rollup r on r.root = i.key
+		from ` + answers + `
 		left join lateral (
-			select array_agg(l.target_key order by l.target_key) as keys
-			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+			select array_agg(l.target_key order by l.target_key) as keys,
+			       coalesce(json_agg(json_build_object('key', b.key, 'title', b.title, 'status', b.status)
+			                         order by b.key) filter (where b.key is not null), '[]') as details
+			from issue_links l
+			left join lateral (
+				select b.key, b.title, b.status from issues b
+				where b.key = l.target_key offset 0
+			) b on true
+			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true
-		where i.parent_key = $1 order by i.key
+		` + answered + `order by i.key
 	`
+}
 
-// scanIssueChildren reads the rows issueChildrenStatement returns. An issue with no child keeps
-// a non-nil empty list, which the response carries as []. A child waiting on nothing scans a null
-// array, so its Needs stays nil and the answer leaves it out, as it does a claim nobody holds.
 func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
 		var child model.IssueChild
-		var links []byte
+		var links, blockers []byte
 		var claim claimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
 		if err := rows.Scan(append(targets, claim.targets()...)...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(blockers, &child.Blockers); err != nil {
+			return nil, fmt.Errorf("decode issue %s blockers: %w", child.Key, err)
 		}
 		claimed, err := claim.resolve(child.Key)
 		if err != nil {
@@ -1193,25 +2235,17 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	return children, rows.Err()
 }
 
-// issueDesignGatesStatement reads the documents an issue's design-gate steps record, $1 the
-// issue's key and $2 the steps in the order a gate runs them, which is the order the read
-// answers them in and the order PUT /api/v1/issues/{key}/design-gates answers its own write in
-// (issue_design_gates.go). The order is a parameter rather than a case expression built into
-// the text, so model.GatedStepsKnown stays the one place that order is written. A key no issue
-// carries returns no row, which is what the issue read's first batch requires of every
-// statement beside the issue row's.
 const issueDesignGatesStatement = `
-		select step, artifact_id from design_gates where issue = $1
+		select step, artifact_id, holds from design_gates where issue = $1
+		  and step = any($2::text[]) -- kept for one release: design-gate-rows
 		order by array_position($2::text[], step)
 	`
 
-// scanIssueDesignGates reads the rows issueDesignGatesStatement returns. An issue whose gates
-// record no document keeps a non-nil empty list, which the response carries as [].
 func scanIssueDesignGates(rows pgx.Rows) ([]issueDesignGate, error) {
 	gates := []issueDesignGate{}
 	for rows.Next() {
 		var gate issueDesignGate
-		if err := rows.Scan(&gate.Step, &gate.ArtifactID); err != nil {
+		if err := rows.Scan(&gate.Step, &gate.ArtifactID, &gate.Holds); err != nil {
 			return nil, err
 		}
 		gates = append(gates, gate)

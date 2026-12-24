@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The listener's read of the takeover records, and the kept-role sweep's read of a kept copy,
+    now fail when their connection is lost, instead of waiting out their bound.
+time: 2026-11-20T23:37:50.000000000Z
+custom:
+    Issue: pr2404

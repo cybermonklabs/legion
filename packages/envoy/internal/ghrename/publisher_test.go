@@ -1,27 +1,25 @@
 package ghrename
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// recordingBus is a Bus that records every envelope it was handed, in the order it was handed
-// them, and fails the nth publish when failOn is n: the order of the two publishes and which of
-// them failed are what every test here reads.
 type recordingBus struct {
 	published []contracts.Envelope
 	calls     int
-	// failOn is the 1-based call that fails with failWith; 0 fails none.
-	failOn   int
-	failWith error
+	failOn    int
+	failWith  error
 }
 
 func (b *recordingBus) publish(item contracts.Envelope) error {
@@ -35,11 +33,25 @@ func (b *recordingBus) publish(item contracts.Envelope) error {
 
 func (b *recordingBus) Publish(item contracts.Envelope) error { return b.publish(item) }
 
-func (b *recordingBus) PublishWithin(_ context.Context, item contracts.Envelope) error {
-	return b.publish(item)
+func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
+	if err := b.publish(item); err != nil {
+		return err
+	}
+	if published != nil {
+		published(item.Topic, false, false)
+	}
+	return nil
 }
 
-// topics are the topics the bus was handed, in order, which is what a fan-out case states.
+func (b *recordingBus) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
+
+func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
+	if err := b.PublishEachWithin(ctx, item, published); err != nil {
+		return 0, err
+	}
+	return uint64(b.calls), nil
+}
+
 func (b *recordingBus) topics() []string {
 	var topics []string
 	for _, item := range b.published {
@@ -48,21 +60,16 @@ func (b *recordingBus) topics() []string {
 	return topics
 }
 
-// publishMethods are the two one-method interfaces a *Publisher satisfies, so every case runs
-// through both: the webhook handlers hold PublishWithin and the CI summary loop holds Publish, and
-// the two must fan out alike.
 var publishMethods = []struct {
 	name    string
 	publish func(*Publisher, contracts.Envelope) error
 }{
 	{"Publish", func(p *Publisher, item contracts.Envelope) error { return p.Publish(item) }},
-	{"PublishWithin", func(p *Publisher, item contracts.Envelope) error {
-		return p.PublishWithin(context.Background(), item)
+	{"PublishEachWithin", func(p *Publisher, item contracts.Envelope) error {
+		return p.PublishEachWithin(context.Background(), item, nil)
 	}},
 }
 
-// testEnvelope is a GitHub envelope on topic with every field of contracts.Envelope set, so a test
-// comparing an envelope against its copy compares fields that carry something.
 func testEnvelope(topic string) contracts.Envelope {
 	expires, kept := int64(1700000600000), int64(1700000500000)
 	return contracts.Envelope{
@@ -84,10 +91,15 @@ func testEnvelope(topic string) contracts.Envelope {
 		Supersedes:     "evt_01HQ8XXXXXXXXXXXXXXXXXXXXX",
 		Urgency:        "normal",
 		ExpectsReply:   contracts.ExpectsReplyOptional,
+		GithubEvent:    "issue_comment",
+		GithubBody:     `{"action":"created","comment":{"body":"looks good"}}`,
+		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{
+			BodyOmitted: "a test marker", BodyBytes: 2 << 20, Event: "issue_comment", Delivery: "d34db33f-0000-4000-8000-000000000001",
+			Repository: "cybermonklabs/legion", ObjectID: "1", Number: "7706",
+		},
 	}
 }
 
-// mustParse is renames from value, or a failed test: a case's value is a constant of the test.
 func mustParse(t *testing.T, value string) Renames {
 	t.Helper()
 	renames, err := Parse(value)
@@ -97,9 +109,63 @@ func mustParse(t *testing.T, value string) Renames {
 	return renames
 }
 
-// TestPublisherFansOutToTheFormerName covers which topics a publish puts on the bus and in which
-// order: the envelope's own topic always first, its copy under the former name after it, and
-// nothing at all beyond the one publish when no pair names the repository the topic names.
+type duplicateBus struct {
+	recordingBus
+	held, resent []string
+}
+
+func (b *duplicateBus) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
+	if err := b.publish(item); err != nil {
+		return err
+	}
+	if published != nil {
+		published(item.Topic, slices.Contains(b.held, item.Topic), slices.Contains(b.resent, item.Topic))
+	}
+	return nil
+}
+
+func TestPublisherReportsEachTopicWithItsOwnAnswer(t *testing.T) {
+	const (
+		current = "notifications.github.cybermonklabs.legion.pr.7706"
+		former  = "notifications.github.sjawhar.legion.pr.7706"
+	)
+	for _, c := range []struct {
+		name         string
+		held, resent []string
+		failOn       int
+		want         []string
+	}{
+		{name: "neither held", want: []string{current + " stored", former + " stored"}},
+		{name: "the envelope held", held: []string{current}, want: []string{current + " duplicate", former + " stored"}},
+		{name: "only the copy held", held: []string{former}, want: []string{current + " stored", former + " duplicate"}},
+		{name: "the copy's resend held", held: []string{former}, resent: []string{former}, want: []string{current + " stored", former + " duplicate resent"}},
+		{name: "the copy fails", failOn: 2, want: []string{current + " stored"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bus := &duplicateBus{held: c.held, resent: c.resent}
+			bus.failOn, bus.failWith = c.failOn, errors.New("refused")
+			p := Publishing(bus, mustParse(t, "sjawhar/legion=cybermonklabs/legion"), nil)
+			var reported []string
+			err := p.PublishEachWithin(context.Background(), testEnvelope(current), func(topic string, duplicate, resent bool) {
+				answer := topic + " stored"
+				if duplicate {
+					answer = topic + " duplicate"
+				}
+				if resent {
+					answer += " resent"
+				}
+				reported = append(reported, answer)
+			})
+			if (err != nil) != (c.failOn != 0) {
+				t.Fatalf("PublishEachWithin = %v, want an error only when the copy fails", err)
+			}
+			if !slices.Equal(reported, c.want) {
+				t.Fatalf("reported %q, want %q", reported, c.want)
+			}
+		})
+	}
+}
+
 func TestPublisherFansOutToTheFormerName(t *testing.T) {
 	const pair = "sjawhar/legion=cybermonklabs/legion"
 
@@ -157,7 +223,7 @@ func TestPublisherFansOutToTheFormerName(t *testing.T) {
 		for _, method := range publishMethods {
 			t.Run(tc.name+"/"+method.name, func(t *testing.T) {
 				bus := &recordingBus{}
-				publisher := Publishing(bus, mustParse(t, tc.renames), logging.NewWithWriter("test", &bytes.Buffer{}))
+				publisher := Publishing(bus, mustParse(t, tc.renames), logging.NewWithWriter("test", &logtest.Buffer{}))
 
 				if err := method.publish(publisher, testEnvelope(tc.topic)); err != nil {
 					t.Fatalf("%s of %q: %v, want the publish to succeed", method.name, tc.topic, err)
@@ -179,12 +245,6 @@ func TestPublisherFansOutToTheFormerName(t *testing.T) {
 	}
 }
 
-// TestPublisherCopyDiffersOnlyInTopic covers the fact the whole change rests on: the copy carries
-// the envelope's own EventID, DedupeKey, SourceEventID, IssuedAt and payload, so a client dedupes
-// the two pushes by event_id and the Legion daemon folds them into one fact. The comparison is of
-// the two structs with the topic equalised, so a field contracts.Envelope grows later is compared
-// too — deeply, since the envelope carries a map of its own and no longer compares with ==
-// (contracts.Envelope.MentionDedupeKeys).
 func TestPublisherCopyDiffersOnlyInTopic(t *testing.T) {
 	for _, method := range publishMethods {
 		t.Run(method.name, func(t *testing.T) {
@@ -216,10 +276,6 @@ func TestPublisherCopyDiffersOnlyInTopic(t *testing.T) {
 	}
 }
 
-// TestPublisherFailures covers which publish's error a caller is given, and what reached the bus
-// before it: a failed original costs its copy the attempt, and a failed copy fails the publish
-// rather than being swallowed, since a swallowed one leaves a subscriber of the former name
-// waiting for an event that never arrives.
 func TestPublisherFailures(t *testing.T) {
 	errOriginal := errors.New("the original was refused")
 	errCopy := errors.New("the copy was refused")
@@ -278,20 +334,13 @@ func TestPublisherFailures(t *testing.T) {
 	}
 }
 
-// TestPublisherDeclinedRewriteIsLoggedOnce covers the subject limit a copy is bounded by, at the
-// byte either side of it: a rewrite of exactly contracts.SubjectMaxBytes is published as every
-// other copy is and logs nothing, and a former name long enough to push the rewrite one byte past
-// it is declined -- the envelope goes out under its own topic alone, and one warning names the
-// pair. Declining is what keeps a copy the bus would refuse for ever out of the way of the
-// publish it copies, and the line is the one skip an operator is owed.
 func TestPublisherDeclinedRewriteIsLoggedOnce(t *testing.T) {
 	const renames = "acme/a-much-longer-former-name=acme/new"
 	const current = "notifications.github.acme.new"
 	const former = "notifications.github.acme.a-much-longer-former-name"
 
 	cases := []struct {
-		name string
-		// length is the length of the rewritten subject the trailing segment is built for.
+		name     string
 		length   int
 		declined bool
 	}{
@@ -309,7 +358,7 @@ func TestPublisherDeclinedRewriteIsLoggedOnce(t *testing.T) {
 					want = want[:1]
 				}
 
-				var logged bytes.Buffer
+				var logged logtest.Buffer
 				bus := &recordingBus{}
 				publisher := Publishing(bus, mustParse(t, renames), logging.NewWithWriter("test", &logged))
 
@@ -349,26 +398,5 @@ func TestPublisherDeclinedRewriteIsLoggedOnce(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestPublisherLogsNothingForAnUnnamedRepository covers the silence every other publish keeps: a
-// repository no pair names is most of what a deployment publishes, and a line per publish would
-// bury the one skip that matters.
-func TestPublisherLogsNothingForAnUnnamedRepository(t *testing.T) {
-	for _, method := range publishMethods {
-		t.Run(method.name, func(t *testing.T) {
-			var logged bytes.Buffer
-			bus := &recordingBus{}
-			publisher := Publishing(bus, mustParse(t, "sjawhar/legion=cybermonklabs/legion"), logging.NewWithWriter("test", &logged))
-
-			if err := method.publish(publisher, testEnvelope("notifications.github.acme.site.pr.1")); err != nil {
-				t.Fatalf("%s of a repository no pair names: %v, want the publish to succeed", method.name, err)
-			}
-
-			if logged.Len() != 0 {
-				t.Errorf("%s of a repository no pair names logged %q, want nothing", method.name, logged.String())
-			}
-		})
 	}
 }

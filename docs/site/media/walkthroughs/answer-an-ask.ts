@@ -1,22 +1,22 @@
-// Answering an agent's ask from the Inbox, and where the answer lands. Rebuild it with the command
-// in docs/site/media/README.md. Each narration line was written to its measured clip and starts
-// at the cue it names, once that moment is on screen.
+import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
-import { sessionIds } from "../../../../packages/dispatch/e2e/session-ids";
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "../harness";
 import { highlight, linger, pointTo, ring, scrollBy, type Walkthrough } from "../recording";
 
 const ISSUE_TITLE = "Retry failed webhook deliveries";
-/** The key the seed's issue gets, which the narration names as the Inbox shows it. */
 const ISSUE_KEY = "CORE-8";
 const SPEC =
   `# ${ISSUE_TITLE}\n\n` +
   "When a customer's endpoint answers with an error, the delivery is dropped. Retry it with " +
-  "backoff, and tell the endpoint's owner when it keeps failing.\n";
-/** The Planner's two decisions, written into the spec one after the other. The Inbox lists the
- *  newer first, so the retry limit is the one answered on camera, and the alert channel is the
- *  next question on the same spec, whose link opens it. */
+  "backoff, and tell the endpoint's owner when it keeps failing.\n\n" +
+  "## Requirements\n\n" +
+  ":::requirement{#r1}\n" +
+  "A delivery the customer's endpoint answers with an error is tried again with backoff rather " +
+  "than dropped.\n:::\n\n" +
+  ":::requirement{#r2}\n" +
+  "The endpoint's owner is told when deliveries to it keep failing.\n:::\n";
+const REQUIREMENTS = 2;
 const ALERT_CHANNEL =
   ':::ask{#alert-channel urgency="med" multiple="false"}\n' +
   "Where should the endpoint's owner hear about failures?\n\n" +
@@ -33,8 +33,6 @@ interface Seeded extends DispatchWorkspace {
   readonly webhooks: string;
 }
 
-/** The e2e workspace, plus an issue of alice's whose spec the Planner (a live agent session)
- *  writes its two decision blocks into, as an agent's document edit does. */
 async function seed(): Promise<Seeded> {
   const workspace = await seedDispatchWorkspace();
   const api = await dispatchApi();
@@ -46,6 +44,9 @@ async function seed(): Promise<Seeded> {
   if (issue.key !== ISSUE_KEY) {
     throw new Error(`answer-an-ask: the narration names ${ISSUE_KEY}, the seed made ${issue.key}`);
   }
+  await expect
+    .poll(async () => (await api.getIssueCoverage(issue.key)).requirements?.length ?? 0)
+    .toBe(REQUIREMENTS);
   await api.patchIssue(issue.key, { priority: 1, status: "in_progress" });
   for (const [count, block] of [ALERT_CHANNEL, RETRY_LIMIT].entries()) {
     await api.editArtifact(
@@ -53,8 +54,6 @@ async function seed(): Promise<Seeded> {
       { ops: [{ after: "end", markdown: block, op: "insert" }] },
       planner
     );
-    // Each block becomes an ask once the document service settles the edit; waiting for it
-    // before the next edit gives the two asks the order the Inbox lists them in.
     await expect
       .poll(async () => (await api.getIssue(issue.key)).open_asks?.length ?? 0, { timeout: 15_000 })
       .toBe(count + 1);
@@ -71,23 +70,21 @@ const row = (page: Page, question: string) =>
 const retryRow = (page: Page) => row(page, "How many times should a failed delivery be retried?");
 const alertRow = (page: Page) =>
   row(page, "Where should the endpoint's owner hear about failures?");
-const needsYou = (page: Page) => page.getByText(/^Needs you \d+$/);
-const openInDocument = (page: Page) =>
-  alertRow(page).getByRole("link", { name: "Open in document" });
+const blockedOnYou = (page: Page, count = "\\d+") =>
+  page.getByRole("button", { name: new RegExp(`^Blocked on you: ${count} items?\\b`) });
+const specLink = (page: Page) =>
+  alertRow(page).getByRole("link", { name: `${ISSUE_KEY} ${ISSUE_TITLE}` });
+const readingView = (page: Page) => page.getByTestId("inbox-reading-view");
 const answeredBlock = (page: Page) => page.locator('[data-dispatch-ask-block="retry-limit"]');
 
-/** The top bar's count of asks waiting on the viewer. */
-async function needsYouCount(page: Page): Promise<number> {
-  return Number((await needsYou(page).textContent())?.replace("Needs you ", ""));
+async function blockedOnYouCount(page: Page): Promise<number> {
+  const name = await blockedOnYou(page).getAttribute("aria-label");
+  const count = Number(/^Blocked on you: (\d+)/.exec(name ?? "")?.[1]);
+  if (!Number.isInteger(count)) throw new Error(`answer-an-ask: no count in "${name}"`);
+  return count;
 }
 
-/** Where the pointer moves once the answer is sent: off the row, which the Inbox holds while the
- *  pointer rests on it. The mouse jumps to each resting spot, so it hovers nothing on the way;
- *  the drawn pointer still glides there. */
-const RESTING = { x: 900, y: 360 } as const;
-/** The spec page's left margin, level with where the Inbox's click left the pointer: nothing
- *  there takes a hover as the page scrolls under it. */
-const MARGIN = { x: 6, y: 380 } as const;
+const MARGIN = { x: 6, y: 249 } as const;
 
 const answerAnAsk: Walkthrough<Seeded> = {
   title: "Answer an ask",
@@ -98,8 +95,8 @@ const answerAnAsk: Walkthrough<Seeded> = {
       narration: [
         { at: 0.4, text: "Your Inbox holds the questions agents are waiting on you to answer." },
         { at: "asker", text: "This one is the Planner's." },
-        { at: "pick", text: "Pick an option, and give your reason in a note." },
         { at: "ask-back", text: "Unclear? Ask back." },
+        { at: "pick", text: "Pick an option, and give your reason in a note." },
         { at: "answer", text: "Answer, and it leaves your Inbox." },
         { at: "open", text: `${ISSUE_KEY}'s spec keeps your answer.` },
         { at: "click", text: "Open it from here." },
@@ -107,55 +104,59 @@ const answerAnAsk: Walkthrough<Seeded> = {
       open: async (page) => {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-        // The payoff is the first frame: the count, the heading and the Planner's whole question.
-        await expect(needsYou(page)).toBeInViewport({ ratio: 1 });
+        await expect(blockedOnYou(page)).toBeInViewport({ ratio: 1 });
         await expect(
-          retryRow(page).getByRole("button", { exact: true, name: "Answer" })
+          retryRow(page).getByText("How many times should a failed delivery be retried?")
         ).toBeInViewport({ ratio: 1 });
       },
       act: async (page, _seeded, cue) => {
-        const countBefore = await needsYouCount(page);
-        const card = retryRow(page);
+        const countBefore = await blockedOnYouCount(page);
         await linger(page, 1.5);
-        // The pointer moves to the question as the first line names it, and to its asker as the
-        // second does.
-        await pointTo(page, card.getByText("How many times should a failed delivery be retried?"));
+        const question = retryRow(page).getByText(
+          "How many times should a failed delivery be retried?"
+        );
+        await pointTo(page, question);
         await linger(page, 1.7);
-        await pointTo(page, card.getByText("Planner", { exact: true }));
+        await question.click();
+        const card = readingView(page).locator('[data-dispatch-ask-block="retry-limit"]');
+        await expect(card).toBeVisible();
+        const scroller = readingView(page).getByTestId("inbox-pane-scroller");
+        await pointTo(page, scroller);
+        const [view, box] = await Promise.all([scroller.boundingBox(), card.boundingBox()]);
+        if (view === null || box === null) throw new Error("the question's card is not rendered");
+        if (box.y > view.y + 8) await scrollBy(page, box.y - view.y - 8);
+        await pointTo(page, card.getByRole("button", { exact: true, name: "Planner" }));
         cue("asker");
         await linger(page, 1.45);
+        const askBack = card.getByRole("button", { exact: true, name: "Ask back" });
+        await pointTo(page, askBack);
+        cue("ask-back");
+        await linger(page, 2.3);
         const three = card.getByRole("radio", { name: /^Three times/ });
         await pointTo(page, three);
         cue("pick");
         await three.check();
+        const answer = card.getByRole("button", { exact: true, name: "Answer" });
+        await expect(answer).toBeVisible();
         const note = card.getByLabel("Your answer");
         await pointTo(page, note);
         await note.click();
         await note.pressSequentially(NOTE, { delay: 40 });
-        // The line starts as the typing ends; the pointer reaches Ask back as it is named, and
-        // Answer as the line ends. The next line names Answer as it is clicked.
-        cue("ask-back");
-        await pointTo(page, card.getByRole("button", { exact: true, name: "Ask back" }));
-        await linger(page, 1.25);
-        const answer = card.getByRole("button", { exact: true, name: "Answer" });
         await pointTo(page, answer);
         cue("answer");
         await answer.click();
-        await page.mouse.move(RESTING.x, RESTING.y);
+        await expect(answeredBlock(page)).toContainText("Answered by alice");
+        const back = page.getByRole("button", { name: "Back to the Inbox list" });
+        await pointTo(page, back);
+        await back.click();
         await expect(retryRow(page)).toHaveCount(0);
-        await expect(needsYou(page)).toHaveText(`Needs you ${countBefore - 1}`);
-        // The Inbox's own count, one lower, is ringed as the line says the ask left.
-        await linger(page, 0.9);
-        await ring(page, page.getByText(`Blocked on you: ${countBefore - 1} items`));
-        await linger(page, 1.2);
-        // The ring moves to the next question's link, which opens the same spec, as its line
-        // names the spec; the pointer goes to the link as the next line says to open it, and the
-        // click ends the clip, so the next section opens on the loaded spec rather than on its
-        // loading skeleton.
+        await expect(blockedOnYou(page, String(countBefore - 1))).toBeVisible();
+        await ring(page, blockedOnYou(page));
+        await linger(page, 1.5);
         cue("open");
-        const open = openInDocument(page);
+        const open = specLink(page);
         await ring(page, open);
-        await linger(page, 2.5);
+        await linger(page, 2.8);
         cue("click");
         await pointTo(page, open);
         await linger(page, 0.6);
@@ -170,27 +171,21 @@ const answerAnAsk: Walkthrough<Seeded> = {
         { at: "who", text: "and who answered." },
       ],
       open: async (page, seeded) => {
-        // The click the Inbox section ended on, and the spec it opens, loaded.
         await page.goto("/");
-        await openInDocument(page).click();
+        await specLink(page).click();
         await page.waitForURL(new RegExp(`/issues/${seeded.webhooks}`));
         await expect(answeredBlock(page)).toContainText("Answered by alice");
         await linger(page, 0.6);
       },
       act: async (page, _seeded, cue) => {
         const block = answeredBlock(page);
-        // The pointer leaves the content for the margin before the page scrolls under it, so
-        // nothing hovers.
         await page.mouse.move(MARGIN.x, MARGIN.y);
         await linger(page, 0.5);
-        // One visible scroll brings the whole answered block above the review sheet's handle.
         const box = await block.boundingBox();
         const viewport = page.viewportSize();
         if (box === null || viewport === null) throw new Error("the decision is not rendered");
         const below = box.y + box.height - (viewport.height - 100);
         if (below > 0) await scrollBy(page, below);
-        // The ring follows the line: the block, the option, the reason, then who answered. Each
-        // next ring starts gliding as the words before it end.
         await highlight(page, block);
         cue("block");
         await linger(page, 0.8);
@@ -201,7 +196,6 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await linger(page, 0.4);
         await highlight(page, block.getByText(/Answered by alice/));
         cue("who");
-        // The clip ends just after the line.
         await linger(page, 1);
       },
     },

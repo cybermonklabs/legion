@@ -1,3 +1,5 @@
+/** @stack real the bar creates an issue and the row re-reads what the server stored, its messages
+ *  and its results */
 import { getSentMessages, plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";
 import {
   createIssue,
@@ -14,24 +16,8 @@ import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// Check k16 of dispatch://INFRA-1042/artifact/verification-md, serving R14: words that match
-// nothing become an issue whose first content is the person's own declaration, with an agent on
-// it. The bar offers, the person accepts, and only then is anything written.
-//
-// The one sentence of that check this spec does not read is "With the fake decision model
-// returning 'file an issue' above the fitted threshold, no issue is created until the person
-// accepts": the decision model belongs to another issue, and nothing here is model-triggered.
-// What this spec reads is the explicit path - the person types, the bar offers, the person
-// accepts - which is the same "nothing is written until the person accepts".
-
-/** Words no seeded item holds, which is what makes the bar offer them as a new issue. */
 const words = "the sextant rota is nowhere written down";
 
-/** The label and the session this Dispatch files such words under. A deployment sets them in
- *  its environment (DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION) and the server starts
- *  with both unset; the test hook is the only way to change them while the server runs. A
- *  Dispatch that serves no such hook holds neither setting and offers nothing, which is the
- *  state this row's negative control reads, so a 404 here is left to the assertions below. */
 async function configure(settings: { label: string; session: string }): Promise<void> {
   try {
     await setNewIssueSettings(settings);
@@ -49,12 +35,10 @@ function bar(page: Page): Locator {
   return page.getByRole("dialog", { name: "Search" });
 }
 
-/** The row the bar offers the typed words as a new issue on. */
 function offer(page: Page): Locator {
   return bar(page).getByRole("option", { name: `Make a new issue from “${words}”` });
 }
 
-/** Opens the bar over the project's issue list and types the words. */
 async function typeWords(page: Page): Promise<void> {
   await page.goto("/projects/CORE/issues");
   await expect(page.getByRole("link", { name: /Hull plating/ })).toBeVisible();
@@ -65,7 +49,6 @@ async function typeWords(page: Page): Promise<void> {
   await expect(bar(page).getByText(`No results for "${words}"`)).toBeVisible();
 }
 
-/** The key of the issue the page is on. */
 function keyOnPage(page: Page): string {
   const key = new URL(page.url()).pathname.split("/")[2];
   if (key === undefined) {
@@ -81,7 +64,6 @@ test.beforeEach(async () => {
 });
 
 // SLOW(>=2s): the bar makes an issue, writes its criterion, routes it and sends its first
-// message, and the session's reply is read back on the issue page.
 test("the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone", async ({
   browser,
 }) => {
@@ -93,7 +75,6 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     const page = await context.newPage();
     await typeWords(page);
 
-    // Offering is not making.
     await expect(offer(page)).toBeVisible();
     expect(await listIssues("CORE")).toHaveLength(1);
 
@@ -102,8 +83,6 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     const key = keyOnPage(page);
     await expect(page.getByRole("heading", { name: words })).toBeVisible();
 
-    // The words are the issue's first verification criterion, word for word, and Dispatch wrote
-    // nothing else into it: no spec text, and no document beside the two.
     const results = await getIssueResults(key);
     expect((results.checks ?? []).map((check) => check.text)).toEqual([words]);
     expect((await getIssueArtifactText(key, "spec")).markdown.trim()).toBe("");
@@ -115,8 +94,6 @@ test("the bar offers unmatched words as a new issue, and accepting makes it and 
     expect(issue.labels).toEqual([label]);
     expect(issue.route).toBe(`session:${session}`);
 
-    // It was handed to the session the settings name, and that session's reply is on the issue.
-    // The send leaves Dispatch after the message's own answer, so this waits for it.
     await expect
       .poll(async () => (await getSentMessages()).map((message) => message.target_session))
       .toEqual([session]);
@@ -160,7 +137,6 @@ test("with the session cleared the issue is still made and the bar says no conve
     expect((await getIssue(key)).labels).toEqual([label]);
     expect(((await getIssueResults(key)).checks ?? []).map((check) => check.text)).toEqual([words]);
 
-    // Nothing was started on it: no message on the issue, and nothing sent to any session.
     expect(await listIssueMessages(key)).toHaveLength(0);
     expect(await getSentMessages()).toHaveLength(0);
     expect((await getIssue(key)).route).toBeNull();

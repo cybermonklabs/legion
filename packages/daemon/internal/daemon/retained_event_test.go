@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,16 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// detailDispatch answers GetIssue with each issue's detail as Dispatch shows it: in todo, handed
-// to Legion, at sequence seq, on its resolved repository, or, once withdrawn, moved to backlog with
-// the label off at the next sequence. It refuses the first failures reads with Dispatch's trouble,
-// and counts the reads.
 type detailDispatch struct {
 	outboxDispatch
 	mu        sync.Mutex
@@ -36,9 +36,10 @@ type detailDispatch struct {
 	failures  int
 	reads     int
 	withdrawn atomic.Bool
+	events    shelvedEvents
 }
 
-func (d *detailDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *detailDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.reads++
@@ -52,14 +53,16 @@ func (d *detailDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue
 	return dispatch.Issue{Key: key, Status: "todo", Title: key, Rank: "A", HandedOver: true, ResolvedRepo: d.resolved[key], LastSeq: d.seq}, nil
 }
 
+func (d *detailDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
+}
+
 func (d *detailDispatch) readCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.reads
 }
 
-// retainedIssueEnvelope is a Dispatch issue event as JetStream retains it: written before Dispatch
-// resolved repositories (resolvedRepo nil omits the field) or after it (the field set).
 func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status string, actor map[string]string, resolvedRepo *string) []byte {
 	t.Helper()
 	issue := map[string]any{"key": key, "status": status, "title": key, "rank": "A", "parent": nil, "labels": []string{"legion"}}
@@ -70,20 +73,17 @@ func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := json.Marshal(map[string]any{"event_id": "dispatch-retained-" + key, "source": "dispatch", "source_event_id": "retained", "topic": "issue",
-		"dedupe_key": "dispatch-retained-" + key, "issued_at": 1, "payload_summary": "retained event", "payload": string(event), "trace_id": "retained"})
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	envelope, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": fmt.Sprint(id), "topic": "issue",
+		"dedupe_key": eventID, "issued_at": 1, "payload_summary": "retained event", "payload": string(event), "trace_id": "retained"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return envelope
 }
 
-// An event JetStream retained from before the Dispatch upgrade carries no resolved_repo, and keeps
-// its actor: a session writing backlog on an admitted root is refused by the workflow's session
-// fence whether its event names the repository or not. Neither event is terminated, so the boot
-// snapshot admission holds behind it never stands in for the event's own, actor-bearing write. The
-// daemon's preparation fills a recorded issue's missing repository from its record.
 func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		retained bool
@@ -99,29 +99,27 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			records := record.NewStore()
 			root := record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true, LastDispatchSeq: 1}
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				if err := records.PutIssue(ctx, tx, root); err != nil {
+			if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := seedIssueAt(ctx, tx, records, root, phase.Planning); err != nil {
 					return err
 				}
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil {
 					return err
 				}
-				// The tree runs, which its open lifecycle is what says (record.TreeLive): without
-				// it admission would find a root at a running status with no tree of it running
-				// and take it out (admit's unslotted), which is not the fence this test is about.
 				return openTreeTx(ctx, tx, "LEGION", root.Tree)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			conn := testnats.Connect(t, workflowNATS(t))
 			js, err := jetstream.New(conn)
 			if err != nil {
 				t.Fatal(err)
 			}
-			client := &detailDispatch{resolved: map[string]string{root.Key: "acme/gadgets"}}
-			spec := intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, Logger: quietLogger()}
+			client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{root.Key: "acme/gadgets"}}
+			spec := intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+				AckWait: hangGuardAckWait(t), Logger: quietLogger(), ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent}
 			if tc.prepared {
 				w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: newRepositories("LEGION", ghrepo.Renames{})}
 				spec.PrepareRepository = w.prepareRepository
@@ -136,7 +134,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				resolved = &repo
 			}
 			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
-				retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved))
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +148,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			go func() { done <- consumers.Run(run, engine, admission) }()
 			t.Cleanup(func() {
 				cancel()
-				if err := <-done; err != nil {
+				if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 					t.Error(err)
 				}
 			})
@@ -164,7 +162,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got *record.Issue
-			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				got, err = records.Issue(ctx, tx, root.Key)
 				return err
@@ -182,12 +180,8 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	}
 }
 
-// A retained event of an issue the daemon has not recorded is applied with the repository
-// Dispatch resolves for it now, read from the issue's detail, and with the event's own actor. A
-// read Dispatch fails leaves the event unapplied and retried, and the retry applies the issue as
-// that detail shows it, at its sequence; it is never applied with no repository, and never
-// dropped for the boot snapshot to stand in for.
 func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -196,21 +190,22 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &detailDispatch{resolved: map[string]string{"LEGION-301": "acme/widgets"}, seq: 4, failures: 1}
+	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-301": "acme/widgets"}, seq: 4, failures: 1}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@release/v7.1"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
-	repos.set([]mappedRepository{{Repo: ghrepo.MustParse("acme/widgets"), Default: true}}, nil)
+	repos.fill(ghrepo.MustParse("acme/widgets"))
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos,
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
-		AckWait: time.Second, NakDelay: 10 * time.Millisecond, Logger: quietLogger(), PrepareRepository: w.prepareRepository})
+		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), PrepareRepository: w.prepareRepository,
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-301.issue.updated",
-		retainedIssueEnvelope(t, "LEGION-301", 103, 4, "todo", map[string]string{"kind": "user", "id": "a-person"}, nil)); err != nil {
+		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-301", 103, 4, "todo", map[string]string{"kind": "user", "id": "a-person"}, nil))); err != nil {
 		t.Fatal(err)
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -218,13 +213,13 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	go func() { done <- consumers.Run(run, engine, admission) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 			t.Error(err)
 		}
 	})
 	var got *record.Issue
 	testwait.Eventually(t, "the retained event records its issue", func() bool {
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			got, err = records.Issue(ctx, tx, "LEGION-301")
 			return err
@@ -241,11 +236,8 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	}
 }
 
-// An admission event whose apply fails is delivered again behind the issue's newer events, as one
-// whose preparation failed is. A person who withdrew the issue in between (backlog, the label off)
-// is not overruled: the redelivery is applied as Dispatch now shows the issue, which records
-// nothing, whatever failed before.
 func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -254,16 +246,14 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &detailDispatch{resolved: map[string]string{"LEGION-310": "acme/widgets"}, seq: 5}
+	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-310": "acme/widgets"}, seq: 5}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
-	repos.set([]mappedRepository{{Repo: ghrepo.MustParse("acme/widgets"), Default: true}}, nil)
+	repos.fill(ghrepo.MustParse("acme/widgets"))
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos,
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	// The first apply fails, as a database error would, while the person withdraws the issue; each
-	// apply's fact is kept.
 	var mu sync.Mutex
 	var applied []intake.DispatchIssue
 	failOnce := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -278,13 +268,14 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		return intake.Result{}, nil
 	})
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
-		AckWait: time.Second, NakDelay: 10 * time.Millisecond, Logger: quietLogger(), PrepareRepository: w.prepareRepository})
+		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), PrepareRepository: w.prepareRepository,
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent})
 	if err != nil {
 		t.Fatal(err)
 	}
 	resolved := "acme/widgets"
 	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-310.issue.updated",
-		retainedIssueEnvelope(t, "LEGION-310", 110, 5, "todo", map[string]string{"kind": "user", "id": "a-person"}, &resolved)); err != nil {
+		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-310", 110, 5, "todo", map[string]string{"kind": "user", "id": "a-person"}, &resolved))); err != nil {
 		t.Fatal(err)
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -294,7 +285,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	t.Cleanup(func() {
 		if !stopped {
 			cancel()
-			<-done
+			testwait.Receive(t, "the consumers to return after the cancel", done)
 		}
 	})
 	testwait.Eventually(t, "the event applied again after its failed apply", func() bool {
@@ -302,9 +293,8 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		defer mu.Unlock()
 		return len(applied) >= 2
 	})
-	// Stopping the consumer waits for the redelivery's transaction to end.
 	cancel()
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 		t.Fatal(err)
 	}
 	stopped = true
@@ -315,7 +305,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		t.Fatalf("the redelivery applied %s handed over %t at seq %d, want backlog, the label off, at seq 6, as Dispatch now shows it", again.Status, again.HandedOver, again.Seq)
 	}
 	var got *record.Issue
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		got, err = records.Issue(ctx, tx, "LEGION-310")
 		return err
@@ -327,7 +317,14 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	}
 }
 
-// applyFunc is an intake.Handler of one function.
+func hangGuardAckWait(t *testing.T) time.Duration {
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return 2 * testwait.DefaultSpan
+	}
+	return time.Until(deadline)
+}
+
 type applyFunc func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error)
 
 func (f applyFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {

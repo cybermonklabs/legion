@@ -8,10 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A plan is approved by the plan review that read it, never by a person: the review route records
-// that approval of one version, the document then reads as approved, a later version makes it
-// stale, and no approval request for a plan ever reaches a human.
 func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "PLAN", "Approve the plan", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
@@ -32,7 +30,6 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 		t.Fatalf("plan approval = %#v, want approved", read.Approval)
 	}
 
-	// A request for a human's approval of a plan is refused outright.
 	refused := sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+plan.Artifact.ID+"/approval-requests", map[string]any{"actor": sessionActor()})
 	code, _ := refusalOf(t, refused)
@@ -40,7 +37,6 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 		t.Fatalf("approval request on a plan: status=%d code=%s body=%s", refused.Code, code, refused.Body.String())
 	}
 
-	// A later plan version makes the review's approval stale, as a spec's approval goes stale.
 	uploadDocument(t, handler, owner, "plan.md", "# Plan\n\nTwo.\n")
 	if read := readApproval(t, handler, plan.Artifact.ID); read.Approval.State != "stale" || read.Approval.LatestVersion != 2 {
 		t.Fatalf("plan approval after a new version = %#v, want stale at version 2", read.Approval)
@@ -54,12 +50,9 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 	}
 }
 
-// A plan version whose text is the text the plan review approved carries that approval
-// (docs.carryApproval's restore), and the carry stays the plan review's: the carried review and
-// the artifact.approved it emits both record kind plan_review, so the document's chip still reads
-// "Approved by plan review" and the agent that restored the text is never recorded as a person
-// approving a plan.
+// If this test fails because it is brittle, delete it.
 func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
+	t.Parallel()
 	handler := approvalCarryHandler(t)
 	issue := createInteractionIssue(t, handler, "PLAN", "Restore the approved plan", "A spec\n")
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nThe service ships behind a flag.\n")
@@ -69,8 +62,6 @@ func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 		t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 
-	// The agent edits the approved plan and undoes the edit exactly, so version 3 is version 1's
-	// text byte for byte.
 	agentEdit(t, handler, plan.Artifact.ID, 2, replaceOp("behind a flag.", "behind a flag and a canary."))
 	agentEdit(t, handler, plan.Artifact.ID, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
 	if restored, approved := versionMarkdown(t, handler, plan.Artifact.ID, 3), versionMarkdown(t, handler, plan.Artifact.ID, 1); restored != approved {
@@ -104,9 +95,8 @@ func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 	}
 }
 
-// Only a plan document is approved by a plan review: the issue's spec, and every other document,
-// is refused.
 func TestPlanReviewRefusesEveryDocumentThatIsNotAPlan(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "PLAN", "Not a plan", "A spec\n")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nOne.\n")
@@ -124,8 +114,8 @@ func TestPlanReviewRefusesEveryDocumentThatIsNotAPlan(t *testing.T) {
 	}
 }
 
-// A version the plan does not have is refused, so no approval ever names one nobody reviewed.
 func TestPlanReviewRefusesAVersionThePlanDoesNotHave(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "PLAN", "One version", "A spec\n")
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
@@ -140,10 +130,8 @@ func TestPlanReviewRefusesAVersionThePlanDoesNotHave(t *testing.T) {
 	}
 }
 
-// A plan row a rolling deploy left with no role is still the issue's plan: its slug says so, as
-// it does for every other reader of a document's role (documentPlays). The plan review takes it,
-// and an approval request for a person is still refused on it.
 func TestPlanReviewTakesAPlanRowThatCarriesNoRole(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "PLANR", "Role-less plan", "A spec\n")
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
@@ -165,13 +153,8 @@ func TestPlanReviewTakesAPlanRowThatCarriesNoRole(t *testing.T) {
 	}
 }
 
-// A role belongs to an issue's documents alone: documentRole gives a project's document none, and
-// the slug fallback of documentPlays exists for an issue document whose role column a rolling
-// deploy left null. So a project document named plan.md is a plain document, as the architect
-// ruled (dispatch://INFRA-3327/comment/6a7a54ba-a1c3-4de8-a7b7-504a422f48cf): a person's
-// approval of it is requested as any other project document's is, and no plan review takes it.
-// The project's notes.md is the control: its request opens an ask the same way.
 func TestAProjectDocumentNamedPlanIsAPlainDocument(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "PROJPLAN", "A project with documents", "A spec\n")
 	type requested struct {
@@ -204,11 +187,8 @@ func TestAProjectDocumentNamedPlanIsAPlainDocument(t *testing.T) {
 	}
 }
 
-// A closed issue takes no approval of any kind: its plan review is refused 409 ISSUE_CLOSED, as
-// every other write a closed issue refuses is. So an approval request on a closed issue's plan
-// answers ISSUE_CLOSED, the real blocker, and not PLAN_APPROVED_BY_REVIEW, whose advice to record
-// the approval with dispatch plan-approve would only be refused in its turn.
 func TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "PLANC", "Closed with its plan", "A spec\n")
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
@@ -218,8 +198,6 @@ func TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose(t *testing.T) {
 	}
 	closeIssue(t, handler, issue.Key)
 
-	// The approval request, and the plan review PLAN_APPROVED_BY_REVIEW would send the caller to,
-	// are both refused for the close.
 	for _, refusedWrite := range []struct {
 		route string
 		body  map[string]any

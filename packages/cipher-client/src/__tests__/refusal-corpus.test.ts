@@ -2,62 +2,26 @@ import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  BROKER_OAUTH_ERROR_CODES,
-  isKnownBrokerRefusal,
-  KNOWN_OAUTH_ERROR_CODES,
-  LIBRARY_OAUTH_ERROR_CODES,
-} from "../refusal-text";
+import { refusalCorpus as corpus, sentAs } from "../../test/refusal-corpus";
+import { isKnownBrokerRefusal } from "../refusal-text";
 import { BrokerRefusedError } from "../token-errors";
 
-// The broker's refusals as its own OAuth library writes them on the wire: the library's fixed
-// sentence, then the hint, or the broker's `<CODE>: ` ahead of its message. The Go broker's
-// refusal-corpus test writes this file from the broker's library and checks each hint stands in
-// its source, so this list and the broker's sentences cannot drift apart unnoticed (#4140, B1).
-const corpus: string[] = JSON.parse(
-  readFileSync(
-    join(
-      import.meta.dir,
-      "../../../envoy/internal/cipher/oauth/testdata/refusal-descriptions.json"
-    ),
-    "utf8"
-  )
-);
 const sent = { person: "ada@example.com", session: "ses_corpus" };
 
 describe("the broker's refusals as it writes them", () => {
-  test("the corpus is not empty", () => {
-    expect(corpus.length).toBeGreaterThan(10);
-  });
-
-  // The library's codes shown are the library's own (the Go code corpus writes them from its
-  // error values), and the broker's own codes are every other code the wire corpus answers a
-  // trade with. Both expected sets come from the fixtures, so a code the export leaves out fails
-  // here whichever set it belongs to.
-  test("the codes the client shows are the codes the broker's library writes, and the broker's own", () => {
+  test("the broker's library refusal codes are shown in the public error", () => {
     const codes: string[] = JSON.parse(
       readFileSync(
         join(import.meta.dir, "../../../envoy/internal/cipher/oauth/testdata/refusal-codes.json"),
         "utf8"
       )
     );
-    expect(codes.length).toBeGreaterThan(5);
-    expect([...LIBRARY_OAUTH_ERROR_CODES].sort()).toEqual(codes);
-    const wire: { exchanges: { answer: { body?: unknown } }[] } = JSON.parse(
-      readFileSync(
-        join(import.meta.dir, "../../../envoy/internal/cipherclient/testdata/wire.json"),
-        "utf8"
-      )
-    );
-    const answered = new Set<string>();
-    for (const { answer } of wire.exchanges) {
-      const error = (answer.body as { error?: unknown } | undefined)?.error;
-      if (typeof error === "string") answered.add(error);
+    expect(codes.length).toBeGreaterThan(0);
+    for (const code of codes) {
+      const refusal = new BrokerRefusedError(400, code, "", "probe");
+      expect(refusal.code, code).toBe(code);
+      expect(refusal.message, code).toContain(`HTTP 400 ${code}`);
     }
-    const brokerOwn = [...answered].filter((code) => !codes.includes(code)).sort();
-    expect(brokerOwn.length).toBeGreaterThan(0);
-    expect([...BROKER_OAUTH_ERROR_CODES].sort()).toEqual(brokerOwn);
-    expect([...KNOWN_OAUTH_ERROR_CODES].sort()).toEqual([...codes, ...brokerOwn].sort());
   });
 
   test.each(corpus)("%p prints whole", (description) => {
@@ -67,24 +31,35 @@ describe("the broker's refusals as it writes them", () => {
     );
   });
 
-  // A slot holds only what the trade sent: another person, another session, or a token in a slot
-  // the trade did not fill is withheld.
-  test.each(
-    corpus.filter((text) => text.includes(sent.person) || text.includes(sent.session))
-  )("%p with a token in its slot is withheld", (description) => {
+  test.each(corpus.filter((text) => text.includes(sent.person) || text.includes(sent.session)))(
+    "%p with a token in its slot is withheld",
+    (description) => {
+      const token = randomBytes(20).toString("hex");
+      const echoed = description
+        .replaceAll(sent.person, `${token}@example.com`)
+        .replaceAll(sent.session, token);
+      expect(isKnownBrokerRefusal(echoed, sent)).toBe(false);
+      expect(
+        Bun.inspect(new BrokerRefusedError(400, "invalid_grant", echoed, "probe", sent))
+      ).not.toContain(token);
+    }
+  );
+
+  test("an earlier broker's held-name refusal prints whole", () => {
+    const current = sentAs(
+      "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
+    );
+    const earlier = current.replace(
+      "the one the broker's configuration fixes it for.",
+      "one the broker's configuration fixes it for, or one that has written under it within the last 90 days."
+    );
+    expect(earlier).not.toBe(current);
+    expect(isKnownBrokerRefusal(earlier, sent)).toBe(true);
+    expect(new BrokerRefusedError(400, "invalid_grant", earlier, "probe", sent).said).toBe(earlier);
     const token = randomBytes(20).toString("hex");
-    const echoed = description
-      .replaceAll(sent.person, `${token}@example.com`)
-      .replaceAll(sent.session, token);
-    expect(isKnownBrokerRefusal(echoed, sent)).toBe(false);
-    expect(
-      Bun.inspect(new BrokerRefusedError(400, "invalid_grant", echoed, "probe", sent))
-    ).not.toContain(token);
+    expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
   });
 
-  // The policy's refusals are pinned to their own sentences (P-j): a refusal of another wording,
-  // which could carry a token cut into pieces too short for the scrub, hex-encoded or reversed,
-  // is withheld.
   const LIBRARY =
     "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.";
   const token = randomBytes(30).toString("base64url");

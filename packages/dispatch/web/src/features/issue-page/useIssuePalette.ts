@@ -1,45 +1,36 @@
-import type { IssueDrafts } from "../issue/useIssueDrafts";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 
-/**
- * The issue actions that are reachable from the command palette alone (`$mod+k`): closing and
- * reopening an issue are too consequential for a single key, and the priority has both the
- * palette and `0`-`3`. Each row runs the same handler and carries the same guard as the control
- * the identity block draws, so a row is offered exactly while that control would take a click.
- *
- * It registers into the `issue` scope the view row pushes (`useIssueKeymap.ts`); it never
- * pushes one of its own.
- */
 export function useIssuePalette({
-  drafts,
   isClosed,
   priorityWrite,
+  requestStatus,
   saving,
 }: {
-  drafts: Pick<IssueDrafts, "requestStatusSubmit">;
   isClosed: boolean;
   priorityWrite: IssuePriorityWrite;
-  /** Whether a write of the issue's own fields (`updateIssue`) is in flight: Close issue and
-   *  Reopen issue, offered while one is, would submit a second, so their menu items refuse it. */
+  requestStatus: (status: string) => void;
   saving: boolean;
 }): void {
   useKeymap("issue", [
     {
+      effect: "moves nothing",
       id: "close",
       keys: [],
       label: "Close issue",
-      run: () => drafts.requestStatusSubmit("done"),
+      run: () => requestStatus("done"),
       when: () => !isClosed && !saving,
     },
     {
+      effect: "moves nothing",
       id: "reopen",
       keys: [],
       label: "Reopen issue",
-      run: () => drafts.requestStatusSubmit("backlog"),
+      run: () => requestStatus("backlog"),
       when: () => isClosed && !saving,
     },
     ...([0, 1, 2, 3] as const).map((level) => ({
+      effect: "moves nothing" as const,
       id: `set-p${level}`,
       keys: [],
       label: `Set priority P${level}`,

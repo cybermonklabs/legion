@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// The renderer skips a read-back that is the same parse as one it made (readsBackUnder):
-// storedMarkdown where the source holds no `~`, since it then reads as inlineMarkdown does, and
-// flankingMarkdown where the stored parse reported no `*` or `_` run that could open or close
-// otherwise under flankingRules (flankingDivergenceKey). Each skipped read must give the nodes and
-// the error the read it stands for gives, and the divergence it reports.
 func FuzzReadBackSkips(f *testing.F) {
 	seeds := []string{
 		`\**x`, `b_*a**`, `***a.****&#32;b*`, `a_b*a_b*`, `**[a](u)**_b_`, `**a~~b**c~~`, `*~~**b~~*`,
@@ -47,7 +42,6 @@ func FuzzReadBackSkips(f *testing.F) {
 	})
 }
 
-// sameRead fails t unless two readers read markdown to equal nodes and errors of the same text.
 func sameRead(t *testing.T, markdown string, labels []string, name string, nodes []*Node, err error, otherName string, otherNodes []*Node, otherErr error) {
 	t.Helper()
 	if errorText(err) != errorText(otherErr) {
@@ -65,10 +59,8 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// A parse reports flanking divergence only where a `*` or `_` run beside another could open or
-// close otherwise under the flanking rules alone, under both readers that report it and with or
-// without footnote definitions after the run.
 func TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		markdown string
 		diverged bool
@@ -91,12 +83,8 @@ func TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer(t *testing.T) {
 	}
 }
 
-// Each reading here renders otherwise if the read-back it needs were skipped: `a*_*` and `*_*a`
-// read back under inlineMarkdown and storedMarkdown as written, but under flankingMarkdown the `*`
-// beside the letter opens or closes nothing, so the letter is written as a character reference; a
-// source holding `~` is read back under storedMarkdown, which pairs `~` runs of either length and
-// reads no `*` run as opening or closing beside a `~`.
 func TestRenderReadsBackUnderEveryReaderASkipCouldMiss(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		doc  *Node

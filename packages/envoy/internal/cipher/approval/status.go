@@ -6,20 +6,9 @@ import (
 	"log/slog"
 	"time"
 
-	"golang.org/x/oauth2"
-
+	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
-
-// What GET /signin/status answers about this page is written from here: a sign-in that
-// completes, a sign-in that fails, and a decision a person makes each write their own fact into
-// the broker's one signin_status row (store.SignInStatus).
-//
-// No write here can fail what it reports on. A sign-in that worked has already made its session,
-// and a decision has already been applied and is already in the record's own event chain; the
-// status is a report about them, so failing the person's sign-in or losing their decision
-// because a report could not be written would trade the thing itself for the account of it. Each
-// failure is logged at WARN instead, which is what a report nobody could write is worth.
 
 // signInFailureCodes are the only reasons a failed sign-in is ever written with. Every one of
 // them is a word this code chose, never a word a provider sent: a provider's own message can
@@ -38,7 +27,10 @@ const (
 	codeUnauthorizedClient  = "unauthorized_client"
 	codeRedirectURIMismatch = "redirect_uri_mismatch"
 	codeInvalidGrant        = "invalid_grant"
-	// The issuer could not be asked at all: its discovery document could not be read.
+	// The issuer could not be asked or could not answer: its discovery document could not be read,
+	// its token endpoint answered the code exchange a 5xx, a 408 or a 429 (oauthrefusal.Outage),
+	// with a body cut off, or not at all, or the key set the ID token is checked against could not
+	// be read, each oidc.ErrIssuerUnavailable.
 	codeIssuerUnreachable = "issuer_unreachable"
 	// From the ID token's own verification (oidc.Reason's classes) and its nonce.
 	codeBadIssuer    = "bad_issuer"
@@ -52,17 +44,13 @@ const (
 
 // signInFailureCode is the code for err, and "" for a failure none of the codes names.
 func signInFailureCode(err error) string {
-	var retrieve *oauth2.RetrieveError
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		return codeIssuerUnreachable
-	case errors.As(err, &retrieve):
-		// The token endpoint's own error code, kept only when it is one of the four named here:
-		// an issuer's word is not this page's vocabulary just because it arrived in the error
-		// field.
-		switch retrieve.ErrorCode {
+	case oauthrefusal.Refusal(err) != "":
+		switch code := oauthrefusal.Refusal(err); code {
 		case codeInvalidClient, codeUnauthorizedClient, codeRedirectURIMismatch, codeInvalidGrant:
-			return retrieve.ErrorCode
+			return code
 		}
 	case errors.Is(err, oidc.ErrIssuer):
 		return codeBadIssuer

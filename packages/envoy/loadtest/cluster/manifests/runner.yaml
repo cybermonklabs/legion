@@ -1,8 +1,3 @@
-# runner.yaml: the pod loadgen runs in: 8 CPU / 16Gi, request = limit, with an emptyDir /work into
-# which cluster.sh copies a static loadgen, seed.json and each step's copy-meta file, and from
-# which it copies each step directory back, then removes it. loadgen runs detached inside it
-# through kubectl exec. A bare pod, so a crash is not hidden by a restart; activeDeadlineSeconds
-# ends it 12 hours after it starts. cluster.sh fills every placeholder from validated values.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -12,6 +7,7 @@ metadata:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: runner
+    theorem.dev/omp-session: __OMP_SESSION__
   annotations:
     cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
 spec:
@@ -26,7 +22,6 @@ spec:
       command: [sleep, infinity]
       workingDir: /work
       env:
-        # loadgen's default root; under -allow-foreign it reads no stack.json from it.
         - name: LOADTEST_ROOT
           value: /work
       resources:

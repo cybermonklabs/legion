@@ -1,20 +1,21 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { IDCandidate } from "../../api/types";
+import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import {
-  badgeLow,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
-import { buildReferencePath, parseDispatchReference, shortForm } from "../refs/routes";
+} from "../../theme/shell-classes";
+import { DeletedBody, EditedMark } from "../refs/PostMarks";
+import { PlainText } from "../refs/plain-text";
+import { postDeletion } from "../refs/post-marks";
+import { parseDispatchReference, referenceHref, shortForm } from "../refs/routes";
+import { EMPTY_CUT } from "../refs/task-comments";
+import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { ItemRoute } from "./useItemLanding";
 
-/** What each kind of match is called, in the words the rest of the page uses for the same
- *  records. A `block` is a block of a document, an `artifact` the document itself. */
 const candidateNoun: Record<IDCandidate["kind"], string> = {
   artifact: "Document",
   ask: "Ask",
@@ -23,9 +24,6 @@ const candidateNoun: Record<IDCandidate["kind"], string> = {
   message: "Message",
 };
 
-/** Where the match stands: the issue that owns it, or the project document it is written on,
- *  read from that document's own reference (`CORE/design-notes`). A match with neither - a
- *  direct message - stands nowhere a reader can be sent, and names none. */
 function ownerOf(candidate: IDCandidate): string | undefined {
   if (candidate.issue_key !== undefined && candidate.issue_key !== "") {
     return candidate.issue_key;
@@ -37,17 +35,6 @@ function ownerOf(candidate: IDCandidate): string | undefined {
   return route === undefined ? candidate.document : shortForm(route);
 }
 
-/**
- * The matches an id written short names, as the server listed them in its refusal
- * (`ID_AMBIGUOUS`): each one's kind, where it stands, and a link whose address carries its whole
- * id, so the reader opens the one they meant and the address they then hold is unambiguous. It
- * is a view of the issue page at the address the reader followed, not a page of its own: there
- * is no address for a list of matches.
- *
- * A match the server gave no address for, a direct message a reader may not open, is listed as
- * its kind alone: nothing is linked to it, and no empty line is drawn where its first line would
- * have been.
- */
 export function ItemMatchList({
   candidates,
   route,
@@ -81,10 +68,9 @@ export function ItemMatchList({
 
 function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
   const reference = candidate.ref === "" ? undefined : parseDispatchReference(candidate.ref);
+  const href = reference === undefined ? undefined : referenceHref(reference);
   const owner = ownerOf(candidate);
-  // The first line tells two matches apart; where the server gave none, the whole id does, so
-  // the link always has words of its own.
-  const words = candidate.first_line ?? "";
+  const deleted = postDeletion(candidate);
   return (
     <li className="min-w-0">
       <div
@@ -96,13 +82,33 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
         {owner === undefined ? null : (
           <span className="min-w-0 [overflow-wrap:anywhere]">{owner}</span>
         )}
+        <EditedMark at={candidate.edited_at} deleted={deleted} />
       </div>
-      {reference === undefined ? null : (
+      {href === undefined ? null : (
         <Link
           className={`block min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-          to={buildReferencePath(reference)}
+          to={href}
         >
-          {words === "" ? candidate.id : words}
+          {deleted !== null ? (
+            <DeletedBody deleted={deleted} />
+          ) : candidate.kind === "artifact" ? (
+            candidate.first_line || candidate.id
+          ) : (
+            <PlainText
+              taskComments={EMPTY_CUT}
+              markdown={candidate.first_line}
+              source={textSourceOf(
+                textSourceKind(candidate.kind),
+                candidate.id,
+                candidate.issue_key
+              )}
+              surface="item-match-first-line"
+              tree={candidate.first_line_tree}
+            >
+              {}
+              {(line) => (line ?? candidate.first_line) || candidate.id}
+            </PlainText>
+          )}
         </Link>
       )}
     </li>

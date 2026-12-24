@@ -6,34 +6,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// crossProjectRaceRounds is how many times each concurrent scenario below is replayed. The
-// writers race each other once the lock they meet on lets them through, so one round can miss
-// the interleaving that matters; each round clears the ring and lays its committed edges again
-// first.
 const crossProjectRaceRounds = 8
 
-// dependencyEdge is one `blocked_by` link, written as the issue that waits and the issue it
-// waits on.
 type dependencyEdge struct{ issue, target string }
 
-// TestBlockedByCrossesAProjectAndStillRefusesACycle: a `blocked_by` target may be an issue of
-// another project, so an issue that waits on work tracked elsewhere can record that wait
-// (INFRA-3036). Every refusal that stood before stands across projects too — a ring, a child
-// waiting on its parent, a parent waiting on its descendant and an issue waiting on itself —
-// and concurrent writers that would close a ring between projects meet on the deployment-wide
-// dependency lock every dependency write takes exclusively, so each ends with the write applied
-// or with the cycle refusal, never with a deadlock and never with the ring committed — the pair
-// whose every target is its own project's included, which shares no project lock with the other
-// and has nothing but that one lock to order it. A caller whose credential names one project is
-// still refused a target outside it.
 func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	alpha := createListedIssues(t, handler, "ALPHA", 8)
 	beta := createListedIssues(t, handler, "BETA", 8)
@@ -98,8 +85,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 	}
 
-	// A link into another project round-trips: it is read back on the issue, named on the event
-	// the write appended, cleared again, and made at creation as well as by a patch.
 	setBlockers("wait on another project's issue", alpha[0], []string{beta[0]})
 	if got := blockedBy(alpha[0]); !slices.Equal(got, []string{beta[0]}) {
 		t.Fatalf("blocked_by of %s = %v, want %v", alpha[0], got, []string{beta[0]})
@@ -122,9 +107,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Fatalf("created blocked_by = %v, want %v", got, []string{beta[1]})
 	}
 
-	// What stays refused. The cycle walk is project-blind, so a ring of two cross-project links
-	// is refused exactly as one inside a project is; a parent cannot cross a project, so the
-	// parent rules are read inside one.
 	setBlockers("the first half of a cross-project ring", alpha[1], []string{beta[2]})
 	expectRefusal("a ring of two cross-project links", patchBlockers(beta[2], []string{alpha[1]}),
 		http.StatusConflict, "DEPENDENCY_CYCLE")
@@ -158,8 +140,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 		return true
 	}
-	// expectWriteOrCycle holds a racing write's answer to 200 or 409 DEPENDENCY_CYCLE: any other
-	// answer is a deadlock or a lost write wearing a refusal's clothes.
 	expectWriteOrCycle := func(name string, round int, response *httptest.ResponseRecorder) {
 		t.Helper()
 		if response.Code == http.StatusOK {
@@ -171,8 +151,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		t.Fatalf("%s round %d: status=%d body=%s, want 200 or 409 DEPENDENCY_CYCLE",
 			name, round, response.Code, response.Body.String())
 	}
-	// raceOverRing lays the ring's committed edges, then runs writes at once and holds each
-	// answer to what expectWriteOrCycle allows. The ring itself must never be whole afterwards.
 	raceOverRing := func(name string, ring, committed, writes []dependencyEdge) {
 		t.Helper()
 		for round := range crossProjectRaceRounds {
@@ -199,17 +177,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			}
 		}
 	}
-	// raceOverRingJoinedUnderTheLock is raceOverRing for the pair no project lock orders: two
-	// writers whose every target is its own project's, in two different projects, which only the
-	// committed cross-project edges join into one component. A gate transaction of the test's own
-	// stands in for the cross-project writers those edges come from: it holds the deployment-wide
-	// dependency lock exclusively, as such a write does, waits until both writers have queued
-	// behind it — which is past every read either makes with no lock held — writes their edges,
-	// and commits, so the edges and the lock are released together. Each writer therefore walks a
-	// graph that gained the joining edges after it read anything outside a lock, which is the
-	// ordering a protocol deciding its lock from such a read would walk into. The edges are
-	// written as SQL rather than through the API because an API write of them would queue behind
-	// this very gate.
 	raceOverRingJoinedUnderTheLock := func(name string, ring, committed, writes []dependencyEdge) {
 		t.Helper()
 		for round := range crossProjectRaceRounds {
@@ -252,8 +219,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 	}
 
-	// Three writers closing a ring over three projects, each write crossing a boundary: the
-	// deployment-wide lock is what they meet on.
 	threeWay := []dependencyEdge{
 		{alpha[3], beta[3]},
 		{beta[3], gamma[0]},
@@ -261,9 +226,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 	raceOverRing("a ring over three projects", threeWay, nil, threeWay)
 
-	// One cross-project writer and one writer whose every target is its own project's, over a
-	// committed edge that closes the ring through the other project: the deployment lock orders
-	// them, and so would the project lock they share.
 	mixed := []dependencyEdge{
 		{alpha[4], beta[4]},
 		{beta[4], alpha[5]},
@@ -273,12 +235,6 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		[]dependencyEdge{{beta[4], alpha[5]}},
 		[]dependencyEdge{{alpha[4], beta[4]}, {alpha[5], alpha[4]}})
 
-	// Two writers whose every target is its own project's, in two different projects, over
-	// committed cross-project edges that join their components. Neither write crosses a boundary
-	// and the two share no project, so no project lock holds them apart and the deployment lock
-	// is all there is: a protocol that took it shared for a write whose own targets stay inside
-	// one project would let both commit and close the ring, since the edges that join them land
-	// after each has read anything it reads unlocked.
 	joined := []dependencyEdge{
 		{alpha[6], beta[5]},
 		{beta[5], beta[6]},
@@ -289,7 +245,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		[]dependencyEdge{{alpha[6], beta[5]}, {beta[6], alpha[7]}},
 		[]dependencyEdge{{beta[5], beta[6]}, {alpha[7], alpha[6]}})
 
-	t.Run("a credential that names one project is refused a target outside it", func(t *testing.T) {
+	t.Run("a credential that names one project links a target of another project on create, on a PATCH, and on a PATCH that keeps it", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
 		const token = "a-token-linking-across-projects"
@@ -311,41 +267,727 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			}
 			return decodeBody[model.Issue](t, response).Key
 		}
+		readBlockedBy := func(t *testing.T, key string) []string {
+			t.Helper()
+			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)
+			if read.Code != http.StatusOK {
+				t.Fatalf("read %s: status=%d body=%s", key, read.Code, read.Body.String())
+			}
+			return decodeBody[model.Issue](t, read).BlockedBy
+		}
+		patchBlockedBy := func(t *testing.T, key string, targets []string) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+key, token, map[string]any{
+				"blocked_by": targets,
+			}))
+		}
 		createProject(brokerTestProject)
 		createProject("OTH")
 		own := createIssue(brokerTestProject, "Its own project's issue")
+		kept := createIssue(brokerTestProject, "An issue already waiting on another project")
 		sibling := createIssue(brokerTestProject, "Another issue of its own project")
 		outside := createIssue("OTH", "An issue of another project")
-
-		refused := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{
+		if laid := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+kept, map[string]any{
 			"blocked_by": []string{outside},
-		}))
-		if refused.Code != http.StatusForbidden {
-			t.Fatalf("a scoped caller linking across projects: status=%d body=%s, want 403", refused.Code, refused.Body.String())
-		}
-		refusal := decodeBody[refusalAnswer](t, refused)
-		if refusal.Code != codeProjectScope {
-			t.Fatalf("refusal = %+v, want %s", refusal, codeProjectScope)
-		}
-		if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "OTH") {
-			t.Fatalf("refusal %q names neither the project the credential covers (%s) nor the target's (OTH)",
-				refusal.Error, brokerTestProject)
-		}
-		read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil)
-		if got := decodeBody[model.Issue](t, read).BlockedBy; len(got) != 0 {
-			t.Fatalf("the refused write left blocked_by = %v, want []", got)
+		}); laid.Code != http.StatusOK {
+			t.Fatalf("a person links %s to %s: status=%d body=%s", kept, outside, laid.Code, laid.Body.String())
 		}
 
-		// The same caller still links inside its own project, so what is refused is the target
-		// outside the credential's project and not the route.
-		allowed := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{
-			"blocked_by": []string{sibling},
-		}))
-		if allowed.Code != http.StatusOK {
-			t.Fatalf("a scoped caller linking inside its own project: status=%d body=%s", allowed.Code, allowed.Body.String())
+		t.Run("an issue made with the link is 201", func(t *testing.T) {
+			created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+				"project": brokerTestProject, "title": "Made waiting on another project", "spec": "# Spec",
+				"blocked_by": []string{outside}, "force": true,
+			}))
+			if created.Code != http.StatusCreated {
+				t.Fatalf("a scoped caller making an issue that waits on %s: status=%d body=%s, want 201",
+					outside, created.Code, created.Body.String())
+			}
+			made := decodeBody[model.Issue](t, created).Key
+			if got := readBlockedBy(t, made); !slices.Equal(got, []string{outside}) {
+				t.Fatalf("blocked_by of %s read back = %v, want %v", made, got, []string{outside})
+			}
+		})
+
+		t.Run("a PATCH that sets the link is 200", func(t *testing.T) {
+			if set := patchBlockedBy(t, own, []string{outside}); set.Code != http.StatusOK {
+				t.Fatalf("a scoped caller linking %s to %s: status=%d body=%s, want 200", own, outside, set.Code, set.Body.String())
+			}
+			if got := readBlockedBy(t, own); !slices.Equal(got, []string{outside}) {
+				t.Fatalf("blocked_by of %s read back = %v, want %v", own, got, []string{outside})
+			}
+		})
+
+		t.Run("a PATCH that writes again a list keeping the link, with one more target, is 200", func(t *testing.T) {
+			want := []string{outside, sibling}
+			slices.Sort(want)
+			if written := patchBlockedBy(t, kept, want); written.Code != http.StatusOK {
+				t.Fatalf("a scoped caller writing %v again on %s: status=%d body=%s, want 200", want, kept, written.Code, written.Body.String())
+			}
+			if got := readBlockedBy(t, kept); !slices.Equal(got, want) {
+				t.Fatalf("blocked_by of %s read back = %v, want %v", kept, got, want)
+			}
+		})
+
+		t.Run("a link to an issue that does not exist is 400 BLOCKED_BY_INPUT", func(t *testing.T) {
+			const missing = "OTH-999"
+			refused := patchBlockedBy(t, sibling, []string{missing})
+			if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || !strings.Contains(text, missing) {
+				t.Fatalf("a scoped caller linking %s to %s: status=%d body=%s, want 400 BLOCKED_BY_INPUT naming %s",
+					sibling, missing, refused.Code, refused.Body.String(), missing)
+			}
+			if got := readBlockedBy(t, sibling); len(got) != 0 {
+				t.Fatalf("the refused write left blocked_by of %s = %v, want []", sibling, got)
+			}
+		})
+	})
+}
+
+type foreignChildOpenAnswer struct {
+	Code   string `json:"code"`
+	Error  string `json:"error"`
+	Issues []struct {
+		Key     string `json:"key"`
+		Project string `json:"project"`
+		Status  string `json:"status"`
+	} `json:"issues"`
+}
+
+func TestAnAcceptanceWriteWaitsForAnOpenChildOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	core := createListedIssues(t, handler, "CORE", 4)
+	side := createListedIssues(t, handler, "SIDE", 1)
+	parent, child := core[0], side[0]
+	if _, err := database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, parent, child); err != nil {
+		t.Fatalf("put %s under %s: %v", child, parent, err)
+	}
+	patch := func(t *testing.T, key string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice")
+	}
+	setStatus := func(t *testing.T, key, status string) {
+		t.Helper()
+		if response := patch(t, key, map[string]any{"status": status}); response.Code != http.StatusOK {
+			t.Fatalf("set %s to %s: status=%d body=%s", key, status, response.Code, response.Body.String())
 		}
-		if got := decodeBody[model.Issue](t, allowed).BlockedBy; !slices.Equal(got, []string{sibling}) {
-			t.Fatalf("blocked_by = %v, want %v", got, []string{sibling})
+	}
+	statusOf := func(t *testing.T, key string) string {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response).Status
+	}
+
+	for _, row := range []struct{ child, write string }{
+		{"triage", "retro"},
+		{"triage", "done"},
+		{"in_progress", "retro"},
+	} {
+		t.Run(row.write+" over a child of another project in "+row.child+" is refused", func(t *testing.T) {
+			setStatus(t, parent, "in_progress")
+			setStatus(t, child, row.child)
+			response := patch(t, parent, map[string]any{"status": row.write, "refuse_open_foreign_children": true})
+			if response.Code != http.StatusConflict {
+				t.Fatalf("status=%d body=%s, want 409 FOREIGN_CHILD_OPEN", response.Code, response.Body.String())
+			}
+			refusal := decodeBody[foreignChildOpenAnswer](t, response)
+			got := make([]string, 0, len(refusal.Issues))
+			for _, issue := range refusal.Issues {
+				got = append(got, issue.Key+" "+issue.Project+" "+issue.Status)
+			}
+			want := []string{child + " SIDE " + row.child}
+			if refusal.Code != "FOREIGN_CHILD_OPEN" || !slices.Equal(got, want) || !strings.Contains(refusal.Error, child) {
+				t.Fatalf("refusal %+v, want FOREIGN_CHILD_OPEN naming %v", refusal, want)
+			}
+			if got := statusOf(t, parent); got != "in_progress" {
+				t.Fatalf("the refused write left %s in %s, want in_progress", parent, got)
+			}
+		})
+	}
+
+	for _, row := range []struct {
+		what, child string
+		field       bool
+	}{
+		{"a child of another project in icebox, which a parent does not count as open", "icebox", true},
+		{"a done child of another project", "done", true},
+		{"an open child of another project, written with no field, as a person writes", "triage", false},
+	} {
+		t.Run("retro over "+row.what+" is taken", func(t *testing.T) {
+			setStatus(t, parent, "in_progress")
+			setStatus(t, child, row.child)
+			body := map[string]any{"status": "retro"}
+			if row.field {
+				body["refuse_open_foreign_children"] = true
+			}
+			if response := patch(t, parent, body); response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			if got := statusOf(t, parent); got != "retro" {
+				t.Fatalf("the write left %s in %s, want retro", parent, got)
+			}
+		})
+	}
+
+	t.Run("retro over an open child of the issue's own project is taken", func(t *testing.T) {
+		ownParent, ownChild := core[2], core[3]
+		if response := patch(t, ownChild, map[string]any{"parent": ownParent}); response.Code != http.StatusOK {
+			t.Fatalf("put %s under %s: status=%d body=%s", ownChild, ownParent, response.Code, response.Body.String())
+		}
+		setStatus(t, ownChild, "in_progress")
+		if response := patch(t, ownParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true}); response.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
 		}
 	})
+}
+
+func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	core := createListedIssues(t, handler, "CORE", 1)
+	for _, body := range []map[string]any{
+		{"status": "in_progress", "refuse_open_foreign_children": true},
+		{"title": "Retitled", "refuse_open_foreign_children": true},
+	} {
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0], body, "alice")
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_ISSUE"`) {
+			t.Fatalf("%v: status=%d body=%s, want 400 INVALID_ISSUE", body, response.Code, response.Body.String())
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	core := createListedIssues(t, handler, "CORE", 2)
+	gate, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if err := lockDeploymentIssueDependencies(context.Background(), gate); err != nil {
+		t.Fatal(err)
+	}
+	plain := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		plain <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[1], map[string]any{"status": "retro"}, "alice")
+	}()
+	if response := awaitResponse(t, plain); response.Code != http.StatusOK {
+		t.Fatalf("a status write with no field while the dependency lock is held: status=%d body=%s", response.Code, response.Body.String())
+	}
+	waiting := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		waiting <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[0], map[string]any{
+			"status": "retro", "refuse_open_foreign_children": true,
+		}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 1)
+	select {
+	case response := <-waiting:
+		t.Fatalf("the acceptance write was answered while the dependency lock was held: status=%d body=%s", response.Code, response.Body.String())
+	default:
+	}
+	if err := gate.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if response := awaitResponse(t, waiting); response.Code != http.StatusOK {
+		t.Fatalf("the acceptance write after the lock's release: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func createIssueUnder(t *testing.T, handler http.Handler, project, title, parent string, fields map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{"project": project, "title": title, "force": true}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	for name, value := range fields {
+		body[name] = value
+	}
+	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+}
+
+func createdIssue(t *testing.T, what string, response *httptest.ResponseRecorder) model.Issue {
+	t.Helper()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("%s: status=%d body=%s, want 201", what, response.Code, response.Body.String())
+	}
+	return decodeBody[model.Issue](t, response)
+}
+
+func patchIssueParent(t *testing.T, handler http.Handler, key, parent string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": parent}, "alice")
+}
+
+func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	alpha := createListedIssues(t, handler, "ALPHA", 3)
+	beta := createListedIssues(t, handler, "BETA", 3)
+
+	created := createdIssue(t, "a create under a parent of another project",
+		createIssueUnder(t, handler, "BETA", "Delivers part of another project's issue", alpha[0], nil))
+	if created.Parent == nil || *created.Parent != alpha[0] {
+		t.Fatalf("created %s with parent %v, want %s", created.Key, created.Parent, alpha[0])
+	}
+
+	moved := patchIssueParent(t, handler, beta[1], alpha[1])
+	if moved.Code != http.StatusOK {
+		t.Fatalf("move %s under %s: status=%d body=%s, want 200", beta[1], alpha[1], moved.Code, moved.Body.String())
+	}
+	if parent := decodeBody[model.Issue](t, moved).Parent; parent == nil || *parent != alpha[1] {
+		t.Fatalf("moved %s has parent %v, want %s", beta[1], parent, alpha[1])
+	}
+	listed := false
+	for _, child := range readIssueChildren(t, handler, alpha[1]) {
+		listed = listed || child.Key == beta[1]
+	}
+	if !listed {
+		t.Fatalf("%s does not list %s among its children", alpha[1], beta[1])
+	}
+	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+alpha[1]+"/events", nil, "alice")
+	if events.Code != http.StatusOK {
+		t.Fatalf("read the events of %s: status=%d body=%s", alpha[1], events.Code, events.Body.String())
+	}
+	heard := false
+	for _, event := range decodeBody[[]struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ChildKey string `json:"child_key"`
+		} `json:"payload"`
+	}](t, events) {
+		heard = heard || (event.Type == "child.added" && event.Payload.ChildKey == beta[1])
+	}
+	if !heard {
+		t.Fatalf("no child.added of %s names %s", alpha[1], beta[1])
+	}
+
+	if response := patchIssueParent(t, handler, beta[2], alpha[2]); response.Code != http.StatusOK {
+		t.Fatalf("move %s under %s: status=%d body=%s, want 200", beta[2], alpha[2], response.Code, response.Body.String())
+	}
+	ring := patchIssueParent(t, handler, alpha[2], beta[2])
+	if ring.Code != http.StatusConflict || !strings.Contains(ring.Body.String(), `"code":"PARENT_INPUT"`) ||
+		!strings.Contains(ring.Body.String(), "would create a cycle") {
+		t.Fatalf("a ring of parents through two projects: status=%d body=%s, want 409 PARENT_INPUT would create a cycle",
+			ring.Code, ring.Body.String())
+	}
+
+	chain := []string{createdIssue(t, "the chain's root",
+		createIssueUnder(t, handler, "ALPHA", "The root of a chain over two projects", "", nil)).Key}
+	for link := 1; link <= 32; link++ {
+		project := "ALPHA"
+		if link%2 == 1 {
+			project = "BETA"
+		}
+		chain = append(chain, createdIssue(t, "link "+strconv.Itoa(link)+" of the chain",
+			createIssueUnder(t, handler, project, "Link "+strconv.Itoa(link)+" of a chain over two projects", chain[link-1], nil)).Key)
+	}
+	deeper := createIssueUnder(t, handler, "ALPHA", "One link past the cap", chain[32], nil)
+	if deeper.Code != http.StatusConflict || !strings.Contains(deeper.Body.String(), `"code":"PARENT_INPUT"`) ||
+		!strings.Contains(deeper.Body.String(), "at most 32 links") {
+		t.Fatalf("a create 33 links below its root: status=%d body=%s, want 409 PARENT_INPUT", deeper.Code, deeper.Body.String())
+	}
+	lifted := patchIssueParent(t, handler, chain[0], alpha[0])
+	if lifted.Code != http.StatusConflict || !strings.Contains(lifted.Body.String(), `"code":"PARENT_INPUT"`) ||
+		!strings.Contains(lifted.Body.String(), "at most 32 links") {
+		t.Fatalf("moving the chain's root under %s: status=%d body=%s, want 409 PARENT_INPUT", alpha[0], lifted.Code, lifted.Body.String())
+	}
+}
+
+func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	alpha := createListedIssues(t, handler, "ALPHA", 1)[0]
+	beta := createListedIssues(t, handler, "BETA", 1)[0]
+	parentOf := func(key string) string {
+		t.Helper()
+		return valueOrNone(readTestIssue(t, handler, key).Parent)
+	}
+	clearParent := func(key string) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": nil}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("clear %s's parent: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+	}
+	for round := range crossProjectRaceRounds {
+		clearParent(alpha)
+		clearParent(beta)
+		start := make(chan struct{})
+		responses := make(chan *httptest.ResponseRecorder, 2)
+		for _, move := range []struct{ key, parent string }{{alpha, beta}, {beta, alpha}} {
+			go func() {
+				<-start
+				responses <- patchIssueParent(t, handler, move.key, move.parent)
+			}()
+		}
+		close(start)
+		taken, refused := 0, 0
+		for range 2 {
+			response := awaitResponse(t, responses)
+			switch {
+			case response.Code == http.StatusOK:
+				taken++
+			case response.Code == http.StatusConflict && (strings.Contains(response.Body.String(), `"code":"PARENT_INPUT"`) ||
+				strings.Contains(response.Body.String(), `"code":"DEPENDENCY_CYCLE"`)):
+				refused++
+			default:
+				t.Fatalf("round %d: status=%d body=%s, want 200 or a 409 cycle refusal", round, response.Code, response.Body.String())
+			}
+		}
+		if taken != 1 || refused != 1 {
+			t.Fatalf("round %d: %d reparents taken and %d refused, want one of each", round, taken, refused)
+		}
+		if parentOf(alpha) == beta && parentOf(beta) == alpha {
+			t.Fatalf("round %d: the ring %s → %s → %s committed", round, alpha, beta, alpha)
+		}
+	}
+}
+
+func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"parent", "blocked_by"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRigOn(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t), settle: time.Hour})
+			caller := newBrokerCaller(t)
+			for _, project := range []string{"ALPHA", "BETA"} {
+				if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+					t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
+				}
+			}
+			createIssue := func(project, title string) string {
+				t.Helper()
+				return createdIssue(t, "create "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": project, "title": title, "spec": "# Spec", "force": true,
+				})).Key
+			}
+			approved := createIssue("ALPHA", "Another project's approved issue")
+			own := createIssue("BETA", "Its own project's issue")
+			const token = "a-token-scoped-to-beta"
+			answer := liveNamedToken(caller.jkt)
+			answer.Projects = []string{"BETA"}
+			rig.broker.Says(token, answer)
+			var value any = approved
+			want := []string{approved}
+			named := func(issue model.Issue) []string {
+				if issue.Parent == nil {
+					return nil
+				}
+				return []string{*issue.Parent}
+			}
+			if field == "blocked_by" {
+				value = []string{approved}
+				named = func(issue model.Issue) []string { return issue.BlockedBy }
+			}
+			nearCopyChecks := func() int {
+				t.Helper()
+				var count int
+				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from near_copy_checks`).Scan(&count); err != nil {
+					t.Fatalf("count the near-copy checks: %v", err)
+				}
+				return count
+			}
+
+			filed := createdIssue(t, "a scoped create that names "+field+" "+approved, rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+				"project": "BETA", "title": "Filed against another project's issue", "spec": "# Spec", field: value, "force": true,
+			})))
+			if filed.Project != "BETA" || !slices.Equal(named(filed), want) {
+				t.Fatalf("the scoped create made %s of project %s with %s %v, want an issue of BETA with %s %v", filed.Key, filed.Project, field, named(filed), field, want)
+			}
+			createdIssue(t, "the issue a near copy copies", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
+			}))
+			checksBefore := nearCopyChecks()
+			nearCopy := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+				"project": "BETA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe, field: value,
+			}))
+			requireDuplicateRefusal(t, nearCopy)
+			if after := nearCopyChecks(); after != checksBefore+1 {
+				t.Fatalf("the gate's refusal took near_copy_checks from %d rows to %d, want one more", checksBefore, after)
+			}
+
+			set := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{field: value}))
+			if set.Code != http.StatusOK {
+				t.Fatalf("a scoped PATCH that sets %s %v: status=%d body=%s, want 200", field, want, set.Code, set.Body.String())
+			}
+			if got := named(decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil))); !slices.Equal(got, want) {
+				t.Fatalf("the scoped PATCH left %s with %s %v, want %v", own, field, got, want)
+			}
+			closer := createdIssue(t, "create the issue a scoped caller closes", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "BETA", "title": "An issue a scoped caller closes", "spec": closeDecision, "force": true,
+			}))
+			asks := func() int {
+				t.Helper()
+				var count int
+				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1`, closer.Key).Scan(&count); err != nil {
+					t.Fatalf("count %s's asks: %v", closer.Key, err)
+				}
+				return count
+			}
+			asksBefore := asks()
+			closed := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+closer.Key, token, map[string]any{
+				field: value, "status": "done",
+			}))
+			if closed.Code != http.StatusOK {
+				t.Fatalf("a scoped close that sets %s %v: status=%d body=%s, want 200", field, want, closed.Code, closed.Body.String())
+			}
+			if issue := decodeBody[model.Issue](t, closed); issue.Status != "done" || !slices.Equal(named(issue), want) {
+				t.Fatalf("the close left %s %s with %s %v, want done with %s %v", closer.Key, issue.Status, field, named(issue), field, want)
+			}
+			if after := asks(); after != asksBefore+1 {
+				t.Fatalf("the close left %s with %d asks, want the %d its settlement opens", closer.Key, after, asksBefore+1)
+			}
+		})
+	}
+}
+
+func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	for _, project := range []string{"ALPHA", "BETA"} {
+		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
+		}
+	}
+	approved := createdIssue(t, "create another project's approved issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "ALPHA", "title": "Another project's approved issue", "spec": "# Spec", "force": true,
+	})).Key
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+approved, "verification.md", twoChecks)
+	underAlpha := createdIssue(t, "create a BETA issue under ALPHA's", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BETA", "title": "Records on another project's check", "parent": approved, "force": true,
+	})).Key
+	const token = "a-token-scoped-to-beta"
+	answer := liveNamedToken(caller.jkt)
+	answer.Projects = []string{"BETA"}
+	rig.broker.Says(token, answer)
+
+	resultsOn := func(issue string) int {
+		t.Helper()
+		var count int
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select count(*) from check_results where check_issue_key = $1`, issue).Scan(&count); err != nil {
+			t.Fatalf("count the results on %s's checks: %v", issue, err)
+		}
+		return count
+	}
+	record := func(what, issue string) displaymodel.CheckResult {
+		t.Helper()
+		before := resultsOn(approved)
+		recorded := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token,
+			resultBody("k1", "pass", newHeadCommit, nil)))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s, want 201", what, recorded.Code, recorded.Body.String())
+		}
+		if after := resultsOn(approved); after != before+1 {
+			t.Fatalf("%s took %s's checks from %d results to %d, want one more", what, approved, before, after)
+		}
+		return decodeBody[recordedResult](t, recorded).Result
+	}
+
+	result := record("a scoped result on another project's check, through its own project's issue", underAlpha)
+	retracted := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/results/"+result.ID+"/retract", token, map[string]any{
+		"reason": "The run was against the wrong commit.",
+	}))
+	if retracted.Code != http.StatusCreated {
+		t.Fatalf("a scoped retraction on another project's check: status=%d body=%s, want 201", retracted.Code, retracted.Body.String())
+	}
+	if _, held := storedRetraction(t, rig.database, result.ID); !held {
+		t.Fatalf("the scoped retraction left no retraction of %s", result.ID)
+	}
+	if events := retractionEventsOn(t, rig.database, approved); events != 1 {
+		t.Fatalf("the scoped retraction appended %d result.retracted events on %s, want one", events, approved)
+	}
+	record("a scoped result recorded on another project's issue itself", approved)
+}
+
+func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	for _, project := range []string{"ALPHA", "BETA"} {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": project, "name": project,
+		}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
+		}
+	}
+	for project, repo := range map[string]string{"ALPHA": "acme/alpha-default", "BETA": "acme/beta"} {
+		setDefaultRepository(t, handler, project, repo)
+	}
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values
+			('ALPHA', 1, 'acme/alpha-model', 'main', 1, '{"kind":"system","id":"test"}'),
+			('BETA', 1, 'acme/beta-model', 'main', 1, '{"kind":"system","id":"test"}')`,
+		`insert into architecture_snapshots (id, project_key, commit, files) values (901, 'ALPHA', 'c1', '{}'), (902, 'BETA', 'c1', '{}')`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
+			('ALPHA', 'web', 'Web', '', null, 901, 1), ('BETA', 'web', 'Web', '', null, 902, 1)`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("seed the architecture models: %v\n%s", err, statement)
+		}
+	}
+	everyValue := map[string]any{
+		"components": map[string]any{"mode": "explicit", "ids": []string{"web"}},
+		"labels":     []string{"legion"},
+	}
+	withRepo := func(repo string) map[string]any {
+		fields := map[string]any{"repo": repo}
+		for name, value := range everyValue {
+			fields[name] = value
+		}
+		return fields
+	}
+	alphaRoot := createdIssue(t, "ALPHA's root", createIssueUnder(t, handler, "ALPHA", "Approved work of ALPHA", "", withRepo("acme/alpha"))).Key
+
+	sessionCreate := func(project, title, parent string) (string, *testWriteAdvice) {
+		t.Helper()
+		response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": title, "parent": parent, "force": true,
+			"components": map[string]any{"mode": "inherit"},
+			"actor":      adviceSessionActor("session-across-projects"),
+		})
+		advice := adviceFromResponse(t, response.Code, response.Body.String())
+		return decodeBody[model.Issue](t, response).Key, advice
+	}
+	betaChild, betaChildAdvice := sessionCreate("BETA", "Delivers part of ALPHA's work", alphaRoot)
+	alphaChild, alphaChildAdvice := sessionCreate("ALPHA", "A child of ALPHA's own", alphaRoot)
+	betaGrandchild := createdIssue(t, "BETA's grandchild of ALPHA's root", createIssueUnder(t, handler, "BETA", "Under the child of another project", betaChild, nil)).Key
+	alphaGrandchild := createdIssue(t, "ALPHA's grandchild", createIssueUnder(t, handler, "ALPHA", "A grandchild of ALPHA's own", alphaChild, nil)).Key
+
+	betaBack := createdIssue(t, "BETA's issue that comes back", createIssueUnder(t, handler, "BETA", "Back in BETA", "", nil)).Key
+	betaTop := createdIssue(t, "BETA's top", createIssueUnder(t, handler, "BETA", "BETA's own top", "", withRepo("acme/beta4"))).Key
+	alphaBetween := createdIssue(t, "ALPHA's issue between", createIssueUnder(t, handler, "ALPHA", "ALPHA between two BETA issues", betaTop, nil)).Key
+	if response := patchIssueParent(t, handler, betaBack, alphaBetween); response.Code != http.StatusOK {
+		t.Fatalf("move %s under %s: status=%d body=%s, want 200", betaBack, alphaBetween, response.Code, response.Body.String())
+	}
+
+	legionManaged := func(key string) bool {
+		t.Helper()
+		tx, err := database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		managed, err := legionManagedStatus(context.Background(), tx, key)
+		if err != nil {
+			t.Fatalf("read who owns the status of %s: %v", key, err)
+		}
+		return managed
+	}
+	type tree struct {
+		Components []struct {
+			ID     string `json:"id"`
+			Issues []struct {
+				Key      string `json:"key"`
+				Attached string `json:"attached"`
+			} `json:"issues"`
+		} `json:"components"`
+		Unassigned []struct {
+			Key string `json:"key"`
+		} `json:"unassigned"`
+	}
+	readTree := func(project string) tree {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/architecture", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s's architecture: status=%d body=%s", project, response.Code, response.Body.String())
+		}
+		return decodeBody[tree](t, response)
+	}
+	trees := map[string]tree{"ALPHA": readTree("ALPHA"), "BETA": readTree("BETA")}
+	owner := func(project, key string) (string, bool) {
+		t.Helper()
+		attached := ""
+		for _, component := range trees[project].Components {
+			for _, issue := range component.Issues {
+				if component.ID == "web" && issue.Key == key {
+					attached = issue.Attached
+				}
+			}
+		}
+		unassigned := false
+		for _, issue := range trees[project].Unassigned {
+			unassigned = unassigned || issue.Key == key
+		}
+		return attached, unassigned
+	}
+
+	for _, want := range []struct {
+		key, project, is string
+		repo             string
+		inheritedFrom    string
+		legion           bool
+		attached         string
+	}{
+		{betaChild, "BETA", "a child of another project's issue", "acme/beta", "", false, ""},
+		{betaBack, "BETA", "an issue whose chain leaves the project and comes back", "acme/beta", "", false, ""},
+		{alphaBetween, "ALPHA", "an issue under an issue of another project", "acme/alpha-default", "", false, ""},
+		{betaGrandchild, "BETA", "a grandchild under the child of another project", "acme/beta", "", false, ""},
+		{alphaChild, "ALPHA", "a child of its own project's issue", "acme/alpha", alphaRoot, true, "inherited"},
+		{alphaGrandchild, "ALPHA", "a grandchild of its own project's issue", "acme/alpha", alphaRoot, true, "inherited"},
+	} {
+		issue := readTestIssue(t, handler, want.key)
+		if repo := valueOrNone(issue.ResolvedRepo); repo != want.repo {
+			t.Errorf("%s, %s: resolved_repo = %s, want %s", want.key, want.is, repo, want.repo)
+		}
+		inheritedFrom := valueOrNone(issue.Components.InheritedFrom)
+		if want.inheritedFrom == "" && (issue.Components.Mode != "inherit" || inheritedFrom != "none" || len(issue.Components.IDs) != 0) {
+			t.Errorf("%s, %s: components mode %s ids %v inherited from %s, want none inherited",
+				want.key, want.is, issue.Components.Mode, issue.Components.IDs, inheritedFrom)
+		}
+		if want.inheritedFrom != "" && (inheritedFrom != want.inheritedFrom || !slices.Equal(issue.Components.IDs, []string{"web"})) {
+			t.Errorf("%s, %s: components mode %s ids %v inherited from %s, want web inherited from %s",
+				want.key, want.is, issue.Components.Mode, issue.Components.IDs, inheritedFrom, want.inheritedFrom)
+		}
+		if got := legionManaged(want.key); got != want.legion {
+			t.Errorf("%s, %s: legionManagedStatus = %t, want %t", want.key, want.is, got, want.legion)
+		}
+		attached, unassigned := owner(want.project, want.key)
+		if attached != want.attached || unassigned != (want.attached == "") {
+			t.Errorf("%s, %s: %s's web counts it %q and unassigned is %t, want %q", want.key, want.is, want.project, attached, unassigned, want.attached)
+		}
+	}
+	if advice := betaChildAdvice.LegionManagedStatus; advice == nil || *advice {
+		t.Errorf("the create of %s under %s answered legion_managed_status %s, want false", betaChild, alphaRoot, answerOrNone(advice))
+	}
+	if advice := alphaChildAdvice.LegionManagedStatus; advice == nil || !*advice {
+		t.Errorf("the create of %s under %s answered legion_managed_status %s, want true", alphaChild, alphaRoot, answerOrNone(advice))
+	}
+
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+betaChild, withRepo("acme/beta1"), "alice"); response.Code != http.StatusOK {
+		t.Fatalf("give %s values of its own: status=%d body=%s", betaChild, response.Code, response.Body.String())
+	}
+	grandchild := readTestIssue(t, handler, betaGrandchild)
+	if repo := valueOrNone(grandchild.ResolvedRepo); repo != "acme/beta1" {
+		t.Errorf("%s under %s: resolved_repo = %s, want acme/beta1", betaGrandchild, betaChild, repo)
+	}
+	if inheritedFrom := valueOrNone(grandchild.Components.InheritedFrom); inheritedFrom != betaChild {
+		t.Errorf("%s under %s: components inherited from %s, want %s", betaGrandchild, betaChild, inheritedFrom, betaChild)
+	}
+	if !legionManaged(betaGrandchild) {
+		t.Errorf("%s under %s: legionManagedStatus = false, want true", betaGrandchild, betaChild)
+	}
+	trees["BETA"] = readTree("BETA")
+	if attached, _ := owner("BETA", betaGrandchild); attached != "inherited" {
+		t.Errorf("%s under %s: BETA's web counts it %q, want inherited", betaGrandchild, betaChild, attached)
+	}
+}
+
+func valueOrNone(value *string) string {
+	if value == nil {
+		return "none"
+	}
+	return *value
+}
+
+func answerOrNone(value *bool) string {
+	if value == nil {
+		return "none"
+	}
+	return strconv.FormatBool(*value)
 }

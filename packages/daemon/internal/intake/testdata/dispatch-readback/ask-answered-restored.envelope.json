@@ -1,0 +1,13 @@
+{
+  "event_id": "dispatch-58",
+  "source": "dispatch",
+  "source_event_id": "58",
+  "topic": "notifications.dispatch.issue.ACME-13.ask.answered",
+  "dedupe_key": "dispatch-58",
+  "issued_at": 1796124046124,
+  "payload_summary": "ACME-13 ask answered: REST",
+  "payload": "{\"id\":58,\"issue_key\":\"ACME-13\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":11,\"type\":\"ask.answered\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\",\"proven\":true},\"notify\":true,\"created_at\":\"2026-12-01T11:20:46.124554Z\",\"payload\":{\"anchor\":null,\"answer\":{\"at\":\"2026-12-01T11:20:07.469695Z\",\"selected\":[\"REST\"],\"text\":null,\"user\":\"smoke\"},\"artifact_id\":null,\"asked_of\":null,\"asked_of_at\":null,\"asked_of_by\":null,\"author\":{\"id\":\"00000000-0000-7000-8000-000000000001\",\"kind\":\"session\"},\"block_artifact\":{\"id\":\"626dad54-3cc5-405a-9026-a8dee67be4da\",\"primary\":true,\"slug\":\"spec\"},\"block_id\":\"decision\",\"created_at\":\"2026-12-01T11:19:36.034264Z\",\"edited_at\":null,\"id\":\"1fdfede1-42c6-4d76-8040-52aa429b89c3\",\"issue_key\":\"ACME-13\",\"kind\":\"question\",\"multiple\":false,\"options\":[{\"description\":\"Matches the platform\",\"label\":\"REST\"},{\"description\":\"Adds streaming\",\"label\":\"gRPC\"}],\"question\":\"Which transport?\",\"restored\":true,\"state\":\"answered\",\"thread_logins\":[\"smoke\"],\"urgency\":\"high\"},\"quiet\":false}",
+  "trace_id": "dispatch-58",
+  "in_reply_to": "1fdfede1-42c6-4d76-8040-52aa429b89c3",
+  "urgency": "high"
+}

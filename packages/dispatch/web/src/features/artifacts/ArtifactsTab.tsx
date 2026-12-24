@@ -1,39 +1,68 @@
+import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
-
+import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
-import type { Artifact, IssueReferences } from "../../api/types";
+import { issueArtifactsQuery } from "../../api/queries";
+import type {
+  Artifact,
+  ArtifactWithTrees,
+  IssueReferencesAnswer,
+  ReferenceLink,
+} from "../../api/types";
+import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+import { textGlyph } from "../../components/bar-look";
+import { ControlRow } from "../../components/ControlRow";
+import { barActionOrMoreIn } from "../../components/control-names";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
+import { badgePrimary } from "../../theme/classes";
 import {
-  badgePrimary,
   borderDefault,
   dangerText,
-  highlightRing,
-  inputClasses,
   linkHoverText,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import {
   buildIssuePath,
   buildProjectPath,
+  parseIssuePath,
+  unknownToShell,
+} from "../refs/page-routes";
+import { PlainText } from "../refs/plain-text";
+import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import {
   buildReferencePath,
   documentRoute,
   isAgentArtifact,
-  parseIssuePath,
+  parseNodeReference,
+  referenceHref,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
-import { ArtifactDropZone, ArtifactUploadRow, useArtifactUpload } from "./ArtifactUpload";
-import { CLOSED_ISSUE_DOCUMENT_REFUSAL, CreateDocument } from "./CreateDocument";
-import { CLOSED_ISSUE_REMOVE_REFUSAL, RemoveDocument, removalIsOffered } from "./DocumentWayBack";
+import { EMPTY_CUT } from "../refs/task-comments";
+import { type TextSource, textSourceOf } from "../refs/text-references";
+import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
+import {
+  CLOSED_ISSUE_DOCUMENT_REFUSAL,
+  NEW_DOCUMENT_LABEL,
+  useNewDocument,
+} from "./CreateDocument";
+import {
+  ARTIFACTS_NOT_LOADED,
+  CLOSED_ISSUE_DELETE_REFUSAL,
+  RemoveDocument,
+  removalIsOffered,
+} from "./DocumentWayBack";
+import { formatArtifactBytes } from "./file-words";
+import { artifactVersionUrl } from "./version-address";
 
 function kindIcon(kind: Artifact["kind"]): ReactNode {
   const common = {
@@ -81,7 +110,6 @@ function kindIcon(kind: Artifact["kind"]): ReactNode {
 }
 
 function artifactPath(artifact: Artifact): string {
-  // A conversation's picture has its own page, under its agent's session.
   if (isAgentArtifact(artifact)) {
     return buildReferencePath(documentRoute(artifact));
   }
@@ -98,9 +126,11 @@ function artifactPath(artifact: Artifact): string {
       });
 }
 
-/** Who owns an artifact, as a References row names it: its issue, its project, or the agent
- *  whose conversation holds it. */
-function ArtifactOwner({ artifact }: { artifact: Artifact }): ReactNode {
+function ArtifactOwner({
+  artifact,
+}: {
+  artifact: Pick<Artifact, "issue_key" | "project" | "session_id">;
+}): ReactNode {
   if (artifact.issue_key !== null) return artifact.issue_key;
   if (!isAgentArtifact(artifact)) return artifact.project;
   return (
@@ -110,25 +140,128 @@ function ArtifactOwner({ artifact }: { artifact: Artifact }): ReactNode {
   );
 }
 
-// The issue's reference closure (every artifact reachable by following references, up to 8
-// hops) — a different thing from a single artifact's own "Referenced by" list above. Collapsed
-// by default: it is background context for the issue, not something worth scrolling past on
-// every visit to the tab.
-function References({ references }: { references: IssueReferences }): ReactNode {
-  if ((references.members ?? []).length === 0) {
-    return null;
-  }
-
+function ReferencesDisclosure({
+  children,
+  count,
+  label,
+}: {
+  children: ReactNode;
+  count: number;
+  label: "References" | "Referenced by";
+}): ReactNode {
   return (
     <details className={`rounded-lg border p-3 ${borderDefault}`}>
       <summary
         className={`min-h-11 cursor-pointer text-sm font-semibold ${textSecondaryOnSurface}`}
       >
-        References ({(references.members ?? []).length})
+        {label} ({count})
       </summary>
+      {children}
+    </details>
+  );
+}
+
+function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
+  return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
+    ? textSourceOf(node.kind, node.id, node.issue_key)
+    : undefined;
+}
+
+function NodeName({
+  deleted,
+  edited,
+  href,
+  name,
+}: {
+  deleted: PostDeletion | null;
+  edited: string | null | undefined;
+  href: string | undefined;
+  name: string;
+}): ReactNode {
+  const drawn =
+    deleted === null ? (
+      <>
+        {name}
+        <EditedMark at={edited} className={`font-normal ${textMutedOnSurface}`} />
+      </>
+    ) : (
+      <DeletedBody deleted={deleted} />
+    );
+  return href === undefined ? (
+    <span className="font-medium">{drawn}</span>
+  ) : (
+    <Link className={`font-medium underline ${linkText} ${linkHoverText}`} to={href}>
+      {drawn}
+    </Link>
+  );
+}
+
+function ReferenceLinkRow({
+  alsoReferences,
+  near,
+  row,
+}: {
+  alsoReferences: boolean;
+  near: "via" | "to";
+  row: ReferenceLink;
+}): ReactNode {
+  const { node } = row;
+  const route = node.ref === undefined ? undefined : parseNodeReference(node.ref);
+  const href = route === undefined ? undefined : referenceHref(route);
+  const source = nameSource(node);
+  const deleted = postDeletion(node);
+  return (
+    <li className={`rounded-lg border p-3 text-sm ${borderDefault}`}>
+      {source === undefined || deleted !== null ? (
+        <NodeName deleted={deleted} edited={node.edited_at} href={href} name={row.name} />
+      ) : (
+        <PlainText
+          taskComments={EMPTY_CUT}
+          markdown={row.name}
+          source={source}
+          surface="artifacts-reference-name"
+          tree={row.name_tree}
+        >
+          {(name) => (
+            <NodeName deleted={null} edited={node.edited_at} href={href} name={name ?? ""} />
+          )}
+        </PlainText>
+      )}
+      <p className={textMutedOnSurface}>
+        {node.kind === "artifact" ? (
+          <>
+            {}
+            <ArtifactOwner
+              artifact={{
+                issue_key: node.issue_key ?? null,
+                project: node.project ?? "",
+                session_id: node.parent?.kind === "session" ? node.parent.id : null,
+              }}
+            />{" "}
+            ·{" "}
+          </>
+        ) : null}
+        {node.kind} · {near} {row.via.kind}
+        {alsoReferences ? " · also references this issue" : null}
+      </p>
+    </li>
+  );
+}
+
+function MemberReferences({
+  references,
+}: {
+  references: Pick<IssueReferencesAnswer, "members" | "truncated">;
+}): ReactNode {
+  const members = references.members ?? [];
+  if (members.length === 0) {
+    return null;
+  }
+  return (
+    <ReferencesDisclosure count={members.length} label="References">
       <section aria-label="References" className="mt-3 space-y-2">
         <ul className="space-y-2">
-          {(references.members ?? []).map(({ artifact, depth, via }) => (
+          {members.map(({ artifact, depth, via }) => (
             <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
               <Link
                 className={`font-medium underline ${linkText} ${linkHoverText}`}
@@ -146,116 +279,175 @@ function References({ references }: { references: IssueReferences }): ReactNode 
           <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
         ) : null}
       </section>
-    </details>
+    </ReferencesDisclosure>
   );
 }
 
+const References = memo(function References({
+  references,
+}: {
+  references: IssueReferencesAnswer;
+}): ReactNode {
+  if (references.links === undefined) {
+    return <MemberReferences references={references} />;
+  }
+  const sections = issueReferenceSections(references);
+  if (sections.references.length === 0 && sections.referencedBy.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="space-y-3">
+      {sections.references.length === 0 ? null : (
+        <ReferencesDisclosure count={sections.references.length} label="References">
+          <section aria-label="References" className="mt-3">
+            <ul className="space-y-2">
+              {sections.references.map(({ alsoReferences, row }) => (
+                <ReferenceLinkRow
+                  alsoReferences={alsoReferences}
+                  key={graphNodeKey(row.node)}
+                  near="via"
+                  row={row}
+                />
+              ))}
+            </ul>
+          </section>
+        </ReferencesDisclosure>
+      )}
+      {sections.referencedBy.length === 0 ? null : (
+        <ReferencesDisclosure count={sections.referencedBy.length} label="Referenced by">
+          <section aria-label="Referenced by" className="mt-3">
+            <ul className="space-y-2">
+              {sections.referencedBy.map((row) => (
+                <ReferenceLinkRow
+                  alsoReferences={false}
+                  key={graphNodeKey(row.node)}
+                  near="to"
+                  row={row}
+                />
+              ))}
+            </ul>
+          </section>
+        </ReferencesDisclosure>
+      )}
+    </div>
+  );
+});
+
 function ArtifactRow({
   artifact,
-  highlighted,
+  firstScreen,
   isClosed,
   issueKey,
 }: {
-  artifact: Artifact;
-  highlighted: boolean;
+  artifact: ArtifactWithTrees;
+  firstScreen: boolean;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const versions = versionsNewestFirst(artifact.versions);
-  const latestVersion = versions[0];
+  const latestVersion = (artifact.versions ?? []).at(-1);
+  const versionCount = artifact.version_count ?? artifact.versions?.length ?? 0;
 
-  // The name keeps at least 8 rem; on a phone the trailing controls wrap under it rather than
-  // squeezing the name to nothing.
   return (
     <li
-      className={`flex flex-wrap items-center gap-3 border-b py-3 last:border-b-0 ${borderDefault} ${
-        highlighted ? `rounded-xl px-3 ${highlightRing}` : ""
-      }`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-b py-3 last:border-b-0 ${borderDefault}`}
       data-testid={`artifact-${artifact.slug}`}
     >
-      <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
-      {artifact.kind === "image" && latestVersion !== undefined ? (
-        <img
-          alt={`${artifact.name} version ${latestVersion.number}`}
-          className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
-          loading="lazy"
-          src={artifactVersionUrl(artifact.id, latestVersion.number)}
-        />
-      ) : null}
-      <div className="min-w-32 flex-1">
-        {/* `max-w-full`: below 1280 px the link is inline-flex rather than `block`, and an
-            inline-flex box is as wide as its whole name unless something caps it. */}
-        <Link
-          className={`block max-w-full truncate font-medium underline ${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}
-        >
-          <TruncatedText title={artifact.name}>{artifact.name}</TruncatedText>
-        </Link>
-        {/* The name truncates; its details wrap. Truncating them hid the update time on a row
-            with room to spare. The size is the latest version's as stored (a document's
-            markdown), so a document near the size cap shows here without being opened. */}
-        <p className={`text-xs ${textMutedOnSurface}`}>
-          {artifact.kind} · {versions.length} {versions.length === 1 ? "version" : "versions"} ·
-          {latestVersion?.size === undefined
-            ? null
-            : ` ${formatArtifactBytes(latestVersion.size)} ·`}{" "}
-          Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
-        </p>
+      <div className="flex min-w-32 flex-1 items-center gap-3">
+        <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
+        {artifact.kind === "image" && latestVersion !== undefined ? (
+          <img
+            alt={`${artifact.name} version ${latestVersion.number}`}
+            className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
+            loading="lazy"
+            src={artifactVersionUrl(artifact.id, latestVersion.number)}
+          />
+        ) : null}
+        <div className="min-w-0 flex-1">
+          {}
+          {}
+          <Link
+            className={`block max-w-full truncate font-medium underline ${linkText} ${linkHoverText}`}
+            to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}
+            {...{ elementtiming: firstScreen ? "issue-panel-content" : undefined }}
+          >
+            <TruncatedText
+              elementTiming={firstScreen ? "issue-panel-content" : undefined}
+              title={artifact.name}
+            >
+              {artifact.name}
+            </TruncatedText>
+          </Link>
+          <p className={`text-xs ${textMutedOnSurface}`}>
+            <span className="whitespace-nowrap">{artifact.kind}</span>
+            {" · "}
+            <span className="whitespace-nowrap">
+              {versionCount} {versionCount === 1 ? "version" : "versions"}
+            </span>
+            {" · "}
+            {latestVersion?.size === undefined ? null : (
+              <>
+                <span className="whitespace-nowrap">{formatArtifactBytes(latestVersion.size)}</span>
+                {" · "}
+              </>
+            )}
+            <span className="whitespace-nowrap">
+              Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
+            </span>
+          </p>
+        </div>
       </div>
-      {artifact.primary ? (
-        <span
-          className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
-        >
-          Primary
-        </span>
-      ) : null}
-      <CopyRefButton route={documentRoute(artifact)} />
-      <ApprovalChip artifact={artifact} />
-      {latestVersion === undefined ? null : (
-        <a
-          className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          download=""
-          href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
-        >
-          Download version {latestVersion.number}
-        </a>
-      )}
-      {/* A removal is offered only where the server can take one: a document of this issue that
-          is neither its spec nor a document that plays a role, since those are refused whatever
-          state they are in (`removalIsOffered`). Every other refusal is the server's, shown on
-          the row. */}
-      {removalIsOffered(artifact) ? (
-        <RemoveDocument
-          artifact={artifact}
-          refusal={isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null}
-        />
-      ) : null}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
+        {artifact.primary ? (
+          <span
+            className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
+          >
+            Primary
+          </span>
+        ) : null}
+        <ApprovalChip artifact={artifact} />
+      </div>
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <CopyRefButton route={documentRoute(artifact)} />
+        {latestVersion === undefined ? null : (
+          <a
+            className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
+            download=""
+            href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
+          >
+            Download version {latestVersion.number}
+          </a>
+        )}
+        {}
+        {removalIsOffered(artifact) ? (
+          <RemoveDocument
+            artifact={artifact}
+            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
+          />
+        ) : null}
+      </div>
     </li>
   );
 }
 
-/** The issue's artifacts: a control that makes a document, an upload that a closed issue refuses
- *  before a file is picked, and every artifact the issue holds. */
+const UPLOAD_GLYPH = textGlyph("↑");
+
+const UPLOAD_LABEL = "Upload";
+
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
-  const { pathname } = useLocation();
-  const route = parseIssuePath(pathname);
+  const { pathname } = usePageAddress();
+  const route = unknownToShell(pathname) ? undefined : parseIssuePath(pathname);
   const issueKey = route?.key;
-  const highlightedSlug = route?.kind === "artifact" ? route.slug : undefined;
-  const [filter, setFilter] = useState("");
-  // One sentence covers every control of the strip: a closed issue takes neither a new document
-  // nor an upload, and both controls are described by this line.
+  const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();
-  const closedRefusal = isClosed ? CLOSED_ISSUE_DOCUMENT_REFUSAL : null;
-  const upload = useArtifactUpload({ issue: issueKey ?? "" }, { refusal: closedRefusal });
+  const refusal: BarActionRefusal | undefined = isClosed
+    ? { id: closedRefusalId, words: CLOSED_ISSUE_DOCUMENT_REFUSAL }
+    : undefined;
+  const upload = useArtifactUpload({ issue: issueKey ?? "" }, { refusal: refusal?.words ?? null });
+  const tab = useRef<HTMLDivElement>(null);
   const artifacts = useQuery({
+    ...issueArtifactsQuery(issueKey),
     enabled: issueKey !== undefined,
-    queryKey: ["artifacts", issueKey],
-    queryFn: () => {
-      if (issueKey === undefined) {
-        throw new Error("Artifact list requires an issue route.");
-      }
-      return api.listArtifacts(issueKey);
-    },
   });
   const references = useQuery({
     enabled: issueKey !== undefined,
@@ -279,6 +471,14 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       }),
     [artifacts.data]
   );
+  const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
+  const newDocument = useNewDocument({
+    documents: orderedArtifacts,
+    opener,
+    owner: { issue: issueKey ?? "" },
+    refusal,
+  });
+  const uploadAction = useCallback(() => barActionOrMoreIn(tab.current, UPLOAD_LABEL), []);
   const filterQuery = filter.trim().toLocaleLowerCase();
   const visibleArtifacts =
     filterQuery === ""
@@ -298,39 +498,36 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
   if (artifacts.isError) {
-    return <p className={`pt-3 text-sm ${dangerText}`}>Could not load artifacts.</p>;
+    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
+  const actions: BarActionProps[] = [
+    newDocument.action,
+    ...(upload.pendingFile === null
+      ? [{ icon: UPLOAD_GLYPH, label: UPLOAD_LABEL, onPress: upload.openPicker, refusal }]
+      : []),
+  ];
+
   return (
-    <div className="space-y-3 pt-3">
-      {/* One control strip: what narrows the list on the left, what adds to it on the right. */}
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="block min-w-48 flex-1">
-          <span className="sr-only">Filter artifacts</span>
-          <input
-            aria-label="Filter artifacts"
-            className={`block min-h-11 w-full rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder="Filter artifacts"
-            type="search"
-            value={filter}
-          />
-        </label>
-        <CreateDocument
-          documents={orderedArtifacts}
-          owner={{ issue: issueKey }}
-          refusal={closedRefusal}
-          refusalShownBy={closedRefusalId}
-        />
-        <ArtifactUploadRow refusalShownBy={closedRefusalId} upload={upload} />
-        {closedRefusal === null ? null : (
-          <span className={`text-xs ${textMutedOnSurface}`} id={closedRefusalId}>
-            {closedRefusal}
-          </span>
-        )}
-      </div>
-      {/* A references read that fails - a walk cut at the server's bound among them, which the
-          shared retry policy leaves to this Retry - says so rather than hiding the section. */}
+    <div className="space-y-3 pt-3" ref={tab}>
+      <ControlRow
+        actions={actions}
+        search={{
+          label: "Filter artifacts",
+          onChange: setFilter,
+          placeholder: "Filter artifacts",
+          value: filter,
+        }}
+      />
+      {}
+      {newDocument.form}
+      <ArtifactUploadStaging handBack={uploadAction} upload={upload} />
+      {refusal === undefined ? null : (
+        <p className={`text-xs ${textMutedOnSurface}`} id={refusal.id}>
+          {refusal.words}
+        </p>
+      )}
+      {}
       {references.isError ? (
         <QueryError
           error={references.error}
@@ -343,17 +540,20 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       )}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>
+          <p
+            className={`text-sm ${textMutedOnSurface}`}
+            {...{ elementtiming: "issue-panel-empty" }}
+          >
             {orderedArtifacts.length === 0
               ? "No artifacts yet."
               : "No artifacts match this filter."}
           </p>
         ) : (
           <ul className={`rounded-lg border px-3 ${borderDefault}`}>
-            {visibleArtifacts.map((artifact) => (
+            {visibleArtifacts.map((artifact, index) => (
               <ArtifactRow
                 artifact={artifact}
-                highlighted={artifact.slug === highlightedSlug}
+                firstScreen={index === 0}
                 isClosed={isClosed}
                 issueKey={issueKey}
                 key={artifact.id}

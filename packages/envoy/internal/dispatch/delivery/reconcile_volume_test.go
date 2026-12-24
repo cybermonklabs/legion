@@ -2,35 +2,156 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fastPageRetries shrinks the wait between page retries for a test that means to exercise one.
-// Production's wait is a second, which would only make these tests slower.
-func fastPageRetries(t *testing.T) {
-	t.Helper()
-	previous := githubPageRetryWait
-	githubPageRetryWait = time.Millisecond
-	t.Cleanup(func() { githubPageRetryWait = previous })
+var movedClockStart = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+type pageAnswer struct {
+	status int
+	err    error
 }
 
-// TestWalkWindowedVisitsAWindowItCannotHalveWhole pins the one case where visit receives more
-// than maxResults at once. GitHub's date qualifiers cannot split finer than a second, so a window
-// under two seconds is the floor: one whose total is past maxResults but within githubResultCap
-// is visited whole rather than halved or refused, and one past githubResultCap is refused, since
-// its results past the cap are unreachable however the window is asked for.
+// If this test fails because it is brittle, delete it.
+func TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock(t *testing.T) {
+	t.Parallel()
+	for attempt, want := range map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 2 * time.Second, 4: 2 * time.Second} {
+		if got := githubPageBackoff.Ceiling(attempt); got != want {
+			t.Fatalf("githubPageBackoff.Ceiling(%d) = %s, want %s", attempt, got, want)
+		}
+	}
+	page := func(t *testing.T, timeouts int32) (*githubapp.Client, *clocktest.Fake, *atomic.Int32) {
+		t.Helper()
+		fake := newFakeGitHub(t)
+		var asks atomic.Int32
+		fake.handle("GET /repos/acme/widgets/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			if asks.Add(1) <= timeouts {
+				http.Error(w, "upstream timed out", http.StatusGatewayTimeout)
+				return
+			}
+			mustEncode(t, w, []any{})
+		})
+		retries := clocktest.New(movedClockStart)
+		return fake.newTestClient(), retries, &asks
+	}
+	read := func(ctx context.Context, retries pageClock, client *githubapp.Client) <-chan pageAnswer {
+		answered := make(chan pageAnswer, 1)
+		go func() {
+			_, status, _, err := readGitHubPage(ctx, retries, client, "ghs_page_retry", "/repos/acme/widgets/pulls")
+			answered <- pageAnswer{status, err}
+		}()
+		return answered
+	}
+	wantArmed := func(t *testing.T, retries *clocktest.Fake, asks *atomic.Int32, at time.Time, asked int32) {
+		t.Helper()
+		if armed := retries.AwaitArmedAt(t, "the page's retry", at); !slices.Equal(armed, []time.Time{at}) {
+			t.Fatalf("armed on the retry clock = %v, want only the retry at %s", armed, at)
+		}
+		if got := asks.Load(); got != asked {
+			t.Fatalf("the page was asked %d times before the retry at %s, want %d", got, at, asked)
+		}
+	}
+	first, second := movedClockStart.Add(time.Second), movedClockStart.Add(3*time.Second)
+
+	t.Run("a page answered 504 twice is read at the third try", func(t *testing.T) {
+		t.Parallel()
+		client, retries, asks := page(t, 2)
+		answered := read(t.Context(), retries, client)
+		wantArmed(t, retries, asks, first, 1)
+		retries.Advance(time.Second)
+		wantArmed(t, retries, asks, second, 2)
+		retries.Advance(2 * time.Second)
+		if got := testwait.Receive(t, "the page read", answered); got.status != http.StatusOK || got.err != nil || asks.Load() != 3 {
+			t.Fatalf("the page = status %d, %v after %d asks; want it read at the third", got.status, got.err, asks.Load())
+		}
+		if armed := retries.Armed(); len(armed) != 0 {
+			t.Fatalf("armed on the retry clock after the read = %v, want nothing", armed)
+		}
+	})
+	t.Run("a page answered 504 at every try is the third answer", func(t *testing.T) {
+		t.Parallel()
+		client, retries, asks := page(t, 3)
+		answered := read(t.Context(), retries, client)
+		wantArmed(t, retries, asks, first, 1)
+		retries.Advance(time.Second)
+		wantArmed(t, retries, asks, second, 2)
+		retries.Advance(2 * time.Second)
+		if got := testwait.Receive(t, "the page read", answered); got.status != http.StatusGatewayTimeout || got.err != nil || asks.Load() != 3 {
+			t.Fatalf("the page = status %d, %v after %d asks; want the third ask's 504", got.status, got.err, asks.Load())
+		}
+		if armed := retries.Armed(); len(armed) != 0 {
+			t.Fatalf("armed on the retry clock after the third answer = %v, want no third wait", armed)
+		}
+	})
+	t.Run("a context that ends during a wait ends the page with the answer before it", func(t *testing.T) {
+		t.Parallel()
+		client, retries, asks := page(t, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		answered := read(ctx, retries, client)
+		wantArmed(t, retries, asks, first, 1)
+		cancel()
+		if got := testwait.Receive(t, "the page read", answered); got.status != http.StatusGatewayTimeout || got.err != nil || asks.Load() != 1 {
+			t.Fatalf("the page = status %d, %v after %d asks; want the first ask's 504", got.status, got.err, asks.Load())
+		}
+		if armed := retries.Armed(); len(armed) != 0 {
+			t.Fatalf("armed on the retry clock after the cancel = %v, want the retry stopped", armed)
+		}
+	})
+}
+
+func movePastPageRetries(t *testing.T, waits *clocktest.Fake, read func()) []time.Duration {
+	t.Helper()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		read()
+	}()
+	var spans []time.Duration
+	for {
+		var armed []time.Time
+		done := false
+		testwait.Until(t, "the read to arm its wait before asking a page again, or to return", func() (string, bool) {
+			select {
+			case <-returned:
+				done = true
+				return "the read returned", true
+			default:
+			}
+			if armed = waits.Armed(); len(armed) > 0 {
+				return fmt.Sprintf("waits armed until %v, the fake at %v", armed, waits.Now()), true
+			}
+			return fmt.Sprintf("the read has neither returned nor armed a wait; the fake stands at %v", waits.Now()), false
+		})
+		if done {
+			return spans
+		}
+		spans = append(spans, armed[0].Sub(waits.Now()))
+		waits.Set(armed[0])
+	}
+}
+
 func TestWalkWindowedVisitsAWindowItCannotHalveWhole(t *testing.T) {
+	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(minimumSearchWindow)
 	const maxResults = 10
@@ -68,10 +189,6 @@ func TestWalkWindowedVisitsAWindowItCannotHalveWhole(t *testing.T) {
 	}
 }
 
-// maximalRun is one workflow run as big as GitHub serves them: its head commit's message is the
-// 65,536 characters GitHub truncates at, and the rest of the object carries the repository,
-// head_repository and actor objects a real run does. Measured live, that is 79,943 bytes, the
-// largest of 300 runs of a busy deploy repository.
 func maximalRun(id int64, created time.Time) map[string]any {
 	return map[string]any{
 		"id": id, "head_sha": fmt.Sprintf("%040x", id), "status": "in_progress",
@@ -82,25 +199,25 @@ func maximalRun(id int64, created time.Time) map[string]any {
 			"id": fmt.Sprintf("%040x", id), "message": strings.Repeat("m", 65536),
 			"timestamp": created.UTC().Format(time.RFC3339),
 		},
-		// The fixed weight of a run object beside its message: two whole repository objects of
-		// URL templates plus two account objects, about 14 KB live.
 		"repository":      map[string]any{"full_name": "acme/widgets", "description": strings.Repeat("r", 7000)},
 		"head_repository": map[string]any{"full_name": "acme/widgets", "description": strings.Repeat("h", 7000)},
 		"pull_requests":   []any{},
 	}
 }
 
-// runsPage serves one page of a runs listing the way GitHub does: the runs created inside the
-// request's own created=A..B window, newest first, cut to its per_page and page, with the
-// window's whole count as total_count.
 func runsPage(t *testing.T, w http.ResponseWriter, r *http.Request, runs []map[string]any) {
 	t.Helper()
-	since, until := parseCreatedWindow(t, r.URL.Query().Get("created"))
+	since, until, err := parseCreatedWindow(r.URL.Query().Get("created"))
+	if err != nil {
+		refuseRequest(t, w, "%v", err)
+		return
+	}
 	var inWindow []map[string]any
 	for _, run := range runs {
 		created, err := time.Parse(time.RFC3339, run["created_at"].(string))
 		if err != nil {
-			t.Fatalf("parse fixture created_at: %v", err)
+			refuseRequest(t, w, "parse fixture created_at: %v", err)
+			return
 		}
 		if !created.Before(since) && !created.After(until) {
 			inWindow = append(inWindow, run)
@@ -119,33 +236,28 @@ func runsPage(t *testing.T, w http.ResponseWriter, r *http.Request, runs []map[s
 	if start > len(inWindow) {
 		start = len(inWindow)
 	}
+	if end < len(inWindow) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
 	mustEncode(t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }
 
-// parseCreatedWindow reads back the created=ISO..ISO qualifier the run listing sends.
-func parseCreatedWindow(t *testing.T, created string) (time.Time, time.Time) {
-	t.Helper()
+func parseCreatedWindow(created string) (since, until time.Time, err error) {
 	bounds := strings.SplitN(created, "..", 2)
 	if len(bounds) != 2 {
-		t.Fatalf("created qualifier = %q, want ISO..ISO", created)
+		return since, until, fmt.Errorf("created qualifier = %q, want ISO..ISO", created)
 	}
-	since, err := time.Parse(time.RFC3339, bounds[0])
-	if err != nil {
-		t.Fatalf("parse created since %q: %v", bounds[0], err)
+	if since, err = time.Parse(time.RFC3339, bounds[0]); err != nil {
+		return since, until, fmt.Errorf("parse created since %q: %w", bounds[0], err)
 	}
-	until, err := time.Parse(time.RFC3339, bounds[1])
-	if err != nil {
-		t.Fatalf("parse created until %q: %v", bounds[1], err)
+	if until, err = time.Parse(time.RFC3339, bounds[1]); err != nil {
+		return since, until, fmt.Errorf("parse created until %q: %w", bounds[1], err)
 	}
-	return since, until
+	return since, until, nil
 }
 
-// TestListWorkflowRunsPagesABusyDeployRepositoryUnderTheResponseLimit is the deploy-run failure
-// the production freshness row carried: "GitHub response body exceeds the 1048576-byte limit".
-// A page of 40 runs this size is 3.2 MB at the measured worst case and measured past the cap in
-// a real week of the deploy repository's history, which failed the pass identically on every
-// retry, forever.
 func TestListWorkflowRunsPagesABusyDeployRepositoryUnderTheResponseLimit(t *testing.T) {
+	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(24 * time.Hour)
 	runs := make([]map[string]any, 0, 25)
@@ -163,7 +275,7 @@ func TestListWorkflowRunsPagesABusyDeployRepositoryUnderTheResponseLimit(t *test
 		}
 	})
 
-	got, err := collectWorkflowRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "deploy.yml", since, until)
+	got, err := collectWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml", since, until)
 	if err != nil {
 		t.Fatalf("ListWorkflowRuns over a busy deploy repository: %v", err)
 	}
@@ -175,8 +287,6 @@ func TestListWorkflowRunsPagesABusyDeployRepositoryUnderTheResponseLimit(t *test
 	}
 }
 
-// countingWriter counts the bytes a handler wrote, so a test can hold a page against githubapp's
-// own response limit rather than only against what the client accepted.
 type countingWriter struct {
 	http.ResponseWriter
 	n int
@@ -188,50 +298,75 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout is the PR-checks failure: a page
-// that failed once failed the whole pass, which then restarted its 28-day window from the
-// beginning and failed again. GitHub reports a query it gave up on as a 502 or a 504.
-func TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
-	fastPageRetries(t)
+func TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *testing.T) {
+	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(24 * time.Hour)
 	runs := make([]map[string]any, 0, 25)
 	for i := range 25 {
 		runs = append(runs, smallRun(int64(2000+i), until.Add(-time.Duration(i+1)*time.Minute)))
 	}
-
-	fake := newFakeGitHub(t)
-	var mu sync.Mutex
-	timedOut := false
-	attempts := 0
-	fake.handle("GET /repos/acme/widgets/actions/workflows/deploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		attempts++
-		first := !timedOut && r.URL.Query().Get("page") == "2"
-		if first {
-			timedOut = true
-		}
-		mu.Unlock()
-		if first {
-			http.Error(w, "upstream timed out", http.StatusGatewayTimeout)
-			return
-		}
-		runsPage(t, w, r, runs)
-	})
-
-	got, err := collectWorkflowRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "deploy.yml", since, until)
-	if err != nil {
-		t.Fatalf("ListWorkflowRuns across one page GitHub timed out on: %v", err)
-	}
-	if len(got) != 25 {
-		t.Fatalf("len(runs) = %d, want 25 (the retried page's runs among them)", len(got))
-	}
-	if !timedOut {
-		t.Fatal("the fake never answered a timeout, so the retry was never exercised")
+	for _, tc := range []struct {
+		status  int
+		retried bool
+	}{
+		{http.StatusBadGateway, true},
+		{http.StatusGatewayTimeout, true},
+		{http.StatusRequestTimeout, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusServiceUnavailable, false},
+		{http.StatusTooManyRequests, false},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHub(t)
+			var mu sync.Mutex
+			failed, secondPages := false, 0
+			fake.handle("GET /repos/acme/widgets/actions/workflows/deploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				second := r.URL.Query().Get("page") == "2"
+				first := second && !failed
+				if second {
+					secondPages++
+				}
+				if first {
+					failed = true
+				}
+				mu.Unlock()
+				if first {
+					http.Error(w, http.StatusText(tc.status), tc.status)
+					return
+				}
+				runsPage(t, w, r, runs)
+			})
+			client, waits := fake.newTestClient(), clocktest.New(until)
+			var got []FetchedRun
+			var err error
+			spans := movePastPageRetries(t, waits, func() {
+				got, err = collectWorkflowRuns(t.Context(), waits, client, "acme", "widgets", "deploy.yml", since, until)
+			})
+			if !failed {
+				t.Fatalf("the fake never answered %d, so the row is blind", tc.status)
+			}
+			if tc.retried {
+				if err != nil || len(got) != 25 || secondPages != 2 {
+					t.Fatalf("ListWorkflowRuns across a page answered %d once = %d runs, %v, page 2 asked %d times; want 25 runs, page 2 asked twice", tc.status, len(got), err, secondPages)
+				}
+				if want := []time.Duration{githubPageRetryWait}; !slices.Equal(spans, want) {
+					t.Fatalf("ListWorkflowRuns across a page answered %d once waited %v between its tries, want %v", tc.status, spans, want)
+				}
+				return
+			}
+			if err == nil || secondPages != 1 || len(spans) != 0 {
+				t.Fatalf("ListWorkflowRuns across a page answered %d = %d runs, %v, page 2 asked %d times after waits %v; want the failure, page 2 asked once, no wait", tc.status, len(got), err, secondPages, spans)
+			}
+			if _, limited := githubapp.AsRateLimit(err); limited != (tc.status == http.StatusTooManyRequests) {
+				t.Fatalf("ListWorkflowRuns across a page answered %d = %v; want GitHub's rate limit for a 429 alone", tc.status, err)
+			}
+		})
 	}
 }
 
-// smallRun is an ordinary workflow run: the shape, without the maximal commit message.
 func smallRun(id int64, created time.Time) map[string]any {
 	return map[string]any{
 		"id": id, "head_sha": fmt.Sprintf("%040x", id), "status": "in_progress",
@@ -242,11 +377,8 @@ func smallRun(id int64, created time.Time) map[string]any {
 	}
 }
 
-// TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout is the merged-PR search
-// failure: one slow search page failed the whole installation's search, and with no progress kept
-// the next pass restarted the same 28-day window.
 func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(24 * time.Hour)
 
@@ -254,13 +386,11 @@ func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *t
 	var mu sync.Mutex
 	timedOut := false
 	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Variables map[string]any `json:"variables"`
+		variables, ok := decodeGraphQLRequest(t, w, r)
+		if !ok {
+			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode GraphQL request: %v", err)
-		}
-		after, _ := body.Variables["after"].(string)
+		after, _ := variables["after"].(string)
 		mu.Lock()
 		first := after != "" && !timedOut
 		if first {
@@ -278,7 +408,12 @@ func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *t
 		mustEncode(t, w, searchAnswer(2, "cursor-2", false, []any{searchNode(2, "2024-01-01T02:00:00Z")}))
 	})
 
-	found, err := SearchMergedPullRequests(t.Context(), fake.newTestClient(), "acme", "widgets", []string{"octocat"}, since, until)
+	client, waits := fake.newTestClient(), clocktest.New(until)
+	var found []FetchedPullRequest
+	var err error
+	spans := movePastPageRetries(t, waits, func() {
+		found, err = SearchMergedPullRequests(t.Context(), waits, client, "acme", "widgets", []string{"octocat"}, since, until)
+	})
 	if err != nil {
 		t.Fatalf("SearchMergedPullRequests across one page GitHub timed out on: %v", err)
 	}
@@ -288,9 +423,11 @@ func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *t
 	if !timedOut {
 		t.Fatal("the fake never answered a timeout, so the retry was never exercised")
 	}
+	if want := []time.Duration{githubPageRetryWait}; !slices.Equal(spans, want) {
+		t.Fatalf("the search waited %v between its tries, want %v: one wait of githubPageRetryWait before the page is asked again", spans, want)
+	}
 }
 
-// searchAnswer builds one GraphQL merged-PR search page.
 func searchAnswer(count int, cursor string, hasNext bool, nodes []any) map[string]any {
 	return map[string]any{"data": map[string]any{"search": map[string]any{
 		"issueCount": count,
@@ -299,7 +436,6 @@ func searchAnswer(count int, cursor string, hasNext bool, nodes []any) map[strin
 	}}}
 }
 
-// searchNode builds one merged pull request as the search returns it.
 func searchNode(number int, merged string) map[string]any {
 	return map[string]any{
 		"number": number, "title": fmt.Sprintf("feat: widget %d", number),
@@ -309,17 +445,28 @@ func searchNode(number int, merged string) map[string]any {
 	}
 }
 
-// TestReconcileResumesWorkflowRunsWhereAFailedPassStopped is the structural half of the
-// production failure: with the whole pass's progress recorded in one timestamp that only advanced
-// when every step succeeded, a 28-day backfill of a busy repository -- tens of thousands of
-// requests, past one installation's hourly rate limit -- could never finish one, since each pass
-// restarted it from the beginning.
+func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
+	t.Parallel()
+	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "the read's own error", err: &url.Error{Op: "Get", URL: "https://api.github.com/x", Err: read}},
+		{name: "the read's error wrapped by the transport's read loop", err: &url.Error{Op: "Get", URL: "https://api.github.com/x",
+			Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}},
+	} {
+		if !retryGitHubPage(context.Background(), 1, 0, tc.err) {
+			t.Errorf("%s (%v): retryGitHubPage = false, want true: a page read that timed out is asked again", tc.name, tc.err)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	// This test is the regular runs/deploy step's: a finished backfill lists nothing, so every
-	// listing it records is the regular step's.
 	finished := time.Now().UTC()
 	for _, backfill := range []struct{ step, path string }{
 		{backfillStep(DeliveryRunKindDeploy), ".github/workflows/deploy.yml"},
@@ -331,13 +478,11 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 		}
 	}
 
-	start := time.Now().UTC().Add(-27 * 24 * time.Hour)
+	start := finished.Add(-27 * 24 * time.Hour)
 	runs := make([]map[string]any, 0, 300)
 	for i := range 300 {
 		runs = append(runs, smallRun(int64(3000+i), start.Add(time.Duration(i)*2*time.Hour)))
 	}
-	// The failure is the second half of the window: every window starting at or after it fails,
-	// so the first pass completes the windows before it and stops there.
 	failFrom := start.Add(13 * 24 * time.Hour)
 
 	fake := newFakeGitHub(t)
@@ -351,7 +496,11 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	failing := true
 	var windowStarts []time.Time
 	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		since, _ := parseCreatedWindow(t, r.URL.Query().Get("created"))
+		since, _, err := parseCreatedWindow(r.URL.Query().Get("created"))
+		if err != nil {
+			refuseRequest(t, w, "%v", err)
+			return
+		}
 		mu.Lock()
 		windowStarts = append(windowStarts, since)
 		refuse := failing && !since.Before(failFrom)
@@ -363,7 +512,7 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 		runsPage(t, w, r, runs)
 	})
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
 	settings, err := GetSettings(ctx, pool)
@@ -412,16 +561,12 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 			earliest = at
 		}
 	}
-	// The resumed pass must start where the failed one stopped, less the overlap it re-reads for
-	// GitHub's index lag -- not at the 28-day backfill window, which is what a pass that forgets
-	// what it did starts from.
 	if resumeFloor := failFrom.Add(-reconcileOverlap - time.Minute); earliest.Before(resumeFloor) {
 		t.Fatalf("the resumed pass's earliest window started %s, want no earlier than %s (where the failed pass stopped, less the overlap)",
 			earliest.Format(time.RFC3339), resumeFloor.Format(time.RFC3339))
 	}
 }
 
-// countRuns counts the stored delivery_runs rows.
 func countRuns(t *testing.T, ctx context.Context, pool *store.Pool) int {
 	t.Helper()
 	var count int
@@ -431,12 +576,8 @@ func countRuns(t *testing.T, ctx context.Context, pool *store.Pool) int {
 	return count
 }
 
-// TestReconcilePrunesProgressOfAnInstallationThatNoLongerExists holds the one thing that ever
-// deletes a merged-PR progress row: the step's own installation listing. An App installation
-// that is removed, or whose repositories move to another, leaves a row keyed by an id no listing
-// answers for again, and nothing else would ever collect it.
 func TestReconcilePrunesProgressOfAnInstallationThatNoLongerExists(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	scope := searchProgressScope(settings)
@@ -450,7 +591,7 @@ func TestReconcilePrunesProgressOfAnInstallationThatNoLongerExists(t *testing.T)
 
 	fake := newFakeGitHub(t)
 	fake.installations = []fakeInstallation{{id: live, repos: []string{"acme/widgets"}}}
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 
 	rows, err := pool.Query(ctx, `select step from delivery_reconcile_progress where starts_with(step, $1) order by step`, mergedPullRequestsStepPrefix)
 	if err != nil {

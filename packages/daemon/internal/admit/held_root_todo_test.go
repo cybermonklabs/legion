@@ -1,12 +1,16 @@
 package admit
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,26 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon applies one Dispatch event through both handlers, the engine first and admission
-// after it, so a todo on a held root is read here as the daemon reads it. The engine releases the
-// hold and records the event with the recorded status kept (workflow's releaseHeldRoot), and
-// admission, reaching that same event, stops at its sequence fence: it writes no `status: todo`
-// over the release, which is the pair — status todo beside phase held — this issue measures.
-//
-// The re-admissions a todo does make stand beside it unchanged, since the release's own test is
-// the complement of readmittable: a lingering root starts a new generation, and a held child
-// comes back into its tree at phase admitted on a generation of its own, which is the non-goal
-// the spec protects. A held root whose record already reads todo, which a hand-over leaves, is
-// reached by no status change at all, so its architect's retry_or_escalate is its release, as
-// today.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
+	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	newEngine := func() *workflow.Engine {
 		return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet)
+			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
 	}
 	todo := func(key, parent, rank string, seq int64, handedOver bool) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
@@ -77,6 +71,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 			Project: testProject, Title: root, Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A",
 			HandedOver: true, LingerUntil: &until, LastDispatchSeq: 4})
+		confirmNeverMerged(t, pool, root)
 
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(root, "", "A", 5, handed), newEngine())
 
@@ -104,27 +99,184 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	})
 
-	t.Run("a held root Dispatch already shows todo is its architect's", func(t *testing.T) {
+	handOverHeldChild := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) record.Hold {
+		t.Helper()
+		until := fixedNow.Add(-time.Minute)
+		parent := root
+		hold := record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
+		inTx(t, pool, func(tx pgx.Tx) {
+			records := record.NewStore()
+			for _, put := range []error{
+				seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+				seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+					Project: testProject, Title: child, Parent: &parent, Phase: phase.Held, Hold: &hold, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
+				records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
+			} {
+				if put != nil {
+					t.Fatalf("seed: %v", put)
+				}
+			}
+		})
+		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+		return hold
+	}
+	childEvent := func(status string, seq int64, daemon bool) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status,
+			Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: daemon}
+	}
+	assertPromoted := func(t *testing.T, pool *pgxpool.Pool, hold record.Hold) {
+		t.Helper()
+		promoted := issue(t, pool, child)
+		if promoted.Tree != child || promoted.Phase != phase.Held || promoted.Hold == nil || *promoted.Hold != hold || promoted.Generation != 2 ||
+			promoted.Status != "in_progress" || promoted.HandedOverFrom != "" {
+			t.Fatalf("the carried child after its promotion = %#v, want a root of its own at generation 2, held %+v, in_progress, no hand-over mark", promoted, hold)
+		}
+		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
+			t.Fatalf("status writes of %s after its promotion = %+v, want the one in_progress over todo", child, writes)
+		}
+		want := []record.Notice{{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldEscalated)}}
+		if held := heldNoticesOf(t, pool, child); !reflect.DeepEqual(held, want) {
+			t.Fatalf("held notices of %s after its promotion = %+v, want %+v", child, held, want)
+		}
+		if starts := workerStartsOf(t, pool, child); len(starts) != 0 {
+			t.Fatalf("phase worker starts of %s after its promotion = %+v, want none: a held root starts no worker", child, starts)
+		}
+	}
+
+	t.Run("a held root a hand-over carries is released by a person's todo once its tree opened", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedSlotted(t, pool, root, "A")
-		handedOver := issue(t, pool, root)
-		handedOver.Phase, handedOver.Hold = phase.Held, &record.Hold{From: phase.Implementing}
-		handedOver.Status, handedOver.DispatchStatus, handedOver.LastDispatchSeq = "todo", "todo", 4
-		putIssue(t, pool, handedOver)
+		admission, engine := newAdmission(t, 1, quiet), newEngine()
+		hold := handOverHeldChild(t, pool, admission, engine)
+		assertPromoted(t, pool, hold)
+		assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 
-		apply(t, pool, newAdmission(t, 1, quiet), "edit", todo(root, "", "A", 5, handed), newEngine())
+		apply(t, pool, admission, "promoted-in-progress", childEvent("in_progress", 3, true), engine)
+		if shown := issue(t, pool, child); shown.Phase != phase.Held || shown.DispatchStatus != "in_progress" {
+			t.Fatalf("the carried child after Dispatch showed its in_progress = %#v, want it held with Dispatch shown in_progress", shown)
+		}
+		apply(t, pool, admission, "todo", childEvent("todo", 4, false), engine)
 
-		stood := issue(t, pool, root)
-		if stood.Phase != phase.Held || stood.Hold == nil || stood.Hold.From != phase.Implementing || stood.LastDispatchSeq != 5 {
-			t.Fatalf("the root after a todo over its own todo = %#v, want it held from implementing still, with the event recorded", stood)
+		released := issue(t, pool, child)
+		if released.Phase != hold.From || released.Hold != nil || released.Generation != 2 || released.DispatchStatus != "todo" || released.LastDispatchSeq != 4 {
+			t.Fatalf("the carried child after a person's todo = %#v, want it released into %s at generation 2, Dispatch shown at todo, sequence 4", released, hold.From)
 		}
-		if writes, starts := queuedWrites(t, pool), queuedStarts(t, pool); len(writes) != 0 || len(starts) != 0 {
-			t.Fatalf("the todo queued %+v and %+v, want nothing: the status did not change, so its architect's retry is its release", writes, starts)
+		wantWrites := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", ""), record.OrdinaryStatusWrite("testing", "todo", "")}
+		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, wantWrites) {
+			t.Fatalf("status writes of %s after the release = %+v, want %+v: the release writes the status of the phase it ends in", child, writes, wantWrites)
 		}
+		if starts := workerStartsOf(t, pool, child); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Phase != phase.Testing {
+			t.Fatalf("phase worker starts of %s after the release = %+v, want one tester start of testing", child, starts)
+		}
+		assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+	})
+
+	t.Run("a carried held root that waits for a slot is released by no todo, and a freed slot promotes it", func(t *testing.T) {
+		const other = "LEGION-9"
+		pool := migratedPool(t)
+		seedSlotted(t, pool, other, "Z")
+		admission, engine := newAdmission(t, 1, quiet), newEngine()
+		hold := handOverHeldChild(t, pool, admission, engine)
+		assertQueued := func(t *testing.T, when string, seq int64) {
+			t.Helper()
+			queued := issue(t, pool, child)
+			if queued.Tree != child || queued.Phase != phase.Held || queued.Hold == nil || *queued.Hold != hold || queued.Generation != 2 ||
+				queued.Status != "todo" || queued.DispatchStatus != "todo" || queued.HandedOverFrom != root || queued.LastDispatchSeq != seq {
+				t.Fatalf("the carried child %s = %#v, want it queued: a root of its own at generation 2, held %+v, todo, handed over from %s, sequence %d",
+					when, queued, hold, root, seq)
+			}
+			if writes, held, starts := writesOf(t, pool, child), heldNoticesOf(t, pool, child), workerStartsOf(t, pool, child); len(writes) != 0 || len(held) != 0 || len(starts) != 0 {
+				t.Fatalf("the carried child %s queued writes %+v, held notices %+v and starts %+v, want none", when, writes, held, starts)
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: other, Index: 0, AdmittedAt: fixedNow}})
+		}
+		assertQueued(t, "after the hand-over under a full cap", 2)
+
+		apply(t, pool, admission, "todo", childEvent("todo", 3, false), engine)
+		assertQueued(t, "after a todo while it waits", 3)
+
+		apply(t, pool, admission, "other-done", intake.DispatchIssue{Key: other, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
+			Title: other, Rank: "Z", HandedOver: true}, engine)
+		assertPromoted(t, pool, hold)
+		assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+	})
+
+	t.Run("a carried held root a person moves out of the line leaves the workflow, and its todo starts no worker", func(t *testing.T) {
+		const other = "LEGION-9"
+		pool := migratedPool(t)
+		seedSlotted(t, pool, other, "Z")
+		admission, engine := newAdmission(t, 1, quiet), newEngine()
+		handOverHeldChild(t, pool, admission, engine)
+
+		toldOf := func() []record.ControllerNotice {
+			var told []record.ControllerNotice
+			for _, queued := range effects(t, pool) {
+				if notice, ok := queued.payload.(record.ControllerNotice); ok && queued.issue == child {
+					told = append(told, notice)
+				}
+			}
+			return told
+		}
+		before := toldOf()
+		apply(t, pool, admission, "in-progress", childEvent("in_progress", 3, false), engine)
+		if left := issue(t, pool, child); left.Phase != phase.Done || left.LingerUntil == nil {
+			t.Errorf("the carried child after a person's in_progress = %#v, want it out of the workflow, done and lingering", left)
+		}
+		if told := toldOf(); len(told) != len(before) {
+			t.Errorf("controller notices of %s after a person's in_progress = %+v, want the %d from before it: the controller reads the root from the state", child, told, len(before))
+		}
+		if starts := workerStartsOf(t, pool, child); len(starts) != 0 {
+			t.Errorf("phase worker starts of %s after a person's in_progress = %+v, want none", child, starts)
+		}
+
+		apply(t, pool, admission, "todo", childEvent("todo", 4, false), engine)
+		if back := issue(t, pool, child); back.Phase != phase.Admitted || back.Hold != nil || back.Generation != 3 || back.Status != "todo" || back.LingerUntil != nil {
+			t.Errorf("the carried child after a person's todo = %#v, want it re-admitted with no carry: phase admitted, no hold, generation 3, todo and lingering no more", back)
+		}
+		if line := waitingLine(t, pool, testProject, config.DesignGateRootIssues.Steps()); !slices.Contains(line, child) {
+			t.Errorf("the waiting line after a person's todo = %v, want %s queued in it again", line, child)
+		}
+		if starts := workerStartsOf(t, pool, child); len(starts) != 0 {
+			t.Errorf("phase worker starts of %s, whose tree never opened = %+v, want none", child, starts)
+		}
+		assertSlots(t, pool, []record.Slot{{Issue: other, Index: 0, AdmittedAt: fixedNow}})
 	})
 }
 
-// queuedWrites is every Dispatch status write queued, oldest first.
+func writesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
+	t.Helper()
+	var writes []record.StatusWrite
+	for _, queued := range effects(t, pool) {
+		if write, ok := queued.payload.(record.StatusWrite); ok && queued.issue == issue {
+			writes = append(writes, write)
+		}
+	}
+	return writes
+}
+
+func heldNoticesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Notice {
+	t.Helper()
+	var held []record.Notice
+	for _, queued := range effects(t, pool) {
+		if notice, ok := queued.payload.(record.Notice); ok && queued.issue == issue && notice.Kind == "held" {
+			held = append(held, notice)
+		}
+	}
+	return held
+}
+
+func workerStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
+	t.Helper()
+	var starts []record.SuperviseRequest
+	for _, queued := range effects(t, pool) {
+		if start, ok := queued.payload.(record.SuperviseRequest); ok && queued.issue == issue && string(start.Op) == "start" && start.Role != claim.RoleArchitect {
+			starts = append(starts, start)
+		}
+	}
+	return starts
+}
+
 func queuedWrites(t *testing.T, pool *pgxpool.Pool) []record.StatusWrite {
 	t.Helper()
 	var writes []record.StatusWrite
@@ -136,8 +288,6 @@ func queuedWrites(t *testing.T, pool *pgxpool.Pool) []record.StatusWrite {
 	return writes
 }
 
-// queuedStarts is every phase worker's start queued, oldest first; a start that carries no task
-// is none of them (effects).
 func queuedStarts(t *testing.T, pool *pgxpool.Pool) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest

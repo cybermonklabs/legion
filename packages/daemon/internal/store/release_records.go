@@ -8,213 +8,321 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// PodRelease is one release of an issue pod: which roles were in it, when their claims were
-// suspended as released, and how large the workspace bundle it saved was. It is the row every
-// resume of that pod hangs from, so a reader can pair a release with what woke it and how long
-// the agent waited.
 type PodRelease struct {
-	// ID is the row's own id, which the store fills.
-	ID int64
-	// Project and Issue name the pod.
-	Project string
-	Issue   string
-	// Generation is the issue's generation at the release.
-	Generation uint64
-	// Roles are the roles whose claims the release suspended, sorted.
-	Roles []string
-	// At is when the release completed.
-	At time.Time
-	// BundleBytes is the size of the bundle the release saved; zero when it saved none because
-	// the workspace held nothing unpushed.
+	ID          int64
+	Project     string
+	Issue       string
+	PodUID      string
+	Generation  uint64
+	Roles       []string
+	Claims      []string
+	At          time.Time
 	BundleBytes int
+	WakeTask    func(kind, detail, task string) string
+	Release     int64
 }
 
-// PodResume is one wake of a released pod and what it cost: which wake brought it back, when the
-// wake reached the daemon, when the pod was Ready, and when the woken role took its first turn.
-// Stuck is a resume with no first turn ten minutes after its wake, which also writes a warning to
-// the daemon's log.
 type PodResume struct {
-	ID int64
-	// Release is the PodRelease this wake ended; zero when no release row is recorded for it.
-	Release int64
-	Project string
-	Issue   string
-	// Role is the role the wake was for.
-	Role string
-	// Kind names the wake: a daemon delivery, a CI settlement, a role message, an agent message
-	// or the backstop.
-	Kind string
-	// At is when the wake reached the daemon or the Envoy listener.
-	At time.Time
-	// ClockAt is when the resume's stuck clock started (pod_resumes.clock_at): the wake's own
-	// moment, moved later to the moment the wake pacing let its launch out and to the moment a
-	// project's resume ended the pause that held it (decision 14 of dispatch://INFRA-3759). The
-	// stuck warning and the stranded report measure from it.
-	ClockAt time.Time
-	// Pause is the project pause that held the wake (pod_resumes.pause_id), 0 for a wake no pause
-	// held. A held wake pairs with no release (Release is 0), and the release measurements leave
-	// its wait out (decision 15).
-	Pause int64
-	// PodReadyAt and FirstTurnAt are zero until each is observed.
+	ID          int64
+	Release     int64
+	Project     string
+	Issue       string
+	Role        string
+	Claim       string
+	Kind        string
+	At          time.Time
+	ClockAt     time.Time
+	Pause       int64
 	PodReadyAt  time.Time
 	FirstTurnAt time.Time
-	// Stuck is whether the resume had no first turn ten minutes after its stuck clock started.
-	Stuck bool
+	Stuck       bool
 }
 
-// PodHold is one streak of the idle rule keeping a pod past the idle period for one reason:
-// when the rule first read that reason for that pod, when it last did, and how many passes it
-// has made. Holds are what tell a deployment whether release is working: a pod held for
-// background work is working as designed, and one held by an old image or an unsent report is
-// not. A streak is one row because a pod can be held for days and the tick runs every minute,
-// which would otherwise be 1,440 rows a day saying the same thing.
-//
-// A streak ends when the pod is released (RecordPodRelease), when the rule reads another reason
-// for that pod, and when a pass of the rule holds it for no reason worth a row
-// (EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
-// FirstAt and Passes. That is what makes the rows of a window the holds of that window, rather
-// than one row per pod and reason carrying every hold there has ever been.
 type PodHold struct {
 	ID      int64
 	Project string
 	Issue   string
-	// Reason is the idle rule's own name for what held the pod (workflow.IdleHold's String).
-	// Detail is what that one word leaves out, empty for a reason that has nothing to add: a
-	// background-work hold carries the kinds the session reported, which is what separates a pod
-	// kept by a subagent from one kept by a background job. The reason itself stays the rule's
-	// own word, so a reader can group holds by it.
-	Reason string
-	Detail string
-	// FirstAt is the first pass of the streak and At the newest; Passes counts them. A streak
-	// still running reads in every window whose end is at or after At, FirstAt and Passes
-	// included, so a reader sees how long a pod has been held rather than only that it is.
+	Reason  string
+	Detail  string
 	FirstAt time.Time
 	At      time.Time
 	Passes  int64
 }
 
-// PodReleaseRecords is what the daemon serves a pod that reads the records of a window: every
-// release, resume and hold recorded at or after a time, oldest first.
 type PodReleaseRecords struct {
 	Releases []PodRelease
 	Resumes  []PodResume
 	Holds    []PodHold
 }
 
-// RecordPodRelease writes one release and answers the row's id, which every resume of that pod
-// names. A release records what it did even when nothing ever wakes the pod, so a window's count
-// of releases is complete without reading any resume. It ends every hold streak of that pod: the
-// pod is gone, so whatever was keeping it is over, and a pod held again after it comes back is
-// a streak of its own.
-func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (int64, error) {
+func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64, wrote bool, err error) {
 	if rel.Project == "" || rel.Issue == "" {
-		return 0, errors.New("a pod release record needs its project and issue")
+		return 0, false, errors.New("a pod release record needs its project and issue")
 	}
-	var id int64
-	err := s.Tx(ctx, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `insert into pod_releases (project, issue, generation, roles, at, bundle_bytes)
-			values ($1, $2, $3, $4, $5, $6) returning id`,
-			rel.Project, rel.Issue, int64(rel.Generation), strings.Join(rel.Roles, ","), rel.At, rel.BundleBytes).Scan(&id); err != nil {
+	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, wrote = 0, false
+		named, last, recorded, err := lockMarkForRecord(ctx, tx, rel.Project, rel.Issue, rel.Release)
+		if err != nil {
 			return err
 		}
+		if recorded != 0 {
+			id = recorded
+			return nil
+		}
+		err = tx.QueryRow(ctx, `insert into pod_releases (project, issue, generation, roles, claims, at, bundle_bytes, issue_release_id)
+			values ($1, $2, $3, $4, $5, $6, $7, nullif($8::bigint, 0))
+			on conflict (issue_release_id) where issue_release_id is not null do nothing returning id`,
+			rel.Project, rel.Issue, int64(rel.Generation), strings.Join(rel.Roles, ","), strings.Join(rel.Claims, ","),
+			rel.At, rel.BundleBytes, named).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return tx.QueryRow(ctx, `select id from pod_releases where issue_release_id = $1`, named).Scan(&id)
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `with pointed as (update pod_resumes r set release_id = case when r.pause_id is null then $3::bigint else 0 end,
+			seen_release = $3, at = greatest(r.at, $4), clock_at = greatest(r.clock_at, $4)
+			from issue_releases m where m.project = $1 and m.issue = $2 and `+wakeTakenUnderMark+`
+			returning r.claim)
+			select distinct claim from pointed`,
+			rel.Project, rel.Issue, id, rel.At)
+		if err != nil {
+			return fmt.Errorf("point the wakes taken during the release at it: %w", err)
+		}
+		woken, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("point the wakes taken during the release at it: %w", err)
+		}
+		if err := retellWakesUnderRelease(ctx, tx, rel.Issue, woken, last, rel.WakeTask); err != nil {
+			return err
+		}
+		if err := s.queuePodReleased(ctx, tx, rel, named); err != nil {
+			return err
+		}
+		wrote = true
 		return endPodHoldStreaks(ctx, tx, rel.Project, rel.Issue, "")
 	})
 	if err != nil {
-		return 0, fmt.Errorf("record the release of %s: %w", rel.Issue, err)
+		return 0, false, fmt.Errorf("record the release of %s: %w", rel.Issue, err)
 	}
-	return id, nil
+	return id, wrote, nil
 }
 
-// MarkPodResumeReady stamps when the replacement pod was Ready. It is written once, by the first
-// observation: a second observation of the same resume leaves the first time, which is the one
-// R5 measures.
+func (s *Store) SettleUnrecordedRelease(ctx context.Context, rel PodRelease) (recorded bool, unqueued, err error) {
+	if rel.Project == "" || rel.Issue == "" {
+		return false, nil, errors.New("settling the wakes of an unrecorded release needs its project and issue")
+	}
+	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, unqueued = false, nil
+		named, last, record, err := lockMarkForRecord(ctx, tx, rel.Project, rel.Issue, rel.Release)
+		if err != nil {
+			return err
+		}
+		if record != 0 {
+			recorded = true
+			return nil
+		}
+		rows, err := tx.Query(ctx, `with settled as (update pod_resumes r set release_id = 0,
+			at = greatest(r.at, $3), clock_at = greatest(r.clock_at, $3)
+			from issue_releases m where m.project = $1 and m.issue = $2 and `+wakeTakenUnderMark+`
+			returning r.claim)
+			select distinct claim from settled`,
+			rel.Project, rel.Issue, rel.At)
+		if err != nil {
+			return fmt.Errorf("settle the wakes taken during the release: %w", err)
+		}
+		woken, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("settle the wakes taken during the release: %w", err)
+		}
+		if err := retellWakesUnderRelease(ctx, tx, rel.Issue, woken, last, rel.WakeTask); err != nil {
+			return err
+		}
+		if err := endPodHoldStreaks(ctx, tx, rel.Project, rel.Issue, ""); err != nil {
+			return err
+		}
+		unqueued = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return s.queuePodReleased(ctx, tx, rel, named)
+		})
+		if err := recordReleaseGiveUp(ctx, tx, rel.Project, rel.Issue, rel.At); err != nil {
+			return err
+		}
+		return deleteIssueRelease(ctx, tx, rel.Project, rel.Issue)
+	})
+	if err != nil {
+		return false, nil, fmt.Errorf("settle the wakes of the unrecorded release of %s: %w", rel.Issue, err)
+	}
+	return recorded, unqueued, nil
+}
+
+const wakeTakenUnderMark = `r.project = m.project and r.issue = m.issue
+	and r.id > m.wake_row and (m.kind = 'unowned' or r.claim = any(m.suspended)) and r.first_turn_at is null and r.closed_at is null`
+
+func lockMarkForRecord(ctx context.Context, tx pgx.Tx, project, issue string, release int64) (named, last, recorded int64, err error) {
+	var mark int64
+	err = tx.QueryRow(ctx, `select id, last_row from issue_releases where project = $1 and issue = $2 for update`,
+		project, issue).Scan(&mark, &last)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, 0, 0, fmt.Errorf("lock the release mark: %w", err)
+	}
+	named = release
+	if named == 0 {
+		named = mark
+	}
+	if named != 0 {
+		err := tx.QueryRow(ctx, `select id from pod_releases where issue_release_id = $1`, named).Scan(&recorded)
+		if err == nil {
+			return named, last, recorded, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return 0, 0, 0, fmt.Errorf("read the record of the release's mark: %w", err)
+		}
+	}
+	if _, _, err := LockOpenPauseByTokenTx(ctx, tx, project); err != nil {
+		return 0, 0, 0, err
+	}
+	return named, last, 0, nil
+}
+
+func recordReleaseGiveUp(ctx context.Context, tx pgx.Tx, project, issue string, at time.Time) error {
+	if _, err := tx.Exec(ctx, `insert into pod_release_give_ups (project, issue, issue_release_id, at)
+		select project, issue, id, $3 from issue_releases where project = $1 and issue = $2`, project, issue, at); err != nil {
+		return fmt.Errorf("record the give-up of the release of %s: %w", issue, err)
+	}
+	return nil
+}
+
+func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claims []string, last int64, retell func(kind, detail, task string) string) error {
+	if retell == nil || len(claims) == 0 {
+		return nil
+	}
+	return retellStarts(ctx, tx, issue, retell, `where outbox.issue = $1 and outbox.id > $2 and `+wakeStartRow+`
+		and `+startNamesClaimIn("$3::text[]"), issue, last, claims)
+}
+
+func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind, detail, task string) string, choose string, args ...any) error {
+	const startsToRetell = `select outbox.id, outbox.payload->>'role', coalesce(outbox.payload->>'task', ''),
+		outbox.payload->>'wakeKind', outbox.payload->>'wakeDetail' from outbox `
+	rows, err := tx.Query(ctx, startsToRetell+choose+` order by outbox.id`, args...)
+	if err != nil {
+		return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
+	}
+	type retold struct {
+		id   int64
+		task string
+	}
+	var writes []retold
+	for rows.Next() {
+		var id int64
+		var role, task, kind string
+		var detail *string
+		if err := rows.Scan(&id, &role, &task, &kind, &detail); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
+		}
+		if task == "" {
+			continue
+		}
+		if detail == nil {
+			logStartWithoutDetail(ctx, issue, id, role, kind, task, "its task is kept as it is")
+			continue
+		}
+		if told := retell(kind, *detail, task); told != task {
+			writes = append(writes, retold{id: id, task: told})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
+	}
+	for _, w := range writes {
+		if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{task}', to_jsonb($2::text)) where id = $1`,
+			w.id, w.task); err != nil {
+			return fmt.Errorf("rewrite the task of outbox row %d, the start of a wake of %s: %w", w.id, issue, err)
+		}
+	}
+	return nil
+}
+
+func logStartWithoutDetail(ctx context.Context, issue string, id int64, role, kind, task, what string) {
+	log := pg.LoggerOf(ctx)
+	pg.OnCommit(ctx, func() {
+		log.Warn("store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again; "+what,
+			"issue", issue, "row", id, "role", role, "kind", kind, "task", task)
+	})
+}
+
 func (s *Store) MarkPodResumeReady(ctx context.Context, id int64, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `update pod_resumes set pod_ready_at = $2 where id = $1 and pod_ready_at is null`, id, at)
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pod_resumes set pod_ready_at = $2 where id = $1 and pod_ready_at is null`, id, at)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("stamp pod resume %d ready: %w", id, err)
 	}
 	return nil
 }
 
-// MarkPodResumeFirstTurn stamps the woken role's first turn, which ends the resume R5 measures.
-// It is written once, as the pod-ready stamp is.
 func (s *Store) MarkPodResumeFirstTurn(ctx context.Context, id int64, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `update pod_resumes set first_turn_at = $2 where id = $1 and first_turn_at is null`, id, at)
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pod_resumes set first_turn_at = $2 where id = $1 and first_turn_at is null`, id, at)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("stamp pod resume %d with its first turn: %w", id, err)
 	}
 	return nil
 }
 
-// MarkPodResumeStuck records a resume with no first turn ten minutes after its wake.
 func (s *Store) MarkPodResumeStuck(ctx context.Context, id int64) error {
-	_, err := s.pool.Exec(ctx, `update pod_resumes set stuck = true where id = $1`, id)
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pod_resumes set stuck = true where id = $1`, id)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("mark pod resume %d stuck: %w", id, err)
 	}
 	return nil
 }
 
-// StuckPodResumes are the resumes whose stuck clock started at or before the bound, with no first
-// turn and no stuck mark yet: the ones the daemon warns about and counts, read once per pass so
-// each warns once. The stranded report reads UnfinishedPodResumesTx instead, which keeps a marked
-// row.
 func (s *Store) StuckPodResumes(ctx context.Context, project string, before time.Time) ([]PodResume, error) {
-	return podResumesWithoutAFirstTurn(ctx, s.pool, project, before, true)
+	return ReadOnly(ctx, s.pool, "read the unfinished resumes of "+project, func(ctx context.Context, tx pgx.Tx) ([]PodResume, error) {
+		return podResumesWithoutAFirstTurn(ctx, tx, project, before, true)
+	})
 }
 
-// UnfinishedPodResumesTx are the resumes of project the stranded report judges R6 on, read
-// through tx's snapshot: those of each pod's newest release that suspended a role, whose stuck
-// clock started at or before the bound and whose woken role has not taken its first turn, the
-// ones a stuck pass has already marked included — a resume marked stuck is exactly a pod a wake
-// never brought back, so dropping it would take the claim out of the report the moment the
-// warning was written.
-//
-// A resume of an older release that suspended a role is left out, whatever became of it: the
-// claim it was for has been released again since, which is a pod the daemon has just let go
-// rather than one a wake never brought back. Reading those too would list a role as stranded
-// the moment its next release was recorded.
-//
-// A release that suspended no role is no such later release, whichever rule wrote it, and the
-// subquery's filter on a roles column that is not empty is what keeps it out. Two releases
-// record their roles empty: every release of a pod no claim of the issue can use
-// (workflow.UnownedPodRelease), which changes no claim, and the rare idle release whose every
-// role stop found a claim that had failed or retired since the mark. After either one a role an
-// earlier release left `released` is still released, still woken and still without a first
-// turn, which is the stranded claim this read is for, and counting either as the pod's newest
-// release would drop exactly those rows from the report's released-claim arm. So the filter is
-// of what a release did and never of which rule wrote it.
-//
-// A resume a pause held pairs with no release (Release 0, decision 15 of dispatch://INFRA-3759),
-// so the newest release names none of it. It is kept until a release that suspended a role is
-// recorded after it, by the same filter: such a release has let its pod go again.
-//
-// The stranded report and the state route both read it beside the claims they judge it against,
-// in the transaction they have already begun, so the wakes and the released claims they belong
-// to come from one moment. There is no form of this read on the pool: every caller of it is
-// already inside a transaction of this pool, and asking the pool for a second connection while
-// holding one of its own is how a pool of a busy deployment deadlocks (INFRA-3169).
 func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project string, before time.Time) ([]PodResume, error) {
 	return podResumesWithoutAFirstTurn(ctx, tx, project, before, false)
 }
 
-// podResumesWithoutAFirstTurn is the pool read and the transaction read above, on whichever
-// querier the caller runs it on: the pool, or the caller's own transaction. A resume a release
-// closed (closed_at) is left out of each: it is a wake of a pod that is gone, which no warning
-// and no stranded report has anything to say about, and before closing had a column of its own
-// such a row was indeed gone from here, because closing wrote first_turn_at.
-//
-// Each reads the resume's stuck clock (clock_at), never the wake's own moment (at), and passes
-// over every resume of a project paused now (decision 14 of dispatch://INFRA-3759): the pause
-// holds the launch the resume waits for, and its resume starts the clock again. The pause is the
-// daemon's project's, matched to the resume's project token as readOpenPauseByToken matches it,
-// which says why.
-func podResumesWithoutAFirstTurn(ctx context.Context, q rowsQuerier, project string, before time.Time, unmarked bool) ([]PodResume, error) {
-	query := `select id, release_id, project, issue, role, kind, at, clock_at, coalesce(pause_id, 0), stuck
+func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time, unmarked bool) ([]PodResume, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, podResumesWithoutAFirstTurnQuery(unmarked), project, before)
+	if err != nil {
+		return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
+	}
+	defer rows.Close()
+	var out []PodResume
+	for rows.Next() {
+		var r PodResume
+		if err := rows.Scan(&r.ID, &r.Release, &r.Project, &r.Issue, &r.Role, &r.Claim, &r.Kind, &r.At, &r.ClockAt, &r.Pause, &r.Stuck); err != nil {
+			return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func podResumesWithoutAFirstTurnQuery(unmarked bool) string {
+	query := `select id, release_id, project, issue, role, claim, kind, at, clock_at, coalesce(pause_id, 0), stuck
 		from pod_resumes r where project = $1 and first_turn_at is null and closed_at is null and clock_at <= $2
-		and not exists (select 1 from project_pauses p where lower(p.project) = r.project and p.ended_at is null)`
+		and not queued and not exists (select 1 from project_pauses p where lower(p.project) = r.project and p.ended_at is null)`
 	if unmarked {
 		query += ` and not stuck`
 	} else {
@@ -223,62 +331,38 @@ func podResumesWithoutAFirstTurn(ctx context.Context, q rowsQuerier, project str
 			or (pause_id is not null and not exists (select 1 from pod_releases
 				where project = r.project and issue = r.issue and roles <> '' and id > r.seen_release)))`
 	}
-	rows, err := q.Query(ctx, query+` order by id`, project, before)
-	if err != nil {
-		return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
-	}
-	defer rows.Close()
-	var out []PodResume
-	for rows.Next() {
-		var r PodResume
-		if err := rows.Scan(&r.ID, &r.Release, &r.Project, &r.Issue, &r.Role, &r.Kind, &r.At, &r.ClockAt, &r.Pause, &r.Stuck); err != nil {
-			return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return query + ` order by id`
 }
 
-// RecordPodHold records one pass of the idle rule that kept a pod past the idle period, as the
-// first pass of a streak or as another pass of the one that is running: the row is keyed by the
-// pod and the rule's reason, so a reason read again only moves the streak's end on and counts
-// the pass. greatest keeps At the newest pass read, so a pass recorded out of order never moves
-// the streak's end backwards.
-//
-// Every streak of that pod under another reason ends in the same transaction: the rule reads one
-// reason per pass — the first condition that held the pod — so a pass that reads a new reason is
-// a pass that no longer reads the old one.
 func (s *Store) RecordPodHold(ctx context.Context, hold PodHold) error {
-	if hold.Project == "" || hold.Issue == "" || hold.Reason == "" {
-		return errors.New("a pod hold record needs its project, issue and reason")
-	}
-	err := s.Tx(ctx, func(tx pgx.Tx) error {
-		if err := endPodHoldStreaks(ctx, tx, hold.Project, hold.Issue, hold.Reason); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
-			values ($1, $2, $3, $4, $5, $5, 1)
-			on conflict (project, issue, reason) where not ended do update
-			set detail = excluded.detail, at = greatest(pod_holds.at, excluded.at), passes = pod_holds.passes + 1`,
-			hold.Project, hold.Issue, hold.Reason, hold.Detail, hold.At)
-		return err
-	})
-	if err != nil {
+	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return RecordPodHoldTx(ctx, tx, hold)
+	}); err != nil {
 		return fmt.Errorf("record the hold of %s: %w", hold.Issue, err)
 	}
 	return nil
 }
 
-// EndPodHoldStreaks ends every hold streak of a pod: the daemon's own call for a pass of the
-// idle rule that held the pod for no reason worth a row — it was released, it is not idle yet,
-// or it has no pod at all — after which the next pass that does read a reason opens a streak of
-// its own. A pass that reads a reason records it instead (RecordPodHold), which ends the
-// streaks of every other reason in the same transaction.
+func RecordPodHoldTx(ctx context.Context, tx pgx.Tx, hold PodHold) error {
+	if hold.Project == "" || hold.Issue == "" || hold.Reason == "" {
+		return errors.New("a pod hold record needs its project, issue and reason")
+	}
+	if err := endPodHoldStreaks(ctx, tx, hold.Project, hold.Issue, hold.Reason); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
+		values ($1, $2, $3, $4, $5, $5, 1)
+		on conflict (project, issue, reason) where not ended do update
+		set detail = excluded.detail, at = greatest(pod_holds.at, excluded.at), passes = pod_holds.passes + 1`,
+		hold.Project, hold.Issue, hold.Reason, hold.Detail, hold.At)
+	return err
+}
+
 func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) error {
 	if project == "" || issue == "" {
 		return errors.New("ending a pod's hold streaks needs its project and issue")
 	}
-	if err := s.Tx(ctx, func(tx pgx.Tx) error {
+	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return endPodHoldStreaks(ctx, tx, project, issue, "")
 	}); err != nil {
 		return fmt.Errorf("end the hold streaks of %s: %w", issue, err)
@@ -286,25 +370,15 @@ func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) er
 	return nil
 }
 
-// OpenPodHold is whether a hold streak of the pod is running, on the pool: the same question
-// readIdleView answers as IdleView.Holding, asked outside any transaction. The release of a pod
-// no claim owns needs it there, because the one pass that reads no view at all — the issue whose
-// Sandbox the runtime no longer holds — still has a streak to end, and opening ReleaseIdleIssue
-// to learn that would cost the transaction, and the daemon's global fact serializer with it,
-// that reading the Sandbox first exists to save (daemon.releaseUnownedPod). The answer bounds a
-// write and nothing else: a pod with no streak is left alone, since an update that matches no
-// row costs a write transaction all the same.
 func (s *Store) OpenPodHold(ctx context.Context, project, issue string) (bool, error) {
-	return openPodHold(ctx, s.pool, project, issue)
+	return ReadOnly(ctx, s.pool, "read whether a hold streak of "+issue+" is running", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return openPodHold(ctx, tx, project, issue)
+	})
 }
 
-// openPodHold is that question as one statement, read through db: the pool for OpenPodHold's
-// own read, and the release's own transaction for the idle view it decides on (readIdleView,
-// pods.IdleView.Holding). One predicate for both, so a reader of a view's Holding and a reader
-// of the answer outside a transaction can never be reading two different questions.
-func openPodHold(ctx context.Context, db queryRower, project, issue string) (bool, error) {
+func openPodHold(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
 	var holding bool
-	if err := db.QueryRow(ctx, `select exists (
+	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from pod_holds where project = $1 and issue = $2 and not ended)`,
 		project, issue).Scan(&holding); err != nil {
 		return false, fmt.Errorf("read whether a hold streak of %s is running: %w", issue, err)
@@ -312,20 +386,68 @@ func openPodHold(ctx context.Context, db queryRower, project, issue string) (boo
 	return holding, nil
 }
 
-// endPodHoldStreaks marks the running streaks of the pod ended through the caller's transaction.
-// A streak already ended is left as it is, so its first_at, at and passes stay what the passes
-// of that streak made them.
+const podHoldColumns = `id, project, issue, reason, detail, first_at, at, passes`
+
+func scanPodHold(row pgx.Row, hold *PodHold) error {
+	return row.Scan(&hold.ID, &hold.Project, &hold.Issue, &hold.Reason, &hold.Detail, &hold.FirstAt, &hold.At, &hold.Passes)
+}
+
+func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
+		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the standing pod holds of %s: %w", project, err)
+	}
+	defer rows.Close()
+	holds := map[string]PodHold{}
+	for rows.Next() {
+		var h PodHold
+		if err := scanPodHold(rows, &h); err != nil {
+			return nil, fmt.Errorf("read the standing pod holds of %s: %w", project, err)
+		}
+		holds[h.Issue] = h
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the standing pod holds of %s: %w", project, err)
+	}
+	return holds, nil
+}
+
+func (s *Store) StandingPodHoldTx(ctx context.Context, tx pgx.Tx, project, issue string) (PodHold, bool, error) {
+	var hold PodHold
+	err := scanPodHold(tx.QueryRow(ctx, `select `+podHoldColumns+`
+		from pod_holds where project = $1 and issue = $2 and not ended order by at desc, id desc limit 1`,
+		project, issue), &hold)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PodHold{}, false, nil
+	}
+	if err != nil {
+		return PodHold{}, false, fmt.Errorf("read the standing pod hold of %s: %w", issue, err)
+	}
+	return hold, true, nil
+}
+
 func endPodHoldStreaks(ctx context.Context, tx pgx.Tx, project, issue, except string) error {
 	_, err := tx.Exec(ctx, `update pod_holds set ended = true
 		where project = $1 and issue = $2 and reason <> $3 and not ended`, project, issue, except)
 	return err
 }
 
-// PodReleaseRecords are every release, resume and hold of project recorded at or after since,
-// oldest first, which is what a pod reads to measure a window.
 func (s *Store) PodReleaseRecords(ctx context.Context, project string, since time.Time) (PodReleaseRecords, error) {
+	return ReadOnly(ctx, s.pool, "read the pod release records of "+project, func(ctx context.Context, tx pgx.Tx) (PodReleaseRecords, error) {
+		return podReleaseRecords(ctx, tx, project, since)
+	})
+}
+
+func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since time.Time) (PodReleaseRecords, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return PodReleaseRecords{}, err
+	}
 	var out PodReleaseRecords
-	releases, err := s.pool.Query(ctx, `select id, project, issue, generation, roles, at, bundle_bytes
+	releases, err := tx.Query(ctx, `select id, project, issue, generation, roles, claims, at, bundle_bytes, coalesce(issue_release_id, 0)
 		from pod_releases where project = $1 and at >= $2 order by id`, project, since)
 	if err != nil {
 		return out, fmt.Errorf("read the release records of %s: %w", project, err)
@@ -333,14 +455,17 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 	for releases.Next() {
 		var r PodRelease
 		var generation int64
-		var roles string
-		if err := releases.Scan(&r.ID, &r.Project, &r.Issue, &generation, &roles, &r.At, &r.BundleBytes); err != nil {
+		var roles, claims string
+		if err := releases.Scan(&r.ID, &r.Project, &r.Issue, &generation, &roles, &claims, &r.At, &r.BundleBytes, &r.Release); err != nil {
 			releases.Close()
 			return out, fmt.Errorf("read the release records of %s: %w", project, err)
 		}
 		r.Generation = uint64(generation)
 		if roles != "" {
 			r.Roles = strings.Split(roles, ",")
+		}
+		if claims != "" {
+			r.Claims = strings.Split(claims, ",")
 		}
 		out.Releases = append(out.Releases, r)
 	}
@@ -349,9 +474,7 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 		return out, fmt.Errorf("read the release records of %s: %w", project, err)
 	}
 
-	// Each resume carries the pause that held it (decision 15 of dispatch://INFRA-3759), so a
-	// reader of the window tells a held wake's wait from a released pod's.
-	resumes, err := s.pool.Query(ctx, `select id, release_id, project, issue, role, kind, at, clock_at, coalesce(pause_id, 0),
+	resumes, err := tx.Query(ctx, `select id, release_id, project, issue, role, claim, kind, at, clock_at, coalesce(pause_id, 0),
 		pod_ready_at, first_turn_at, stuck
 		from pod_resumes where project = $1 and at >= $2 order by id`, project, since)
 	if err != nil {
@@ -360,7 +483,7 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 	for resumes.Next() {
 		var r PodResume
 		var ready, first *time.Time
-		if err := resumes.Scan(&r.ID, &r.Release, &r.Project, &r.Issue, &r.Role, &r.Kind, &r.At, &r.ClockAt, &r.Pause,
+		if err := resumes.Scan(&r.ID, &r.Release, &r.Project, &r.Issue, &r.Role, &r.Claim, &r.Kind, &r.At, &r.ClockAt, &r.Pause,
 			&ready, &first, &r.Stuck); err != nil {
 			resumes.Close()
 			return out, fmt.Errorf("read the resume records of %s: %w", project, err)
@@ -378,7 +501,7 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 		return out, fmt.Errorf("read the resume records of %s: %w", project, err)
 	}
 
-	holds, err := s.pool.Query(ctx, `select id, project, issue, reason, detail, first_at, at, passes from pod_holds
+	holds, err := tx.Query(ctx, `select `+podHoldColumns+` from pod_holds
 		where project = $1 and at >= $2 order by id`, project, since)
 	if err != nil {
 		return out, fmt.Errorf("read the hold records of %s: %w", project, err)
@@ -386,7 +509,7 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 	defer holds.Close()
 	for holds.Next() {
 		var h PodHold
-		if err := holds.Scan(&h.ID, &h.Project, &h.Issue, &h.Reason, &h.Detail, &h.FirstAt, &h.At, &h.Passes); err != nil {
+		if err := scanPodHold(holds, &h); err != nil {
 			return out, fmt.Errorf("read the hold records of %s: %w", project, err)
 		}
 		out.Holds = append(out.Holds, h)

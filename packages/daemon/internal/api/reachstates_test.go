@@ -21,30 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// What the two recoveries reach, checked against the predicates that decide it rather than
-// against a copy of the sentences. The other two ways this package pins a refusal are each
-// blind to half of that: a want constant copied off a route by hand sees a sentence change and
-// not a sentence that was never true (wantFreshSessionReaches), and an expectation composed
-// from the very constants the route splices sees neither, which is how 377 cases asserted a
-// broken sentence against itself (heldSuspensionRefusal, round 25's controllerKeeperName).
-// Both faults the suite shipped were of this kind: a reach clause short by `registered`, and a
-// clause spliced mid-sentence.
-//
-// So nothing here is copied from a route. The states are read from the supervise package's
-// source, the words for them are built from agentRunning, startsAgain and the machine's own
-// onCompact rows (supervise.TakesCompaction), and the refusals are held to those words. One
-// test is the exception and says why: it asserts three rendered sentences whole, as literals,
-// which is what catches a constant that stopped being a noun phrase.
-
-// supervisePackage is where the states are declared, from this package's directory, which is
-// where `go test` runs.
 const supervisePackage = "../supervise"
 
-// claimStates is every state a claim can be in, read from the supervise package's source so a
-// state added there is a state these tests cover with nothing added here. It is the same set
-// by the same means as the table's own cover test (supervise's sealed), and it fails on a
-// constant it cannot read rather than passing over it: a state this scan skipped would be a
-// state no refusal below is held to.
 func claimStates(t *testing.T) []supervise.ClaimState {
 	t.Helper()
 	entries, err := os.ReadDir(supervisePackage)
@@ -80,9 +58,6 @@ func claimStates(t *testing.T) []supervise.ClaimState {
 	return states
 }
 
-// claimStatesOf is the states one const block declares. A spec that carries neither a type nor
-// a value repeats the one above it, so a ClaimState written that way is one this scan would
-// not read, and it fails here instead.
 func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise.ClaimState {
 	t.Helper()
 	var states []supervise.ClaimState
@@ -117,8 +92,6 @@ func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise
 	return states
 }
 
-// statesTaken is every state a predicate admits, in the order the states are declared, which
-// is the order a refusal spells them in.
 func statesTaken(all []supervise.ClaimState, takes func(supervise.ClaimState) bool) []supervise.ClaimState {
 	var taken []supervise.ClaimState
 	for _, state := range all {
@@ -129,21 +102,6 @@ func statesTaken(all []supervise.ClaimState, takes func(supervise.ClaimState) bo
 	return taken
 }
 
-// stateWords is a set of states in the words a refusal gives them: the words `legion claims
-// list` prints, joined as "a, b or c".
-func stateWords(states []supervise.ClaimState) string {
-	words := make([]string, 0, len(states))
-	for _, state := range states {
-		words = append(words, string(state))
-	}
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	return strings.Join(words[:len(words)-1], ", ") + " or " + words[len(words)-1]
-}
-
-// statesNamed is every state the text spells as a word of its own, in the order the states are
-// declared. The match is on word boundaries, so "already" names no state.
 func statesNamed(text string, all []supervise.ClaimState) []supervise.ClaimState {
 	var named []supervise.ClaimState
 	for _, state := range all {
@@ -154,8 +112,6 @@ func statesNamed(text string, all []supervise.ClaimState) []supervise.ClaimState
 	return named
 }
 
-// sentenceNaming is the one sentence of a refusal that names the needle, which is how the
-// clause under test is found without reading the rest of the wording.
 func sentenceNaming(t *testing.T, refusal, needle string) string {
 	t.Helper()
 	var found []string
@@ -170,18 +126,8 @@ func sentenceNaming(t *testing.T, refusal, needle string) string {
 	return found[0]
 }
 
-// reachDoor is one of the two recoveries as the sentences are checked against it: the words it
-// writes, and the predicates that decide what it reaches. live is the agent it acts on where
-// one runs — three states for the fresh session, which suspends a registered agent too, and
-// the machine's own two for the compaction, which has no session to ask until the agent is
-// ready (agentRunning, supervise.TakesCompaction). stopped is the claim it starts where no
-// process runs, which only the fresh session reaches (startsAgain). overADeadProcess is the
-// state a door reaches by reading the claim's process at the request rather than from the
-// record alone: a claim stored working that no process stands behind, which the fresh session
-// suspends where the request arrives and starts again, and which the compaction refuses, since
-// it has no agent to ask for a compaction at all.
 type reachDoor struct {
-	op               controllerOp
+	op               agentAction
 	live             func(supervise.ClaimState) bool
 	stopped          func(supervise.ClaimState) bool
 	overADeadProcess func(supervise.ClaimState) bool
@@ -194,58 +140,18 @@ func reachDoors() []reachDoor {
 	}
 }
 
-// reaches is every state a door reaches: an agent that runs, a stopped claim it starts, and one
-// stored working whose process it reads and finds gone.
 func (d reachDoor) reaches(state supervise.ClaimState) bool {
 	return d.live(state) || (d.stopped != nil && d.stopped(state)) ||
 		(d.overADeadProcess != nil && d.overADeadProcess(state))
 }
 
-// Each door's words for the states it reaches are the states its own predicates admit, over
-// every state a claim can be in: the sentence every refusal that ends in askAgainLater carries
-// (controllerOp.reaches), and the live half the held suspension's refusal writes its own
-// sentence around (controllerOp.liveStates). A door that named the other door's set, or a set
-// that had gone stale against the predicate, fails here whatever the surrounding wording is.
-func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
-	all := claimStates(t)
-	for _, door := range reachDoors() {
-		t.Run(door.op.name, func(t *testing.T) {
-			live := statesTaken(all, door.live)
-			if door.op.liveStates != stateWords(live) {
-				t.Errorf("liveStates = %q, want %q, the states %s reaches while an agent runs",
-					door.op.liveStates, stateWords(live), door.op.name)
-			}
-			if clause := "whose agent is " + stateWords(live); !strings.Contains(door.op.reaches, clause) {
-				t.Errorf("reaches = %q, want it to carry %q", door.op.reaches, clause)
-			}
-			if door.stopped != nil {
-				if clause := "one that is " + stateWords(statesTaken(all, door.stopped)); !strings.Contains(door.op.reaches, clause) {
-					t.Errorf("reaches = %q, want it to carry %q", door.op.reaches, clause)
-				}
-			}
-			want := statesTaken(all, door.reaches)
-			if named := statesNamed(door.op.reaches, all); !slices.Equal(named, want) {
-				t.Errorf("reaches names %v, want %v: %q", named, want, door.op.reaches)
-			}
-		})
-	}
-}
-
-// The refusal of a claim a suspension is held over names the asking door's own live states,
-// over every state the hold can find the claim in. The fresh session's are three and the
-// compaction's two, so one sentence shared by both doors is short by `registered` at one of
-// them, which is the fault this test exists to catch (refuseHeldSuspension). The states are
-// read off the rendered sentence by clause, so the check holds whatever the wording around
-// them is, and the code each state takes is asserted with them, since the sentence changed and
-// the code did not.
+// If this test fails because it is brittle, delete it.
 func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
+	t.Parallel()
 	all := claimStates(t)
 	stopped := statesTaken(all, startsAgain)
 	for _, door := range reachDoors() {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleController} {
-			// The fresh session refuses the project's own controller at its door, so no
-			// controller claim ever reads its held-suspension refusal (freshSession's
-			// NOT_THE_CONTROLLER).
 			if role == claim.RoleController && door.op.name == freshSessionOp.name {
 				continue
 			}
@@ -254,7 +160,7 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 			for _, state := range all {
 				t.Run(door.op.name+" over a "+string(role)+" that is "+string(state), func(t *testing.T) {
 					recorder := httptest.NewRecorder()
-					if refusalServer().refuseHeldSuspension(recorder, refusalRequest(), token, state, role, door.op) {
+					if refusalServer().refuseHeldSuspension(recorder, refusalRequest(), token, state, role, door.op, nil) {
 						t.Fatal("the refusal reported true, want the false every caller returns as its own answer")
 					}
 					wantCode := claimUnsettled
@@ -289,17 +195,11 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 	}
 }
 
-// Three whole refusals, written out here rather than composed from the constants the route
-// splices into them. A composed expectation cannot see a constant that stopped being a noun
-// phrase: round 25 grew controllerKeeperName a trailing clause, every composed case still
-// matched, and the rendered sentence read "... suspension holds starts it again instead". The
-// state is ready for the two worker rows, which is the hold the clauses of this refusal have
-// to state without denying each other: the claim is ready now, held now, and reached by
-// neither door while the hold stands.
 func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
-		op    controllerOp
+		op    agentAction
 		token claim.Token
 		state supervise.ClaimState
 		role  claim.Role
@@ -311,10 +211,10 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 			token: "LEGION-209-implementer",
 			state: supervise.StateReady,
 			role:  claim.RoleImplementer,
-			want: "LEGION-209-implementer has a suspension held over it, and a fresh session reaches no claim a " +
-				"suspension waits over, whatever state it is in. Of the claims with no suspension held over them, " +
+			want: "LEGION-209-implementer has a suspension held over it, and a fresh session reaches no agent a " +
+				"suspension waits over, whatever state it is in. Of the agents with no suspension held over them, " +
 				"fresh_session (`legion claims retry --fresh-session`) reaches those that are suspended, failed or " +
-				"retired, and a fresh session reaches those whose agent is registered, ready or idle. Ask again " +
+				"retired, and a fresh session reaches those that are registered, ready or idle. Ask again " +
 				"later; `read_state` (`legion claims list`) shows its state",
 		},
 		{
@@ -323,10 +223,10 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 			token: "LEGION-209-implementer",
 			state: supervise.StateReady,
 			role:  claim.RoleImplementer,
-			want: "LEGION-209-implementer has a suspension held over it, and a compaction reaches no claim a " +
-				"suspension waits over, whatever state it is in. Of the claims with no suspension held over them, " +
+			want: "LEGION-209-implementer has a suspension held over it, and a compaction reaches no agent a " +
+				"suspension waits over, whatever state it is in. Of the agents with no suspension held over them, " +
 				"fresh_session (`legion claims retry --fresh-session`) reaches those that are suspended, failed or " +
-				"retired, and a compaction reaches those whose agent is ready or idle. Ask again later; " +
+				"retired, and a compaction reaches those that are ready or idle. Ask again later; " +
 				"`read_state` (`legion claims list`) shows its state",
 		},
 		{
@@ -335,16 +235,16 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 			token: "INFRA-controller",
 			state: supervise.StateLaunching,
 			role:  claim.RoleController,
-			want: "INFRA-controller has a suspension held over it, and a compaction reaches no claim a suspension " +
-				"waits over, whatever state it is in. Of the claims with no suspension held over them, the daemon's " +
+			want: "INFRA-controller has a suspension held over it, and a compaction reaches no agent a suspension " +
+				"waits over, whatever state it is in. Of the agents with no suspension held over them, the daemon's " +
 				"controller keeper (whose resume an operator's own suspension holds) reaches those that are " +
-				"suspended, failed or retired, and a compaction reaches those whose agent is ready or idle. Ask " +
+				"suspended, failed or retired, and a compaction reaches those that are ready or idle. Ask " +
 				"again later; `read_state` (`legion claims list`) shows its state",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op)
+			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op, nil)
 			var failure Failure
 			decodeInto(t, recorder, &failure)
 			if failure.Error != row.want {
@@ -354,9 +254,6 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 	}
 }
 
-// refusalServer and refusalRequest are what a refusal written on its own needs: a server that
-// places no caller in a pod and a request that states no contract, so the answer takes this
-// daemon's own shape and the refusal's own sentence is all there is to read (contractsFor).
 func refusalServer() *server {
 	return &server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }

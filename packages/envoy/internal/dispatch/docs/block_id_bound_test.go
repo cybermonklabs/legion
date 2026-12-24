@@ -10,25 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// boundSpec is a spec of two callouts and a paragraph. A browser edit gives the first callout and
-// its paragraph, and the second callout's paragraph, ids past text.MaxBlockIDBytes
-// (giveLongBlockIDs): the mention of CORE-2 then lies in no block the index can key, and the
-// mention of CORE-1 in a long-id paragraph inside the callout `outer`.
 const boundSpec = ":::callout{#first kind=\"note\" title=\"\"}\nShip it after dispatch://CORE-2.\n:::\n\n" +
 	":::callout{#outer kind=\"note\" title=\"\"}\nThen dispatch://CORE-1.\n:::\n\nOther paragraph.\n"
 
-// randomHexID is an id of length incompressible random hex characters, so no Postgres index can
-// hold it by compressing it.
 func randomHexID(t *testing.T, length int) string {
 	t.Helper()
 	raw := make([]byte, (length+1)/2)
@@ -38,9 +31,6 @@ func randomHexID(t *testing.T, length int) string {
 	return hex.EncodeToString(raw)[:length]
 }
 
-// giveLongBlockIDs writes, as a browser's edit can, an id of 3200 random hex characters on
-// boundSpec's first callout, on its paragraph, and on the paragraph of the callout `outer`, and
-// returns the three ids.
 func giveLongBlockIDs(t *testing.T, service *Service, artifactID string) []string {
 	t.Helper()
 	long := []string{randomHexID(t, 3200), randomHexID(t, 3200), randomHexID(t, 3200)}
@@ -49,19 +39,15 @@ func giveLongBlockIDs(t *testing.T, service *Service, artifactID string) []strin
 		if first.Type != "callout" || outer.Type != "callout" || first.Children[0].Type != "paragraph" || outer.Children[0].Type != "paragraph" {
 			t.Fatalf("the live tree is %#v, want boundSpec's two callouts", tree.Children)
 		}
-		first.Attrs[pmdoc.BlockIDAttr] = long[0]
-		first.Children[0].Attrs[pmdoc.BlockIDAttr] = long[1]
-		outer.Children[0].Attrs[pmdoc.BlockIDAttr] = long[2]
+		first.Attrs.BlockID = pmdoc.Some(long[0])
+		first.Children[0].Attrs.BlockID = pmdoc.Some(long[1])
+		outer.Children[0].Attrs.BlockID = pmdoc.Some(long[2])
 		return tree
 	})
 	waitForLandedAppends(t, service, artifactID)
 	return long
 }
 
-// requireIndexedWithoutLongIDs checks the document's index at version: every block of its live
-// text whose id is within the bound is a node and none past it is, and the one mention a node holds
-// is CORE-1's, from `outer`, the innermost node around the long-id paragraph it is written in;
-// CORE-2's lies in no node.
 func requireIndexedWithoutLongIDs(t *testing.T, database *store.Store, service *Service, artifactID string, version int, long []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -108,11 +94,8 @@ func requireIndexedWithoutLongIDs(t *testing.T, database *store.Store, service *
 	}
 }
 
-// A version whose document holds a block id of 3200 random hex characters - past what a Postgres
-// B-tree key holds, which a browser's edit can write - is written: the version is stored with the
-// id in its markdown, its other blocks are indexed, the long-id blocks are no nodes, and a mention
-// written in one starts at the innermost node holding it.
 func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", boundSpec, "")
 	long := giveLongBlockIDs(t, service, spec)
@@ -130,10 +113,8 @@ func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
 	requireIndexedWithoutLongIDs(t, database, service, spec, 2, long)
 }
 
-// A document already holding block ids past the bound - its latest version written by a build
-// without the bound - is indexed by the reconciliation like any other: its other blocks become
-// nodes, the long-id blocks none, and it is owed nothing more, so the next tick has nothing to do.
 func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", boundSpec, "")
 	settle(t, database, spec)
@@ -152,14 +133,11 @@ func TestADocumentAlreadyHoldingABlockIDPastTheBoundIsIndexedAndLeavesOwed(t *te
 	}
 }
 
-// An ask block a browser's edit gives an id of 3200 random hex characters - past what a Postgres
-// B-tree key holds - settles as any other: its ask opens under that id, an edit of its question
-// reaches the row, and a second document of the issue holding a copy of the block shows that ask
-// and opens none. No settlement fails on an index key past its limit (SQLSTATE 54000).
+// If this test fails because it is brittle, delete it.
 func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	service, original := newTestService(t)
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
+	service, original := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 	long := randomHexID(t, 3200)
@@ -167,12 +145,14 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 		if ask := tree.Children[1]; ask.Type != "ask" {
 			t.Fatalf("the live tree is %#v, want the ship ask second", tree.Children)
 		}
-		tree.Children[1].Attrs[pmdoc.BlockIDAttr] = long
+		tree.Children[1].Attrs.BlockID = pmdoc.Some(long)
 		return tree
 	})
 	settleCurrentGeneration(t, service, original)
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("the settlement of the long-id ask block failed: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("the settlement of the long-id ask block failed: %.400s", line)
+		}
 	}
 	if ask := blockAskOn(t, service, original, long); ask.State != "open" || ask.Question != "Ship on Monday?" {
 		t.Fatalf("the long-id block's ask is %s %q, want it open asking the block's question", ask.State, ask.Question)
@@ -197,7 +177,9 @@ func TestAnAskBlockWhoseIDIsPastTheBoundSettles(t *testing.T) {
 		t.Fatalf("the copy opened %d asks, want none", count)
 	}
 	requireCopiedStates(t, service, copied, copiedFrom(t, service, ask.ID, original))
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a settlement failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a settlement failed on an index key past its limit: %.400s", line)
+		}
 	}
 }

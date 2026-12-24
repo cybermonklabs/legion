@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,13 +21,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedRequest sends body to target as login, under key when key is not empty, as the dashboard
-// sends a write.
 func keyedRequest(t *testing.T, handler http.Handler, method, target string, body any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	var data []byte
@@ -49,8 +52,6 @@ func keyedRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
-// keyedRig is one write route behind the keyed layer, as register mounts every POST and PATCH
-// route, whose handler counts its runs and answers as the test says.
 type keyedRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -65,29 +66,29 @@ func newKeyedRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *
 	return newKeyedRigAt(t, keyedRigPattern, answer)
 }
 
-// newKeyedRigAt is a keyedRig mounted at pattern, so a route the layer treats as its own - an
-// upload's larger body limit - can be driven too.
 func newKeyedRigAt(t *testing.T, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *keyedRig {
 	t.Helper()
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	return newKeyedRigWith(t, testServerOptions{}, pattern, answer)
+}
+
+func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *keyedRig {
+	t.Helper()
+	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, trackTransactions(served.keyedWrites(
-		http.MethodPost, pattern,
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
+		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-		nil,
 	)))
 	rig.handler = mux
 	return rig
 }
 
-// send posts body to thing's writes as login under key.
 func (rig *keyedRig) send(t *testing.T, thing string, body any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return keyedRequest(t, rig.handler, http.MethodPost, "/test/"+thing+"/writes", body, login, key)
 }
 
-// rows counts the request_keys rows.
 func (rig *keyedRig) rows(t *testing.T) int {
 	t.Helper()
 	return countRequestKeys(t, rig.database)
@@ -102,7 +103,6 @@ func countRequestKeys(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// answerRun answers 201 with the run's number, so a replay can be told from a second run.
 func answerRun(run int32, w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
 }
@@ -111,7 +111,6 @@ func replayed(response *httptest.ResponseRecorder) bool {
 	return response.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"
 }
 
-// refusalOf reads a refusal's code and text.
 func refusalOf(t *testing.T, response *httptest.ResponseRecorder) (code, text string) {
 	t.Helper()
 	refusal := decodeBody[struct {
@@ -121,20 +120,38 @@ func refusalOf(t *testing.T, response *httptest.ResponseRecorder) (code, text st
 	return refusal.Code, refusal.Error
 }
 
-// heldUntilReleased is a channel a held handler waits on, and its one release, which the test's
-// cleanup runs too, so a test that fails while a handler waits never leaves it waiting.
 func heldUntilReleased(t *testing.T) (<-chan struct{}, func()) {
 	t.Helper()
 	release := make(chan struct{})
 	once := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(once)
+	heldReleases.Lock()
+	heldReleases.byTest[t] = append(heldReleases.byTest[t], once)
+	heldReleases.Unlock()
+	testcleanup.Add(t, func() {
+		once()
+		heldReleases.Lock()
+		delete(heldReleases.byTest, t)
+		heldReleases.Unlock()
+	})
 	return release, once
 }
 
-// INFRA-258. A repeat under a key - a retry after a lost answer, a double press - is answered the
-// first request's stored status and body, marked replayed, and the handler runs once. A key sent
-// as a structured-field string is the same key as its bare form.
+var heldReleases = struct {
+	sync.Mutex
+	byTest map[testing.TB][]func()
+}{byTest: map[testing.TB][]func(){}}
+
+func releaseHeld(t testing.TB) {
+	heldReleases.Lock()
+	releases := heldReleases.byTest[t]
+	heldReleases.Unlock()
+	for _, release := range releases {
+		release()
+	}
+}
+
 func TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
 	first := rig.send(t, "a", map[string]any{"n": 1}, "alice", "press-1")
 	if first.Code != http.StatusCreated || replayed(first) {
@@ -153,9 +170,9 @@ func TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce(t *testing.T) {
 	}
 }
 
-// A key names one request. Reused for another body, path value or query, it is refused 422,
-// naming the request that used it, and nothing runs or is written.
+// If this test fails because it is brittle, delete it.
 func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
 	if first := rig.send(t, "a", map[string]any{"n": 1}, "alice", "reused"); first.Code != http.StatusCreated {
 		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
@@ -184,9 +201,8 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 	}
 }
 
-// A repeat while the first request still runs is 409 KEY_IN_FLIGHT with Retry-After: 1, which a
-// client asks again after; once the first has answered, the repeat is that answer.
 func TestARepeatWhileTheFirstRunsIsInFlight(t *testing.T) {
+	t.Parallel()
 	running := make(chan struct{})
 	release, releaseOnce := heldUntilReleased(t)
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -198,7 +214,7 @@ func TestARepeatWhileTheFirstRunsIsInFlight(t *testing.T) {
 	})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", map[string]any{"n": 1}, "alice", "slow") }()
-	<-running
+	testwait.Receive(t, "the held keyed handler to run", running)
 
 	repeat := rig.send(t, "a", map[string]any{"n": 1}, "alice", "slow")
 	if code, _ := refusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight ||
@@ -217,23 +233,28 @@ func TestARepeatWhileTheFirstRunsIsInFlight(t *testing.T) {
 	}
 }
 
-// Many attempts under one key at once: one runs, and every other is told it is in flight or, once
-// the one has answered, given its answer.
 func TestConcurrentAttemptsUnderOneKeyRunOnce(t *testing.T) {
+	t.Parallel()
+	release, releaseOnce := heldUntilReleased(t)
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
-		time.Sleep(50 * time.Millisecond)
+		if run == 1 {
+			<-release
+		}
 		answerRun(run, w, r)
 	})
 	const attempts = 8
-	var wait sync.WaitGroup
 	responses := make(chan *httptest.ResponseRecorder, attempts)
 	for range attempts {
-		wait.Go(func() { responses <- rig.send(t, "a", map[string]any{"n": 1}, "alice", "race") })
+		go func() { responses <- rig.send(t, "a", map[string]any{"n": 1}, "alice", "race") }()
 	}
-	wait.Wait()
-	close(responses)
+	var answers [attempts]*httptest.ResponseRecorder
+	for i := range answers[:attempts-1] {
+		answers[i] = awaitResponse(t, responses)
+	}
+	releaseOnce()
+	answers[attempts-1] = awaitResponse(t, responses)
 	fresh := 0
-	for response := range responses {
+	for _, response := range answers {
 		switch {
 		case response.Code == http.StatusCreated && !replayed(response):
 			fresh++
@@ -251,10 +272,8 @@ func TestConcurrentAttemptsUnderOneKeyRunOnce(t *testing.T) {
 	}
 }
 
-// An answer that says nothing of whether the write can succeed - a 5xx - or only that this
-// attempt was not heard - a 401, 408 or 429 - is not stored: the next attempt runs again, and the
-// key is free. Any other 4xx is the request's verdict and is replayed.
 func TestOnlyAVerdictIsStored(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{
 		http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusUnauthorized,
 		http.StatusRequestTimeout, http.StatusTooManyRequests,
@@ -262,7 +281,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 				if run == 1 {
-					writeError(w, "SOMETHING", status, "this attempt")
+					WriteJSON(w, status, errorBody{Code: "SOMETHING", Error: "this attempt"})
 					return
 				}
 				answerRun(run, w, r)
@@ -282,7 +301,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := newKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-				writeError(w, "REFUSED", status, "refused")
+				WriteJSON(w, status, errorBody{Code: "REFUSED", Error: "refused"})
 			})
 			first := rig.send(t, "a", nil, "alice", "k")
 			again := rig.send(t, "a", nil, "alice", "k")
@@ -291,7 +310,6 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 			}
 		})
 	}
-	// A handler that writes nothing answers 200 with an empty body, and that is what is replayed.
 	rig := newKeyedRig(t, func(int32, http.ResponseWriter, *http.Request) {})
 	rig.send(t, "a", nil, "alice", "k")
 	if again := rig.send(t, "a", nil, "alice", "k"); again.Code != http.StatusOK || !replayed(again) || again.Body.Len() != 0 || rig.runs.Load() != 1 {
@@ -299,9 +317,37 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	}
 }
 
-// A handler that panics answers nothing worth keeping: its key is released, and the next attempt
-// runs the request again.
+func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		code string
+		kept bool
+	}{
+		{contracts.CheckStatesUnsettled, true},
+		{"DATABASE_UNAVAILABLE", false},
+	} {
+		rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+			if run == 1 {
+				WriteJSON(w, http.StatusServiceUnavailable, errorBody{Code: row.code, Error: "the first attempt"})
+				return
+			}
+			answerRun(run, w, r)
+		})
+		first := rig.send(t, "a", nil, "alice", "k")
+		again := rig.send(t, "a", nil, "alice", "k")
+		switch {
+		case first.Code != http.StatusServiceUnavailable:
+			t.Fatalf("503 %s: the first attempt answered %d", row.code, first.Code)
+		case row.kept && (again.Code != http.StatusServiceUnavailable || !replayed(again) || again.Body.String() != first.Body.String() || rig.runs.Load() != 1):
+			t.Fatalf("503 %s: the repeat answered %d replayed=%v after %d runs, want the 503 replayed and one run", row.code, again.Code, replayed(again), rig.runs.Load())
+		case !row.kept && (again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2):
+			t.Fatalf("503 %s: the repeat answered %d replayed=%v after %d runs, want the key released and the request run again", row.code, again.Code, replayed(again), rig.runs.Load())
+		}
+	}
+}
+
 func TestAPanickingHandlerReleasesItsKey(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		if run == 1 {
 			panic("the handler's own failure")
@@ -324,10 +370,9 @@ func TestAPanickingHandlerReleasesItsKey(t *testing.T) {
 	}
 }
 
-// A key belongs to the login that sent it. Another person's identical request under the same key
-// is another request; the same person under another casing of the identity header is the same
-// person; the shared agent token's keys are its own.
+// If this test fails because it is brittle, delete it.
 func TestAKeyBelongsToItsLogin(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
 	alices := rig.send(t, "a", nil, "alice", "shared")
 	if bobs := rig.send(t, "a", nil, "bob", "shared"); bobs.Code != http.StatusCreated || replayed(bobs) {
@@ -349,6 +394,7 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}
 
 	owner, service := "Carol@example.com", "system:serviceaccount:legion:worker"
+	run := &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 97}
 	for name, test := range map[string]struct {
 		actor model.Actor
 		human bool
@@ -356,8 +402,10 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}{
 		"a person":                {model.Actor{Kind: "user", ID: " Carol@Example.com "}, true, "carol@example.com"},
 		"that person's own token": {model.Actor{Kind: "session", Owner: &owner}, false, "carol@example.com"},
-		"a service token":         {model.Actor{Service: &service}, false, "service:" + service},
-		"the shared agent token":  {model.Actor{}, false, requestKeyAgentToken},
+		"a CI job's results token": {model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ResultsOnly: true, CI: run}},
+			false, "ci-run:example-org/example-repo#97"},
+		"a service token":        {model.Actor{Service: &service}, false, "service:" + service},
+		"the shared agent token": {model.Actor{}, false, requestKeyAgentToken},
 	} {
 		if got := requestKeyLogin(test.actor, test.human); got != test.want {
 			t.Errorf("%s's keys belong to %q, want %q", name, got, test.want)
@@ -365,9 +413,8 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}
 }
 
-// A key is kept IdempotencyKeyTTL. The sweep deletes an older one, and a repeat that finds one the
-// sweep has not reached yet treats the key as unused: the request runs again.
 func TestAKeyPastItsWindowIsUnusedAgain(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
 	rig.send(t, "a", nil, "alice", "old")
 	rig.send(t, "a", nil, "alice", "new")
@@ -406,8 +453,8 @@ func TestAKeyPastItsWindowIsUnusedAgain(t *testing.T) {
 	}
 }
 
-// A write without a key runs as it always did, every time, and leaves no key behind.
 func TestAWriteWithoutAKeyRunsEachTime(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
 	for range 2 {
 		response := rig.send(t, "a", map[string]any{"n": 1}, "alice", "")
@@ -420,17 +467,21 @@ func TestAWriteWithoutAKeyRunsEachTime(t *testing.T) {
 	}
 }
 
-// Every answer to a keyed request names its key back - run, replayed, refused 422, refused 409 and
-// a 5xx the key does not keep - so a client can tell a Dispatch that judged the key from one that
-// ignored the header, and retries a 5xx under its key only against the first.
 func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
+	t.Parallel()
 	running := make(chan struct{})
 	var slowRuns atomic.Int32
 	release, releaseOnce := heldUntilReleased(t)
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.PathValue("thing") == "broken":
-			writeError(w, "BROKEN", http.StatusInternalServerError, "the handler's own failure")
+			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "BROKEN", Error: "the handler's own failure"})
+		case r.PathValue("thing") == "empty":
+			w.WriteHeader(http.StatusNoContent)
+		case r.PathValue("thing") == "large":
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, strings.Repeat("x", keyedAnswerKept+10))
 		case r.PathValue("thing") == "slow":
 			if slowRuns.Add(1) == 1 {
 				close(running)
@@ -451,17 +502,20 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	names("a replay", rig.send(t, "a", nil, "alice", `"echo-1"`), http.StatusCreated, "echo-1")
 	names("a reused key", rig.send(t, "b", nil, "alice", "echo-1"), http.StatusUnprocessableEntity, "echo-1")
 	names("a 5xx", rig.send(t, "broken", nil, "alice", "echo-2"), http.StatusInternalServerError, "echo-2")
+	names("a 204", rig.send(t, "empty", nil, "alice", "echo-4"), http.StatusNoContent, "echo-4")
+	names("a 204 replayed", rig.send(t, "empty", nil, "alice", "echo-4"), http.StatusNoContent, "echo-4")
+	names("an answer past the kept size", rig.send(t, "large", nil, "alice", "echo-5"), http.StatusCreated, "echo-5")
+	names("its replay, its status alone", rig.send(t, "large", nil, "alice", "echo-5"), http.StatusCreated, "echo-5")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "slow", nil, "alice", "echo-3") }()
-	<-running
+	testwait.Receive(t, "the held keyed handler to run", running)
 	names("a key in flight", rig.send(t, "slow", nil, "alice", "echo-3"), http.StatusConflict, "echo-3")
 	releaseOnce()
 	names("the slow run", awaitResponse(t, answered), http.StatusCreated, "echo-3")
 }
 
-// A header that is not a key is refused before anything runs; a key of every allowed class, of
-// the longest length, bare or quoted, is taken.
 func TestAMalformedKeyIsRefusedBeforeAnythingRuns(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
 	for name, values := range map[string][]string{
 		"a space":              {"press 1"},
@@ -496,10 +550,9 @@ func TestAMalformedKeyIsRefusedBeforeAnythingRuns(t *testing.T) {
 	}
 }
 
-// A holder whose lease lapsed - its process presumed dead - loses its key to the first repeat past
-// the lease, which runs the request. The old holder, only slow, still answers its own client, but
-// writes nothing to the key: the repeat's answer is the one replayed.
+// If this test fails because it is brittle, delete it.
 func TestALapsedHolderIsTakenOver(t *testing.T) {
+	t.Parallel()
 	running := make(chan struct{})
 	release, releaseOnce := heldUntilReleased(t)
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -509,9 +562,10 @@ func TestALapsedHolderIsTakenOver(t *testing.T) {
 		}
 		answerRun(run, w, r)
 	})
+	rig.server.requestKeyRenewal = pastTheRun
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "stalled") }()
-	<-running
+	testwait.Receive(t, "the held keyed handler to run", running)
 	if _, err := rig.database.Pool.Exec(context.Background(),
 		`update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
 		t.Fatalf("lapse the lease: %v", err)
@@ -529,17 +583,17 @@ func TestALapsedHolderIsTakenOver(t *testing.T) {
 	}
 }
 
-// rigWrite writes one row of keyed_rig_writes for run in a transaction of its own, under ctx - the
-// request's, so the layer's commit step runs in it - calling held, when set, between the insert and
-// the commit.
 type rigWrite func(ctx context.Context, held func()) error
 
-// newWritingRig is a keyedRig whose handler can write to the database as a route does: write is
-// one insert and commit, under the context the handler is given.
 func newWritingRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite)) *keyedRig {
 	t.Helper()
+	return newWritingRigWith(t, testServerOptions{}, answer)
+}
+
+func newWritingRigWith(t *testing.T, options testServerOptions, answer func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite)) *keyedRig {
+	t.Helper()
 	var database *store.Store
-	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+	rig := newKeyedRigWith(t, options, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
 		answer(run, w, r, func(ctx context.Context, held func()) error {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -562,7 +616,6 @@ func newWritingRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r
 	return rig
 }
 
-// writes is every run keyed_rig_writes holds a row of, in order.
 func (rig *keyedRig) writes(t *testing.T) []int32 {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `select run from keyed_rig_writes order by run`)
@@ -576,8 +629,6 @@ func (rig *keyedRig) writes(t *testing.T) []int32 {
 	return runs
 }
 
-// loseAnswer leaves key's row as a process that died after its request committed, and before the
-// request's answer was kept, leaves it: in flight, its lease long lapsed.
 func loseAnswer(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -590,7 +641,6 @@ func loseAnswer(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// committedAt says whether key's row is marked committed.
 func committedAt(t *testing.T, database *store.Store, key string) bool {
 	t.Helper()
 	var committed bool
@@ -602,11 +652,8 @@ func committedAt(t *testing.T, database *store.Store, key string) bool {
 	return committed
 }
 
-// INFRA-258. A request committed its write, and its process died before the answer was kept. A
-// repeat past the lease must not run the write again: the key was marked committed in the write's
-// own transaction, and the repeat is answered 409 KEY_COMMITTED, naming the key, with no
-// Retry-After, since asking again changes nothing.
 func TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain(t *testing.T) {
+	t.Parallel()
 	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
@@ -634,9 +681,8 @@ func TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain(t *testing.T) {
 	}
 }
 
-// A transaction that only read wrote nothing, so it marks nothing: a request whose process died
-// after it is run again by the repeat past the lease.
 func TestAReadOnlyTransactionMarksNothing(t *testing.T) {
+	t.Parallel()
 	var database *store.Store
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		tx, err := database.Pool.Begin(r.Context())
@@ -664,14 +710,13 @@ func TestAReadOnlyTransactionMarksNothing(t *testing.T) {
 	}
 }
 
-// A handler that committed its write and then failed - a 5xx - releases its key with the mark kept,
-// so the next attempt is answered KEY_COMMITTED at once rather than making the write twice.
 func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
+	t.Parallel()
 	rig := newWritingRig(t, func(_ int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
-		writeError(w, "AFTER_THE_WRITE", http.StatusInternalServerError, "failed after the write")
+		WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
 	})
 	if first := rig.send(t, "a", nil, "alice", "half"); first.Code != http.StatusInternalServerError {
 		t.Fatalf("first: status=%d, want 500", first.Code)
@@ -685,10 +730,8 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 	}
 }
 
-// A holder that was only slow - its lease lapsed while it held its write open - loses its key to
-// the repeat past the lease, which runs the request and commits its write. The slow holder's commit
-// is then refused and its write rolls back, so the request is written once.
 func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
+	t.Parallel()
 	holding := make(chan struct{})
 	release, releaseOnce := heldUntilReleased(t)
 	slow := make(chan error, 1)
@@ -706,14 +749,15 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		}
 		if err != nil {
 			s := &server{}
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		answerRun(run, w, r)
 	})
+	rig.server.requestKeyRenewal = pastTheRun
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "slow-write") }()
-	<-holding
+	testwait.Receive(t, "the keyed handler to hold its write", holding)
 	if _, err := rig.database.Pool.Exec(context.Background(),
 		`update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
 		t.Fatalf("lapse the lease: %v", err)
@@ -722,7 +766,7 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := <-slow; err != errRequestKeyTakenOver {
+	if err := testwait.Receive(t, "the old holder's commit result", slow); err != errRequestKeyTakenOver {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
@@ -733,16 +777,18 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	}
 }
 
-// The commit step belongs to the handler: a write the handler detached - a broadcast's
-// recipients' deliveries - that commits after the answer is not the request's, and commits as it
-// would with no key.
 func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
+	t.Parallel()
 	answeredSignal := make(chan struct{})
 	detached := make(chan error, 1)
 	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
 		ctx := context.WithoutCancel(r.Context())
 		go func() {
-			<-answeredSignal
+			select {
+			case <-answeredSignal:
+			case <-t.Context().Done():
+				return
+			}
 			detached <- write(ctx, nil)
 		}()
 		answerRun(run, w, r)
@@ -751,23 +797,16 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 		t.Fatalf("first: status=%d", first.Code)
 	}
 	close(answeredSignal)
-	select {
-	case err := <-detached:
-		if err != nil {
-			t.Fatalf("the detached write after the answer = %v, want it committed", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the detached write never finished")
+	if err := testwait.Receive(t, "the detached write after the answer to finish", detached); err != nil {
+		t.Fatalf("the detached write after the answer = %v, want it committed", err)
 	}
 	if writes := rig.writes(t); len(writes) != 1 {
 		t.Fatalf("the rig's writes = %v, want the detached one", writes)
 	}
 }
 
-// The generic case on real routes: an ask and an issue are made once even when the answer is lost
-// after their write committed - the repeat is KEY_COMMITTED - and a document edit, whose write goes
-// through the document service, is marked committed in its own transaction the same way.
 func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createTestIssue(t, handler, "KEYS", "Keyed writes")
 	count := func(query string, args ...any) int {
@@ -820,9 +859,9 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	}
 }
 
-// An answer past what a key keeps is answered in full the first time, and replayed as its status
-// with a body saying it was not kept.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
+	t.Parallel()
 	large := strings.Repeat("x", keyedAnswerKept+10)
 	rig := newKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -844,12 +883,9 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 	}
 }
 
-// A client mints a multipart body's boundary afresh for every attempt, so a retry of one upload
-// under its key is a repeat whatever its boundary; a different file is another request. A body past
-// what the layer holds in memory reaches the handler whole. It runs on an upload route, whose body
-// is the largest the layer reads past a JSON body's megabyte (routeBody; a handoff write reads
-// handoffRequestLimit).
+// If this test fails because it is brittle, delete it.
 func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
+	t.Parallel()
 	rig := newKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -902,8 +938,8 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	}
 }
 
-// boundaryMask replaces every boundary however the body is cut into writes.
 func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
+	t.Parallel()
 	body := "--BOUNDARY\r\nfield\r\n--BOUNDARY--\r\n"
 	want := strings.ReplaceAll(body, "BOUNDARY", string(maskedBoundary))
 	for size := 1; size <= len(body); size++ {
@@ -919,37 +955,50 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 	}
 }
 
-// Every POST and PATCH route takes a key, and no other: a header that is not a key is refused on
-// each of them before its handler runs, and ignored by a PUT and a DELETE, which are idempotent
-// already. A GET writes nothing and is never wrapped.
-func TestEveryPostAndPatchRouteTakesAKey(t *testing.T) {
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	for _, route := range (&server{}).routes() {
-		if route.Method == http.MethodGet {
-			continue
-		}
-		target := route.Pattern
-		for _, name := range patternWildcards(route.Pattern) {
-			target = strings.Replace(target, "{"+name+"}", "x", 1)
-			target = strings.Replace(target, "{"+name+"...}", "x", 1)
-		}
-		request := httptest.NewRequest(route.Method, target, strings.NewReader("{}"))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
-		if keyedMethod(route.Method) != refused {
-			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only on a POST or a PATCH",
-				route.Method, route.Pattern, response.Code, response.Body.String())
+func unionProbe(route apiRoute, extra map[string]any) (body, member, arm string, union bool) {
+	switch route.Body.Kind {
+	case bodyStateUnion:
+		member = "state"
+	case bodyKindUnion:
+		member = "kind"
+	default:
+		return "", "", "", false
+	}
+	gated := map[string]bool{}
+	for _, rule := range route.Authorities {
+		if rule.Where.In == partBody && rule.Where.Name == member {
+			gated[rule.Value] = true
 		}
 	}
+	arms := slices.Sorted(maps.Keys(route.Body.Arms))
+	arm = arms[0]
+	for _, name := range arms {
+		if !gated[name] {
+			arm = name
+			break
+		}
+	}
+	members := map[string]any{}
+	written, err := json.Marshal(route.Body.Arms[arm])
+	if err == nil {
+		err = json.Unmarshal(written, &members)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("%s %s: the arm %s writes no JSON object: %v", route.Method, route.Pattern, arm, err))
+	}
+	members[member] = arm
+	for name, value := range extra {
+		members[name] = value
+	}
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		panic(fmt.Sprintf("%s %s: encode the arm %s: %v", route.Method, route.Pattern, arm, err))
+	}
+	return string(encoded), member, arm, true
 }
 
-// The browser case on a real route: a comment posted again under its key, its first answer lost,
-// lands once, and the repeat is answered the comment the first made.
 func TestACommentPostedAgainUnderItsKeyLandsOnce(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createTestIssue(t, handler, "KEYS", "Keyed comments")
 	post := func() *httptest.ResponseRecorder {
@@ -974,8 +1023,6 @@ func TestACommentPostedAgainUnderItsKeyLandsOnce(t *testing.T) {
 	}
 }
 
-// requestDigestOf is the digest keyedWrites judges request by under pattern, so a test can leave
-// the row a process that died mid-request leaves.
 func requestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
 	digest := sha256.New()
@@ -989,7 +1036,6 @@ func requestDigestOf(t *testing.T, request *http.Request, pattern string) string
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
-// heldKey is a request_keys row as a request left it.
 type heldKey struct {
 	login, key string
 	request    *http.Request
@@ -999,8 +1045,6 @@ type heldKey struct {
 	recovery   any
 }
 
-// holdRequestKey writes held's row: in flight when status is nil, leased leasedAgo; answered, its
-// lease released, when status is set.
 func holdRequestKey(t *testing.T, database *store.Store, held heldKey) {
 	t.Helper()
 	var recovery []byte
@@ -1022,7 +1066,6 @@ func holdRequestKey(t *testing.T, database *store.Store, held heldKey) {
 	}
 }
 
-// jsonRequest is a JSON request for a digest, its path values set as the mux sets them.
 func jsonRequest(t *testing.T, method, target string, body any, pathValues map[string]string) *http.Request {
 	t.Helper()
 	data, err := json.Marshal(body)

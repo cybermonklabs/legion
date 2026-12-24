@@ -1,21 +1,3 @@
-// Command requestseed puts pending secret requests on a running broker for Dispatch's browser
-// suite (packages/dispatch/e2e/broker-approval.e2e.ts), as pods would: a service logs in with
-// its ServiceAccount token, enrolls pods that prove their accounts with projected tokens, and each
-// pod asks for a human-tier secret, through ciphertest.Pods, the client cmd/cipherd's tests drive
-// the binary with. The tokens come from the dev issuer's POST /_dev/mint (cmd/dev-oidc-issuer), the
-// issuer that broker trusts. It lives under internal/ so no release builds or ships it.
-//
-//	requestseed ask --broker <url> --issuer <url> --state <file> --secret <name> [--count <n>]
-//	requestseed state --broker <url> --state <file>
-//	requestseed withdraw --broker <url> --state <file>
-//
-// ask enrolls n pods (1 unless given), each asking for the secret once, so each request waits on
-// a record of its own; it writes each pod's key and enrollment beside its request into the state
-// file, readable by its owner alone, and prints {"requests": [{request_id, record_id,
-// approve_url}]}. state prints {"requests": [{request_id, state, grant_id}]}, each read by the pod
-// that made it. withdraw cancels each of the file's requests that is still pending, so a row
-// leaves the approver's pending list as it found it. Every exchange with the broker is logged to
-// stderr, without its credentials; any answer outside the protocol ends the command, 1.
 package main
 
 import (
@@ -30,12 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 )
 
-// The accounts and audience the browser suite's broker is configured with
-// (packages/dispatch/e2e/run-broker.sh): the service whose token login enrolls the pods, the
-// account every pod runs as, and the audience the broker takes their tokens for.
 const (
 	podAudience     = "example-broker-pod"
 	launcherService = "example-launcher"
@@ -89,13 +68,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "requestseed ask: want --issuer, --secret and a --count of at least 1")
 			return exitUsageError
 		}
-		pods := ciphertest.Pods{T: t, Base: *broker, Token: devIssuerTokens(t, *issuer)}
+		pods := podclient.Pods{T: t, Base: *broker, Token: devIssuerTokens(t, *issuer)}
 		return t.print(stdout, ask(t, pods, *stateFile, *secret, *count))
 	case "state":
-		pods := ciphertest.Pods{T: t, Base: *broker}
+		pods := podclient.Pods{T: t, Base: *broker}
 		return t.print(stdout, states(t, pods, t.read(*stateFile)))
 	case "withdraw":
-		pods := ciphertest.Pods{T: t, Base: *broker}
+		pods := podclient.Pods{T: t, Base: *broker}
 		withdraw(t, pods, t.read(*stateFile))
 		return 0
 	}
@@ -110,9 +89,7 @@ type seededRequest struct {
 	ApproveURL string `json:"approve_url"`
 }
 
-// ask logs the service in, enrolls count pods, has each ask for secret, writes them to stateFile,
-// and answers each pending request with its record and page.
-func ask(t *command, pods ciphertest.Pods, stateFile, secret string, count int) any {
+func ask(t *command, pods podclient.Pods, stateFile, secret string, count int) any {
 	launcher := pods.LogIn(launcherService, launcherAccount)
 	var file seeded
 	var requests []seededRequest
@@ -146,8 +123,7 @@ type requestState struct {
 	GrantID   *string `json:"grant_id"`
 }
 
-// states reads each seeded pod's request as that pod.
-func states(t *command, pods ciphertest.Pods, file seeded) any {
+func states(t *command, pods podclient.Pods, file seeded) any {
 	var answer []requestState
 	for _, s := range file.Pods {
 		reply := pods.State(t.pod(s), s.RequestID)
@@ -156,8 +132,7 @@ func states(t *command, pods ciphertest.Pods, file seeded) any {
 	return map[string]any{"requests": answer}
 }
 
-// withdraw cancels each seeded request that is still pending, as the pod that made it.
-func withdraw(t *command, pods ciphertest.Pods, file seeded) {
+func withdraw(t *command, pods podclient.Pods, file seeded) {
 	for _, s := range file.Pods {
 		p := t.pod(s)
 		if pods.State(p, s.RequestID).State == "pending" {
@@ -166,8 +141,6 @@ func withdraw(t *command, pods ciphertest.Pods, file seeded) {
 	}
 }
 
-// devIssuerTokens is a Pods' Token minted by the dev issuer at issuer through its POST /_dev/mint,
-// for a random pod when podUID is empty.
 func devIssuerTokens(t *command, issuer string) func(account, podUID string) string {
 	return func(account, podUID string) string {
 		body, err := json.Marshal(map[string]string{"subject": account, "audience": podAudience, "pod_uid": podUID})
@@ -187,15 +160,12 @@ func devIssuerTokens(t *command, issuer string) func(account, podUID string) str
 			Token string `json:"token"`
 		}
 		if response.StatusCode != http.StatusOK || json.Unmarshal(answer, &minted) != nil || minted.Token == "" {
-			// The answer is printed only when it carries no token.
 			t.Fatalf("POST %s/_dev/mint for %s = %d %s, want 200 with a token", issuer, account, response.StatusCode, bytes.TrimSpace(answer))
 		}
 		return minted.Token
 	}
 }
 
-// command is ciphertest.TB for this command rather than a test: a log line goes to stderr, and a
-// failure ends the process, 1, as it ends a test.
 type command struct {
 	stderr io.Writer
 }
@@ -211,7 +181,6 @@ func (c *command) Fatalf(format string, args ...any) {
 	os.Exit(1)
 }
 
-// read reads the state file ask wrote.
 func (c *command) read(stateFile string) seeded {
 	content, err := os.ReadFile(stateFile)
 	if err != nil {
@@ -227,16 +196,14 @@ func (c *command) read(stateFile string) seeded {
 	return file
 }
 
-// pod is the seeded pod s, its key decoded.
-func (c *command) pod(s seededPod) ciphertest.Pod {
+func (c *command) pod(s seededPod) podclient.Pod {
 	key, err := x509.ParseECPrivateKey(s.Key)
 	if err != nil {
 		c.Fatalf("decode %s's key: %v", s.RuntimeID, err)
 	}
-	return ciphertest.Pod{RuntimeID: s.RuntimeID, Key: key, EnrollmentID: s.EnrollmentID}
+	return podclient.Pod{RuntimeID: s.RuntimeID, Key: key, EnrollmentID: s.EnrollmentID}
 }
 
-// print writes answer to stdout as JSON.
 func (c *command) print(stdout io.Writer, answer any) int {
 	if err := json.NewEncoder(stdout).Encode(answer); err != nil {
 		c.Fatalf("write the answer: %v", err)

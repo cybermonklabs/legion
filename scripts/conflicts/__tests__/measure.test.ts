@@ -18,7 +18,6 @@ async function scratch(): Promise<string> {
   return dir;
 }
 
-/** Runs the command with `args`; its exit code and stdout. */
 async function measure(args: string[]): Promise<{ code: number; stdout: string }> {
   const proc = Bun.spawn([process.execPath, MEASURE, ...args], {
     stdin: "ignore",
@@ -62,7 +61,6 @@ describe("measure exit codes", () => {
   test("valid raw records are summarised with 0", async () => {
     const { code, stdout } = await measure(["--from-json", WINDOW, "--branch-prefix", "legion/"]);
     expect(code).toBe(0);
-    // window.json holds three PRs on legion/ branches, all of them read.
     expect(/^- PRs read: (\d+);/m.exec(stdout)?.[1]).toBe("3");
   });
 });

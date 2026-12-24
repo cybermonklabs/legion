@@ -1,28 +1,27 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { capabilityLabel } from "../conversation/delivery";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { ReferenceHostIs } from "../refs/reference-host";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
-/** Every broadcast this Dispatch has sent, newest first, so one sent minutes ago is reachable
- *  again after the sender navigated away from it. */
 export function BroadcastsPage(): ReactNode {
   useDocumentTitle("Broadcasts · Dispatch");
   const broadcasts = useQuery({
@@ -62,36 +61,38 @@ export function BroadcastsPage(): ReactNode {
         <ul className="space-y-3">
           {broadcasts.data.map((sent) => (
             <li className={`rounded-xl border ${card} ${borderDefault}`} key={sent.id}>
-              {/* The sender is drawn by `AgentName`, whose name links to its live conversation,
-                  so it sits above the row's link rather than inside it: one link never holds
-                  another. A long name wraps rather than widening the row. */}
+              {}
               <p className={`min-w-0 break-words px-3 pt-3 text-xs ${textMutedOnCanvas}`}>
                 <AgentName actor={sent.author} />
               </p>
-              {/* Below `xl` every link is `inline-flex` with centred items (styles.css's touch
-                  rule, unlayered, so it beats `block` and `items-*`): the row stacks its two lines
-                  explicitly and each stretches to the row's width. */}
-              <Link
-                className="flex w-full flex-col px-3 pt-1 pb-3"
-                to={`/agents/broadcasts/${sent.id}`}
-              >
-                <p
-                  className={`flex flex-wrap items-center gap-2 self-stretch text-xs ${textMutedOnCanvas}`}
+              {}
+              <ReferenceHostIs host="control">
+                <Link
+                  className="flex w-full flex-col px-3 pt-1 pb-3"
+                  to={`/agents/broadcasts/${sent.id}`}
                 >
-                  <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
-                  <Timestamp at={sent.created_at} />
-                  <span>
-                    {sent.replies} of {sent.recipients} answered
-                  </span>
-                </p>
-                <MarkdownPreview
-                  className={`mt-1 self-stretch text-sm ${textPrimaryOnCanvas}`}
-                  fullTitle
-                  lines={1}
-                  markdown={sent.body}
-                  tree={sent.body_tree}
-                />
-              </Link>
+                  <p
+                    className={`flex flex-wrap items-center gap-2 self-stretch text-xs ${textMutedOnCanvas}`}
+                  >
+                    <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
+                    <Timestamp at={sent.created_at} />
+                    <span>
+                      {sent.replies} of {sent.recipients} answered
+                    </span>
+                  </p>
+                  {}
+                  <MarkdownPreview
+                    taskComments={WHOLE_TEXT}
+                    className={`mt-1 self-stretch text-sm ${textPrimaryOnCanvas}`}
+                    fullTitle
+                    lines={1}
+                    markdown={sent.body}
+                    surface="broadcasts-list-body"
+                    tree={sent.body_tree}
+                    wholeText
+                  />
+                </Link>
+              </ReferenceHostIs>
             </li>
           ))}
         </ul>

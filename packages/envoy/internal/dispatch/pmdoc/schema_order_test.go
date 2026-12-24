@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// A typed block's attributes are written in the order its type declares them in
-// schema/blocks.json, never sorted, so one order decides what the server writes, what the browser
-// editor reads back and what a stored document holds. The shipped types' order is pinned by
-// testdata/fixtures.json; this holds a type whose declared order no sort would produce, and reads
-// the markdown back into the tree it came from.
 func TestTypedAttributesRenderInDeclarationOrder(t *testing.T) {
 	declared := BlockAttributes{
 		{Name: "zeta", BlockAttributeSchema: BlockAttributeSchema{Kind: BlockAttributeString, Default: "z"}},
@@ -19,24 +14,23 @@ func TestTypedAttributesRenderInDeclarationOrder(t *testing.T) {
 		}},
 	}
 	useTestBlockSchema(t, BlockSchema{
-		Version: active.schema.Version,
-		Nodes:   active.schema.Nodes,
-		Marks:   active.schema.Marks,
-		Types: append(slices.Clone(active.schema.Types),
+		Version: active.Load().schema.Version,
+		Nodes:   active.Load().schema.Nodes,
+		Marks:   active.Load().schema.Marks,
+		Types: append(slices.Clone(active.Load().schema.Types),
 			BlockTypeSchema{Name: "ordered", Content: BlockContentParagraphs, Render: "host", Attributes: declared},
 		),
 	})
 
-	// The paragraph's id is not written in markdown, so the reader mints the one it holds here.
 	SetBlockIDGenerator(func() string { return "b-2" })
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 
 	doc := &Node{Type: "doc", Children: []*Node{{
 		Type:  "ordered",
-		Attrs: Attrs{BlockIDAttr: "b-1", "zeta": "z", "alpha": "a", "mid": "two"},
+		Attrs: Attrs{BlockID: Some("b-1"), Block: BlockValues{"zeta": "z", "alpha": "a", "mid": "two"}},
 		Children: []*Node{{
 			Type:     "paragraph",
-			Attrs:    Attrs{BlockIDAttr: "b-2"},
+			Attrs:    Attrs{BlockID: Some("b-2")},
 			Children: []*Node{{Type: "text", Text: "Body text."}},
 		}},
 	}}}

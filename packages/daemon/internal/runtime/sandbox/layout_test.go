@@ -13,9 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The boot census passes a project whose only Sandbox is an issue pod this runtime launched, and
-// refuses one that still holds a per-claim Sandbox of the layout before issue pods, naming it.
 func TestTheBootCensusRefusesLegacyIssueSandboxesOnly(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(rootSpec(t))
 	sandboxes := g.dyn.Resource(sandboxGVR).Namespace(testNamespace)
@@ -32,13 +31,8 @@ func TestTheBootCensusRefusesLegacyIssueSandboxesOnly(t *testing.T) {
 	}
 }
 
-// The census passes both pods this runtime builds, an issue pod's one container and the project
-// controller's one, and holds every other Sandbox to the one container of the kind its labels name
-// (podKindOf): the controller Sandbox a daemon before issue pods made (role=controller, one worker
-// container), a controller pod running the workflow launchers, an issue pod of the earlier layout
-// missing a launcher or running one more, and a Sandbox whose labels name no kind are each refused,
-// by name, before the daemon adopts, suspends or deletes any of them.
 func TestTheBootCensusHoldsEverySandboxToTheLaunchersItsLabelsName(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(controllerSpec(t))
 	g.spawn(rootSpec(t))
@@ -73,10 +67,8 @@ func TestTheBootCensusHoldsEverySandboxToTheLaunchersItsLabelsName(t *testing.T)
 	}
 }
 
-// A namespace of a deployment before issue pods holds a per-claim Sandbox for every running role.
-// The census's one refusal names every Sandbox it refuses, each with its reason, and how many, and
-// none of the pods this runtime builds, so the operator clears them all before the next boot.
 func TestTheBootCensusNamesEveryRefusedSandboxAndHowMany(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(rootSpec(t))
 	built := SandboxName(rootToken)
@@ -117,16 +109,8 @@ func TestTheBootCensusNamesEveryRefusedSandboxAndHowMany(t *testing.T) {
 	}
 }
 
-// An issue Sandbox owns no claim template at all — its disk is its own pod's (INFRA-80) — and the
-// controller's owns the one `issue` template its working root is on, which outlives its pods while
-// its session is a row in the session database; the census passes both as this runtime builds
-// them. It refuses, by name, every Sandbox of the tree-volume layout before
-// per-issue volumes whose containers would otherwise pass: a tree root's Sandbox with its `tree`
-// template, that layout's controller Sandbox with a `tree` template of its own, and a controller
-// Sandbox owning no volume, which no release of this runtime built — each told it is of the
-// tree-volume layout and pointed at docs/kubernetes.md's upgrade section — before the daemon
-// adopts, suspends or recreates any of them.
 func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(controllerSpec(t))
 	g.spawn(rootSpec(t))
@@ -135,7 +119,7 @@ func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
 	}
 
 	const layout = "it is of the tree-volume layout before per-issue volumes"
-	const upgrade = `docs/kubernetes.md's "Upgrading a deployment with running trees"`
+	const upgrade = `docs/kubernetes/upgrading-a-deployment-with-running-trees.md's "Upgrading a deployment with running trees"`
 	controller := map[string]string{labelProject: testProject, labelRole: string(claim.RoleController)}
 	for label, tc := range map[string]struct {
 		object *unstructured.Unstructured
@@ -167,29 +151,14 @@ func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
 	}
 }
 
-// An issue's disk has one of two shapes, and the census passes an issue Sandbox of either: one
-// that owns no claim template, its disk being its own pod's, and one that owns the `issue`
-// template labelled kept, where its microVM pod keeps its volume (keptVolume). It passes the one
-// `issue` template the release before the pod-owned disk gave an issue too. volumeClaimTemplates
-// is immutable in the CRD, so nothing but the delete-and-create of the issue's next launch can
-// replace a Sandbox of another shape than that launch renders, and a boot refusal would stop the
-// daemon until an operator deleted one Sandbox per open issue by hand. The census names each
-// Sandbox that its issue's launch would replace, by the comparison that launch makes
-// (diskShapeChange), in one info line with the reason, so the pending replacement is visible. It
-// says nothing of the Sandboxes that already have the shape their launch renders. The issue's
-// sandbox comes from the Sandbox's issue label, matched to the canary list as a launch matches
-// its issue.
 func TestTheBootCensusPassesAnIssueSandboxOfEitherDiskShape(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(controllerSpec(t))
 	g.spawn(rootSpec(t))
 	of := func(issue string) map[string]string {
 		return map[string]string{labelProject: testProject, labelTree: testTree, labelIssue: issue}
 	}
-	// before is of the release before the pod-owned disk, and now of an ephemeral disk, both of
-	// LEGION-208, which no configuration below puts on its canary list. kept owns the kept volume of
-	// the canary LEGION-211, and keptBefore is of the release before the pod-owned disk and of the
-	// canary LEGION-212.
 	before := withSupersededDisk(t, sandboxRunning(t, "legion-legion-legion-209", claimLabels(claim.RoleImplementer), workflowContainers()...))
 	now := sandboxRunning(t, "legion-legion-legion-210", claimLabels(claim.RoleImplementer), workflowContainers()...)
 	kept := withKeptTemplate(t, sandboxRunning(t, "legion-legion-legion-211", of("LEGION-211"), workflowContainers()...), true)
@@ -206,9 +175,7 @@ func TestTheBootCensusPassesAnIssueSandboxOfEitherDiskShape(t *testing.T) {
 	}
 	canaries := []string{"LEGION-211", "LEGION-212"}
 	for row, tc := range map[string]struct {
-		disks IssueDisks
-		// replaced is the reason the census logs for each Sandbox it names, by name. It names no
-		// other Sandbox.
+		disks    IssueDisks
 		replaced map[string]sandboxReplacement
 	}{
 		"a configuration that keeps the canaries' volumes": {
@@ -249,11 +216,8 @@ func TestTheBootCensusPassesAnIssueSandboxOfEitherDiskShape(t *testing.T) {
 	}
 }
 
-// One census names every tree-volume-layout Sandbox it refuses, with its reason, and how many,
-// beside any legacy per-claim Sandbox, and neither the pods this runtime built nor the issue
-// Sandbox whose next launch replaces its disk: the operator clears them all before the next boot
-// rather than one per refused boot.
 func TestTheBootCensusNamesEveryTreeVolumeLayoutSandboxInOneRefusal(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(controllerSpec(t))
 	g.spawn(rootSpec(t))
@@ -297,8 +261,6 @@ func TestTheBootCensusNamesEveryTreeVolumeLayoutSandboxInOneRefusal(t *testing.T
 	}
 }
 
-// workflowContainers are an issue pod's containers in the layout before one container: one per
-// workflow role, each named for its role.
 func workflowContainers() []string {
 	containers := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
@@ -307,14 +269,11 @@ func workflowContainers() []string {
 	return containers
 }
 
-// withTreeVolume is u in the tree-volume layout's root or controller shape: its one claim template
-// is named `tree`, the template that layout gave the tree root's Sandbox and the controller's.
 func withTreeVolume(t *testing.T, u *unstructured.Unstructured) *unstructured.Unstructured {
 	t.Helper()
 	return withClaimTemplate(t, u, "tree")
 }
 
-// sandboxRunning is a Sandbox as the API would hold it, whose pod runs containers by these names.
 func sandboxRunning(t *testing.T, name string, labels map[string]string, containers ...string) *unstructured.Unstructured {
 	t.Helper()
 	u := sandboxObject(t, name, "uid-"+name, modeRunning, labels)

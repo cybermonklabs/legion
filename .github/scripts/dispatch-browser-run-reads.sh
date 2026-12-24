@@ -5,12 +5,16 @@
 #
 # Two modes, after dispatch-browser-samples.sh's two:
 #
-#   .github/scripts/dispatch-browser-run-reads.sh jobs <out-file>
+#   .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>
 #   .github/scripts/dispatch-browser-run-reads.sh blobs-refused
 #
 # `jobs` reads this run's own attempt's jobs and writes <out-file>: the array of
-# {id, name, conclusion, leg} that the merge job's two readings consume - reading one for the
-# legs that owed a blob report, reading three for the legs that did not succeed.
+# {id, name, conclusion, leg} that the merge jobs' readings consume - reading one for the
+# legs that owed a blob report, reading three for the legs that did not succeed. <job> is the id
+# of the job that calls dispatch-browser.yaml, the merge jobs' `${{ inputs.job }}`: GitHub names
+# each job of a called workflow `<caller> / <job>`, or `<outer> / <caller> / <job>` under one
+# outer caller. One run can also hold sibling callers' jobs and the outer workflow's own jobs,
+# so only the jobs named under this caller are this lane's.
 #
 # `blobs-refused` writes no file and makes no request. It prints the one `::error::` line for a
 # blob download `actions/download-artifact` could not complete and exits 0: that step has
@@ -36,6 +40,18 @@
 # A job of this run reads its own attempt, which is the one it is reporting on, so no read in
 # this file uses `filter=all`.
 #
+# Why thirty jobs to a page. The time GitHub takes to answer a page of this endpoint grows with
+# the jobs the page holds, and a page that takes more than about 11 s is often answered HTTP 502.
+# Run 46179591750 is a pull request labelled full-ci, with 122 jobs to an attempt. At 100 to a
+# page, GitHub refused this read with HTTP 502 on each try of the ladder, in the merge jobs of its
+# attempts 2, 3 and 4, although every browser row passed. Read again from a pod on 2026-11-28,
+# page 1 at 100 to a page answered HTTP 502 after 11 to 15 s and answered once, after 16.2 s; at
+# 50 to a page, each page answered, in 2.6 to 9.0 s, near that limit; at 30 to a page, each page
+# answered in 0.9 to 5.5 s, and the five pages together took 19 s, under the `timeout 30` that
+# bounds each attempt below. The size of a page changes the time of each request, not the time
+# of the whole list: a run with many more jobs takes more than 30 s at any size, and the refusal
+# line then says that the attempt stopped at its 30 s bound.
+#
 # Why no grouping is left. Over `filter=all` the filter ended
 # `group_by(.name) | map(max_by(.run_attempt) | …)`, which took the newest attempt of each name
 # because the list held several of them. One attempt's snapshot holds one job per name, so there
@@ -44,9 +60,9 @@
 # Why `--paginate --slurp` and a second `jq` remain. `gh api --paginate --jq` runs the filter
 # once per page, and gh refuses `--slurp` beside `--jq` (`the --slurp option is not supported
 # with --jq or --template`, gh 2.98.0), so the pages are slurped into one array and the filter
-# runs as its own `jq` over that array - which is why the filter opens `.[].jobs[]`. One page is
-# what this endpoint answers today, not a promise: a bigger matrix pages again, and `--paginate`
-# is what keeps that a longer array rather than a short list nothing reports.
+# runs as its own `jq` over that array - which is why the filter opens `.[].jobs[]`. At thirty to
+# a page, an attempt of more than 30 jobs is more than one page, and `--paginate` is what follows
+# each of them, so the array holds every job of the attempt and not the first page alone.
 #
 # The read goes through gh-read.sh's ladder, which the inline read had none of, and each attempt
 # is bounded by `timeout 30`, which the ladder does not bound: a host that accepts the
@@ -63,14 +79,15 @@
 #
 # Everything it reads comes from the process environment - GH_TOKEN, GITHUB_REPOSITORY,
 # GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, as Actions sets them and as the step "Reading one, the
-# rows" sets GH_TOKEN in its `env:`, a key ci_filter_coverage.py's ENV_ALLOWED holds - and never
+# rows" sets GH_TOKEN in its `env:` - and never
 # from an argument, which every process of the runner can read on the command line.
 #
-# Run from anywhere: .github/scripts/dispatch-browser-run-reads.sh jobs <out-file>, or
+# Run from anywhere: .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, or
 # .github/scripts/dispatch-browser-run-reads.sh blobs-refused
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading one, the rows" for the
 # `jobs` mode and at the step "Report a refused blob download as a refused read" for
-# `blobs-refused`, and its tests in ci.yaml's test job.
+# `blobs-refused`, and its tests as //.github/scripts:dispatch_browser_run_reads_test, in a test
+# leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -80,9 +97,10 @@ source "$script_dir/gh-read.sh"
 
 usage() {
   echo "::error::dispatch-browser-run-reads.sh takes a mode and its arguments:" \
-    ".github/scripts/dispatch-browser-run-reads.sh jobs <out-file>, which writes this run's" \
-    "attempt's jobs, or .github/scripts/dispatch-browser-run-reads.sh blobs-refused, which" \
-    "prints the line for a blob download that could not be completed. It was given: $*"
+    ".github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, which writes this" \
+    "run's attempt's jobs under the caller <job>, or .github/scripts/dispatch-browser-run-reads.sh" \
+    "blobs-refused, which prints the line for a blob download that could not be completed. It" \
+    "was given: $*"
   exit 1
 }
 
@@ -165,17 +183,18 @@ mode=$1
 
 case "$mode" in
   jobs)
-    [ "$#" -eq 2 ] || usage "$@"
+    [ "$#" -eq 3 ] && [ -n "$3" ] || usage "$@"
     out_file=$2
+    caller=$3
     need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
 
     # This run's own attempt, which is the attempt this job is reporting on.
     route="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-    route="$route/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+    route="$route/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=30"
 
     pages=$(mktemp)
     # One stderr file and one exit status per attempt, and a count of the attempts the ladder
-    # made. gh_read runs its three attempts itself and sends every attempt's stderr straight
+    # made. gh_read runs its attempts itself and sends every attempt's stderr straight
     # to this script's, with nothing between them, so one capture file cannot be taken apart
     # again afterwards: this wrapper is what keeps the attempts apart. It counts the attempt,
     # gives gh that attempt's own stderr file, writes that attempt's exit status beside it and
@@ -254,39 +273,62 @@ case "$mode" in
       echo "::error::this run's jobs could not be read, so the legs this lane owed are" \
         "unknown: of GET $route, attempt $attempts, which decided the failure," \
         "$deciding$earlier; the ladder made $attempts attempts, all on run attempt" \
-        "$GITHUB_RUN_ATTEMPT. This is a failed read of the jobs API and not a failed browser" \
-        "row: no row of the suite failed here, and re-running this job reads the list again."
+        "$GITHUB_RUN_ATTEMPT. This error is a failed read of the jobs API, not a failed browser" \
+        "row. Re-running this job reads the list again."
       exit 1
     fi
 
     # Each job's leg name is derived here, once, beside the fields it travels with, so the two
     # readings take it rather than each parsing the job name again.
     #
-    # `shard (3)` becomes `shard-3` and `alone (webkit-alone)` becomes `alone-webkit-alone`,
-    # after either caller's prefix. `binaries`, `merge`, `multiprocess`, `embedder` and
-    # `visual` are this workflow's other five jobs: they pass the name filter and get a null
-    # leg, so reading one passes them over and reading three names them as holding no row.
-    # `binaries` is in that filter because a build that failed leaves the shard and alone jobs
-    # skipped and no blob report anywhere, so a run read without it is reported as legs that
-    # uploaded nothing rather than as the build that handed them nothing. `visual` is in it
-    # because a run whose only red job is that one must not read "every leg of this workflow
-    # concluded success": the verdict step fails ci-ok either way, so the gate held, but the
-    # summary a person reads was wrong. `embedder` is there for the same reason. ci.yaml's
-    # jobs do not get a null leg - the filter drops them first, which is what keeps them out
-    # of reading three, since that reading selects on conclusion alone. The two that come
-    # nearest are ci.yaml's own `dispatch-multiprocess` and `broker-multiprocess`, kept out
-    # only because the character before `multiprocess` is a hyphen and the filter wants a
-    # space or a line start.
+    # Only the jobs named under this caller are this lane's: `<caller> / <job>`, or
+    # `<outer> / <caller> / <job>` under one outer caller.
+    # A filter that required the name to start with `<caller> / ` would omit nested jobs:
+    # the merge job would find no shard or alone leg and fail the run. So the caller is read as a
+    # segment of the name, the text between two ` / `: the name's first segment, or its second under one outer
+    # job's name, and it must equal <job> whole. A name holding the caller deeper than that is not
+    # this lane's.
+    #
+    # The jobs API lists every job of the run, the calling workflow's own and an outer workflow's
+    # among them. Two callers' legs would carry the same names after their caller segment
+    # (`dispatch-browser / shard-share (1)` and `dispatch-browser-pr / shard-share (1)`, under an
+    # outer job's name or not), so the caller is read as a whole segment. A segment that merely
+    # starts with the caller's id is another caller's,
+    # `dispatch-browser-pr` being no `dispatch-browser`. Match the whole job name after the caller
+    # segment so that a different job with the same prefix does not enter these readings.
+    #
+    # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
+    # The layout job's combined blob and count use the alone artifact names, so its leg is
+    # `alone-chromium-layout`.
+    # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
+    # the six job types without a leg: they pass the name filter and get a null leg, so reading one
+    # passes them over and reading three names them as holding no row. `visual` is in that filter
+    # so that a run whose only red job is that one does not read "every leg of this workflow
+    # concluded success": the verdict step fails either way, but that summary would tell a person
+    # the opposite. `multiprocess`, `verified-github`, `multiprocess-witness` and `embedder` are
+    # there for the same reason. `merge` is the job that makes these
+    # readings, and its conclusion is null while it runs, so reading three selects it out. ci.yaml's
+    # own jobs do not get a null leg - the
+    # caller's segment drops them first, which is what keeps them out of reading three, since that
+    # reading selects on conclusion alone: such a job is named under no caller, and under an outer
+    # job's name its second segment is its own id, as in `<outer> / <own-job> / <own-job>`.
     #
     # The project part takes any name that holds no `)`, and the readings take one leg per
     # line, so a project named with a space, a digit or a capital is one leg here rather than
-    # two or none.
-    jq '[.[].jobs[] | select(.name |
-        test("(^| )(binaries|shard|alone|multiprocess|embedder|visual|merge)( \\(|$)"))]
-      | map({id, name, conclusion,
-          leg: ((.name | capture(" shard \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
-            // (.name | capture(" alone \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
-            // null)})' "$pages" > "$out_file"
+    # two or none. The rest is joined again at ` / ` after the split, so a project holding one is
+    # one leg too.
+    jq --arg caller "$caller" '
+      def after_caller: split(" / ") as $segments | (0, 1) as $at
+        | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
+      [.[].jobs[]
+        | first(.name | after_caller
+            | select(test("^(multiprocess|verified-github|multiprocess-witness|embedder|visual|merge|layout|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
+          as $job
+        | {id, name, conclusion,
+            leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
+              // ($job | capture("^alone-share \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
+              // ($job | select(. == "layout") | "alone-chromium-layout")
+              // null)}]' "$pages" > "$out_file"
     ;;
   blobs-refused)
     [ "$#" -eq 1 ] || usage "$@"
@@ -297,8 +339,8 @@ case "$mode" in
     need GITHUB_RUN_ATTEMPT
     echo "::error::the legs' blob report artifacts could not be downloaded: the step" \
       "\"Download every leg's blob report\" failed on run attempt $GITHUB_RUN_ATTEMPT, and" \
-      "that step's own error line in this job's log says why. This is a failed read of the" \
-      "run's artifacts and not a failed browser row: no row of the suite failed here."
+      "that step's own error line in this job's log says why. This error is a failed read of the" \
+      "run's artifacts, not a failed browser row."
     ;;
   *)
     usage "$@"

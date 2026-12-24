@@ -1,4 +1,4 @@
-> **Suspended 2026-09-13.** Sami: "Please shutdown the goddamn legion smoke. It's pointless and it has led to destructive actions twice now." The rig this entry describes no longer exists; keep the learning, not the procedure.
+> **Suspended 2026-09-13.** Sami: "Please shutdown the goddamn legion smoke. It's pointless and it has led to destructive actions twice now." (relayed verbatim in https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554) The rig this entry describes no longer exists; keep the learning, not the procedure.
 
 ---
 title: "One exhaustive role-keyed table decides which GitHub App a Legion role acts as; both Apps are required at config load and proven at boot; the review App's real permission set and what a tester's verdict artifact is"
@@ -153,20 +153,10 @@ is in `packages/daemon/src/daemon/AGENTS.md`, GitHub Apps.)
 
 Consequences a tester or reviewer meets:
 
-- **A tester creates check runs, not commit statuses.** As the review App its `POST
-  /repos/{owner}/{repo}/check-runs` answers 201 (`app.slug: legion-reviewer`); its `POST
-  /repos/{owner}/{repo}/statuses/{sha}` answers exactly
-  `403 {"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/commits/statuses#create-a-commit-status","status":"403"}`
-  — the review App has no `statuses` permission. The tester's verdict artifacts are the **check
-  run and the PR comment**; the daemon's CI settlement reads check runs; no skill asks any role
-  for a commit status. LEGION-42's spec re-scoped its acceptance from "commit status" to "check
-  run + comment" on this evidence and recorded the alternative under *Rejected*: asking for the
-  statuses permission on the review App was declined because no Legion role posts one and the
-  deployment rule is to decide what an engineer can decide. Do not re-propose it without a design
-  that needs commit statuses.
-- **The implement App cannot create check runs** (`checks:read`) — `POST /check-runs` from an
-  implementer or merger grant is the same 403. That was the pre-fix failure, and it is the
-  negative control to keep in any App-identity proof.
+- **Role tokens read checks and statuses.** In key mode, neither App's role tokens can create a
+  check run or a commit status. A deployment using `token_command` must narrow its broker
+  profiles to enforce the same limit. Testers record verdicts in Dispatch; Dispatch is intended
+  to publish the verification check.
 - **Every role pushes its own commits** (LEGION-285, 2026-09-25): the review App's roles push
   theirs with its credential, and the merger, which makes no commit, pushes nothing. Before that
   the review App's installation had no `contents` permission, and over git its refused push read

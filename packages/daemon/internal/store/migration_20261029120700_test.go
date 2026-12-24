@@ -6,10 +6,8 @@ import (
 	"testing"
 )
 
-// The merger merges, so `merging` runs to the merge and `awaiting_merge` is gone. An issue the old
-// daemon left there, and a hold taken from there, stand in `merging` after 20261029120700, where the new
-// daemon reads them; the phase and held_from constraints then refuse the old value.
 func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 20261029120600)
@@ -51,8 +49,6 @@ func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 			t.Fatalf("%q failed with %v, want a check constraint violation", statement, err)
 		}
 	}
-	// The stopped columns keep what they hold, so a rollback to a daemon that reads them finds its
-	// data: neither is dropped.
 	for _, column := range []struct{ table, name string }{
 		{"issues", "ready_pending_version"},
 		{"phases", "merge_note"},

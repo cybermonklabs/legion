@@ -1,0 +1,708 @@
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
+
+# gazelle:build_tags basebuild
+
+go_library(
+    name = "api",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/cicase",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
+        "//packages/envoy/fileerr",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
+        "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/chips",
+        "//packages/envoy/hopheader",
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/blockwire",
+        "//packages/envoy/internal/dispatch/boardrank",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkapply",
+        "//packages/envoy/internal/dispatch/cichecks",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/dispatch/decisionread",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/draftstream",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingplan",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/inbox",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/issuelist",
+        "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
+        "//packages/envoy/internal/dispatch/memorybudget",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelrun",
+        "//packages/envoy/internal/dispatch/outbox/threadreach",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/podview",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/specform",
+        "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/specsource",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/internal/dispatch/text/nuljson",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/routing",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/poolguard",
+        "//packages/envoy/roleholder",
+        "@com_github_google_go_github_v93//github",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+        "@com_github_swaggest_openapi_go//openapi31",
+        "@org_golang_x_sync//errgroup",
+        "@org_golang_x_sync//semaphore",
+        "@org_golang_x_sync//singleflight",
+        "@org_golang_x_text//language",
+        "@org_golang_x_text//message",
+        "@org_golang_x_text//unicode/norm",
+    ],
+)
+
+NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
+
+DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+
+ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
+
+ACCESS_CASES = [
+    "TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps",
+    "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
+    "TestTheAccessCasesReadAsTheLedgerSays",
+    "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
+]
+
+NORACE_COUNTED = [
+    "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
+    "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
+]
+
+COUNTED_WALK_PACKAGES = [
+    "github.com/sjawhar/envoy/internal/dispatch/api",
+    "slices",
+    "sort",
+    "maps",
+]
+
+APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
+
+BOARD_TELEMETRY = [
+    "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
+]
+
+_API_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+go_test(
+    name = "api_test",
+    size = "medium",  # keep
+    srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + APPEND_COST + BOARD_TELEMETRY),
+    ],  # keep
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
+        "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
+        "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
+        "//packages/contracts:files_fixtures_historical_tree_any",  # keep
+        "//packages/contracts:files_fixtures_live_any",  # keep
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
+        "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
+        "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
+        "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v2-artifact.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/write-answers.json",  # keep
+        "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
+        "//packages/contracts:fixtures/checks-settlement/listener-rules.json",  # keep
+        "//packages/contracts:fixtures/daemon-api/state.json",  # keep
+        "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
+        "//packages/contracts:fixtures/live/event.json",  # keep
+        "//packages/contracts:fixtures/priority-ids.json",  # keep
+        "//packages/contracts:srcs",  # keep
+        "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
+        "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
+        "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
+        "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
+    ],
+    deadline = 300,  # keep
+    embed = [":api"],
+    embedsrcs = [
+        "testdata/listing-main-8d354c25-paged.sql",
+        "testdata/listing-main-8d354c25-pinned-paged.sql",
+        "testdata/listing-main-8d354c25-pinned.sql",
+        "testdata/listing-main-8d354c25-unpaged.sql",
+        "testdata/priorities-read-corpus.sql",
+        "testdata/expert_press_baseline.json",
+    ],
+    env = _API_ENV,  # keep
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    shards = 48,  # keep
+    tags = ["resources:memory:9600"],  # keep
+    tools = [
+        "bun",
+        "bun_checkout_lazy",
+        "git",
+        "postgresql",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/commitid",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/goingtest",
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/judge",
+        "//packages/envoy/internal/cipher/machine",
+        "//packages/envoy/internal/cipher/oauth",
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/projectrepos",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secretstore/aws",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/blockwire",
+        "//packages/envoy/internal/dispatch/checkapply",
+        "//packages/envoy/internal/dispatch/cichecks",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/decisionread",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliveryseed",
+        "//packages/envoy/internal/dispatch/delivery/deliverytest",
+        "//packages/envoy/internal/dispatch/delivery/measures",
+        "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docspeer",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embed/embedtest",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphcensus/censustest",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/inbox",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/legiontest",
+        "//packages/envoy/internal/dispatch/legion/metrics",
+        "//packages/envoy/internal/dispatch/legionfacts",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/openapifiles",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/outbox/threadreach",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/podview",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/specform",
+        "//packages/envoy/internal/dispatch/specgraph",
+        "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/routing",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+        "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//persistence",
+        "@com_github_reearth_ygo//sync",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@org_golang_x_sync//semaphore",
+    ],
+)
+
+_API_PART_TAGS = ["resources:memory:2500"]
+
+# keep
+go_test_part(
+    name = "api_access_plan_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_PLAN),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_access_cases_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_CASES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_dispatch_cli_test",
+    size = "small",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(DISPATCH_CLI),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+    tools = [
+        "bun",
+        "bun_checkout",
+        "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_board_telemetry_containers_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(BOARD_TELEMETRY),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 150,
+    env = _API_ENV,
+    services = [
+        "clickhouse",
+        "nats_event_store",
+        "postgres",
+    ],
+    shared = True,
+    tags = [
+        "resources:memory:5500",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_no_database_test",
+    size = "medium",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],
+    check = "//packages/envoy/scripts:api_no_database_skips_check",
+    deadline = 300,
+    env = dict(
+        _API_ENV,
+        BROKER_TEST_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        DISPATCH_TEST_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        GO_TEST_WRAP_TESTV = "1",
+    ),
+    services = [],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+# keep
+go_test_part(
+    name = "api_norace_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(APPEND_COST + [
+            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
+            "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
+        ]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 300,
+    shared_inner = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_alone_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAPriorityListAnswersWhileAWriterHoldsItsTables",
+            "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
+            "TestTheListsBufferBoundFailsEachPlantedRead",
+        ]),
+    ],
+    deadline = 300,
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_xid_window_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        "^TestXidWindow.*$$",
+    ],
+    deadline = 300,
+    env = dict(
+        _API_ENV,
+        DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
+    ),
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_pg_stat_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
+            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
+            "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
+            "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
+        ]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 300,
+    env = dict(
+        _API_ENV,
+        DISPATCH_TEST_DATABASE_URL_FROM = "DISPATCH_PG_STAT_DATABASE_URL",
+    ),
+    env_inherit = ["DISPATCH_BENCH_TIMING"],
+    services = ["postgres_pg_stat"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_norace_counted_test",
+    size = "small",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(NORACE_COUNTED),
+    ],
+    data = [":api_counted_walk_binary"],
+    deadline = 60,
+    env = _API_ENV | {
+        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
+    },
+    shared = True,
+    tags = ["resources:memory:1200"],
+)
+
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [":api_norace_test"],
+)
+
+go_coverage_test_binary(
+    name = "api_counted_walk_binary",
+    testonly = True,
+    srcs = [
+        ":counted_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = COUNTED_WALK_PACKAGES,
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["issue_tree_history_fields_generated_test.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = glob([
+        "testdata/search_task_origins/**",
+        "testdata/status-change/*.json",
+    ]) + [
+        "testdata/inbox-counts.json",
+        "testdata/text-refusals.json",
+        "testdata/visual-shot-reads.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "search_origin_baselines",
+    srcs = glob(["testdata/search_task_origins/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)

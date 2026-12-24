@@ -10,48 +10,60 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectWithHandler connects a client and subscribes a core handler that signals when a
-// delivery reaches it and then holds it for hold.
-func connectWithHandler(t *testing.T, hold time.Duration) (*bus.Client, *atomic.Bool) {
+func connectWithHandler(t *testing.T, opts ...bus.ConnectOption) (client *bus.Client, release func(), finished <-chan struct{}) {
 	t.Helper()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
 	started := make(chan struct{})
-	finished := &atomic.Bool{}
+	returned := make(chan struct{})
 	if _, err := client.Conn.Subscribe("drain.in-flight", func(*natsgo.Msg) {
 		close(started)
-		time.Sleep(hold)
-		finished.Store(true)
+		<-held
+		close(returned)
 	}); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	if err := client.Conn.Publish("drain.in-flight", nil); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delivery never reached its handler")
-	}
-	return client, finished
+	testwait.Receive(t, "the delivery to reach its handler", started)
+	return client, release, returned
 }
 
-// A drain lets a delivery already in its handler finish before the connection closes. nats.go's
-// Drain only starts the drain, so returning when it returns would close under the handler.
 func TestDrainLetsAnInFlightDeliveryFinish(t *testing.T) {
-	client, finished := connectWithHandler(t, 300*time.Millisecond)
-	if err := client.Drain(5 * time.Second); err != nil {
+	t.Parallel()
+	start := time.Now()
+	fake := bus.MovedAtTheGiveUp(t, clocktest.New(start))
+	client, release, finished := connectWithHandler(t, bus.WithClock(fake))
+	const timeout = 5 * time.Second
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(timeout) }()
+	fake.AwaitArmedAt(t, "the timer of Drain's wait for the close", start.Add(timeout))
+	select {
+	case err := <-drained:
+		t.Fatalf("Drain returned (err %v) while the delivery was still in its handler, before the connection's close", err)
+	default:
+	}
+	release()
+	if err := testwait.Receive(t, "Drain to return once the delivery finished", drained); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	if !finished.Load() {
+	select {
+	case <-finished:
+	default:
 		t.Fatal("Drain returned while a delivery was still in its handler")
 	}
 	if !client.Conn.IsClosed() {
@@ -59,52 +71,59 @@ func TestDrainLetsAnInFlightDeliveryFinish(t *testing.T) {
 	}
 }
 
-// A drain that cannot finish closes the connection at its deadline, so a handler that never
-// returns cannot keep a shutting-down process alive.
 func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
-	client, _ := connectWithHandler(t, 5*time.Second)
-	started := time.Now()
-	err := client.Drain(200 * time.Millisecond)
+	t.Parallel()
+	start := time.Now()
+	fake := bus.MovedAtTheGiveUp(t, clocktest.New(start))
+	client, release, _ := connectWithHandler(t, bus.WithClock(fake))
+	const timeout = 200 * time.Millisecond
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(timeout) }()
+	err := bus.EndsOnlyAt(t, fake, start.Add(timeout), "the drain of the connection the handler holds", drained)
+	release()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain error = %v, want deadline exceeded", err)
-	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("Drain returned after %s, want about its 200ms deadline", elapsed)
 	}
 	if !client.Conn.IsClosed() {
 		t.Fatal("Drain returned at its deadline with the connection still open")
 	}
 }
 
-// The drain's close is a shutdown, not a lost connection: the client does not reconnect and
-// re-subscribe afterwards, which would hand deliveries to a process that is about to exit.
 func TestDrainDoesNotReconnect(t *testing.T) {
-	client, _ := connectWithHandler(t, 0)
+	t.Parallel()
+	clientLogs := captureBusLogs()
+	const name = "drain-does-not-reconnect"
+	client, release, _ := connectWithHandler(t, bus.WithName(name), bus.WithLogger(clientLogs.logger), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	release()
 	if _, err := client.SubscribeCore("notifications.role.>", func(*natsgo.Msg) {}, "drain-test"); err != nil {
 		t.Fatalf("subscribe role lane: %v", err)
 	}
-	if err := client.Drain(5 * time.Second); err != nil {
+	var err error
+	testwait.Returns(t, "Drain to return once the connection drained", func() { err = client.Drain(5 * time.Second) })
+	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	time.Sleep(2 * time.Second)
+	waitFor(t, "the recovery the drain's close started to end", func() bool {
+		return clientLogs.count(name, "envoy nats recovery cancelled") > 0 ||
+			clientLogs.count(name, "envoy nats recovery successful") > 0 ||
+			clientLogs.count(name, "envoy nats recovery: already healthy") > 0
+	})
 	if client.Connected() {
 		t.Fatal("the client reconnected after Drain closed its connection")
 	}
+	if !client.Conn.IsClosed() {
+		t.Fatal("the connection Drain closed is open again")
+	}
 }
 
-// A drain lets a role-lane delivery finish its forward. The listener's role handler forwards each
-// message to the holder with StartRequestStoredTo, which opens a reply subscription per forward;
-// a connection that is already draining refuses new subscriptions, so the delivery subscriptions
-// drain first, while the connection still accepts them. Each handler sleeps before it forwards,
-// so both forwards are published after the drain has begun; both are stored on the holder's agent
-// subject, which the stream captures and acknowledges as a forward needs.
 func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
 	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
 	holderSubject := contracts.LegacyAgentSubject("drain-holder")
 
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -113,7 +132,10 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	started := make(chan struct{}, 2)
 	if _, err := client.SubscribeCore("notifications.role.drain-test", func(message *natsgo.Msg) {
 		started <- struct{}{}
-		time.Sleep(150 * time.Millisecond)
+		if err := testwait.InHelper("bus", "Drain to drain the role subscription", message.Sub.IsDraining); err != nil {
+			forwards <- err
+			return
+		}
 		forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{
 			EventID:       "evt-" + string(message.Data),
 			Source:        "agent",
@@ -121,16 +143,17 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			Topic:         "notifications.role.drain-test",
 			DedupeKey:     "drain-" + string(message.Data),
 			IssuedAt:      contracts.NowMillis(),
-		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), 2*time.Second)
+		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t), bus.Keep{})
 		if err != nil {
 			forwards <- err
 			return
 		}
-		forwards <- forward.Wait()
+		_, err = forward.Wait()
+		forwards <- err
 	}, "drain-test"); err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush role subscription: %v", err)
 	}
 	for _, body := range []string{"first", "second"} {
@@ -138,16 +161,13 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			t.Fatalf("publish %s: %v", body, err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush publishes: %v", err)
 	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the first role message never reached its handler")
-	}
+	testwait.Receive(t, "the first role message to reach its handler", started)
 
-	if err := client.Drain(5 * time.Second); err != nil {
+	testwait.Returns(t, "Drain to return once both forwards ended", func() { err = client.Drain(5 * time.Second) })
+	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	for index := range 2 {
@@ -162,20 +182,24 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	}
 }
 
-// After a drain the client stays down: a publish from a request still in flight at shutdown gets
-// an error rather than dialling a new connection nothing will drain.
 func TestAPublishAfterDrainDoesNotReconnect(t *testing.T) {
-	client, _ := connectWithHandler(t, 0)
-	if err := client.Drain(5 * time.Second); err != nil {
+	t.Parallel()
+	client, release, _ := connectWithHandler(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	release()
+	var err error
+	testwait.Returns(t, "Drain to return once the connection drained", func() { err = client.Drain(5 * time.Second) })
+	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	err := client.Publish(contracts.Envelope{
-		EventID:       "evt-after-drain",
-		Source:        "agent",
-		SourceEventID: "source-after-drain",
-		Topic:         "notifications.role.after-drain",
-		DedupeKey:     "after-drain",
-		IssuedAt:      contracts.NowMillis(),
+	testwait.Returns(t, "the publish after Drain to return", func() {
+		err = client.Publish(contracts.Envelope{
+			EventID:       "evt-after-drain",
+			Source:        "agent",
+			SourceEventID: "source-after-drain",
+			Topic:         "notifications.role.after-drain",
+			DedupeKey:     "after-drain",
+			IssuedAt:      contracts.NowMillis(),
+		})
 	})
 	if err == nil {
 		t.Fatal("a publish after Drain succeeded")
@@ -185,77 +209,117 @@ func TestAPublishAfterDrainDoesNotReconnect(t *testing.T) {
 	}
 }
 
-// A delivery subscription whose handler outlasts the deadline does not hold the drain: Drain waits
-// for the subscriptions it drains only until the deadline, then closes the connection.
 func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	start := time.Now()
+	fake := bus.MovedAtTheGiveUp(t, clocktest.New(start))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	release := make(chan struct{})
+	releaseHandler := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHandler)
 	started := make(chan struct{}, 1)
 	if _, err := client.SubscribeCore("notifications.role.drain-deadline", func(*natsgo.Msg) {
 		started <- struct{}{}
-		time.Sleep(10 * time.Second)
+		<-release
 	}, "drain-deadline"); err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
 	if err := client.Conn.Publish("notifications.role.drain-deadline", nil); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delivery never reached its handler")
-	}
-	began := time.Now()
-	err = client.Drain(300 * time.Millisecond)
+	testwait.Receive(t, "the delivery to reach its handler", started)
+	const timeout = 300 * time.Millisecond
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(timeout) }()
+	err = bus.EndsOnlyAt(t, fake, start.Add(timeout-timeout*3/10), "the deliveries' share of the drain", drained)
+	releaseHandler()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain error = %v, want deadline exceeded", err)
-	}
-	if elapsed := time.Since(began); elapsed > 2*time.Second {
-		t.Fatalf("Drain returned after %s, want about its 300ms deadline", elapsed)
 	}
 	if !client.Conn.IsClosed() {
 		t.Fatal("Drain returned at its deadline with the connection still open")
 	}
 }
 
-// A drain that starts while the connection is reconnecting closes it at once: nothing sent while
-// reconnecting reaches the server, so a drained subscription would keep its server-side SUB (a
-// reconnect re-sends it) and the drain would only run out its deadline.
 func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	if _, err := client.SubscribeCore("notifications.role.drain-reconnecting", func(*natsgo.Msg) {}, "drain-reconnecting"); err != nil {
+	sub, err := client.SubscribeCore("notifications.role.drain-reconnecting", func(*natsgo.Msg) {}, "drain-reconnecting")
+	if err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}
+	draining := sub.StatusChanged(natsgo.SubscriptionDraining)
 	srv.Stop(t)
-	waitFor(t, 15*time.Second, "the client to start reconnecting", func() bool { return client.Conn.IsReconnecting() })
+	waitFor(t, "the client to start reconnecting", func() bool { return client.Conn.IsReconnecting() })
 
-	began := time.Now()
-	_ = client.Drain(5 * time.Second)
-	if elapsed := time.Since(began); elapsed > time.Second {
-		t.Fatalf("Drain took %s while reconnecting, want it to close at once", elapsed)
+	testwait.Returns(t, "Drain to close the reconnecting connection", func() { err = client.Drain(5 * time.Second) })
+	if !errors.Is(err, natsgo.ErrConnectionReconnecting) {
+		t.Fatalf("Drain while reconnecting = %v, want %v", err, natsgo.ErrConnectionReconnecting)
+	}
+	if !client.Conn.IsClosed() {
+		t.Fatal("Drain returned with the reconnecting connection still open")
+	}
+	select {
+	case _, began := <-draining:
+		if began {
+			t.Fatal("Drain drained the role subscription of a reconnecting connection rather than closing it at once")
+		}
+	default:
+	}
+}
+
+func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
+	t.Parallel()
+	srv, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ran := make(chan error, 1)
+	client.AddDrainHook(func(ctx context.Context) {
+		select {
+		case <-ctx.Done():
+			ran <- context.Cause(ctx)
+		default:
+			ran <- errors.New("the hook's context was still live")
+		}
+	})
+	srv.Stop(t)
+	waitFor(t, "the client to start reconnecting", func() bool { return client.Conn.IsReconnecting() })
+
+	testwait.Returns(t, "Drain to close the reconnecting connection", func() { err = client.Drain(5 * time.Second) })
+	if !errors.Is(err, natsgo.ErrConnectionReconnecting) {
+		t.Fatalf("Drain while reconnecting = %v, want %v", err, natsgo.ErrConnectionReconnecting)
+	}
+	select {
+	case cause := <-ran:
+		if !errors.Is(cause, bus.ErrConnectionLost) {
+			t.Fatalf("the hook ran with %v, want a context ended with %v", cause, bus.ErrConnectionLost)
+		}
+	default:
+		t.Fatal("Drain ran no hook on a connection that was reconnecting")
 	}
 	if !client.Conn.IsClosed() {
 		t.Fatal("Drain returned with the reconnecting connection still open")
 	}
 }
 
-// Drain does not wait for a bind in flight. A reconnect can lose a bind's request, which JetStream
-// then waits out for 10 s, so a shutdown that lands meanwhile, with the listener's 10 s drain
-// budget, would spend it on a subscription that delivers nothing yet. Drain returns once the
-// connection has drained, and the close ends the bind, which binds nothing.
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()})
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -275,13 +339,17 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 		_, err := client.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 		bound <- err
 	}()
-	select {
-	case <-proxy.swallowed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the bind's consumer lookup never reached the link")
-	}
+	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
+		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
+		select {
+		case <-proxy.swallowed:
+			return true
+		default:
+			return false
+		}
+	})
 	proxy.drop()
-	waitFor(t, 15*time.Second, "the connection to reconnect in place", func() bool {
+	waitFor(t, "the connection to reconnect in place", func() bool {
 		return client.Connected() && client.Conn.Stats().Reconnects > 0
 	})
 	select {
@@ -290,40 +358,26 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	default:
 	}
 
-	began := time.Now()
-	err = client.Drain(5 * time.Second)
-	if elapsed := time.Since(began); elapsed > 2*time.Second {
-		t.Fatalf("Drain took %s with a bind in flight (%v); want it not to wait for the bind", elapsed, err)
-	}
+	testwait.Returns(t, "Drain to return with the bind in flight", func() { err = client.Drain(5 * time.Second) })
 	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	select {
-	case err := <-bound:
-		if err == nil {
-			t.Fatal("the bind in flight at the drain bound the durable")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the bind was still in flight 2s after Drain closed the connection")
+	if err := testwait.Receive(t, "the bind in flight to end once Drain closed the connection", bound); !errors.Is(err, natsgo.ErrConnectionClosed) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the bind in flight at the drain ended with %v, want %v from the close, not a lookup that waited out its time", err, natsgo.ErrConnectionClosed)
 	}
 	if client.SubOK() {
 		t.Fatal("SubOK reports the durable bound after the drain")
 	}
 }
 
-// A reconnect that came before Drain leaves the connection to the drain, even when nats.go runs its
-// callback only once the drain is under way, as a loaded process can: the drain still lets a
-// delivery in its handler finish, and returns once the connection has drained. Closing the
-// connection there would end Drain at once on the CLOSED event and cut the delivery off.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	t.Parallel()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	defer client.Close()
 	conn := client.Conn
-	// nats.go runs a connection's callbacks one at a time, in order, so a disconnect callback that
-	// waits holds back the reconnect callback queued behind it.
 	release := make(chan struct{})
 	releaseCallbacks := sync.OnceFunc(func() { close(release) })
 	defer releaseCallbacks()
@@ -350,46 +404,34 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	if err := conn.Publish("drain.reconnected-before", nil); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	select {
-	case <-inHandler:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delivery never reached its handler")
-	}
+	testwait.Receive(t, "the delivery to reach its handler", inHandler)
 
 	if err := conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}
-	waitFor(t, 15*time.Second, "the connection to reconnect in place", func() bool {
+	waitFor(t, "the connection to reconnect in place", func() bool {
 		return conn.Status() == natsgo.CONNECTED && conn.Stats().Reconnects == 1
 	})
-	began := time.Now()
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(5 * time.Second) }()
-	waitFor(t, 5*time.Second, "Drain to drain the connection", conn.IsDraining)
+	waitFor(t, "Drain to drain the connection", func() bool {
+		failIfReturned(t, "Drain", "it drained the connection", drained)
+		return conn.IsDraining()
+	})
 
-	// nats.go's close() sends the CLOSED event synchronously, so a callback that closed the
-	// connection has sent it by the time the callback returns.
 	closed := conn.StatusChanged(natsgo.CLOSED)
 	defer conn.RemoveStatusListener(closed)
 	releaseCallbacks()
-	select {
-	case <-reconnectRan:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the reconnect callback never ran")
-	}
+	testwait.Receive(t, "the reconnect callback to run", reconnectRan)
+	waitFor(t, "the client to work through the late reconnect", client.ReconnectWorkDone)
 	select {
 	case <-closed:
 		t.Fatal("the late reconnect callback closed the connection with the delivery still in its handler")
 	default:
 	}
 	finishHandler()
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatalf("drain: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("Drain had not returned 2s after the delivery finished (%s since it began)", time.Since(began))
+	if err := testwait.Receive(t, "Drain to return once the delivery finished", drained); err != nil {
+		t.Fatalf("drain: %v", err)
 	}
 	if !finished.Load() {
 		t.Fatal("Drain returned before the delivery in its handler finished")
@@ -399,16 +441,11 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	}
 }
 
-// A connection closed while nats.go drains it, as nats.go closes a connection whose server goes
-// away during the drain, ends the drain at once. nats.go v1.55.0 keeps the connection closed rather
-// than returning it to a draining state, so the CLOSED-event wait returns without a stale-state
-// poll. bus.Connect makes no JetStream request (it ensures no stream, unlike ConnectOwningStream),
-// so nats.go has no request subscription to drain. The test repeats the close/drain overlap and
-// requires each drain to return with a closed connection.
 func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	for attempt := 1; attempt <= 10; attempt++ {
-		client, err := bus.Connect([]string{uri})
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -427,24 +464,17 @@ func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {
 		if err := conn.Publish("drain.closed-while-draining", nil); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		select {
-		case <-inHandler:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the delivery never reached its handler")
-		}
+		testwait.Receive(t, "the delivery to reach its handler", inHandler)
 		drained := make(chan error, 1)
 		go func() { drained <- client.Drain(5 * time.Second) }()
-		// The delivery in its handler holds nats.go's drain of the connection's subscriptions.
-		waitFor(t, 5*time.Second, "Drain to drain the connection", conn.IsDraining)
+		waitFor(t, "Drain to drain the connection", func() bool {
+			failIfReturned(t, "Drain", "it drained the connection", drained)
+			return conn.IsDraining()
+		})
 		conn.Close()
 		releaseHandler()
-		select {
-		case err := <-drained:
-			if err != nil {
-				t.Fatalf("attempt %d: drain: %v", attempt, err)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("attempt %d: Drain had not returned 1s after the connection closed while nats.go drained it, want at once", attempt)
+		if err := testwait.Receive(t, "Drain to return once the connection closed while nats.go drained it", drained); err != nil {
+			t.Fatalf("attempt %d: drain: %v", attempt, err)
 		}
 	}
 }

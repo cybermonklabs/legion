@@ -5,82 +5,81 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
+	"weak"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The test hooks let a test of several server processes (cmd/dispatch's multiprocess suite) see
-// and steer what one process's rooms do: which rooms it holds, how often a room failed, compacted
-// waiting for the document lock or was closed by the service, when the settlement resumption armed
-// a document's settlement, a room's persistence held back, and an agent's open write parked at a
-// named point. A service built without Deps.TestHooks holds none of this: s.hooks is nil, every
-// seam below is a nil check, and every exported hook answers ErrTestHooksOff.
-
 var (
-	// ErrTestHooksOff refuses a test hook on a service built without Deps.TestHooks.
-	ErrTestHooksOff = errors.New("document test hooks are off")
-	// ErrLiveWritePausePoint refuses a pause at a point a live write has no seam for.
-	ErrLiveWritePausePoint = errors.New("unknown live write pause point")
-	// ErrLiveWritePauseArmed refuses a pause armed for a document and point already armed.
-	ErrLiveWritePauseArmed = errors.New("a live write pause is already armed for this document and point")
-	// ErrLiveWritePauseNotArmed refuses a wait for, or a release of, a pause nobody armed.
+	ErrTestHooksOff           = errors.New("document test hooks are off")
+	ErrLiveWritePausePoint    = errors.New("unknown live write pause point")
+	ErrLiveWritePauseArmed    = errors.New("a live write pause is already armed for this document and point")
 	ErrLiveWritePauseNotArmed = errors.New("no live write pause is armed for this document and point")
 )
 
-// LiveWritePausePoint names where an open live write of a document parks for a test.
 type LiveWritePausePoint string
 
 const (
-	// PauseAfterFirstAppend parks a write right after its transaction's first append to the
-	// document, while that transaction holds the document's advisory lock (applyLive).
 	PauseAfterFirstAppend LiveWritePausePoint = "after-first-append"
-	// PauseAfterCommit parks a write once its transaction has committed, before its publish
-	// applies it to the room (publishLiveWrite).
-	PauseAfterCommit LiveWritePausePoint = "after-commit"
+	PauseAfterCommit      LiveWritePausePoint = "after-commit"
 )
 
 const (
-	// MaxAwarenessClientsPerSocketForTest and MaxAwarenessClientsPerRoomForTest are the awareness
-	// client bounds of a document socket (maxAwarenessClientsPerSocket, awareness_limit.go) and
-	// of a room (maxAwarenessClientsPerRoom, awareness_relay.go), for the multiprocess suite: it
-	// runs the built binaries, so it reads neither constant, and it reads what a room holds
-	// through RoomCounters.AwarenessClients.
 	MaxAwarenessClientsPerSocketForTest = maxAwarenessClientsPerSocket
 	MaxAwarenessClientsPerRoomForTest   = maxAwarenessClientsPerRoom
 )
 
-// RoomCounters is what one process did with one document's rooms and owed settlement since the
-// process started, and what its room of the document holds now (AwarenessClients).
 type RoomCounters struct {
-	// RoomFailures counts the times a room of the document failed (failRoomLocked).
-	RoomFailures int64 `json:"room_failures"`
-	// LockWaitingCompactions counts the compactions of a failed room, the one compaction that
-	// waits for the document's lock rather than leaving a busy room for later
-	// (servicePersistenceAdapter.Compact).
-	LockWaitingCompactions int64 `json:"lock_waiting_compactions"`
-	// RoomCloses counts the rooms of the document the service closed (roomServer.closeHeld): a
-	// room whose stored history was replaced, a room of an issue that closed or reopened, a failed
-	// room's eviction, a room live at shutdown. ygo's retirement of an idle room is not the
-	// service's close and is not counted.
-	RoomCloses int64 `json:"room_closes"`
-	// SettlementResumptions holds the time of each settlement-resumption pass of this process that
-	// armed the document's owed settlement (resumeOwedSettlements), oldest first.
-	SettlementResumptions []time.Time `json:"settlement_resumptions"`
-	// AwarenessClients is how many client entries this process's room of the document holds now
-	// - the clients present and the tombstones of the ones that left, whoever sent them - which
-	// is what maxAwarenessClientsPerRoom bounds. It is 0 when no room of the document is
-	// resident here. Unlike the counters above it is a gauge, read as the hook answers.
-	AwarenessClients int `json:"awareness_clients"`
+	RoomFailures           int64                              `json:"room_failures"`
+	LockWaitingCompactions int64                              `json:"lock_waiting_compactions"`
+	RoomCloses             int64                              `json:"room_closes"`
+	NotifiedHead           int64                              `json:"notified_head"`
+	SweptHead              int64                              `json:"swept_head"`
+	ListenStands           int64                              `json:"listen_stands"`
+	NotifiedIssueCloses    int64                              `json:"notified_issue_closes"`
+	RecheckedIssueCloses   int64                              `json:"rechecked_issue_closes"`
+	RelayedAwareness       map[uint64]RelayedAwarenessChanges `json:"relayed_awareness"`
+	SettlementResumptions  []time.Time                        `json:"settlement_resumptions"`
+	AwarenessClients       int                                `json:"awareness_clients"`
+	FlushReleasedHolds     int64                              `json:"flush_released_holds"`
 }
 
-// testHooks is the test hooks' state, on a service built with Deps.TestHooks.
+type RelayedAwarenessChanges struct {
+	States   int64 `json:"states"`
+	Removals int64 `json:"removals"`
+	Expired  int64 `json:"expired"`
+}
+
+type awarenessChange int
+
+const (
+	relayedState awarenessChange = iota
+	relayedRemoval
+	ownRemoval
+)
+
 type testHooks struct {
-	mu       sync.Mutex
-	counters map[string]*RoomCounters
-	// holds is, per document, the time until which its rooms' appends of browser updates wait.
-	holds  map[string]time.Time
-	pauses map[livePauseKey]*livePause
+	mu            sync.Mutex
+	counters      map[string]*RoomCounters
+	listenStands  int64
+	catchUpCauses map[string]catchUpCause
+	forLoads      map[string]keptForLoad
+	holds         map[string]time.Time
+	flushHolds    map[string]chan struct{}
+	pauses        map[livePauseKey]*livePause
+	taskProgress  *taskProgressWorker
+}
+
+type keptForLoad struct {
+	load  weak.Pointer[roomLoad]
+	cause catchUpCause
 }
 
 type livePauseKey struct {
@@ -88,8 +87,6 @@ type livePauseKey struct {
 	point      LiveWritePausePoint
 }
 
-// livePause is one armed pause: the first write to reach its point parks there (parked closes)
-// until the test releases it (released closes).
 type livePause struct {
 	taken    bool
 	parked   chan struct{}
@@ -98,22 +95,50 @@ type livePause struct {
 
 func newTestHooks() *testHooks {
 	return &testHooks{
-		counters: make(map[string]*RoomCounters),
-		holds:    make(map[string]time.Time),
-		pauses:   make(map[livePauseKey]*livePause),
+		counters:      make(map[string]*RoomCounters),
+		catchUpCauses: make(map[string]catchUpCause),
+		forLoads:      make(map[string]keptForLoad),
+		holds:         make(map[string]time.Time),
+		flushHolds:    make(map[string]chan struct{}),
+		pauses:        make(map[livePauseKey]*livePause),
+		taskProgress:  newTaskProgressWorker(),
 	}
 }
 
-// ResidentRooms lists the documents this process holds a room of now, sorted.
 func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
 	slices.Sort(rooms)
 	return rooms
 }
 
-// RoomCounters reads what this process did with artifactID's rooms and owed settlement since it
-// started, and how many awareness client entries its room of the document holds now. Its
-// SettlementResumptions is a copy, empty rather than nil when none was armed.
+func (s *Service) ConnectedActors(artifactID string) []model.Actor {
+	return s.connectedActors(artifactID)
+}
+
+func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error) {
+	if s.hooks == nil {
+		return nil, ErrTestHooksOff
+	}
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	blocks := map[string]map[string]any{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		id := node.ID()
+		if _, repeated := blocks[id]; !pmdoc.TypeWaitsOnPerson(node.Type) || repeated {
+			return true
+		}
+		attributes := maps.Clone(node.Attrs.Block)
+		if attributes == nil {
+			attributes = make(pmdoc.BlockValues)
+		}
+		blocks[id] = attributes
+		return true
+	})
+	return blocks, nil
+}
+
 func (s *Service) RoomCounters(artifactID string) (RoomCounters, error) {
 	h := s.hooks
 	if h == nil {
@@ -124,6 +149,10 @@ func (s *Service) RoomCounters(artifactID string) (RoomCounters, error) {
 	if counters := h.counters[artifactID]; counters != nil {
 		counted = *counters
 	}
+	counted.ListenStands = h.listenStands
+	relayed := make(map[uint64]RelayedAwarenessChanges, len(counted.RelayedAwareness))
+	maps.Copy(relayed, counted.RelayedAwareness)
+	counted.RelayedAwareness = relayed
 	h.mu.Unlock()
 	counted.SettlementResumptions = append([]time.Time{}, counted.SettlementResumptions...)
 	clients, err := s.heldAwarenessClients(artifactID)
@@ -134,9 +163,6 @@ func (s *Service) RoomCounters(artifactID string) (RoomCounters, error) {
 	return counted, nil
 }
 
-// heldAwarenessClients is how many client entries this process's room of artifactID holds now,
-// the tombstones of the clients that left included: the clients a full awareness update of the
-// room encodes. A document with no room here holds none.
 func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 	aw, resident := s.srv.GetAwareness(artifactID)
 	if !resident {
@@ -149,9 +175,6 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 	return len(entries), nil
 }
 
-// HoldRoomPersistence makes every append of a browser update from this process's rooms of
-// artifactID that starts within duration from now wait until duration has passed. The room
-// applies and broadcasts each such update meanwhile; only its store waits.
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
 	h := s.hooks
 	if h == nil {
@@ -160,11 +183,40 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.holds[artifactID] = time.Now().Add(duration)
+	delete(h.flushHolds, artifactID)
 	return nil
 }
 
-// ArmLiveWritePause makes the next live write of artifactID to reach point park there until
-// ReleaseLiveWritePause. AwaitLiveWriteParked says when it has.
+func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.holds[artifactID] = time.Now().Add(duration)
+	h.flushHolds[artifactID] = make(chan struct{})
+	return nil
+}
+
+func (h *testHooks) releaseFlushHold(artifactID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	flushed := h.flushHolds[artifactID]
+	if flushed == nil {
+		return
+	}
+	if time.Now().Before(h.holds[artifactID]) {
+		h.countersLocked(artifactID).FlushReleasedHolds++
+	}
+	delete(h.flushHolds, artifactID)
+	delete(h.holds, artifactID)
+	close(flushed)
+}
+
 func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint) error {
 	h := s.hooks
 	if h == nil {
@@ -183,8 +235,6 @@ func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint
 	return nil
 }
 
-// AwaitLiveWriteParked waits until a write has parked at the pause armed for artifactID and
-// point, or ctx ends.
 func (s *Service) AwaitLiveWriteParked(ctx context.Context, artifactID string, point LiveWritePausePoint) error {
 	h := s.hooks
 	if h == nil {
@@ -204,8 +254,6 @@ func (s *Service) AwaitLiveWriteParked(ctx context.Context, artifactID string, p
 	}
 }
 
-// ReleaseLiveWritePause disarms the pause armed for artifactID and point and lets the write
-// parked there, if one is, go on. It reports whether a write had parked.
 func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePausePoint) (bool, error) {
 	h := s.hooks
 	if h == nil {
@@ -223,7 +271,6 @@ func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePauseP
 	return pause.taken, nil
 }
 
-// countRoomFailure counts a room of artifactID failing.
 func (h *testHooks) countRoomFailure(artifactID string) {
 	if h == nil {
 		return
@@ -233,8 +280,6 @@ func (h *testHooks) countRoomFailure(artifactID string) {
 	h.countersLocked(artifactID).RoomFailures++
 }
 
-// countLockWaitingCompaction counts a compaction of a room of artifactID that waits for the
-// document's lock.
 func (h *testHooks) countLockWaitingCompaction(artifactID string) {
 	if h == nil {
 		return
@@ -244,7 +289,6 @@ func (h *testHooks) countLockWaitingCompaction(artifactID string) {
 	h.countersLocked(artifactID).LockWaitingCompactions++
 }
 
-// countRoomClose counts a close of a room of artifactID the service made.
 func (h *testHooks) countRoomClose(artifactID string) {
 	if h == nil {
 		return
@@ -254,8 +298,134 @@ func (h *testHooks) countRoomClose(artifactID string) {
 	h.countersLocked(artifactID).RoomCloses++
 }
 
-// countSettlementResumption records that a settlement-resumption pass armed the owed settlement
-// of each of artifactIDs at at.
+func (h *testHooks) recordCaughtUpHead(s *Service, artifactID string, cause catchUpCause, live *crdt.Doc) {
+	if h == nil || cause == catchUpAsked {
+		return
+	}
+	cursor := s.cursorOf(live)
+	if cursor == nil {
+		return
+	}
+	head := cursor.heldThrough()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	counters := h.countersLocked(artifactID)
+	if cause&catchUpNotified != 0 {
+		counters.NotifiedHead = max(counters.NotifiedHead, head)
+	}
+	if cause&catchUpSwept != 0 {
+		counters.SweptHead = max(counters.SweptHead, head)
+	}
+}
+
+func (h *testHooks) carryCatchUpCause(room string, cause catchUpCause) {
+	if h == nil || cause == catchUpAsked {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.catchUpCauses[room] |= cause
+}
+
+func (h *testHooks) takeCatchUpCauses(room string) catchUpCause {
+	if h == nil {
+		return catchUpAsked
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cause := h.catchUpCauses[room]
+	delete(h.catchUpCauses, room)
+	return cause
+}
+
+func (h *testHooks) keepForLoadingRoom(s *Service, room string, cause catchUpCause) {
+	if h == nil || cause == catchUpAsked || !s.roomHeld(room) {
+		return
+	}
+	value, ok := s.roomLoads.Load(room)
+	if !ok {
+		return
+	}
+	load := weak.Make(value.(*roomLoad))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	kept := h.forLoads[room]
+	if kept.load != load {
+		kept = keptForLoad{load: load}
+	}
+	kept.cause |= cause
+	h.forLoads[room] = kept
+}
+
+func (h *testHooks) takeKeptForLoad(s *Service, room string) catchUpCause {
+	if h == nil {
+		return catchUpAsked
+	}
+	h.mu.Lock()
+	kept, ok := h.forLoads[room]
+	delete(h.forLoads, room)
+	h.mu.Unlock()
+	if !ok {
+		return catchUpAsked
+	}
+	if value, ok := s.roomLoads.Load(room); ok && weak.Make(value.(*roomLoad)) == kept.load {
+		return kept.cause
+	}
+	return catchUpAsked
+}
+
+func (h *testHooks) countListenStand() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listenStands++
+}
+
+func (h *testHooks) countNotifiedIssueClose(artifactID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.countersLocked(artifactID).NotifiedIssueCloses++
+}
+
+func (h *testHooks) countRecheckedIssueClose(artifactID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.countersLocked(artifactID).RecheckedIssueCloses++
+}
+
+func (h *testHooks) countAwarenessChange(artifactID string, client uint64, change awarenessChange) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	counters := h.countersLocked(artifactID)
+	changes := counters.RelayedAwareness[client]
+	switch change {
+	case relayedState:
+		changes.States++
+	case relayedRemoval:
+		changes.Removals++
+	case ownRemoval:
+		if changes.States == 0 {
+			return
+		}
+		changes.Expired++
+	}
+	if counters.RelayedAwareness == nil {
+		counters.RelayedAwareness = make(map[uint64]RelayedAwarenessChanges)
+	}
+	counters.RelayedAwareness[client] = changes
+}
+
 func (h *testHooks) countSettlementResumption(artifactIDs []string, at time.Time) {
 	if h == nil {
 		return
@@ -277,14 +447,13 @@ func (h *testHooks) countersLocked(artifactID string) *RoomCounters {
 	return counters
 }
 
-// awaitPersistenceHold waits out a hold HoldRoomPersistence put on artifactID's appends, or
-// until ctx ends.
 func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	until := h.holds[artifactID]
+	flushed := h.flushHolds[artifactID]
 	h.mu.Unlock()
 	wait := time.Until(until)
 	if wait <= 0 {
@@ -294,13 +463,12 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+	case <-flushed:
 	case <-ctx.Done():
 	}
 }
 
-// parkLiveWrite parks the calling write of artifactID at point when a pause is armed there and
-// no write has taken it yet, until the test releases it.
-func (h *testHooks) parkLiveWrite(artifactID string, point LiveWritePausePoint) {
+func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) {
 	if h == nil {
 		return
 	}
@@ -312,8 +480,8 @@ func (h *testHooks) parkLiveWrite(artifactID string, point LiveWritePausePoint) 
 	}
 	pause.taken = true
 	h.mu.Unlock()
-	slog.Info("dispatch: test hook parked a live document write", "room", artifactID, "point", string(point))
+	logTo(logger).Info("dispatch: test hook parked a live document write", "room", artifactID, "point", string(point))
 	close(pause.parked)
 	<-pause.released
-	slog.Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
 }

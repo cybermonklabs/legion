@@ -1,0 +1,479 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+const (
+	mergerAcceptedHead = "head-accepted"
+	mergerMergeHead    = "head-merged"
+)
+
+type conflictMergerLive struct {
+	conflictLive
+	arch, imp, merger *liveClaimant
+	watch             *phaseWatch
+}
+
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
+func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
+	r := newConflictMergerLive(t)
+	r.step("step1-a-conflict-in-accepting-is-recorded-and-asks-nobody", r.acceptingRecordsTheConflict)
+	r.step("step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", r.mergingAsksTheMerger)
+	r.step("step3-the-mergers-push-lands-and-asks-no-review", r.mergerMergeLands)
+	r.step("step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", r.redCheckReachesTheMerger)
+	r.step("step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing", r.mergeThenTheChecksCloseTheIssue)
+}
+
+func newConflictMergerLive(t *testing.T) *conflictMergerLive {
+	t.Helper()
+	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
+		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
+	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)})
+	r.seed()
+	r.bootLogged()
+	r.watch = watchPhase(t, r.d, r.key)
+	return r
+}
+
+func (r *conflictMergerLive) seed() {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
+	r.board.show(r.key, "needs_review")
+	r.write("the issue in accepting, its pull request and its slot", func(tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+			Key: r.key, Repo: liveRepo, DefaultBranch: conflictBase, GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
+			Title: r.title, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
+			Rank: "U", LastDispatchSeq: 1, HandedOver: true,
+		}, phase.Accepting); err != nil {
+			return err
+		}
+		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo, Number: r.number, Branch: claim.IssueBranch(r.key),
+			HeadSHA: mergerAcceptedHead, Base: conflictBase, Failing: []string{}, CheckedHead: mergerAcceptedHead, Generation: 1,
+			CheckRuns:    []record.AttemptRun{{Name: conflictRequiredCheck, ID: 1, Head: mergerAcceptedHead, Conclusion: record.RunSucceeded}},
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+		}); err != nil {
+			return err
+		}
+		return r.admit(ctx, tx, r.key)
+	})
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
+	}
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		ServingGeneration: 1,
+	}); err != nil {
+		t.Fatalf("record the architect's unfinished launch: %v", err)
+	}
+	r.admitReleased(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleReviewer} {
+		writePrompt(t, r.cfg, r.token(role))
+	}
+	r.note("seeded: %s in accepting on pull request #%d at %s, base %s requiring [%s], %s passed there; its architect mid-launch, and its reviewer's claim released at launch 1 with session ses_reviewer kept",
+		r.key, r.number, mergerAcceptedHead, conflictBase, conflictRequiredCheck, conflictRequiredCheck)
+}
+
+func (r *conflictMergerLive) acceptingRecordsTheConflict() {
+	t := r.t
+	r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
+	r.note("the architect is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
+	r.published(r.key)
+	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+	r.github.conflicts(true)
+	r.publishBasePush()
+	r.note("drove a push onto %s, after which GitHub answers %s CONFLICTING", conflictBase, mergerAcceptedHead)
+	first := r.awaitLogged(conflictFirstReadLine, r.key, testwait.Bounded(t, time.Minute, time.Second))
+	r.note("read back: the daemon logged %q for %s, head %v against base %v", first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
+	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
+	second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
+	r.note("read back: the second read ran %s after the first was logged: GitHub answered %v for head %v",
+		second.at.Sub(first.at).Round(time.Second), second.Attrs["mergeable"], second.Attrs["readHead"])
+	recorded := r.awaitLogged(conflictNoMergeLine, r.key, bound)
+	if recorded.Attrs["phase"] != string(phase.Accepting) || recorded.Attrs["head"] != mergerAcceptedHead {
+		t.Fatalf("the daemon logged %q for %s with %v, want the confirmed conflict of %s in accepting", recorded.Message, r.key, recorded.Attrs, mergerAcceptedHead)
+	}
+	r.note("read back: the daemon logged %q for %s: head %v, phase %v, required %v, green %v",
+		recorded.Message, r.key, recorded.Attrs["head"], recorded.Attrs["phase"], recorded.Attrs["required"], recorded.Attrs["green"])
+	if asked := r.loggedFor(conflictAskedLine, r.key); len(asked) != 0 {
+		t.Fatalf("the daemon logged %q for %s in accepting with %v, want no merge forward asked before merging", asked[0].Message, r.key, asked[0].Attrs)
+	}
+	told := r.awaitHeard(claim.RoleArchitect, 1, bound)
+	want := record.ConflictNotice(&record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: mergerAcceptedHead, Base: conflictBase})
+	if len(told) != 1 || told[0].Message != want {
+		t.Fatalf("the architect received %+v, want only %q", told, want)
+	}
+
+	r.arch.silent(liveSettle)
+	r.note("read back over %s: the daemon sent the architect's connection nothing at all", liveSettle)
+	r.published(r.key)
+	r.heard[claim.RoleArchitect]++
+	if heard := r.heardOn(r.key); !maps.Equal(heard, r.heard) {
+		t.Fatalf("the role topics of %s took %v messages, want %v after the architect's conflict message", r.key, heard, r.heard)
+	}
+	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
+		t.Fatalf("the role topics of %s refused %v publishes after the conflict, want %v as before", r.key, refused, r.refused)
+	}
+	r.note("read back: the architect alone received an informational conflict message, and no merge was requested")
+	pr := r.pullRequestOf(r.key)
+	if pr.ConflictingHead != mergerAcceptedHead || pr.MergeForward != nil {
+		t.Fatalf("the record of #%d holds conflicting head %q and merge forward %+v, want the conflict of %s recorded and no merge forward",
+			r.number, pr.ConflictingHead, pr.MergeForward, mergerAcceptedHead)
+	}
+	r.note("read back: the record holds %s conflicting with %s and no merge forward", pr.ConflictingHead, pr.Base)
+	if got := r.issue(r.key); got.Phase != phase.Accepting {
+		t.Fatalf("%s is in %s after the confirmed conflict, want accepting: a conflict moves no issue", r.key, got.Phase)
+	}
+	r.note("read back: %s is still in accepting", r.key)
+}
+
+func (r *conflictMergerLive) mergingAsksTheMerger() {
+	t := r.t
+	r.arch.startTurn("")
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", r.key, status, body)
+	}
+	r.arch.endTurn()
+	r.note("drove POST /legion/v1/signoff for %s from the architect's own turn, then its agent_end: 200", r.key)
+	retro := r.waitFor("the issue in retro", func(got api.Issue) bool { return got.Phase == phase.Retro })
+	r.note("read back: %s is in %s, status %s", r.key, retro.Phase, retro.Status)
+
+	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+	prompt := r.imp.takeTask("Phase: retro")
+	r.note("read back: the implementer was launched, registered and prompted its retro task (%s)", firstLine(prompt.Message))
+	r.published(r.key)
+	if asked := r.loggedFor(conflictAskedLine, r.key); len(asked) != 0 {
+		t.Fatalf("the daemon logged %q for %s with %v, want no merge forward asked in retro", asked[0].Message, r.key, asked[0].Attrs)
+	}
+	if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
+		t.Fatalf("the record of #%d holds merge forward %+v in retro, want none: the conflict waits for merging", r.number, pr.MergeForward)
+	}
+	if notices := r.architectNoticesSince(); len(notices) != 0 {
+		t.Fatalf("the architect was told %+v by retro, want nothing: nothing is asked before merging", notices)
+	}
+	if heard := r.heardOn(r.key); heard[claim.RoleImplementer] != r.heard[claim.RoleImplementer] {
+		t.Fatalf("the implementer's role topic took %d messages by retro, want none", heard[claim.RoleImplementer]-r.heard[claim.RoleImplementer])
+	}
+	if refused := r.refusalsOn(r.key); refused[claim.RoleImplementer] != r.refused[claim.RoleImplementer] {
+		t.Fatalf("the listener refused %d publishes on the implementer's role topic by retro, want none", refused[claim.RoleImplementer]-r.refused[claim.RoleImplementer])
+	}
+	r.note("read back: in retro the daemon asked no merge forward, the record holds none, the architect took no notice and the implementer's role topic took nothing and refused nothing")
+
+	r.notices.holds(string(r.token(claim.RoleMerger)), "ses_merger")
+	r.note("staged: session ses_merger holds the merger's role on the Envoy stand-in, while the merger has no claim")
+
+	rating, reason := 4, "The plan fit the work."
+	status, failure := r.imp.completeWith(api.HandoffCompleteRequest{Summary: "retro written", Commit: mergerAcceptedHead,
+		PlanRating: &rating, PlanReason: &reason})
+	if status != http.StatusOK {
+		t.Fatalf("the implementer's completion of retro = %d %s %s, want 200", status, failure.Code, failure.Error)
+	}
+	r.imp.endTurn()
+	r.note("drove POST /legion/v1/handoff/complete for the implementer's retro at %s, rating the plan %d, then its agent_end: 200", mergerAcceptedHead, rating)
+	merging := r.waitFor("the issue in merging", func(got api.Issue) bool { return got.Phase == phase.Merging })
+	r.note("read back: %s is in %s, status %s", r.key, merging.Phase, merging.Status)
+
+	bound := testwait.Bounded(t, time.Minute, time.Second)
+	asked := r.awaitLogged(conflictAskedLine, r.key, bound)
+	if asked.Attrs["phase"] != string(phase.Merging) || asked.Attrs["why"] != string(record.ConflictMergeNext) || asked.Attrs["head"] != mergerAcceptedHead {
+		t.Fatalf("the daemon logged %q for %s with %v, want the merge forward of %s asked in merging for %s",
+			asked.Message, r.key, asked.Attrs, mergerAcceptedHead, record.ConflictMergeNext)
+	}
+	r.note("read back: the daemon logged %q for %s: head %v, phase %v, why %v", asked.Message, r.key, asked.Attrs["head"], asked.Attrs["phase"], asked.Attrs["why"])
+	launch := r.awaitLaunch(r.token(claim.RoleMerger))
+	r.note("read back: the merger was launched, generation %d", launch.Generation)
+	r.merger = r.claimant(claim.RoleMerger, "ses_merger")
+	r.note("read back: the merger registered its session ses_merger and reported it ready")
+	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
+		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
+	told := r.awaitHeard(claim.RoleMerger, 1, bound)
+	if want := ask.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(ask.Role, nil)); told[0].Message != want {
+		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, want)
+	}
+	r.note("read back: one message on the merger's role topic — %s", told[0].Message)
+	checksRed := func() ([]record.Notice, []record.Notice) {
+		var red, other []record.Notice
+		for _, notice := range r.architectNoticesSince() {
+			if notice.Kind == "checks-red" {
+				red = append(red, notice)
+			} else {
+				other = append(other, notice)
+			}
+		}
+		return red, other
+	}
+	var red, other []record.Notice
+	testwait.WithinPolling(t, bound, testwait.Poll, "the architect's checks-red notice of the merge forward", func() bool {
+		red, other = checksRed()
+		return len(red) > 0
+	})
+	if len(red) != 1 || red[0].Phase != phase.Merging || !strings.Contains(red[0].Reason, conflictBase) {
+		t.Fatalf("the architect was told the checks-red notices %+v on the move into merging, want one naming merging and base %s", red, conflictBase)
+	}
+	r.note("read back: one checks-red notice on the architect's role topic, naming %s — %s", red[0].Phase, red[0].Reason)
+
+	task := r.merger.takeTask("Phase: merging")
+	r.note("read back: the merger took its merging task — %s", task.Message)
+	r.published(r.key)
+	time.Sleep(liveSettle)
+	red, other = checksRed()
+	if len(red) != 1 {
+		t.Fatalf("the architect was told the checks-red notices %+v by merging, want one: nothing repeats", red)
+	}
+	for _, notice := range other {
+		r.note("read back: the architect's role topic also took a %s notice of the %s's %s", notice.Kind, notice.Role, notice.Phase)
+	}
+	want := maps.Clone(r.heard)
+	want[claim.RoleMerger]++
+	want[claim.RoleArchitect] += 1 + len(other)
+	if heard := r.heardOn(r.key); !maps.Equal(heard, want) {
+		t.Fatalf("the role topics of %s took %v messages by merging, want %v: the merger's ask once, the architect's notices, and nothing to the implementer", r.key, heard, want)
+	}
+	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
+		t.Fatalf("the role topics of %s refused %v publishes by merging, want %v as at the baseline: the daemon sent nothing to a role nobody holds", r.key, refused, r.refused)
+	}
+	r.note("read back over %s: nothing more reached any role topic of %s, and none refused a publish; the merger's took the ask once and the implementer's took nothing", liveSettle, r.key)
+	r.noMergeForwardTo(claim.RoleImplementer)
+}
+
+func (r *conflictMergerLive) mergerMergeLands() {
+	t := r.t
+	r.github.conflicts(false)
+	r.pushAs(mergerAcceptedHead, mergerMergeHead, "Merge branch '"+conflictBase+"' into "+claim.IssueBranch(r.key), implementerLogin)
+	r.note("drove the merger's push of %s, its merge of %s into %s, as %s, and GitHub's synchronize of #%d to it from %s, GitHub answering it mergeable",
+		mergerMergeHead, conflictBase, mergerAcceptedHead, implementerLogin, r.number, mergerAcceptedHead)
+	bound := testwait.Bounded(t, time.Minute, time.Second)
+	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
+		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
+	told := r.awaitHeard(claim.RoleMerger, 2, bound)
+	if want := landed.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(landed.Role, nil)); told[1].Message != want {
+		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, want)
+	}
+	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)
+	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)
+	r.note("read back: the daemon logged %q for %s: head %v, landed %v, phase %v", logged.Message, r.key, logged.Attrs["head"], logged.Attrs["landed"], logged.Attrs["phase"])
+	pr := r.pullRequestOf(r.key)
+	if m := pr.MergeForward; m == nil || m.Asked() != claim.RoleMerger || m.Head != mergerAcceptedHead || m.Landed != mergerMergeHead {
+		t.Fatalf("the record of #%d holds merge forward %+v, want the merger's merge of %s landed at %s", r.number, pr.MergeForward, mergerAcceptedHead, mergerMergeHead)
+	}
+	r.note("read back: the record holds the merge forward asked of the %s in %s, of %s, landed at %s", pr.MergeForward.Asked(),
+		pr.MergeForward.Phase, pr.MergeForward.Head, pr.MergeForward.Landed)
+	r.merger.silent(liveSettle)
+	r.note("read back over %s: the daemon sent the merger's connection nothing", liveSettle)
+	if got := r.issue(r.key); got.Phase != phase.Merging || got.PullRequest == nil || got.PullRequest.Head != mergerMergeHead {
+		t.Fatalf("%s is in %s at %+v after the landing, want merging at %s", r.key, got.Phase, got.PullRequest, mergerMergeHead)
+	}
+	r.note("read back: %s is still in merging, its pull request at %s", r.key, mergerMergeHead)
+}
+
+func (r *conflictMergerLive) redCheckReachesTheMerger() {
+	t := r.t
+	r.published(r.key)
+	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+	implementer := r.d.claim(r.imp.token)
+	if implementer.State != string(supervise.StateIdle) {
+		t.Fatalf("the implementer's claim is %s before the settlement, want idle: a released claim would end a message to it unpublished, and the read would see nothing either way", implementer.State)
+	}
+	r.note("read back: the implementer's claim is %s, so a message the daemon addressed to it would be published", implementer.State)
+	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})
+	r.note("drove CI's settlement of #%d at %s: %s failed", r.number, mergerMergeHead, conflictRequiredCheck)
+	bound := testwait.Bounded(t, time.Minute, time.Second)
+	pull := fmt.Sprintf("%s#%d", liveRepo, r.number)
+	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleArchitect} {
+		told := r.awaitHeard(role, 1, bound)
+		if !strings.Contains(told[0].Message, pull) || !strings.Contains(told[0].Message, strconv.Quote(conflictRequiredCheck)) {
+			t.Fatalf("the %s was told %q after the settlement, want the settled checks of #%d naming %s", role, told[0].Message, r.number, conflictRequiredCheck)
+		}
+		r.note("read back: the %s's role topic took — %s", role, told[0].Message)
+	}
+	r.published(r.key)
+	time.Sleep(liveSettle)
+	want := maps.Clone(r.heard)
+	want[claim.RoleMerger]++
+	want[claim.RoleArchitect]++
+	if heard := r.heardOn(r.key); !maps.Equal(heard, want) {
+		t.Fatalf("the role topics of %s took %v messages after the settlement, want %v: the merger and the architect once each, the implementer nothing", r.key, heard, want)
+	}
+	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
+		t.Fatalf("the role topics of %s refused %v publishes after the settlement, want %v as before it: the daemon sent nothing to a role nobody holds", r.key, refused, r.refused)
+	}
+	implementerToken := string(r.imp.token)
+	if lines := r.logged.matching(func(kept loggedRecord) bool {
+		return strings.HasPrefix(kept.Message, "outbox role message") && kept.Attrs["role"] == implementerToken
+	}); len(lines) != 0 {
+		t.Fatalf("the daemon logged %q for the implementer's role, want no role message to it in merging", lines[0].Message)
+	}
+	r.note("read back over %s: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish", liveSettle)
+	if got := r.issue(r.key); got.Phase != phase.Merging {
+		t.Fatalf("%s is in %s after the red settlement, want merging: a CI result moves no issue", r.key, got.Phase)
+	}
+	r.note("read back: %s is still in merging", r.key)
+}
+
+func (r *conflictMergerLive) mergeThenTheChecksCloseTheIssue() {
+	t := r.t
+	r.waitProcessed(r.publishMergeOf(r.number, r.key, mergerMergeHead, conflictBase))
+	r.note("drove GitHub's merge of #%d at %s onto %s", r.number, mergerMergeHead, conflictBase)
+	done := r.waitFor("the issue done", func(got api.Issue) bool { return got.Phase == phase.Done })
+	r.note("read back: %s is %s, status %s", r.key, done.Phase, done.Status)
+
+	var moves []string
+	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, time.Second), 100*time.Millisecond, "the daemon's line for "+r.key+"'s move to done", func() bool {
+		moves = r.phaseMoves()
+		return len(moves) > 0 && strings.HasSuffix(moves[len(moves)-1], " to "+string(phase.Done))
+	})
+	if want := []string{"accepting to retro", "retro to merging", "merging to verifying", "verifying to done"}; !slices.Equal(moves, want) {
+		t.Fatalf("the daemon logged the moves %v of %s, want exactly %v: never implementing", moves, r.key, want)
+	}
+	reads, failed, seen := r.watch.stop()
+	if reads == 0 {
+		t.Fatalf("the watch of %s's phase read GET /legion/v1/state no time (%d reads failed): it saw nothing, so it says nothing", r.key, failed)
+	}
+	order := []phase.Phase{phase.Accepting, phase.Retro, phase.Merging, phase.Verifying, phase.Done}
+	if seen[0] != phase.Accepting || seen[len(seen)-1] != phase.Done || !inOrder(seen, order) {
+		t.Fatalf("the watch of %s read the phases %v over %d reads, want accepting first, done last and each in the order %v: never implementing",
+			r.key, seen, reads, order)
+	}
+	r.note("read back over the whole run: the daemon logged the moves %v of %s, and %d reads of GET /legion/v1/state (%d failed) showed it in %v, in that order and never in implementing",
+		moves, r.key, reads, failed, seen)
+	var statuses []string
+	for _, write := range r.board.writes() {
+		if write.Issue == r.key && write.Status != "" {
+			statuses = append(statuses, write.Status)
+		}
+	}
+	if len(statuses) == 0 || slices.Contains(statuses, "in_progress") {
+		t.Fatalf("the daemon wrote the statuses %v of %s to Dispatch, want some and no in_progress", statuses, r.key)
+	}
+	r.note("read back: the daemon wrote the statuses %v of %s to Dispatch, none of them in_progress", statuses, r.key)
+	r.noMergeForwardTo(claim.RoleImplementer)
+	r.noMergeForwardTo(claim.RoleReviewer)
+}
+
+func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
+	t := r.t
+	t.Helper()
+	lines := r.mergeForwardsLogged(r.key)
+	var roles []string
+	for _, line := range lines {
+		named := fmt.Sprint(line.Attrs["role"])
+		if named == string(role) {
+			t.Fatalf("the daemon logged %q naming the %s for %s, want no merge-forward message to it", line.Message, role, r.key)
+		}
+		roles = append(roles, named+" "+fmt.Sprint(line.Attrs["step"]))
+	}
+	if !slices.Contains(roles, string(claim.RoleMerger)+" "+string(record.MergeForwardAsk)) {
+		t.Fatalf("the daemon logged the merge-forward messages %v for %s, want the merger's ask among them: a log that names none proves nothing", roles, r.key)
+	}
+	r.note("read back: the daemon logged merge-forward messages of %s to %v, none to the %s", r.key, roles, role)
+}
+
+const phaseChangedLine = "workflow: phase changed"
+
+func (r *conflictMergerLive) phaseMoves() []string {
+	var moves []string
+	for _, line := range r.loggedFor(phaseChangedLine, r.key) {
+		moves = append(moves, fmt.Sprintf("%v to %v", line.Attrs["from"], line.Attrs["to"]))
+	}
+	return moves
+}
+
+func inOrder(seen, order []phase.Phase) bool {
+	rest := order
+	for _, p := range seen {
+		at := slices.Index(rest, p)
+		if at < 0 {
+			return false
+		}
+		rest = rest[at+1:]
+	}
+	return true
+}
+
+type phaseWatch struct {
+	stopping chan struct{}
+	stopped  chan struct{}
+	mu       sync.Mutex
+	reads    int
+	failed   int
+	seen     []phase.Phase
+}
+
+func watchPhase(t *testing.T, d *daemon, issue string) *phaseWatch {
+	w := &phaseWatch{stopping: make(chan struct{}), stopped: make(chan struct{})}
+	client := &http.Client{Timeout: 2 * time.Second}
+	go func() {
+		defer close(w.stopped)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			w.read(client, d.base, issue)
+			select {
+			case <-w.stopping:
+				w.read(client, d.base, issue)
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	t.Cleanup(func() { w.stop() })
+	return w
+}
+
+func (w *phaseWatch) read(client *http.Client, base, issue string) {
+	var state api.State
+	response, err := operatorGet(context.Background(), client, base+"/legion/v1/state")
+	if err == nil {
+		err = json.NewDecoder(response.Body).Decode(&state)
+		response.Body.Close()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	got, ok := state.Issues[issue]
+	if err != nil || !ok {
+		w.failed++
+		return
+	}
+	w.reads++
+	if n := len(w.seen); n == 0 || w.seen[n-1] != got.Phase {
+		w.seen = append(w.seen, got.Phase)
+	}
+}
+
+func (w *phaseWatch) stop() (int, int, []phase.Phase) {
+	select {
+	case <-w.stopping:
+	default:
+		close(w.stopping)
+	}
+	<-w.stopped
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.reads, w.failed, slices.Clone(w.seen)
+}

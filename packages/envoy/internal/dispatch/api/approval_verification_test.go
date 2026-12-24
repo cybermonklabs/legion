@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// listReviews is every review of a document, newest first, as the review list route serves them.
 func listReviews(t *testing.T, handler http.Handler, artifactID string) []model.ArtifactReview {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
@@ -17,7 +16,6 @@ func listReviews(t *testing.T, handler http.Handler, artifactID string) []model.
 	return decodeBody[[]model.ArtifactReview](t, response)
 }
 
-// approvalRequestAsk is what the approval request route answers, with the documents its ask names.
 type approvalRequestAsk struct {
 	Ask *struct {
 		ID       string `json:"id"`
@@ -31,9 +29,8 @@ type approvalRequestAsk struct {
 	Version int `json:"version"`
 }
 
-// One request covers a spec and its issue's Verification document: one Inbox card names both at
-// their current versions, and the human's one answer records an approved review on each.
 func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "VER", "Approve both", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
@@ -57,7 +54,6 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 		request.Ask.Approval.Documents[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("documents = %#v, want the spec then the Verification document", request.Ask.Approval.Documents)
 	}
-	// Either document finds the request, and each read names both.
 	for _, artifactID := range []string{issue.PrimaryArtifactID, verification.Artifact.ID} {
 		read := readApproval(t, handler, artifactID)
 		if read.Approval == nil || read.Approval.State != "awaiting" || read.Approval.AskID == nil || *read.Approval.AskID != request.Ask.ID {
@@ -90,9 +86,8 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 	}
 }
 
-// Without the flag the request names the spec alone and writes nothing on the Verification
-// document, as it always has.
 func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "VER", "Approve the spec", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
@@ -120,8 +115,8 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	}
 }
 
-// An issue with no Verification document has nothing to name beside its spec.
 func TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "VER", "No verification", "A spec\n")
 
@@ -137,11 +132,8 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone(t *
 	}
 }
 
-// include_verification asks for the issue's spec and its Verification document together, so it
-// is refused on any other document. On the Verification document itself it would name that
-// document twice, and the human's one answer would write two reviews and two artifact.approved
-// events on it.
 func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpec(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "VER", "Only the spec", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
@@ -162,7 +154,6 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpe
 		}
 	}
 
-	// Without the flag the Verification document is requested on its own, as it always was.
 	requested := sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+verification.Artifact.ID+"/approval-requests", map[string]any{"actor": sessionActor()})
 	if requested.Code != http.StatusCreated {
@@ -175,9 +166,8 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpe
 	}
 }
 
-// A new settled version of either document moves the one request, as a new spec version moves a
-// request on the spec alone: the card names the new version and waits on the agent again.
 func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "VER", "Move both", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key

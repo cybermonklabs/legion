@@ -1,47 +1,36 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
+import {
+  armHeldControl,
+  firstFocusableIn,
+  focusableIn,
+  focusLossOwnerOf,
+  focusLost,
+  focusOnPressLandingFrom,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
+import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
+import { selectionBarKeys } from "../threads/quote-reply";
+import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
 
-/** Below Tailwind's `xl`: the margin is a sheet and the sidebar a drawer. */
-export const COMPACT_VIEWPORT_QUERY = "(max-width: 1279px)";
-/** Below Tailwind's `md`: a phone, where a margin thread opens full-screen. */
+export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
-/** Tailwind's `md` itself: true exactly when the `md:` classes apply. A caller that pairs this
- *  query with `md:` classes on the same element must keep the two in step, since a predicate a
- *  pixel out leaves a fractional viewport width - zoom, a fractional device-pixel ratio - with
- *  one answer from the query and the other from the classes. The unit matters as much as the
- *  number: Tailwind declares `md` as `48rem` (`--breakpoint-md` in its `theme.css`), and a media
- *  query's `rem` is the browser's default font size, so `768px` agrees with it only at a 16 px
- *  default; at a 20 px one the `md:` classes switch at 960 px while a pixel query still would at
- *  768. */
+export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-height: 500px)`;
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
-/** Tailwind's `xl`: from 1280 px the Inbox shows its reading pane beside the list. In `rem`, and
- *  for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:` classes, which Tailwind declares at
- *  `80rem`, so only a `rem` query switches with them at any default font size. */
 export const READING_PANE_QUERY = "(min-width: 80rem)";
 
-const focusableSelector = [
-  "a[href]",
-  "button:not(:disabled)",
-  "textarea:not(:disabled)",
-  "input:not(:disabled)",
-  "select:not(:disabled)",
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-/** The controls focus can reach inside `container`, in order. One under a `hidden` ancestor - a
- *  composer kept mounted, out of sight, for a send it has out - takes no focus, so it is neither
- *  where the trap starts nor where it wraps. */
-function focusableIn(container: HTMLElement): HTMLElement[] {
-  return [...container.querySelectorAll<HTMLElement>(focusableSelector)].filter(
-    (element) => element.closest("[hidden]") === null
-  );
+function isTextField(element: HTMLElement): boolean {
+  return takesText(element) || element.matches("[role=searchbox],[role=textbox]");
 }
 
-// Depth-counted so a picker opening inside an already-locked sheet does not unlock scroll
-// when the picker (not the sheet) closes first; only the outermost acquire/release touches
-// the DOM, and it restores the exact inline values a page may already have set.
 const scrollLock = {
   depth: 0,
   saved: { overflow: "", paddingRight: "" },
@@ -68,14 +57,6 @@ const scrollLock = {
   },
 };
 
-// Every open dialog's container. Escape is a `dialog`-scope keymap binding so it works before
-// the deferred initial focus has moved into the dialog (the key then lands on whatever was
-// focused before, such as the document editor); only the innermost open dialog closes. Two
-// dialogs nested by DOM containment (a picker opened inside an already-open sheet) resolve by
-// containment, the nested one winning regardless of which mounted its effect first. Two dialogs
-// that are siblings - neither containing the other, such as the phone navigation sheet and a
-// second dialog a control inside it opens without closing the sheet first - have no containment
-// relationship to resolve by, so the most recently opened of the two wins instead.
 const openDialogs = new Set<HTMLElement | null>();
 
 function innermostOpenDialog(): HTMLElement | null | undefined {
@@ -93,77 +74,272 @@ function innermostOpenDialog(): HTMLElement | null | undefined {
   return innermost;
 }
 
-/** Whether a dialog is open. Its Escape is then its own wherever the focus is: in the frame
- *  before its deferred initial focus has moved in, or after a press on its text took the focus
- *  to the page. A layer under it that answers Escape itself leaves the key to it. */
 export function dialogOpen(): boolean {
   return openDialogs.size > 0;
 }
 
+export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
+
+const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
+
+interface ReturnTarget {
+  readonly element: HTMLElement;
+  readonly fromPlace: () => void;
+  readonly readLoss: (() => boolean) | null;
+}
+
+function returnTarget(element: HTMLElement): ReturnTarget {
+  return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
+}
+
+interface FocusRecord {
+  firstFramePending: boolean;
+  giveBackTo: ReturnTarget | null;
+  madeFocusable: boolean;
+  namedFieldTookFocus: boolean;
+}
+
+const focusRecords = new Map<HTMLElement, FocusRecord>();
+
+export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
+  for (const layer of layers) {
+    if (layer === null) continue;
+    for (const container of focusRecords.keys()) if (layer.contains(container)) return true;
+  }
+  return false;
+}
+
+function takeOverTargetOfInner(
+  container: HTMLElement,
+  active: Element | null,
+  record: FocusRecord
+): boolean {
+  for (const [inner, innerRecord] of focusRecords) {
+    const target = innerRecord.giveBackTo;
+    const targetOutside = target === null || !container.contains(target.element);
+    if (container.contains(inner) && dialogOwnsFocus(inner, active) && targetOutside) {
+      record.giveBackTo = target;
+      innerRecord.giveBackTo = returnTarget(container);
+      return true;
+    }
+  }
+  return false;
+}
+
+function makeFocusableFor(element: HTMLElement, record: FocusRecord): void {
+  if (element.hasAttribute("tabindex")) return;
+  element.tabIndex = -1;
+  record.madeFocusable = true;
+}
+
+function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void {
+  let nearest: HTMLElement | undefined;
+  for (const outer of focusRecords.keys()) {
+    if (outer === container || !outer.contains(container)) continue;
+    if (nearest === undefined || nearest.contains(outer)) nearest = outer;
+  }
+  if (nearest === undefined) return;
+  const outerRecord = focusRecords.get(nearest);
+  if (outerRecord?.firstFramePending !== true) return;
+  record.giveBackTo = returnTarget(nearest);
+  makeFocusableFor(nearest, outerRecord);
+}
+
+function ownField(container: HTMLElement): HTMLElement | undefined {
+  const inner = [...focusRecords.keys()].filter(
+    (other) => other !== container && container.contains(other)
+  );
+  return firstFocusableIn(container, (control) => !inner.some((other) => other.contains(control)));
+}
+
+function giveBackToField(container: HTMLElement, field: HTMLElement): void {
+  for (const record of focusRecords.values()) {
+    if (record.giveBackTo?.element === container) {
+      record.giveBackTo = returnTarget(field);
+    }
+  }
+}
+
+function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget | null): boolean {
+  if (giveBackTo === null && container !== null) {
+    for (const record of focusRecords.values()) {
+      if (record.giveBackTo !== null && container.contains(record.giveBackTo.element)) {
+        record.giveBackTo = null;
+      }
+    }
+  }
+  const active = document.activeElement;
+  if (container !== null && dialogOwnsFocus(container, active)) {
+    return false;
+  }
+  let held = false;
+  for (const [other, record] of focusRecords) {
+    if (!dialogOwnsFocus(other, active)) {
+      continue;
+    }
+    held = true;
+    if (record.giveBackTo === null || container?.contains(record.giveBackTo.element) === true) {
+      record.giveBackTo = giveBackTo;
+    }
+  }
+  return held;
+}
+
 export interface UseDialogOptions {
-  /** Element to focus first instead of the container's first focusable descendant. */
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
+  restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export interface DialogHandle<T extends HTMLElement> {
   containerRef: RefObject<T | null>;
 }
 
-/**
- * Focus trap, Escape-to-close, focus restoration, and a body scroll lock for an overlay
- * (the search palette, the phone navigation drawer, the phone margin sheet, and the reference
- * picker all use this). While open it pushes the `dialog` keymap scope, which masks every page
- * and global binding, and registers Escape there for the innermost open dialog, whatever
- * element holds focus; a descendant that owns its Escape (the margin Composer dismissing its
- * picker) stops propagation before the dispatcher sees it. Tab trapping listens on the container.
- */
 export function useDialog<T extends HTMLElement>({
   initialFocusRef,
   onClose,
   open,
+  restoreFocusTo,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
+  const openerRef = useRef<HTMLElement | null>(null);
+  useInsertionEffect(() => {
+    if (open) {
+      openerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+  }, [open]);
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(
     DIALOG_SCOPE,
     open
       ? [
           {
+            effect: "moves the reader",
             id: "dialog.close",
+            fallback: true,
             inEditable: true,
             keys: "Escape",
             label: "Close dialog",
             run: () => onCloseRef.current(),
             when: () => innermostOpenDialog() === containerRef.current,
           },
+          ...selectionBarKeys().map(
+            (binding): KeyBinding => ({
+              ...binding,
+              fallback: true,
+              when: () => {
+                const container = containerRef.current;
+                const selection = window.getSelection();
+                return (
+                  container !== null &&
+                  innermostOpenDialog() === container &&
+                  selection !== null &&
+                  selection.rangeCount > 0 &&
+                  container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
+                  binding.when?.() !== false
+                );
+              },
+            })
+          ),
         ]
       : []
   );
+
+  const focusRecord = useRef<FocusRecord | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      return;
+    }
+    const container = containerRef.current;
+    if (container !== null) {
+      tellPanelsDialogOpens(container);
+    }
+    const active = document.activeElement;
+    const before = container?.contains(active) === true ? openerRef.current : active;
+    const record: FocusRecord = {
+      firstFramePending: true,
+      giveBackTo:
+        before instanceof HTMLElement && before !== document.body ? returnTarget(before) : null,
+      madeFocusable: false,
+      namedFieldTookFocus: false,
+    };
+    focusRecord.current = record;
+    if (before instanceof HTMLElement) {
+      const marked = before.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+      if (marked) {
+        markedAncestors.set(before, marked);
+      } else {
+        markedAncestors.delete(before);
+      }
+    }
+    if (container === null) {
+      return;
+    }
+    if (!dialogOwnsFocus(container, active)) {
+      const named = initialFocusRef?.current;
+      if (named != null && isTextField(named)) {
+        named.focus();
+        record.namedFieldTookFocus = document.activeElement === named;
+      }
+      if (!container.contains(document.activeElement)) {
+        makeFocusableFor(container, record);
+        container.focus({ preventScroll: true });
+      }
+    } else if (takeOverTargetOfInner(container, active, record)) {
+      makeFocusableFor(container, record);
+    } else if (!container.contains(active)) {
+      giveBackToEnclosing(container, record);
+    }
+    focusRecords.set(container, record);
+    return () => {
+      focusRecords.delete(container);
+    };
+  }, [open, initialFocusRef]);
 
   useEffect(() => {
     if (!open) {
       return;
     }
     const container = containerRef.current;
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const record = focusRecord.current;
     scrollLock.acquire();
+    const stopBeingFocusable = () => {
+      if (container !== null && record?.madeFocusable === true) {
+        container.removeAttribute("tabindex");
+        record.madeFocusable = false;
+      }
+    };
 
-    // Deferred a frame so a descendant's own synchronous autofocus (e.g. the composer this
-    // sheet can open around) has already landed before we decide whether to move focus
-    // ourselves — moving it unconditionally here would race that child and steal it back.
     const initialFocusFrame = window.requestAnimationFrame(() => {
-      if (container?.contains(document.activeElement)) {
+      if (record !== null) {
+        record.firstFramePending = false;
+      }
+      if (container === null) {
         return;
       }
-      const initial =
-        initialFocusRef?.current ??
-        (container === null ? null : (focusableIn(container)[0] ?? container));
-      initial?.focus();
+      const active = document.activeElement;
+      const field = initialFocusRef?.current ?? ownField(container);
+      if (field === undefined) {
+        return;
+      }
+      if (
+        active === container ||
+        (record?.namedFieldTookFocus !== true && !dialogOwnsFocus(container, active))
+      ) {
+        field.focus();
+      } else {
+        giveBackToField(container, field);
+      }
+      if (document.activeElement !== container) {
+        stopBeingFocusable();
+      }
     });
 
     openDialogs.add(container);
@@ -179,7 +355,10 @@ export function useDialog<T extends HTMLElement>({
         event.preventDefault();
         return;
       }
-      if (event.shiftKey && document.activeElement === first) {
+      if (document.activeElement === container) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -193,9 +372,51 @@ export function useDialog<T extends HTMLElement>({
       window.cancelAnimationFrame(initialFocusFrame);
       openDialogs.delete(container);
       container?.removeEventListener("keydown", handleTab);
+      stopBeingFocusable();
       scrollLock.release();
-      if (previouslyFocused !== null && document.contains(previouslyFocused)) {
-        previouslyFocused.focus();
+      const override = restoreFocusToRef.current?.();
+      const giveBackTo =
+        override === undefined
+          ? (record?.giveBackTo ?? null)
+          : override === null
+            ? null
+            : returnTarget(override);
+      if (handOverFocus(container, giveBackTo) || override === null) return;
+      if (override !== undefined) {
+        override.focus({ preventScroll: true });
+        return;
+      }
+      const opener = giveBackTo?.element;
+      if (opener !== undefined && giveBackTo?.readLoss != null) {
+        if (!opener.isConnected) {
+          if (
+            !focusLost() &&
+            !(container !== null && dialogOwnsFocus(container, document.activeElement))
+          ) {
+            return;
+          }
+          if (giveBackTo.readLoss()) return;
+        } else if (container !== null && focusOnPressLandingFrom(container)) {
+          return;
+        }
+      }
+      const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
+      if (
+        opener !== undefined &&
+        !document.contains(opener) &&
+        returnTo !== undefined &&
+        document.contains(returnTo)
+      ) {
+        returnTo.focus({ preventScroll: true });
+        return;
+      }
+      if (opener !== undefined && document.contains(opener)) {
+        opener.focus({ preventScroll: true });
+        if (container !== null && document.activeElement === opener) {
+          armHeldControl(opener, container);
+        }
+      } else if (giveBackTo !== null) {
+        giveBackTo.fromPlace();
       } else {
         document.body.focus({ preventScroll: true });
       }
@@ -205,7 +426,6 @@ export function useDialog<T extends HTMLElement>({
   return { containerRef };
 }
 
-/** Tracks a media query so mobile-only dialog behaviour does not activate on desktop. */
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
 
@@ -220,18 +440,6 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-/** Closes an open overlay when the route changes under the reader. A push or a pop is the reader
- *  moving and closes it; the mount render does not. A `replace` is two different things, which
- *  the navigation type alone cannot tell apart, so the rule turns on the address. A replace that
- *  moves the address is the page correcting itself under a reader who has not moved - a route
- *  settling in place, a filter or a selection writing itself into the address - and leaves the
- *  overlay open; closing on a key change alone shut the command bar a reader opened over a
- *  project page still redirecting its bare path (dispatch://INFRA-2452). A replace that leaves
- *  the address unchanged is the reader moving: React Router makes a `<Link>` click a replace
- *  whenever the link's target equals the address already shown, as the Inbox drawer's owner link
- *  to the issue being read is, and that click closes the overlay. Key and address are both
- *  recorded on every run, so the next navigation is compared against the location the reader is
- *  on. */
 export function useCloseOnNavigation(open: boolean, onClose: () => void): void {
   const lastLocationKey = useRef<string | undefined>(undefined);
   const lastAddress = useRef<string | undefined>(undefined);

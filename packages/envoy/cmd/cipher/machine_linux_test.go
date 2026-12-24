@@ -1,16 +1,11 @@
-// packages/envoy/cmd/cipher/machine_linux_test.go
 //go:build linux
 
-// The machine and grant commands act under this machine's login: the CLI asks the helper for a
-// launcher proof (sign-launcher) and calls the broker's operator routes with it. These tests drive
-// the real CLI against a real helper and a real broker (ciphertest.NewRig), as
-// relogin_linux_test.go does. Linux-only for the real helper's pidfd pinning.
 package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tableRows splits a table the CLI printed into its header's columns and each row's fields.
 func tableRows(t *testing.T, stdout string) (header []string, rows [][]string) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
@@ -41,49 +38,39 @@ func tableRows(t *testing.T, stdout string) (header []string, rows [][]string) {
 	return header, rows
 }
 
-// loggedInElsewhere logs another machine of the rig's operator in, with a key of its own, and
-// returns its helper.Broker and the launcher credential its approval minted.
 func loggedInElsewhere(t *testing.T, rig *ciphertest.Rig, host string) (*helper.Broker, string) {
 	t.Helper()
-	b := &helper.Broker{URL: cipheraddr.New(rig.URL), OperatorFile: rig.OperatorFile, MachineFile: filepath.Join(t.TempDir(), "machine.json"), HTTP: http.DefaultClient}
+	polls := clocktest.New(time.Now())
+	b := &helper.Broker{URL: cipheraddr.New(rig.URL), OperatorFile: rig.OperatorFile, MachineFile: filepath.Join(t.TempDir(), "machine.json"), HTTP: http.DefaultClient, Clock: polls}
 	t.Cleanup(b.Close)
-	code, err := b.Login(context.Background(), host)
+	code, err := b.Login(testwait.Context(t), host)
 	if err != nil {
 		t.Fatalf("log %s in: %v", host, err)
 	}
 	id := rig.DecideMachineLogin(t, code, true)
-	deadline := time.Now().Add(20 * time.Second)
-	for !b.HasCredential() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s's login never issued: %+v", host, b.LoginStatus())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	pollDecidedLogin(t, polls, 5*time.Second, b)
+	testwait.Until(t, host+"'s login to install its credential (the helper's login state)", func() (string, bool) {
+		return fmt.Sprintf("%+v", b.LoginStatus()), b.HasCredential()
+	})
 	return b, id
 }
 
-// TestMachineListAndRevokeUnderTheMachinesLogin: once this machine is logged in, `machine list`
-// shows its login and another of the operator's machines, and `--json` prints the broker's body
-// verbatim, which with no service login on the rig is exactly what Dispatch's machine-login page
-// reads for the operator. `machine revoke` ends the other machine's login, which the broker then
-// refuses, and prints `revoked <id>`. Revoking this machine's own login, its id typed in upper
-// case (the broker reads any case), warns that it ends this machine's access, and the broker
-// refuses the next command, which says to log the machine in again.
 func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	machine := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"machine"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"machine"}, args...)...)
 	}
 	laptop, laptopID := loggedInElsewhere(t, rig, "example-host-laptop")
 
 	stdout, stderr, exit := machine("list")
-	if exit != 0 || !strings.Contains(stdout, "testhost") { // serveRealHelper's Hostname is the HOST column
+	if exit != 0 || !strings.Contains(stdout, "testhost") {
 		t.Fatalf("machine list: %d %q %q", exit, stdout, stderr)
 	}
 	header, rows := tableRows(t, stdout)
@@ -104,8 +91,6 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 		t.Fatalf("machine list --json: exit %d, stdout %q, stderr %q; want Dispatch's page's body %q", exit, stdout, stderr, page)
 	}
 
-	// Every line names the broker it acted at, so no answer of this CLI's reads as another
-	// secrets CLI's (source.go).
 	at := " at " + brokerSource(cipheraddr.New(rig.URL)).String() + "\n"
 	if stdout, stderr, exit := machine("revoke", laptopID); exit != 0 || stdout != "revoked "+laptopID+at || stderr != "" {
 		t.Fatalf("machine revoke the laptop: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
@@ -118,7 +103,7 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := laptop.EnrollSessionKey(context.Background(), "laptop-box", thumbprint, nil); err == nil || laptop.HasCredential() {
+	if _, _, err := laptop.EnrollSessionKey(testwait.Context(t), "laptop-box", thumbprint, nil, nil); err == nil || laptop.HasCredential() {
 		t.Fatalf("the laptop enrolling after its login was revoked: %v, credential held %v; want the broker's refusal", err, laptop.HasCredential())
 	}
 	if stdout, _, _ := machine("list"); strings.Contains(stdout, laptopID) || !strings.Contains(stdout, own) {
@@ -135,22 +120,17 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	}
 }
 
-// TestGrantListAndRevokeUnderTheMachinesLogin: a session key this machine enrolled gets an
-// agent-tier secret automatically. `grant list` shows that grant, and `--json` prints exactly what
-// Dispatch's Live grants page reads for the operator. `grant revoke` ends it, as the operator's
-// revoke on that page does: the session can no longer read the value, and its next request for
-// the secret, which now names a reason because the revoke withheld the name and so put it to a
-// person, waits for approval.
 func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grant := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"grant"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"grant"}, args...)...)
 	}
 	boxKey, err := proof.NewKey()
 	if err != nil {
@@ -161,7 +141,7 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtimeID := "grant-box-" + t.Name()
-	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: thumbprint}, 10*time.Second)
+	enrolled, err := helper.CallContext(testwait.Context(t), h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: thumbprint})
 	if err != nil || !enrolled.OK {
 		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
 	}
@@ -191,7 +171,7 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	if stdout, stderr, exit := grant("revoke", grantID); exit != 0 || stdout != "revoked "+grantID+" at "+brokerSource(cipheraddr.New(rig.URL)).String()+"\n" || stderr != "" {
 		t.Fatalf("grant revoke: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
-	if _, err := newClient(cipheraddr.New(rig.URL)).GrantValues(context.Background(), &fileSigner{key: boxKey, enrollmentID: enrolled.EnrollmentID}, grantID, nil, releaseCall{}); err == nil {
+	if _, err := newClient(cipheraddr.New(rig.URL)).GrantValues(testwait.Context(t), &fileSigner{key: boxKey, enrollmentID: enrolled.EnrollmentID}, grantID, releaseCall{}); err == nil {
 		t.Fatal("the box read the revoked grant's values")
 	}
 	if stdout, _, _ := grant("list"); strings.Contains(stdout, grantID) {
@@ -205,15 +185,12 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	}
 }
 
-// TestMachineAndGrantCommandsRefusedInsideASession: a process inside a registered session's
-// process tree gets no launcher proof from the helper, so `machine list`, `machine revoke` and
-// `grant list` run from inside one say so and exit 1. `grant revoke` is no longer here: a session
-// ends a grant it was given from inside the session (TestGrantRevokeInsideASessionEndsItsOwnGrant).
 func TestMachineAndGrantCommandsRefusedInsideASession(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
-	sock := realHelper(t)
+	sock, broker := realHelper(t)
 	for _, args := range [][]string{{"machine", "list"}, {"machine", "revoke", uuid.NewString()}, {"grant", "list"}} {
-		code, stdout, stderr := runInSession(t, binary, sock, args...)
+		code, stdout, stderr := runInSession(t, binary, sock, broker, args...)
 		prefix := "agent-secrets " + args[0] + " " + args[1] + ": IN_SESSION: pid "
 		if code != 1 || stdout != "" || !strings.HasPrefix(stderr, prefix) || !strings.HasSuffix(stderr, "is inside a registered machine session, which acts on itself alone; run machine and grant commands from your own shell\n") {
 			t.Fatalf("%v inside a session: exit %d, stdout %q, stderr %q; want 1 and IN_SESSION", args, code, stdout, stderr)
@@ -221,13 +198,13 @@ func TestMachineAndGrantCommandsRefusedInsideASession(t *testing.T) {
 	}
 }
 
-// TestMachineAndGrantCommandsOnAMachineNotLoggedIn: from the operator's own shell on a machine
-// whose helper holds no machine login, every machine and grant command says to log it in.
 func TestMachineAndGrantCommandsOnAMachineNotLoggedIn(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, "http://127.0.0.1:1", "ada@example.com")
+	broker := "http://" + testport.Refused(t)
+	_, sock := serveRealHelper(t, broker, "ada@example.com")
 	for _, args := range [][]string{{"machine", "list"}, {"machine", "revoke", uuid.NewString()}, {"grant", "list"}, {"grant", "revoke", uuid.NewString()}} {
-		stdout, stderr, exit := runAgentSecrets(t, binary, "http://127.0.0.1:1", t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, args...)
+		stdout, stderr, exit := runAgentSecrets(t, binary, broker, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, args...)
 		want := "agent-secrets " + args[0] + " " + args[1] + ": this machine's agent-secrets-helper holds no credential at the secrets broker (the helper: no machine credential; run: agent-secrets machine login, and have a human approve it)\n"
 		if exit != 1 || stdout != "" || stderr != want {
 			t.Fatalf("%v with no machine login: exit %d, stdout %q, stderr %q; want 1, %q", args, exit, stdout, stderr, want)
@@ -235,26 +212,21 @@ func TestMachineAndGrantCommandsOnAMachineNotLoggedIn(t *testing.T) {
 	}
 }
 
-// grantSessionResult is what the in-session helper reports for one command it ran.
 type grantSessionResult struct {
 	Code   int    `json:"code"`
 	Stdout string `json:"stdout"`
 	Stderr string `json:"stderr"`
 }
 
-// TestGrantSessionHelper is the session root the tests below run commands inside: register --exec
-// replaces it, so it and its children are one registered machine session, and every CLI command
-// it runs as its own child resolves to that session (the real case a session ending its own grant
-// is). It reads one JSON array of arguments per line from stdin, runs the built CLI with them,
-// and appends one JSON grantSessionResult line per command to the results file, so the parent can
-// read each command's outcome without racing the test binary's own stdout.
 func TestGrantSessionHelper(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("AGENT_SECRETS_GRANT_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
 	binary := os.Getenv("AGENT_SECRETS_GRANT_BINARY")
 	resultsPath := os.Getenv("AGENT_SECRETS_GRANT_RESULTS")
 	in := bufio.NewScanner(os.Stdin)
+	var results []byte
 	for in.Scan() {
 		var args []string
 		if json.Unmarshal(in.Bytes(), &args) != nil {
@@ -265,16 +237,11 @@ func TestGrantSessionHelper(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = &so, &se
 		_ = cmd.Run()
 		line, _ := json.Marshal(grantSessionResult{Code: cmd.ProcessState.ExitCode(), Stdout: so.String(), Stderr: se.String()})
-		f, err := os.OpenFile(resultsPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
-		if err == nil {
-			_, _ = f.Write(append(line, '\n'))
-			_ = f.Close()
-		}
+		results = append(append(results, line...), '\n')
+		_ = writeFileAtomic(resultsPath, results)
 	}
 }
 
-// grantSession is a live registered machine session a test runs CLI commands inside, one at a
-// time, reading each command's outcome.
 type grantSession struct {
 	t           *testing.T
 	stdin       io.WriteCloser
@@ -282,10 +249,6 @@ type grantSession struct {
 	seen        int
 }
 
-// startGrantSession launches `register --exec -- <this test binary> -test.run TestGrantSessionHelper`
-// against the helper at sock and the broker at url, waiting for the session to enrol, so the
-// helper's sign op answers OK for every command the session runs (the in-session identity R4's
-// chain signs with).
 func startGrantSession(t *testing.T, binary, sock, url string) *grantSession {
 	t.Helper()
 	self, err := os.Executable()
@@ -298,7 +261,7 @@ func startGrantSession(t *testing.T, binary, sock, url string) *grantSession {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(binary, "register", "--exec", "--wait", "5", "--", self, "-test.run", "^TestGrantSessionHelper$")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(append(os.Environ(), hostIsolation(t)...),
 		"AGENT_SECRETS_GRANT_HELPER=1",
 		"AGENT_SECRETS_GRANT_BINARY="+binary,
 		"AGENT_SECRETS_GRANT_RESULTS="+results,
@@ -317,20 +280,26 @@ func startGrantSession(t *testing.T, binary, sock, url string) *grantSession {
 	}
 	waited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(waited) }()
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		select {
-		case <-waited:
-		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-		}
-		<-waited
-	})
+	stopOnInputClose(t, "the grant session to exit once its input closed", cmd, stdin, waited)
 	return &grantSession{t: t, stdin: stdin, resultsPath: results}
 }
 
-// run runs one CLI command inside the session and returns its outcome, waiting for the helper to
-// append the result line for it.
+func stopOnInputClose(t *testing.T, what string, cmd *exec.Cmd, stdin io.Closer, waited <-chan struct{}) {
+	t.Helper()
+	t.Cleanup(func() {
+		defer func() {
+			select {
+			case <-waited:
+			default:
+				_ = cmd.Process.Kill()
+				<-waited
+			}
+		}()
+		_ = stdin.Close()
+		testwait.Receive(t, what, waited)
+	})
+}
+
 func (s *grantSession) run(args ...string) grantSessionResult {
 	s.t.Helper()
 	line, err := json.Marshal(args)
@@ -341,29 +310,21 @@ func (s *grantSession) run(args ...string) grantSessionResult {
 		s.t.Fatalf("sending %v to the session: %v", args, err)
 	}
 	s.seen++
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	lines := testwait.Until(s.t, fmt.Sprintf("the session's result for %v (the results file's lines)", args), func() ([]string, bool) {
 		data, _ := os.ReadFile(s.resultsPath)
-		if len(data) > 0 {
-			lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-			if len(lines) >= s.seen {
-				var res grantSessionResult
-				if err := json.Unmarshal([]byte(lines[s.seen-1]), &res); err != nil {
-					s.t.Fatalf("the session's result for %v was %q: %v", args, lines[s.seen-1], err)
-				}
-				return res
-			}
+		if len(data) == 0 {
+			return nil, false
 		}
-		if time.Now().After(deadline) {
-			s.t.Fatalf("the session never reported a result for %v", args)
-		}
-		time.Sleep(20 * time.Millisecond)
+		lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+		return lines, len(lines) >= s.seen
+	})
+	var res grantSessionResult
+	if err := json.Unmarshal([]byte(lines[s.seen-1]), &res); err != nil {
+		s.t.Fatalf("the session's result for %v was %q: %v", args, lines[s.seen-1], err)
 	}
+	return res
 }
 
-// requestAutoSecret asks for TEST_AUTO_SECRET from inside the session and returns the id of the
-// grant it is given at once (the rig grants the operator's own agent-tier secret with no
-// approval), the grant this session may then end.
 func (s *grantSession) requestAutoSecret() string {
 	s.t.Helper()
 	res := s.run("request", "TEST_AUTO_SECRET", "--json")
@@ -374,22 +335,20 @@ func (s *grantSession) requestAutoSecret() string {
 	return *granted.GrantID
 }
 
-// TestGrantRevokeInsideASessionEndsItsOwnGrant is this change's case: a session ends a
-// grant it was given, with `grant revoke`, from inside the session — where before it answered
-// IN_SESSION and the grant lived to its expiry.
 func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grantOutside := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"grant"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"grant"}, args...)...)
 	}
 
-	session := startGrantSession(t, binary, sock, rig.URL)
+	session := startGrantSession(t, binary, h.sock, rig.URL)
 	grantID := session.requestAutoSecret()
 	if stdout, _, exit := grantOutside("list"); exit != 0 || !strings.Contains(stdout, grantID) {
 		t.Fatalf("grant list outside the session before the revoke: exit %d, stdout %q; want it to list %s", exit, stdout, grantID)
@@ -405,30 +364,23 @@ func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
 	}
 }
 
-// TestGrantRevokeInsideASessionRefusesAnotherEnrollmentsGrant: the broker ends only a grant of the
-// enrollment that signs, and two sessions the helper registered are two enrollments. So a second
-// session's `grant revoke` of the first one's grant is refused NOT_YOURS: it prints that one line
-// and nothing more, exits 1, and the grant stays live. Inside a registered session the helper
-// refuses every launcher proof, so the grant would stay live even had the command fallen through
-// to the operator route; the whole of stderr being that one line is what shows no other route
-// printed a failure here. TestGrantRevokeTriesNoOtherRouteAfterNotYours holds the case where the
-// helper would sign the operator's route.
 func TestGrantRevokeInsideASessionRefusesAnotherEnrollmentsGrant(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grantOutside := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"grant"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"grant"}, args...)...)
 	}
 
-	holder := startGrantSession(t, binary, sock, rig.URL)
+	holder := startGrantSession(t, binary, h.sock, rig.URL)
 	grantID := holder.requestAutoSecret()
 
-	other := startGrantSession(t, binary, sock, rig.URL)
+	other := startGrantSession(t, binary, h.sock, rig.URL)
 	res := other.run("grant", "revoke", grantID)
 	if want := notYoursStderr(grantID); res.Code != 1 || res.Stdout != "" || res.Stderr != want {
 		t.Fatalf("another session's grant revoke: exit %d, stdout %q, stderr %q; want 1 and exactly %q", res.Code, res.Stdout, res.Stderr, want)

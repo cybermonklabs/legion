@@ -10,18 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The route reports whether the live document kept what the edit wrote. An uncontended edit says
-// so with an empty list rather than with silence, so a caller can tell "nothing was lost" from a
-// Dispatch that predates the check (LEGION-269). An edit that inserts nothing - a delete, a
-// replace that only shortens, a retype - has nothing a concurrent change could take, and answers
-// the same way rather than telling the agent its edit could not be confirmed.
 func TestAnEditReportsThatTheLiveDocumentKeptIt(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Lost edit",
 		"Alpha paragraph.\n\nBravo paragraph.\n\nCharlie paragraph.\n\nDelta paragraph.\n")
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(
 		t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
-	// The blocks come in document order, so the last paragraph is Delta's.
 	var delta string
 	for _, block := range blocks {
 		if block.Type == "paragraph" {
@@ -65,9 +60,8 @@ func TestAnEditReportsThatTheLiveDocumentKeptIt(t *testing.T) {
 	}
 }
 
-// A write the document lost before it could be versioned is refused, and the refusal says which
-// operations went and who else was in the room, so the caller knows what to re-read and why.
 func TestALostWriteIsRefusedWithItsOperationsAndParticipants(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		err  *docs.ErrEditLost
@@ -97,7 +91,7 @@ func TestALostWriteIsRefusedWithItsOperationsAndParticipants(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			(&server{}).writeHandlerError(recorder, test.err)
+			(&server{}).writeHandlerError(recorder, nil, test.err)
 			if recorder.Code != http.StatusConflict {
 				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusConflict)
 			}

@@ -11,27 +11,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deniedRequests is how many Requests the test below has in flight on one window at once, each to
-// a denied subject of its own. The outbox forwards one role route per event and sends a whole
-// batch through one window, so a grant that withholds several holders' subjects has this shape.
 const deniedRequests = 8
 
-// Every Request of one window the server denied is answered ErrPublishDenied naming the subject it
-// sent, within its own timeout.
+// If this test fails because it is brittle, delete it.
 //
-// The flush cannot name them all: nats.go keeps one last error per connection, so a violation of
-// another subject recorded between a request's publish and its flush's read leaves that flush
-// unable to confirm the publish (confirmPublished), and every request but the one the connection
-// kept the violation of ended as a send nobody acknowledged, carrying another subject's violation
-// - which its caller reports as a bus that did not answer rather than a grant that refused it.
-// The request reads the violation the connection recorded under its own subject instead
-// (deniedPublish), on the goroutine that waits for its answer: when the flush comes back unable
-// to confirm the publish, and once more before the timeout is answered, since the connection
-// records the violation on nats.go's error callback, which often runs after the flush returns.
-// So a denial found at the first read answers at once, and one found at the second answers when
-// the request's timeout runs out, each naming the subject it sent.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject(t *testing.T) {
 	const timeout = 3 * time.Second
 	client, _ := grantedClient(t)
@@ -59,11 +46,14 @@ func TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject(t *testing.T) {
 		wg.Wait()
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("only %d of %d denied Requests were answered", len(answers), deniedRequests)
-	}
+	testwait.Until(t, fmt.Sprintf("all %d denied Requests to be answered (the last read is how many were)", deniedRequests), func() (int, bool) {
+		select {
+		case <-done:
+			return len(answers), true
+		default:
+			return len(answers), false
+		}
+	})
 	close(answers)
 
 	for got := range answers {

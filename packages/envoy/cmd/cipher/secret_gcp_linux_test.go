@@ -1,414 +1,347 @@
 //go:build linux && (amd64 || arm64)
 
-// packages/envoy/cmd/cipher/secret_gcp_linux_test.go
-//
-// A gcloud call that reaches its deadline kills every process left in gcloud's process group
-// (runGcloud), a child that holds gcloud's output among them.
-// These tests read /proc to see a stub gcloud's child running while the call runs and gone once
-// the call has ended, through readProcStat, so they build where it does: Linux on amd64 or arm64.
 package main
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
-	"slices"
+	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"golang.org/x/oauth2"
+	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gcloudTestDeadline is the deadline on each store call (storeCallDeadline) these tests give a
-// gcloud call: room for the stub gcloud's child to start and be seen running before it. A machine
-// too loaded for that fails the test as unable to tell (callEnds), never passes it.
-const gcloudTestDeadline = time.Second
+const gcloudSignalAt = "AGENT_SECRETS_GCLOUD_SIGNAL_AT"
 
-// gcloudChildFile is the variable that names the file the stub gcloud's child writes its pid to
-// (useGcloudWhoseChildHoldsItsOutput). The child inherits it, so it also marks the child's
-// environment as this test's (ours).
-const gcloudChildFile = "AGENT_SECRETS_TEST_GCLOUD_CHILD"
+const gcloudSignInDeadline = "AGENT_SECRETS_GCLOUD_DEADLINE"
 
-// gcloudChild is the child of the stub gcloud useGcloudWhoseChildHoldsItsOutput writes, by the
-// file it writes its pid to.
-type gcloudChild struct {
-	pidFile string
-}
+const gcloudLauncher = "AGENT_SECRETS_GCLOUD_LAUNCHER"
 
-// useGcloudWhoseChildHoldsItsOutput is a stub gcloud that never answers, whatever it is asked: it
-// starts a child that holds its standard output open, as gcloud's Python does under a shell
-// script that does not exec it, and waits on it. The child writes its own pid to a file before it
-// sleeps, so it names itself even where the stub is killed first. A child still running when t
-// ends is killed (cleanUp), and t fails where /proc cannot say whether it still runs.
-func useGcloudWhoseChildHoldsItsOutput(t *testing.T) (gcloudCommand, gcloudChild) {
+const (
+	gcloudExecs             = "exec"
+	gcloudClearsDeathSignal = "clears-death-signal"
+	gcloudThroughCapability = "capability"
+	gcloudThroughSnap       = "snap"
+	gcloudSetpgid           = "setpgid"
+	gcloudSetsid            = "setsid"
+)
+
+const gcloudPidName = "gcloud.pid"
+
+const (
+	gcloudSnapApp      = "google-cloud-cli.gcloud"
+	gcloudSnapLauncher = "/snap/bin/" + gcloudSnapApp
+)
+
+const gcloudCapabilityLauncher = "AGENT_SECRETS_TEST_CAPABILITY_LAUNCHER"
+
+const gcloudStubPidFile = "AGENT_SECRETS_GCLOUD_PID_FILE"
+
+func gcloudStubLast(t *testing.T, launcher, pidFile string) string {
 	t.Helper()
-	return gcloudStubIn(t, t.TempDir(), "wait")
-}
-
-// gcloudStubIn writes useGcloudWhoseChildHoldsItsOutput's stub gcloud into dir, the file its
-// child names itself in beside it. The stub ends with last once it has started the child: "wait"
-// waits on the child, never answering; "exit 0" exits at once, leaving the child holding the
-// output, as a wrapper that does not wait for what it started does.
-func gcloudStubIn(t *testing.T, dir, last string) (gcloudCommand, gcloudChild) {
-	t.Helper()
-	child := gcloudChild{pidFile: filepath.Join(dir, "child.pid")}
-	t.Setenv(gcloudChildFile, child.pidFile)
-	script := "#!/bin/sh\n" +
-		`/bin/sh -c 'echo $$ >"$` + gcloudChildFile + `"; exec sleep 3600' &` + "\n" +
-		last + "\n"
-	gcloud := gcloudCommand{path: filepath.Join(dir, "gcloud")}
-	if err := os.WriteFile(gcloud.path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	switch launcher {
+	case gcloudExecs:
+		return "echo $$ >" + shellword.Word(pidFile) + "\nexec sleep 3600"
+	case gcloudThroughCapability:
+		return "echo $$ >" + shellword.Word(pidFile) + "\nexec " + shellword.Word(os.Getenv(gcloudCapabilityLauncher)) + " -c 'exec sleep 3600'"
+	case gcloudThroughSnap:
+		return "exec snap run --shell " + shellword.Word(gcloudSnapApp) + " -c " + shellword.Word("echo $$ >"+shellword.Word(pidFile)+"; exec sleep 3600")
+	case gcloudClearsDeathSignal, gcloudSetpgid, gcloudSetsid:
+		return gcloudLauncherInit + "=" + launcher + " " + gcloudStubPidFile + "=" + shellword.Word(pidFile) + " exec " + shellword.Word(os.Args[0]) + " -test.run='^$'"
 	}
-	t.Cleanup(func() { child.cleanUp(t) })
-	return gcloud, child
+	t.Fatalf("%s names no launcher: %q", gcloudLauncher, launcher)
+	return ""
 }
 
-// cleanUp kills the child where it still runs (kill). Only a failed run finds no pid written,
-// since callEnds sees the child named: a child that started late, once the stub was killed, still
-// names itself, so it is waited for, and t fails where none comes.
-func (c gcloudChild) cleanUp(t *testing.T) {
-	t.Helper()
-	pid := c.pid()
-	if pid == 0 && !testwait.Holds(2*time.Second, testwait.Poll, func() bool { pid = c.pid(); return pid != 0 }) {
-		t.Errorf("the stub gcloud's child never named itself in %s: where it started, it may still run", c.pidFile)
+const gcloudLauncherInit = "AGENT_SECRETS_GCLOUD_LAUNCHER_INIT"
+
+func init() {
+	how := os.Getenv(gcloudLauncherInit)
+	if how == "" {
 		return
 	}
-	c.kill(t, pid)
-}
-
-// pid is the pid the child wrote, 0 while it has written none.
-func (c gcloudChild) pid() int {
-	data, err := os.ReadFile(c.pidFile)
-	if err != nil {
-		return 0
+	var err error
+	switch how {
+	case gcloudClearsDeathSignal:
+		err = unix.Prctl(unix.PR_SET_PDEATHSIG, 0, 0, 0, 0)
+	case gcloudSetpgid:
+		err = unix.Setpgid(0, 0)
+	case gcloudSetsid:
+		_, err = unix.Setsid()
+	default:
+		err = fmt.Errorf("%s names no launcher: %q", gcloudLauncherInit, how)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0
+	if err == nil {
+		err = os.WriteFile(os.Getenv(gcloudStubPidFile), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
 	}
-	return pid
-}
-
-// runs reports whether pid names a running process: not where /proc no longer names it or names
-// a dead one (Z, a zombie its reaper has not collected yet, or X). A read of /proc that fails in
-// any other way is an error, never an answer that the process is gone. From the child's naming
-// itself to the two seconds after the call, pid is the child's: Linux hands pids out in turn, so
-// it gives one out again only once its allocator has gone round all the others.
-func (c gcloudChild) runs(pid int) (bool, error) {
-	stat, err := readProcStat(pid)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return stat.state != 'Z' && stat.state != 'X', nil
-}
-
-// ours reports whether pid's environment holds this child's pid file, so that no process the
-// kernel has given the pid since is killed for the child. A process that is exiting can refuse a
-// read of its environment for a moment (permission denied, seen once in twenty runs), so ours
-// asks again for up to two seconds before it answers that error.
-func (c gcloudChild) ours(pid int) (bool, error) {
-	var answer bool
-	var readErr error
-	testwait.Holds(2*time.Second, testwait.Poll, func() bool {
-		environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-		switch {
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH):
-			answer, readErr = false, nil
-		case err != nil:
-			readErr = err
-			return false
-		default:
-			answer, readErr = slices.Contains(strings.Split(string(environ), "\x00"), gcloudChildFile+"="+c.pidFile), nil
-		}
-		return true
-	})
-	return answer, readErr
-}
-
-// kill kills pid where it still runs and is the child (ours). The process handle is taken before
-// the check, so where the kernel gives one (a pidfd) the signal reaches the process checked,
-// never one the kernel has given the pid since.
-func (c gcloudChild) kill(t *testing.T, pid int) {
-	t.Helper()
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		t.Errorf("the stub gcloud's child, pid %d, may still run: %v", pid, err)
-		return
-	}
-	defer process.Release()
-	running, err := c.runs(pid)
-	if err == nil && running {
-		var mine bool
-		if mine, err = c.ours(pid); err == nil && mine {
-			if err := process.Signal(syscall.SIGKILL); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				t.Errorf("kill the stub gcloud's child, pid %d: %v", pid, err)
-			}
+	if err == nil {
+		signal.Ignore(syscall.SIGTERM)
+		var sleep string
+		if sleep, err = exec.LookPath("sleep"); err == nil {
+			err = syscall.Exec(sleep, []string{"sleep", "3600"}, os.Environ())
 		}
 	}
-	if err != nil {
-		t.Errorf("the stub gcloud's child, pid %d, may still run: %v", pid, err)
-	}
+	fmt.Fprintf(os.Stderr, "the stub gcloud's %s launcher: %v\n", how, err)
+	os.Exit(1)
 }
 
-// callEnds is call's error. It fails t where call has not returned within 10s, ten times the
-// deadline it runs under, and where the child was not seen running while call ran: then /proc
-// does not show this test the child, and its absence afterwards would prove nothing. Where it
-// fails t before call has returned, t ends by killing the child (cleanUp), which lets a call held
-// by the child's open output return, and then waits up to 10s for call, failing where it has not
-// returned by then.
-func (c gcloudChild) callEnds(t *testing.T, what string, call func() error) error {
-	t.Helper()
-	done, finished := make(chan error, 1), make(chan struct{})
-	go func() {
-		defer close(finished)
-		done <- call()
-	}()
-	t.Cleanup(func() {
-		select {
-		case <-finished:
-			return
-		default:
-		}
-		c.cleanUp(t)
-		select {
-		case <-finished:
-		case <-time.After(10 * time.Second):
-			t.Errorf("%s was still waiting on gcloud 10s after its test ended", what)
-		}
-	})
-	giveUp := time.After(10 * time.Second)
-	poll := time.NewTicker(testwait.Poll)
-	defer poll.Stop()
-	seen := false
-	for {
-		select {
-		case err := <-done:
-			if !seen {
-				t.Fatalf("the stub gcloud's child was never seen running while %s ran, so this run cannot say whether the kill at the deadline reaches it", what)
-			}
-			return err
-		case <-giveUp:
-			t.Fatalf("%s was still waiting on gcloud 10s on, past the %s deadline", what, gcloudTestDeadline)
-			return nil
-		case <-poll.C:
-			if pid := c.pid(); !seen && pid != 0 {
-				running, err := c.runs(pid)
-				if err != nil {
-					t.Fatalf("reading the stub gcloud's child, pid %d: %v", pid, err)
-				}
-				seen = running
-			}
-		}
-	}
-}
+const gcloudTestBinaryPid = "AGENT_SECRETS_GCLOUD_TEST_BINARY_PID"
 
-// requireGone fails t unless the child, seen running while the call ran (callEnds), is gone
-// within two seconds of the call's end: the kill at the deadline reached it, not the stub gcloud
-// alone.
-func (c gcloudChild) requireGone(t *testing.T) {
-	t.Helper()
-	pid := c.pid()
-	var readErr error
-	gone := testwait.Holds(2*time.Second, testwait.Poll, func() bool {
-		running, err := c.runs(pid)
-		readErr = err
-		return err != nil || !running
-	})
-	if readErr != nil {
-		t.Fatalf("reading the stub gcloud's child, pid %d: %v", pid, readErr)
-	}
-	if !gone {
-		t.Fatalf("the stub gcloud's child, pid %d, still runs 2s after the call that started it ended", pid)
-	}
-}
+const gcloudOutputWait = 20 * time.Millisecond
 
-// TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild: a refresh of an expired gcloud token
-// (gcloudToken.Token, `gcloud auth print-access-token`) that gcloud never answers ends at the
-// deadline on each store call (storeCallDeadline), naming the account and the deadline, and the
-// child that held gcloud's output is gone with it, not left running. The deadline and its error
-// alone, on every platform, are TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline's.
-func TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	useStoreCallDeadline(t, gcloudTestDeadline)
-	gcloud, child := useGcloudWhoseChildHoldsItsOutput(t)
-	expired := &oauth2.Token{AccessToken: "old", TokenType: "Bearer", Expiry: time.Now().Add(-time.Minute)}
-	source := oauth2.ReuseTokenSource(expired, gcloudToken{ctx: context.Background(), gcloud: gcloud, account: "ada@example.com"})
-	err := child.callEnds(t, "the refresh of an expired token", func() error {
-		_, err := source.Token()
-		return err
-	})
-	if err == nil || !strings.Contains(err.Error(), "ada@example.com") || !strings.Contains(err.Error(), "did not answer within 1s") {
-		t.Fatalf("Token() = %v; want a failure naming the account and the 1s deadline", err)
-	}
-	child.requireGone(t)
-}
-
-// TestGcloudLoginListAtItsDeadlineKillsGcloudsChild: `gcloud auth list` (gcloudLogins) runs under
-// storeCallDeadline as the token's refresh does, so a gcloud that never answers ends at that
-// deadline, naming it, and the child that held gcloud's output is gone with it, not left running.
-func TestGcloudLoginListAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	useStoreCallDeadline(t, gcloudTestDeadline)
-	gcloud, child := useGcloudWhoseChildHoldsItsOutput(t)
-	err := child.callEnds(t, "`gcloud auth list`", func() error {
-		_, _, err := gcloudLogins(context.Background(), gcloud)
-		return err
-	})
-	if err == nil || !strings.Contains(err.Error(), "`gcloud auth list` did not answer within 1s") {
-		t.Fatalf("gcloudLogins() = %v; want a failure naming the 1s deadline", err)
-	}
-	child.requireGone(t)
-}
-
-// TestGcloudSignInSignalHelper is the process TestGcloudSignInEndedByASignalKillsGcloudsChild
-// signals: `secret list` against a fake broker serving the GCP store, with no other source of a
-// Google credential, so its sign-in runs `gcloud auth list` through the stub gcloud of
-// gcloudStubIn, written beside the pid file AGENT_SECRETS_GCLOUD_SIGNAL_HELPER names, which never
-// answers. The deadline on each store call stays 60s, so the signal comes while the call runs. It
-// prints RETURNED <exit code> should the form return.
 func TestGcloudSignInSignalHelper(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH and CLOUDSDK_CORE_ACCOUNT); it signals the test process or changes its signal handling (main.runSecretIn, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (onChildStep).
 	pidFile := os.Getenv("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER")
 	if pidFile == "" {
 		t.Skip("subprocess helper")
 	}
-	fake := newFakeSecretManager()
-	startFakeSecretManager(t, fake)
-	useNoADC(t)
-	gcloud, _ := gcloudStubIn(t, filepath.Dir(pidFile), "wait")
-	t.Setenv("PATH", filepath.Dir(gcloud.path)+":/usr/bin:/bin")
+	testBinary, err := strconv.Atoi(os.Getenv(gcloudTestBinaryPid))
+	if err != nil || testBinary <= 0 {
+		t.Fatalf("%s=%q names no test binary's pid: %v", gcloudTestBinaryPid, os.Getenv(gcloudTestBinaryPid), err)
+	}
+	fake := gcptest.NewFakeSecretManager()
+	stores := newTestStores(t)
+	if d := os.Getenv(gcloudSignInDeadline); d != "" {
+		deadline, err := time.ParseDuration(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stores.callDeadline = secretstore.CallDeadline(deadline)
+	}
+	gcptest.UseFake(t, &stores.gcp, fake)
+	gcptest.UseNoADC(t, &stores.gcp)
+	at := os.Getenv(gcloudSignalAt)
+	last := "wait"
+	if at == childWaited {
+		last = "exit 0"
+	}
+	if launcher := os.Getenv(gcloudLauncher); launcher != "" {
+		last = gcloudStubLast(t, launcher, filepath.Join(filepath.Dir(pidFile), gcloudPidName))
+	}
+	gcloud, child := gcptest.GcloudStubWatchingIn(t, filepath.Dir(pidFile), last, testBinary)
+	if at != "" {
+		restore := onChildStep
+		t.Cleanup(func() { onChildStep = restore })
+		onChildStep = func(step string) {
+			if step != at {
+				return
+			}
+			for child.Pid() == 0 {
+				time.Sleep(testwait.Poll)
+			}
+			runtime.LockOSThread()
+			_ = syscall.Tgkill(os.Getpid(), syscall.Gettid(), syscall.SIGINT)
+			runtime.UnlockOSThread()
+		}
+	}
+	t.Setenv("PATH", filepath.Dir(gcloud)+":/usr/bin:/bin")
+	gcptest.UsePathGcloud(&stores.gcp)
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	_, stderr, code := runSecret("list")
+	opts := stores.env()
+	opts.Run = func(cmd *exec.Cmd) error {
+		cmd.WaitDelay = gcloudOutputWait
+		return runChild(cmd)
+	}
+	_, stderr, code := runSecretIn(opts, "list")
 	fmt.Println("RETURNED", code, stderr)
 }
 
-// TestGcloudSignInEndedByASignalKillsGcloudsChild: a sign-in whose gcloud never answers, ended by
-// an interrupt sent to agent-secrets alone (gcloud, in a group of its own, gets no signal sent to
-// agent-secrets' group, a terminal's Ctrl-C included), ends as the interrupt ends it - by SIGINT,
-// a shell's status 130 - and the child that held gcloud's output is gone with it.
-func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
-	dir := t.TempDir()
-	child := gcloudChild{pidFile: filepath.Join(dir, "child.pid")}
-	t.Cleanup(func() { child.cleanUp(t) })
-	helper := exec.Command(os.Args[0], "-test.run=^TestGcloudSignInSignalHelper$", "-test.count=1")
-	helper.Env = append(os.Environ(), "AGENT_SECRETS_GCLOUD_SIGNAL_HELPER="+child.pidFile)
-	var out bytes.Buffer
-	helper.Stdout, helper.Stderr = &out, &out
-	if err := helper.Start(); err != nil {
+type signInHelper struct {
+	cmd    *exec.Cmd
+	out    *bytes.Buffer
+	waited chan struct{}
+}
+
+func startSignInHelper(t *testing.T, child gcptest.GcloudChild, env ...string) *signInHelper {
+	t.Helper()
+	cmd := exec.Command("env", "--default-signal=INT", os.Args[0], "-test.run=^TestGcloudSignInSignalHelper$", "-test.count=1")
+	cmd.Env = append(append(os.Environ(), "AGENT_SECRETS_GCLOUD_SIGNAL_HELPER="+child.PidFile, gcloudTestBinaryPid+"="+strconv.Itoa(os.Getpid())), env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	h := &signInHelper{cmd: cmd, out: &bytes.Buffer{}, waited: make(chan struct{})}
+	cmd.Stdout, cmd.Stderr = h.out, h.out
+	started := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := cmd.Start(); err != nil {
+			started <- err
+			return
+		}
+		started <- nil
+		_ = cmd.Wait()
+		close(h.waited)
+	}()
+	if err := <-started; err != nil {
 		t.Fatal(err)
 	}
-	waited := make(chan struct{})
-	go func() {
-		_ = helper.Wait()
-		close(waited)
-	}()
-	ended := func(within time.Duration) bool {
-		select {
-		case <-waited:
-			return true
-		case <-time.After(within):
-			return false
-		}
+	t.Cleanup(h.stop)
+	return h
+}
+
+func (h *signInHelper) ended(within time.Duration) bool {
+	select {
+	case <-h.waited:
+		return true
+	case <-time.After(within):
+		return false
 	}
-	t.Cleanup(func() {
-		_ = helper.Process.Kill()
-		ended(10 * time.Second)
-	})
-	seen := testwait.Holds(testwait.Bounded(t, 30*time.Second, time.Second), testwait.Poll, func() bool {
-		pid := child.pid()
+}
+
+func (h *signInHelper) stop() {
+	select {
+	case <-h.waited:
+		return
+	default:
+	}
+	_ = h.cmd.Process.Signal(syscall.SIGINT)
+	if !h.ended(testwait.CleanupShare) {
+		_ = h.cmd.Process.Kill()
+		<-h.waited
+	}
+}
+
+func (h *signInHelper) requireEndedByInterrupt(t *testing.T) {
+	t.Helper()
+	status := h.cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !(status.Signaled() && status.Signal() == syscall.SIGINT) && status.ExitStatus() != 130 {
+		t.Fatalf("agent-secrets ended %v, saying %q; want it ended by its interrupt (SIGINT, a shell's 130)", h.cmd.ProcessState, h.out.String())
+	}
+}
+
+func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
+	t.Parallel()
+	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
+	t.Cleanup(func() { child.CleanUp(t) })
+	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h")
+	seen := testwait.HeldBeforeGiveUp(t, func() bool {
+		pid := child.Pid()
 		if pid == 0 {
 			return false
 		}
-		running, err := child.runs(pid)
+		running, err := child.Runs(pid)
 		return err == nil && running
 	})
 	if !seen {
-		_ = helper.Process.Kill()
-		ended(10 * time.Second)
-		t.Fatalf("the stub gcloud's child was never seen running; the helper said %q", out.String())
+		helper.stop()
+		t.Fatalf("the stub gcloud's child was never seen running, %s before the test binary's deadline; the helper said %q", waitMargin, helper.out.String())
 	}
-	if err := helper.Process.Signal(syscall.SIGINT); err != nil {
+	if err := helper.cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
-	if !ended(10 * time.Second) {
-		_ = helper.Process.Kill()
-		ended(10 * time.Second)
-		t.Fatalf("agent-secrets was still running 10s after its interrupt; it said %q", out.String())
+	if _, ok := testwait.Received(t, helper.waited); !ok {
+		helper.stop()
+		t.Fatalf("agent-secrets was still running after its interrupt, %s before the test binary's deadline; it said %q", waitMargin, helper.out.String())
 	}
-	status := helper.ProcessState.Sys().(syscall.WaitStatus)
-	if !(status.Signaled() && status.Signal() == syscall.SIGINT) && status.ExitStatus() != 130 {
-		t.Fatalf("agent-secrets ended %v, saying %q; want it ended by its interrupt (SIGINT, a shell's 130)", helper.ProcessState, out.String())
-	}
-	child.requireGone(t)
+	helper.requireEndedByInterrupt(t)
+	child.RequireGone(t)
 }
 
-// TestGcloudThatExitsLeavingAChildTakesTheChildWithIt: a gcloud that exits by itself and leaves
-// a child holding its output, which gcloudWaitDelay stops the wait for but does not kill, has
-// that child killed once runGcloud has waited for gcloud, whatever the call's outcome.
-func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
-	gcloud, child := gcloudStubIn(t, t.TempDir(), "exit 0")
-	_ = child.callEnds(t, "a gcloud that exited leaving its child", func() error {
-		_, err := runGcloud(context.Background(), gcloud, "auth", "list", "--format=json")
-		return err
+func TestGcloudEndsWhenAgentSecretsIsKilled(t *testing.T) {
+	t.Parallel()
+	t.Run("gcloud execs", func(t *testing.T) {
+		t.Parallel()
+		requireGcloudEndsWithAgentSecrets(t, gcloudExecs)
 	})
-	child.requireGone(t)
-}
-
-// TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild: `gcloud config list`
-// (readGcloudSettings) runs under gcloudSettingsDeadline, 5s, so a gcloud that never answers
-// ends at that deadline as a failed read, and the child that held gcloud's output is gone with
-// it, not left running.
-func TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild(t *testing.T) {
-	gcloud, child := useGcloudWhoseChildHoldsItsOutput(t)
-	err := child.callEnds(t, "`gcloud config list`", func() error {
-		_, err := readGcloudSettings(context.Background(), gcloud)
-		return err
+	t.Run("a launcher that clears the parent-death signal", func(t *testing.T) {
+		t.Parallel()
+		requireGcloudEndsWithAgentSecrets(t, gcloudClearsDeathSignal)
 	})
-	if err == nil || !strings.Contains(err.Error(), "`gcloud config list` failed") {
-		t.Fatalf("readGcloudSettings() = %v; want the read failed", err)
-	}
-	child.requireGone(t)
+	t.Run("a launcher with a file capability", func(t *testing.T) {
+		t.Parallel()
+		launcher := os.Getenv(gcloudCapabilityLauncher)
+		if launcher == "" {
+			t.Skipf("%s names no launcher with a file capability here", gcloudCapabilityLauncher)
+		}
+		if n, err := unix.Getxattr(launcher, "security.capability", make([]byte, 64)); err != nil || n == 0 {
+			t.Fatalf("%s names %s, which carries no file capability (%d bytes, %v)", gcloudCapabilityLauncher, launcher, n, err)
+		}
+		requireGcloudEndsWithAgentSecrets(t, gcloudThroughCapability)
+	})
+	t.Run("snap's launcher", func(t *testing.T) {
+		t.Parallel()
+		if _, err := os.Stat(gcloudSnapLauncher); err != nil {
+			t.Skipf("the google-cloud-cli snap is not installed here (%v)", err)
+		}
+		requireGcloudEndsWithAgentSecrets(t, gcloudThroughSnap)
+	})
+	t.Run("a launcher that moves gcloud into a process group of its own", func(t *testing.T) {
+		t.Parallel()
+		requireGcloudEndsWithAgentSecrets(t, gcloudSetpgid)
+	})
+	t.Run("a launcher that moves gcloud into a session of its own", func(t *testing.T) {
+		t.Parallel()
+		requireGcloudEndsWithAgentSecrets(t, gcloudSetsid)
+	})
 }
 
-// TestGcloudCancelOfAGroupGoneAlreadyAnswersProcessDone: the kill at the end of a gcloud's
-// context (killGroupOnCancel) answers os.ErrProcessDone where the kernel says the group is gone
-// already (ESRCH), as exec.Cmd's own kill does for a process that is done, so a gcloud that ended
-// by itself keeps its own exit status; any other answer is returned as it came. signalGroup is
-// replaced, so no signal reaches any process: a real kill of a reaped gcloud's pid could reach
-// another process given that pid since. The live tests above drive the real kill.
-func TestGcloudCancelOfAGroupGoneAlreadyAnswersProcessDone(t *testing.T) {
-	restore := signalGroup
-	t.Cleanup(func() { signalGroup = restore })
-	for _, row := range []struct{ answer, want error }{
-		{syscall.ESRCH, os.ErrProcessDone},
-		{syscall.EPERM, syscall.EPERM},
-		{nil, nil},
-	} {
-		var sent []string
-		signalGroup = func(pgid int, sig syscall.Signal) error {
-			sent = append(sent, fmt.Sprintf("%d %v", pgid, sig))
-			return row.answer
+func requireGcloudEndsWithAgentSecrets(t *testing.T, launcher string) {
+	t.Helper()
+	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
+	gcloud := gcptest.GcloudChild{PidFile: filepath.Join(filepath.Dir(child.PidFile), gcloudPidName), EnvFile: child.PidFile}
+	t.Cleanup(func() { child.CleanUp(t) })
+	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h", gcloudLauncher+"="+launcher)
+	var pid, childPid int
+	seen := testwait.HeldBeforeGiveUp(t, func() bool {
+		if pid, childPid = gcloud.Pid(), child.Pid(); pid == 0 || childPid == 0 {
+			return false
 		}
-		cmd := exec.CommandContext(context.Background(), "gcloud")
-		killGroupOnCancel(cmd)
-		cmd.Process = &os.Process{Pid: 4242}
-		if err := cmd.Cancel(); !errors.Is(err, row.want) || (row.want == nil && err != nil) {
-			t.Errorf("Cancel() with the kernel answering %v = %v; want %v", row.answer, err, row.want)
+		running, err := gcloud.Runs(pid)
+		if err != nil || !running {
+			return false
 		}
-		if want := []string{"4242 " + syscall.SIGKILL.String()}; !slices.Equal(sent, want) {
-			t.Errorf("Cancel() sent %q; want %q, the group's SIGKILL alone", sent, want)
-		}
+		running, err = child.Runs(childPid)
+		return err == nil && running
+	})
+	if !seen {
+		helper.stop()
+		t.Fatalf("the stub gcloud (%s holds %d) and its child (%s holds %d) were never both seen running, %s before the test binary's deadline; the helper said %q", gcloud.PidFile, gcloud.Pid(), child.PidFile, child.Pid(), waitMargin, helper.out.String())
+	}
+	if err := helper.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-helper.waited
+	var readErr error
+	gone := testwait.HeldBeforeGiveUp(t, func() bool {
+		running, err := gcloud.Runs(pid)
+		readErr = err
+		return err != nil || !running
+	})
+	if readErr != nil {
+		t.Fatalf("reading the stub gcloud, pid %d: %v", pid, readErr)
+	}
+	if !gone {
+		gcloud.Kill(t, pid)
+		t.Fatalf("the stub gcloud, pid %d, still ran after agent-secrets was killed, %s before the test binary's deadline", pid, waitMargin)
+	}
+	child.RequireGone(t)
+}
+
+func TestGcloudSignInSignalledAtGcloudsStartOrEndKillsGcloudsChild(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{childStarted, childWaited} {
+		t.Run(step, func(t *testing.T) {
+			child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
+			t.Cleanup(func() { child.CleanUp(t) })
+			helper := startSignInHelper(t, child, gcloudSignalAt+"="+step)
+			testwait.Receive(t, "agent-secrets' end by the interrupt it sent itself once gcloud had "+step, helper.waited)
+			helper.requireEndedByInterrupt(t)
+			if child.Pid() == 0 {
+				t.Fatalf("the stub gcloud's child never named itself, so no interrupt came from onChildStep; the helper said %q", helper.out.String())
+			}
+			child.RequireGone(t)
+		})
 	}
 }

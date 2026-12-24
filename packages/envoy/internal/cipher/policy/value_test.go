@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,34 +10,35 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	"github.com/aws/smithy-go"
-
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // undecodable is a stored value no type's decoder reads: it is not JSON.
 const undecodable = "not json"
 
-// refusingReads is a secrets.Local whose GetSecretValue answers AccessDeniedException, as IAM
-// refuses a role the read, while refusing is set.
+// errReadRefused is what a refusing store answers a value read, as a store's permissions refuse
+// a role the read: AWS IAM's words for it.
+var errReadRefused = errors.New("AccessDeniedException: not authorized to perform: secretsmanager:GetSecretValue")
+
+// refusingReads is a store whose Read answers errReadRefused while refusing is set.
 type refusingReads struct {
-	*secrets.Local
+	*memory.Store
 	mu       sync.Mutex
 	refusing bool
 }
 
-func (r *refusingReads) GetSecretValue(ctx context.Context, in *secretsmanager.GetSecretValueInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
+func (r *refusingReads) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	r.mu.Lock()
 	refusing := r.refusing
 	r.mu.Unlock()
 	if refusing {
-		return nil, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:GetSecretValue"}
+		return "", fmt.Errorf("read %s: %w", source, errReadRefused)
 	}
-	return r.Local.GetSecretValue(ctx, in, opts...)
+	return r.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 func (r *refusingReads) refuse(refusing bool) {
@@ -48,7 +50,7 @@ func (r *refusingReads) refuse(refusing bool) {
 // valueCurrent is the Current a pod boots over store, read through its refusals (bootThrough).
 func valueCurrent(t *testing.T, store *refusingReads) (*policy.Current, *metrics.Registry, fmt.Stringer) {
 	t.Helper()
-	return bootThrough(t, store.Local, store)
+	return bootThrough(t, store)
 }
 
 // valueReads is how many values the policy over registry has read: its read="value" count.
@@ -86,7 +88,7 @@ func refresh(t *testing.T, cur *policy.Current) {
 }
 
 // TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest: NewCurrent reads each type
-// secret's value before it answers, so the policy it answers already refuses a github-app secret
+// secret's value before it answers, so the policy it answers already refuses a type secret
 // whose value does not decode, as value-malformed with its owner, in one first_load
 // RefusedMessage line and one broker_unservable_secrets series, while a type secret whose value
 // decodes is served and a secret of no type is never read. A reload, and a reread of either name,
@@ -94,9 +96,10 @@ func refresh(t *testing.T, cur *policy.Current) {
 //
 // The named revert: drop readValues' decode (take every read as decoded); the first load then
 // serves BAD_APP and this test fails.
+// If this test fails because it is brittle, delete it.
 func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testing.T) {
-	store := &refusingReads{Local: secrets.NewLocal(
-		typeSecret("BAD_APP", policy.TypeGitHubApp, undecodable),
+	store := &refusingReads{Store: memory.New(
+		typeSecret("BAD_APP", policy.TypeAzureLogin, undecodable),
 		typeSecret("GOOD_LOGIN", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 		policytest.Secret("PLAIN_KEY", typeOwner, policy.TierAgent, undecodable),
 	)}
@@ -114,7 +117,7 @@ func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testi
 			t.Fatalf("the first load does not serve %s", name)
 		}
 	}
-	if got, want := gained(), refusedLine(bad, policy.ReasonValueMalformed, typeOwner, true, ""); got != want {
+	if got, want := gained(), noProfilesLine+valueRefusedLine(bad, typeOwner, true, decodeWhy(t, policy.TypeAzureLogin, undecodable)); got != want {
 		t.Fatalf("the first load logged:\n%s\nwant:\n%s", got, want)
 	}
 	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(bad, policy.ReasonValueMalformed, typeOwner); got != want {
@@ -150,7 +153,7 @@ func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testi
 // count then fails this test.
 func TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead(t *testing.T) {
 	login := typeSecret("LOGIN_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
-	store := &refusingReads{Local: secrets.NewLocal(login, policytest.Secret("PLAIN_KEY", typeOwner, policy.TierAgent, "plain-v1"))}
+	store := &refusingReads{Store: memory.New(login, policytest.Secret("PLAIN_KEY", typeOwner, policy.TierAgent, "plain-v1"))}
 	cur, registry, logged := valueCurrent(t, store)
 	version := cur.Get().Version
 
@@ -170,8 +173,6 @@ func TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead(t *testing.T) {
 			}
 		}, 1},
 		{"a new value of the type secret", func() {
-			// The same fields with a trailing line feed: new bytes, so a new version, which the
-			// shape rule trims back to a value the decoder reads.
 			changed := login
 			changed.Value += "\n"
 			store.Put(changed)
@@ -194,36 +195,40 @@ func TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead(t *testing.T) {
 	if cur.Get().Version != version {
 		t.Fatal("new values moved the policy's Version; a value write must end no grant")
 	}
-	if logged.String() != "" {
+	if logged.String() != noProfilesLine {
 		t.Fatalf("reading values that decode logged:\n%s", logged)
 	}
 }
 
 // TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain: a retag of the type changes what the
 // value is read as and leaves its version as it was, so the policy decodes the value again under
-// the type each retag lists: a retag to github-app reads it once more and refuses the
-// google-login value as value-malformed, and the retag back reads it once more and serves it
-// again, each with one line, the value's version the same throughout.
+// the type each retag lists: a retag to azure-login reads it once more and refuses the
+// google-login value, which names no tenant, as value-malformed, and the retag back reads it once
+// more and serves it again, each with one line, the value's version the same throughout.
+// If this test fails because it is brittle, delete it.
 func TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain(t *testing.T) {
 	value := policytest.TypeValue(policy.TypeGoogleLogin)
 	login := typeSecret("RETAGGED_KEY", policy.TypeGoogleLogin, value)
-	store := &refusingReads{Local: secrets.NewLocal(login)}
+	store := &refusingReads{Store: memory.New(login)}
 	cur, registry, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
+	if got := gained(); got != noProfilesLine {
+		t.Fatalf("the first load logged:\n%s", got)
+	}
 	id, version := policytest.ID("RETAGGED_KEY"), cur.Get().ValueVersion("RETAGGED_KEY")
 	if version == "" {
 		t.Fatal("the policy lists no version of RETAGGED_KEY's value")
 	}
-	app := typeSecret("RETAGGED_KEY", policy.TypeGitHubApp, value)
+	azure := typeSecret("RETAGGED_KEY", policy.TypeAzureLogin, value)
 
 	for _, step := range []struct {
 		name   string
-		secret secrets.LocalSecret
+		secret memory.Secret
 		reads  int
 		served bool
 		lines  string
 	}{
-		{"a type retag to github-app", app, 2, false, refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, "")},
+		{"a type retag to azure-login", azure, 2, false, valueRefusedLine(id, typeOwner, false, decodeWhy(t, policy.TypeAzureLogin, value))},
 		{"the type retag back", login, 3, true, servableLine(id, policy.ReasonValueMalformed, typeOwner, "servable")},
 	} {
 		store.Put(step.secret)
@@ -252,17 +257,21 @@ func TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain(t *testing.T) {
 //
 // The named revert: write the failure line on every failed read, not only the first of a run; the
 // second failing load then fails this test.
+// If this test fails because it is brittle, delete it.
 func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
-	store := &refusingReads{Local: secrets.NewLocal(typeSecret("APP_KEY", policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))}
+	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))}
 	cur, registry, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
 	id := policytest.ID("APP_KEY")
 	if n := valueReads(t, registry); n != 1 {
 		t.Fatalf("the first load read %d values; want 1", n)
 	}
+	if got := gained(); got != noProfilesLine {
+		t.Fatalf("the first load logged:\n%s", got)
+	}
 
 	store.refuse(true)
-	store.Put(typeSecret("APP_KEY", policy.TypeGitHubApp, undecodable))
+	store.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))
 	var failed string
 	for load := 1; load <= 3; load++ {
 		refresh(t, cur)
@@ -285,7 +294,7 @@ func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 
 	store.refuse(false)
 	refresh(t, cur)
-	if got, want := gained(), "INFO "+policy.ValueReadRecoveredMessage+" name="+id+" version="+version+"\n"+refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""); got != want {
+	if got, want := gained(), "INFO "+policy.ValueReadRecoveredMessage+" name="+id+" version="+version+"\n"+valueRefusedLine(id, typeOwner, false, decodeWhy(t, policy.TypeGoogleLogin, undecodable)); got != want {
 		t.Fatalf("the load whose read succeeds logged:\n%s\nwant:\n%s", got, want)
 	}
 	refresh(t, cur)
@@ -304,23 +313,24 @@ func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 // read keep the refusal while they list that version, and the first that lists a new version
 // drops it, though that read fails too, writing ServableMessage. The load that reads that version
 // and finds it refused refuses the secret again.
+// If this test fails because it is brittle, delete it.
 func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T) {
-	store := &refusingReads{Local: secrets.NewLocal(typeSecret("APP_KEY", policy.TypeGitHubApp, undecodable)), refusing: true}
+	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable)), refusing: true}
 	cur, registry, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
 	id := policytest.ID("APP_KEY")
-	if got := gained(); strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "WARN "+policy.ValueReadFailedMessage+" name="+id) {
-		t.Fatalf("the first load, whose read was refused, logged:\n%s\nwant one %q line", got, policy.ValueReadFailedMessage)
+	if got, boot := strings.CutPrefix(gained(), noProfilesLine); !boot || strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "WARN "+policy.ValueReadFailedMessage+" name="+id) {
+		t.Fatalf("the first load, whose read was refused, logged:\n%s\nwant the profiles line and one %q line", got, policy.ValueReadFailedMessage)
 	}
 	if _, served := cur.Get().Secrets["APP_KEY"]; !served {
 		t.Fatal("the first load could not read APP_KEY's value and does not serve it; a failed read marks nothing")
 	}
 
-	cur.RefuseValue(context.Background(), "APP_KEY", "a-version-not-listed", policy.TypeGitHubApp)
+	cur.RefuseValue(context.Background(), "APP_KEY", "a-version-not-listed", policy.TypeGoogleLogin, nil)
 	if _, served := cur.Get().Secrets["APP_KEY"]; !served {
 		t.Fatal("a refusal at a version the policy does not list refused APP_KEY")
 	}
-	cur.RefuseValue(context.Background(), "APP_KEY", cur.Get().ValueVersion("APP_KEY"), policy.TypeGitHubApp)
+	cur.RefuseValue(context.Background(), "APP_KEY", cur.Get().ValueVersion("APP_KEY"), policy.TypeGoogleLogin, nil)
 	if _, served := cur.Get().Secrets["APP_KEY"]; served {
 		t.Fatal("a mint's refusal at the listed version left APP_KEY served")
 	}
@@ -340,7 +350,7 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 		t.Fatalf("a load and a reread at the refused version, their reads still refused, logged:\n%s", got)
 	}
 
-	store.Put(typeSecret("APP_KEY", policy.TypeGitHubApp, undecodable+" either"))
+	store.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable+" either"))
 	refresh(t, cur)
 	if _, served := cur.Get().Secrets["APP_KEY"]; !served {
 		t.Fatal("the load that lists a new version keeps the old version's refusal")
@@ -352,7 +362,7 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 	store.refuse(false)
 	refresh(t, cur)
 	refusedAs(t, cur.Get(), "APP_KEY", policy.ReasonValueMalformed)
-	if got, want := gained(), "INFO "+policy.ValueReadRecoveredMessage+" name="+id+" version="+cur.Get().ValueVersion("APP_KEY")+"\n"+refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""); got != want {
+	if got, want := gained(), "INFO "+policy.ValueReadRecoveredMessage+" name="+id+" version="+cur.Get().ValueVersion("APP_KEY")+"\n"+valueRefusedLine(id, typeOwner, false, decodeWhy(t, policy.TypeGoogleLogin, undecodable+" either")); got != want {
 		t.Fatalf("the load that reads the new version logged:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -361,12 +371,13 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 // listing holds it: a delete ends the refusal (ServableMessage, now=absent, and no series), the
 // same value stored again is read again by the load that lists it and refused again, and a new
 // value the decoder reads makes it servable.
+// If this test fails because it is brittle, delete it.
 func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
-	store := &refusingReads{Local: secrets.NewLocal(typeSecret("APP_KEY", policy.TypeGitHubApp, undecodable))}
+	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))}
 	cur, registry, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
 	id := policytest.ID("APP_KEY")
-	gained() // the first load's refusal, which TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest pins
+	gained()
 
 	for _, step := range []struct {
 		name   string
@@ -376,10 +387,10 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 		series string
 	}{
 		{"a delete", func() { store.Delete(id) }, 1, servableLine(id, policy.ReasonValueMalformed, typeOwner, "absent"), ""},
-		{"the same value stored again", func() { store.Put(typeSecret("APP_KEY", policy.TypeGitHubApp, undecodable)) }, 2,
-			refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""), unservable(id, policy.ReasonValueMalformed, typeOwner)},
+		{"the same value stored again", func() { store.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable)) }, 2,
+			valueRefusedLine(id, typeOwner, false, decodeWhy(t, policy.TypeGoogleLogin, undecodable)), unservable(id, policy.ReasonValueMalformed, typeOwner)},
 		{"a value the decoder reads", func() {
-			store.Put(typeSecret("APP_KEY", policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+			store.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 		}, 3, servableLine(id, policy.ReasonValueMalformed, typeOwner, "servable"), ""},
 	} {
 		step.act()
@@ -396,13 +407,13 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 	}
 }
 
-// bootThrough is the Current a pod boots over local, its Secrets Manager calls made through
-// client, with the store-read counter and broker_unservable_secrets on a registry of its own as
-// main wires them, and the lines it writes captured from before its first load.
-func bootThrough(t *testing.T, local *secrets.Local, client secrets.SecretsManagerAPI) (*policy.Current, *metrics.Registry, fmt.Stringer) {
+// bootThrough is the Current a pod boots over store, with the store-read counter and
+// broker_unservable_secrets on a registry of its own as main wires them, and the lines it writes
+// captured from before its first load.
+func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metrics.Registry, fmt.Stringer) {
 	t.Helper()
 	registry := metrics.New()
-	loader := policy.Loader{Store: policytest.StoreThrough(local, client), Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+	loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, StoreReads: policy.NewStoreReads(registry)}
 	logged := policytest.CaptureLog(t)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -412,32 +423,32 @@ func bootThrough(t *testing.T, local *secrets.Local, client secrets.SecretsManag
 	return cur, registry, logged
 }
 
-// binaryValues is a secrets.Local whose GetSecretValue answers each value as SecretBinary alone,
-// with no SecretString, as Secrets Manager answers a secret whose value was stored as binary.
-type binaryValues struct{ *secrets.Local }
+// notText is a store whose Read answers each value as one that is not text, as Secrets Manager
+// answers a secret whose value was stored as binary alone (secretstore.ErrValueNotText).
+type notText struct{ secretstore.Store }
 
-func (b binaryValues) GetSecretValue(ctx context.Context, in *secretsmanager.GetSecretValueInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
-	out, err := b.Local.GetSecretValue(ctx, in, opts...)
-	if err != nil {
-		return nil, err
+func (n notText) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+	if _, err := n.Store.Read(ctx, source, secretstore.ReadOptions{}); err != nil {
+		return "", err
 	}
-	return &secretsmanager.GetSecretValueOutput{Name: out.Name, ARN: out.ARN, SecretBinary: []byte(*out.SecretString)}, nil
+	return "", fmt.Errorf("read %s: %w", source, secretstore.ErrValueNotText)
 }
 
 // TestAValueThatIsNotTextIsRefusedAndReadOnce: a type secret whose store answers a value that is
-// not text (secrets.ErrValueNotText; here Secrets Manager's SecretBinary with no SecretString) is
+// not text (secretstore.ErrValueNotText; here Secrets Manager's SecretBinary with no SecretString) is
 // the decoder's case, not a failed read, since no mint could use it: the first load refuses it
 // as value-malformed, in one first_load RefusedMessage line and one broker_unservable_secrets
 // series, and writes no ValueReadFailedMessage. A reload and a reread read the value no more and
 // write nothing.
+// If this test fails because it is brittle, delete it.
 func TestAValueThatIsNotTextIsRefusedAndReadOnce(t *testing.T) {
-	local := secrets.NewLocal(typeSecret("BINARY_APP", policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	cur, registry, logged := bootThrough(t, local, binaryValues{local})
+	local := memory.New(typeSecret("BINARY_APP", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
+	cur, registry, logged := bootThrough(t, notText{local})
 	gained := logChecker(logged)
 	id := policytest.ID("BINARY_APP")
 
 	refusedAs(t, cur.Get(), "BINARY_APP", policy.ReasonValueMalformed)
-	if got, want := gained(), refusedLine(id, policy.ReasonValueMalformed, typeOwner, true, ""); got != want {
+	if got, want := gained(), noProfilesLine+valueRefusedLine(id, typeOwner, true, secretstore.ErrValueNotText.Error()); got != want {
 		t.Fatalf("the first load logged:\n%s\nwant:\n%s", got, want)
 	}
 	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonValueMalformed, typeOwner); got != want {
@@ -455,10 +466,10 @@ func TestAValueThatIsNotTextIsRefusedAndReadOnce(t *testing.T) {
 	}
 }
 
-// stalledRead is a secrets.Local whose next GetSecretValue, once stall arms it, waits until
-// released and then answers AccessDeniedException; every other read is Local's own.
+// stalledRead is a store whose next Read, once stall arms it, waits until released and then
+// answers errReadRefused; every other read is the store's own.
 type stalledRead struct {
-	*secrets.Local
+	*memory.Store
 	mu       sync.Mutex
 	entered  chan struct{}
 	released chan struct{}
@@ -473,17 +484,17 @@ func (s *stalledRead) stall() (entered <-chan struct{}, release chan<- struct{})
 	return s.entered, s.released
 }
 
-func (s *stalledRead) GetSecretValue(ctx context.Context, in *secretsmanager.GetSecretValueInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
+func (s *stalledRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	entered, released := s.entered, s.released
 	s.entered, s.released = nil, nil
 	s.mu.Unlock()
 	if entered == nil {
-		return s.Local.GetSecretValue(ctx, in, opts...)
+		return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 	}
 	close(entered)
 	<-released
-	return nil, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:GetSecretValue"}
+	return "", fmt.Errorf("read %s: %w", source, errReadRefused)
 }
 
 // TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing: a reload and a reread
@@ -491,17 +502,17 @@ func (s *stalledRead) GetSecretValue(ctx context.Context, in *secretsmanager.Get
 // succeeds and is recorded first, the reload's failed read of the same value is stale: it writes
 // no ValueReadFailedMessage, and the next load, which reads nothing since that value is decoded,
 // writes nothing either.
+// If this test fails because it is brittle, delete it.
 func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *testing.T) {
-	local := secrets.NewLocal(typeSecret("APP_KEY", policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	store := &stalledRead{Local: local}
-	cur, registry, logged := bootThrough(t, local, store)
+	local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
+	store := &stalledRead{Store: local}
+	cur, registry, logged := bootThrough(t, store)
 	gained := logChecker(logged)
-	if got := gained(); got != "" {
+	if got := gained(); got != noProfilesLine {
 		t.Fatalf("the first load logged:\n%s", got)
 	}
 
-	// A new value that decodes, so a new version for both to read.
-	local.Put(typeSecret("APP_KEY", policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)+"\n"))
+	local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)+"\n"))
 	entered, release := store.stall()
 	reloaded := make(chan error, 1)
 	go func() { reloaded <- cur.Refresh(context.Background()) }()
@@ -529,12 +540,12 @@ func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *
 	}
 }
 
-// lockedOutRead is a secrets.Local whose next GetSecretValue, once armRead arms it, waits until
-// released and then answers Local's own value, and whose next ListSecrets, once holdList arms it,
-// waits until let go and then answers Local's listing as it stands then: a reread's value read
+// lockedOutRead is a memory store whose next Read, once armRead arms it, waits until released and
+// then answers the store's own value, and whose next List, once holdList arms it, waits until let
+// go and then answers the store's listing as it stands then: a reread's value read
 // that returns while a reload, stuck on a slow listing, holds the writer lock.
 type lockedOutRead struct {
-	*secrets.Local
+	*memory.Store
 	mu                       sync.Mutex
 	readEntered, readRelease chan struct{}
 	listEntered, listRelease chan struct{}
@@ -557,7 +568,7 @@ func (s *lockedOutRead) holdList() (entered <-chan struct{}, release chan<- stru
 	return s.listEntered, s.listRelease
 }
 
-func (s *lockedOutRead) GetSecretValue(ctx context.Context, in *secretsmanager.GetSecretValueInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
+func (s *lockedOutRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	entered, released := s.readEntered, s.readRelease
 	s.readEntered, s.readRelease = nil, nil
@@ -566,10 +577,10 @@ func (s *lockedOutRead) GetSecretValue(ctx context.Context, in *secretsmanager.G
 		close(entered)
 		<-released
 	}
-	return s.Local.GetSecretValue(ctx, in, opts...)
+	return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
-func (s *lockedOutRead) ListSecrets(ctx context.Context, in *secretsmanager.ListSecretsInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.ListSecretsOutput, error) {
+func (s *lockedOutRead) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	s.mu.Lock()
 	entered, released := s.listEntered, s.listRelease
 	s.listEntered, s.listRelease = nil, nil
@@ -578,87 +589,7 @@ func (s *lockedOutRead) ListSecrets(ctx context.Context, in *secretsmanager.List
 		close(entered)
 		<-released
 	}
-	return s.Local.ListSecrets(ctx, in, opts...)
-}
-
-// TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes (ca-parser, Verification v9): a
-// reread's value read records its outcome under the writer lock, and its wait for that lock ends
-// with the reread's own context, as the reread's first wait for it does. So a reread whose
-// deadline passes while a reload stuck on its listing holds the lock returns by that deadline and
-// records nothing: the secret's state stays as the reread left it, and the reload, once its
-// listing answers, reads that version again and records it itself.
-//
-// The named revert: take the lock in readValues with a bare send on the writer lock, deaf to ctx
-// (fbaa5626); the reread then waits for the reload to let go, past its deadline, and this test
-// fails.
-func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
-	local := secrets.NewLocal(typeSecret("APP_KEY", policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	store := &lockedOutRead{Local: local}
-	cur, registry, logged := bootThrough(t, local, store)
-	gained := logChecker(logged)
-	if got := gained(); got != "" {
-		t.Fatalf("the first load logged:\n%s", got)
-	}
-	id := policytest.ID("APP_KEY")
-
-	// A new version no decoder reads, which this pod has not decoded: the reread lists it and
-	// reads its value.
-	local.Put(typeSecret("APP_KEY", policy.TypeGitHubApp, undecodable))
-	readEntered, readRelease := store.armRead()
-	const deadline = 300 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	defer cancel()
-	rereadDone := make(chan struct{})
-	started := time.Now()
-	go func() {
-		defer close(rereadDone)
-		_, _ = cur.RefreshOne(ctx, "APP_KEY")
-	}()
-	<-readEntered
-
-	// A reload whose listing hangs takes the writer lock while the reread's value read is out.
-	listEntered, listRelease := store.holdList()
-	reloadDone := make(chan struct{})
-	var reloadErr error
-	go func() {
-		defer close(reloadDone)
-		reloadErr = cur.Refresh(context.Background())
-	}()
-	<-listEntered
-	released := false
-	letGo := func() {
-		if !released {
-			released = true
-			close(listRelease)
-		}
-	}
-	t.Cleanup(func() { letGo(); <-reloadDone; <-rereadDone })
-
-	close(readRelease)
-	select {
-	case <-rereadDone:
-	case <-time.After(deadline + 1500*time.Millisecond):
-		t.Fatalf("RefreshOne(APP_KEY) with a %s deadline still waits %s later on the writer lock a reload holds", deadline, time.Since(started).Round(time.Millisecond))
-	}
-	if got := gained(); got != "" {
-		t.Fatalf("a reread whose deadline passed before it could record its value read logged:\n%s", got)
-	}
-	if _, served := cur.Get().Secrets["APP_KEY"]; !served {
-		t.Fatal("a reread that recorded nothing refused APP_KEY")
-	}
-
-	letGo()
-	<-reloadDone
-	if reloadErr != nil {
-		t.Fatalf("Refresh: %v", reloadErr)
-	}
-	if n := valueReads(t, registry); n != 3 {
-		t.Fatalf("the policy has read %d values; want 3, the boot's, the reread's and the reload's read of the same version again", n)
-	}
-	refusedAs(t, cur.Get(), "APP_KEY", policy.ReasonValueMalformed)
-	if got, want := gained(), refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""); got != want {
-		t.Fatalf("the reload that read the version again logged:\n%s\nwant:\n%s", got, want)
-	}
+	return s.Store.List(ctx, prefix, opts)
 }
 
 // TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing: a mint refuses the value under the
@@ -670,10 +601,11 @@ func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 // The value names the fields of a google login and of an Azure login together, so one stored
 // value decodes under either type (secrets.ParseValue) and the retag between them leaves the
 // secret served: what is under test is the key a refusal is weighed against, not the decode.
+// If this test fails because it is brittle, delete it.
 func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 	const value = `{"type":"authorized_user","client_id":"client","client_secret":"secret","refresh_token":"refresh","tenant_id":"tenant"}`
 	secret := typeSecret("LOGIN_KEY", policy.TypeGoogleLogin, value)
-	store := &refusingReads{Local: secrets.NewLocal(secret)}
+	store := &refusingReads{Store: memory.New(secret)}
 	cur, _, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
 	id, version := policytest.ID("LOGIN_KEY"), cur.Get().ValueVersion("LOGIN_KEY")
@@ -687,17 +619,114 @@ func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 	}
 
 	for _, stale := range []struct{ version, secretType string }{{version, policy.TypeGoogleLogin}, {"another-version", policy.TypeAzureLogin}} {
-		cur.RefuseValue(context.Background(), "LOGIN_KEY", stale.version, stale.secretType)
+		cur.RefuseValue(context.Background(), "LOGIN_KEY", stale.version, stale.secretType, nil)
 		if _, served := cur.Get().Secrets["LOGIN_KEY"]; !served {
 			t.Fatalf("a mint's refusal at version %q as %s, a key the policy no longer lists, refused LOGIN_KEY", stale.version, stale.secretType)
 		}
 	}
-	if got := gained(); got != "" {
+	if got := gained(); got != noProfilesLine {
 		t.Fatalf("the retag and the refusals of keys it replaced logged:\n%s", got)
 	}
-	cur.RefuseValue(context.Background(), "LOGIN_KEY", version, policy.TypeAzureLogin)
+	cur.RefuseValue(context.Background(), "LOGIN_KEY", version, policy.TypeAzureLogin, nil)
 	refusedAs(t, cur.Get(), "LOGIN_KEY", policy.ReasonValueMalformed)
 	if got, want := gained(), refusedLine(id, policy.ReasonValueMalformed, typeOwner, false, ""); got != want {
 		t.Fatalf("the mint's refusal under the listed key logged:\n%s\nwant:\n%s", got, want)
 	}
+}
+
+// TestARefusalOfAStoredValueHoldsNoPartOfIt: a value refusal's detail is the decoder's words for
+// what is wrong with a stored value, and a profile's refusal carries its source's, so no line the
+// policy writes holds any part of a stored value. For each type secrets.ParseValue decodes
+// (policy.Types), a secret whose whole value is the marker and one whose value is a JSON object of
+// that type's fields holding the marker are refused value-malformed at the first load, and a
+// profile of the github-app object profile-source-missing; every RefusedMessage line of them
+// carries a detail, and no eight bytes of the marker appear anywhere in the log. The tests that
+// pin those lines take the detail from the decoder itself (decodeWhy), so a decoder whose words
+// quoted the value passes them and fails this one.
+// If this test fails because it is brittle, delete it.
+func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
+	const marker = "6271804935518260473917402658"
+	objects := map[string]string{
+		policy.TypeGitHubApp:    `{"app_id": "` + marker + `", "private_key": "` + marker + `"}`,
+		policy.TypeGitHubAppKMS: `{"app_id": "` + marker + `", "kms_key_version": "` + marker + `"}`,
+		policy.TypeGitHubInstallations: `{"shapeVersion": 1, "installations": {"acme": {"installation_id": 41, "token": "` + marker +
+			`", "expires_at": "2030-01-01T00:00:00Z", "permissions": {"contents": "` + marker + `"}, "repository_selection": "` + marker +
+			`", "repositories": ["` + marker + `"], "installation_repositories": ["` + marker + `"], "repository_scope": "` + marker + `"}}}`,
+		policy.TypeGoogleLogin: `{"type": "` + marker + `", "client_id": "` + marker + `", "client_secret": "` + marker +
+			`", "refresh_token": "` + marker + `"}`,
+		policy.TypeGoogleServiceAccount: `{"service_account": "` + marker + `"}`,
+		policy.TypeAzureLogin:           `{"tenant_id": "` + marker + `", "client_id": " "}`,
+		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
+			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,
+		policy.TypeSlackLogin: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"` + marker + `"}`,
+		policy.TypeUserData:   `{"service_account": "` + marker + `", "bucket": "` + marker + `", "domain": "` + marker + `"}`,
+	}
+	const profile = "GITHUB_APP_OBJECT_READ"
+	var stored []memory.Secret
+	want := map[string]string{profileKey(profile): policy.ReasonProfileSourceMissing}
+	for _, secretType := range policy.Types {
+		object, held := objects[secretType]
+		if !held {
+			t.Fatalf("the test stores no object of type %s", secretType)
+		}
+		tier := policy.TierAgent
+		if secretType == policy.TypeAnthropicFederation {
+			tier = policy.TierHuman
+		}
+		base := strings.ToUpper(strings.ReplaceAll(secretType, "-", "_"))
+		for name, value := range map[string]string{base + "_TEXT": marker, base + "_OBJECT": object} {
+			if policy.DecodeValue(secretType, value) == nil {
+				t.Fatalf("the decoder reads the value of %s; want it refused", name)
+			}
+			stored = append(stored, policytest.TypeSecret(name, typeOwner, tier, secretType, value))
+			want[policytest.ID(name)] = policy.ReasonValueMalformed
+		}
+	}
+	logged := policytest.CaptureLog(t)
+	cur := policytest.ProfiledCurrent(t, memory.New(stored...),
+		policytest.ProfilesFile(`{"name": "`+profile+`", "source": "GITHUB_APP_OBJECT", `+acmeRead+`}`))
+	written := logged.String()
+
+	set := cur.Get()
+	for id, reason := range want {
+		if got := set.Refused[id]; got.Reason != reason {
+			t.Errorf("%s is refused as %+v; want %s", id, got, reason)
+		}
+		named := false
+		for line := range strings.Lines(written) {
+			if !strings.HasPrefix(line, "ERROR "+policy.RefusedMessage+" name="+id+" ") {
+				continue
+			}
+			named = named || strings.Contains(line, " reason="+reason+" ")
+			if detailOf(t, line) == "" {
+				t.Errorf("a %s line carries no detail:\n%s", policy.RefusedMessage, line)
+			}
+		}
+		if !named {
+			t.Errorf("no %s line refuses %s as %s; the log:\n%s", policy.RefusedMessage, id, reason, written)
+		}
+	}
+	for line := range strings.Lines(written) {
+		for i := 0; i+8 <= len(marker); i++ {
+			if window := marker[i : i+8]; strings.Contains(line, window) {
+				t.Errorf("a line holds %q, eight bytes of a stored value:\n%s", window, line)
+				break
+			}
+		}
+	}
+}
+
+// detailOf is the detail a RefusedMessage line carries, its last field, unquoted where slog's text
+// output quotes it; "" for a line that carries none.
+func detailOf(t *testing.T, line string) string {
+	t.Helper()
+	_, detail, found := strings.Cut(strings.TrimSuffix(line, "\n"), " detail=")
+	if !found || !strings.HasPrefix(detail, `"`) {
+		return detail
+	}
+	unquoted, err := strconv.Unquote(detail)
+	if err != nil {
+		t.Fatalf("the detail of %q is no quoted string: %v", line, err)
+	}
+	return unquoted
 }

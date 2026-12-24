@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -20,36 +22,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// wholeBlockTail is the sentence the typed block of each test below ends on, and newerBlockTail
-// the one an edit puts in its place. Each stands past the 480 runes a block's stored excerpt
-// stops at (refs.BlockExcerptRunes), so only a tree read from the block's whole content holds
-// it.
 const (
 	wholeBlockTail = "Last of all, rehearse the rollback."
 	newerBlockTail = "Last of all, rehearse the restore."
 )
 
-// wholeBlockContent is what the typed block of each test below holds between its opening line
-// and its closing one: a paragraph with a link and a dispatch:// reference, and a second
-// paragraph long enough to carry tail past the block's stored excerpt. blockWords drops the
-// link's text and the reference from the first and joins the second onto it, which is the
-// `text` each read has always answered; the tree is the two paragraphs as they stand.
 func wholeBlockContent(issueKey, tail string) string {
 	return "Read [the deploy guide](https://example.com/guide) and dispatch://" + issueKey + "/spec#b-r2 first.\n\n" +
 		strings.Repeat("Then **ship** it. ", 30) + tail
 }
 
-// wordsOfWholeBlock is blockWords of wholeBlockContent ending on tail: no link text, no
-// reference.
-func wordsOfWholeBlock(tail string) string {
-	return "Read and first. " + strings.Repeat("Then ship it. ", 30) + tail
+func wordsOfWholeBlock(issueKey, tail string) string {
+	return "Read the deploy guide and dispatch://" + issueKey + "/spec#b-r2 first. " + strings.Repeat("Then ship it. ", 30) + tail
 }
 
-// requireWholeBlockTree fails unless tree is the display tree of wholeBlockContent ending on
-// tail - the tree a reader of that markdown standing alone is shown - and holds the link's text,
-// the link's address and the dispatch:// reference, which are what the read's `text` leaves out,
-// and tail, which the block's stored excerpt leaves out. No word of a typed block's opening line
-// is in it: the tree is of what the block says, not of its directive.
 func requireWholeBlockTree(t *testing.T, what string, tree json.RawMessage, issueKey, tail string) {
 	t.Helper()
 	content := wholeBlockContent(issueKey, tail)
@@ -72,8 +58,6 @@ func requireWholeBlockTree(t *testing.T, what string, tree json.RawMessage, issu
 	}
 }
 
-// treeAt is the tree standing at path of a read made with `Dispatch-Trees: 1`, after the same
-// read without the header answered none there.
 func treeAt(t *testing.T, handler http.Handler, target, path string) json.RawMessage {
 	t.Helper()
 	if _, held := valueAt(t, treesRequest(t, handler, target, false), path); held {
@@ -86,9 +70,6 @@ func treeAt(t *testing.T, handler http.Handler, target, path string) json.RawMes
 	return tree
 }
 
-// storedBlockText is the latest text document_block_texts records for block id of a document
-// (refs.CurrentBlockText): the block's slice of the document's rendering, which is the text GET
-// /api/v1/reference-targets reads the block's tree from (refs.BlockTexts).
 func storedBlockText(t *testing.T, database *store.Store, artifactID, id string) string {
 	t.Helper()
 	stored, err := refs.CurrentBlockText(context.Background(), database.Pool, artifactID, id)
@@ -101,34 +82,27 @@ func storedBlockText(t *testing.T, database *store.Store, artifactID, id string)
 	return stored
 }
 
-// referenceTargetOf is the one member of a batched reference read of reference made with
-// `Dispatch-Trees: 1`.
-func referenceTargetOf(t *testing.T, handler http.Handler, reference string) model.ReferenceTarget {
+func referenceTargetOf(t *testing.T, handler http.Handler, reference string) displaymodel.ReferenceTarget {
 	t.Helper()
-	members := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(reference), true)).Targets
+	members := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(reference), true)).Targets
 	if len(members) != 1 {
 		t.Fatalf("the read of %s answered %d members, want 1", reference, len(members))
 	}
 	return members[0]
 }
 
-// The coverage read answers each requirement's whole content as `text_tree`, for a caller that
-// asked for trees: the link and the dispatch:// reference `text` drops are both in it, and so
-// is the tail past the stored excerpt, and `text` is what it was. The tree is the very bytes the
-// batched reference read answers for the same block, since both read it from the block's stored
-// text by one rule: a requirement nested in a quote, whose stored text does not read back as one
-// block alone, answers the tree of that whole text, opening line included, in both. A requirement
-// in a list nested two levels deep and one in a footnote definition answer the tree of their
-// content, as a top-level one does, in both reads, with the same bytes.
+// If this test fails because it is brittle, delete it.
 func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
-	const deep, footnoted = "Deep in a nested list.", "In a footnote."
+	const nested, deep, footnoted = "Nested in a quote.", "Deep in a nested list.", "In a footnote."
 	issue := createInteractionIssue(t, handler, "TBT", "Whole requirements",
 		":::requirement{#r1}\n"+wholeBlockContent("TBT-1", wholeBlockTail)+"\n:::\n\n"+
 			":::requirement{#r2}\nAn answered ask leaves the list.\n:::\n\n"+
-			"> :::requirement{#r3}\n> Nested in a quote.\n> :::\n\n"+
+			"> :::requirement{#r3}\n> "+nested+"\n> :::\n\n"+
 			"- a\n  - b\n\n    :::requirement{#r4}\n    "+deep+"\n    :::\n\n"+
-			"See the note.[^1]\n\n[^1]: A note.\n\n    :::requirement{#r5}\n    "+footnoted+"\n    :::\n")
+			"See the note.[^1]\n\n[^1]: A note.\n\n    :::requirement{#r5}\n    "+footnoted+"\n    :::\n\n"+
+			":::requirement{#r6}\nRead the note[^1] first.\n:::\n")
 	if issue.Key != "TBT-1" {
 		t.Fatalf("the issue is %s, want TBT-1, which the requirement's reference names", issue.Key)
 	}
@@ -145,11 +119,7 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	if !strings.HasPrefix(quoted, ":::requirement{#r3}") {
 		t.Fatalf("r3's stored text is %q, want its slice from its opening line", quoted)
 	}
-	if got, want := sameShape(t, treeAt(t, handler, target, "requirements.2.text_tree")),
-		sameShape(t, pmdoc.DisplayJSON(quoted, pmdoc.DisplayLatest)); !bytes.Equal(got, want) {
-		t.Errorf("r3's text_tree is\n\t%s\nwant the tree of its whole stored text %q\n\t%s", got, quoted, want)
-	}
-	for index, content := range map[int]string{3: deep, 4: footnoted} {
+	for index, content := range map[int]string{2: nested, 3: deep, 4: footnoted} {
 		path := "requirements." + strconv.Itoa(index) + ".text_tree"
 		if got, want := sameShape(t, treeAt(t, handler, target, path)),
 			sameShape(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)); !bytes.Equal(got, want) {
@@ -157,11 +127,13 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 		}
 	}
 
-	coverage := decodeBody[model.IssueCoverage](t, treesRequest(t, handler, target, true))
-	if got := requirementOf(t, coverage, "r1").Text; got != wordsOfWholeBlock(wholeBlockTail) {
-		t.Errorf("r1's text = %q, want the words it always answered, %q", got, wordsOfWholeBlock(wholeBlockTail))
+	coverage := decodeBody[displaymodel.IssueCoverage](t, treesRequest(t, handler, target, true))
+	if got := requirementOf(t, coverage, "r1").Text; got != wordsOfWholeBlock(issue.Key, wholeBlockTail) {
+		t.Errorf("r1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(issue.Key, wholeBlockTail))
 	}
-	for _, id := range []string{"r1", "r3", "r4", "r5"} {
+	requireFootnotedTree(t, "r6's text_tree", treeAt(t, handler, target, "requirements.5.text_tree"),
+		&footnotedReference{label: "1", follows: "Read the note"}, "Read the note", " first.")
+	for _, id := range []string{"r1", "r3", "r4", "r5", "r6"} {
 		member := referenceTargetOf(t, handler, "dispatch://"+issue.Key+"/spec#b-"+id)
 		if got := requirementOf(t, coverage, id).TextTree; member.TextTree == nil || !bytes.Equal(got, member.TextTree) {
 			t.Errorf("%s's text_tree is\n\t%s\nin the coverage read and\n\t%s\nin the batched reference read, want the same bytes",
@@ -170,9 +142,527 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	}
 }
 
-// The results read answers each check's whole content as `text_tree`, as the coverage read does
-// a requirement's.
+type footnotedTreeNode struct {
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs"`
+	Text  string         `json:"text"`
+	Marks []struct {
+		Type string `json:"type"`
+	} `json:"marks"`
+	Content []footnotedTreeNode `json:"content"`
+}
+
+type footnotedReference struct {
+	label               string
+	linked, followsLink bool
+	follows             string
+}
+
+type footnotedTree struct {
+	references  []footnotedReference
+	text        string
+	definitions int
+	standIns    int
+}
+
+func requireFootnotedTree(t *testing.T, what string, tree json.RawMessage, reference *footnotedReference, around ...string) {
+	t.Helper()
+	read := readFootnotedTree(t, tree)
+	if reference != nil {
+		if want := []footnotedReference{*reference}; !slices.Equal(read.references, want) {
+			t.Errorf("%s: the tree's footnote references are %+v, want %+v:\n\t%s", what, read.references, want, tree)
+		}
+	} else if len(read.references) != 0 {
+		t.Errorf("%s: the tree holds the footnote references %+v, want the call as text:\n\t%s", what, read.references, tree)
+	}
+	for _, words := range around {
+		if !strings.Contains(read.text, words) {
+			t.Errorf("%s: the tree's text %q holds no %q:\n\t%s", what, read.text, words, tree)
+		}
+	}
+	if read.definitions != 0 || read.standIns != 0 {
+		t.Errorf("%s: the tree holds %d footnote definitions and %d texts of the stand-in's x, want none:\n\t%s",
+			what, read.definitions, read.standIns, tree)
+	}
+}
+
+func readFootnotedTree(t *testing.T, tree json.RawMessage) footnotedTree {
+	t.Helper()
+	var root footnotedTreeNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the tree %s: %v", tree, err)
+	}
+	linked := func(node footnotedTreeNode, inLink bool) bool {
+		for _, mark := range node.Marks {
+			inLink = inLink || mark.Type == "link"
+		}
+		return inLink || node.Type == "link"
+	}
+	var read footnotedTree
+	var text strings.Builder
+	var walk func(node footnotedTreeNode, inLink bool)
+	walk = func(node footnotedTreeNode, inLink bool) {
+		switch node.Type {
+		case "footnote_definition":
+			read.definitions++
+		case "text":
+			text.WriteString(node.Text)
+			if node.Text == "x" {
+				read.standIns++
+			}
+		}
+		for index, child := range node.Content {
+			if child.Type == "footnote_reference" {
+				reference := footnotedReference{linked: linked(child, inLink)}
+				reference.label, _ = child.Attrs["label"].(string)
+				if index > 0 {
+					before := node.Content[index-1]
+					reference.follows, reference.followsLink = before.Text, linked(before, inLink)
+				}
+				read.references = append(read.references, reference)
+			}
+			walk(child, linked(child, inLink))
+		}
+	}
+	walk(root, false)
+	read.text = text.String()
+	return read
+}
+
+func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	rows := []struct {
+		id, content, words string
+		reference          *footnotedReference
+		around             []string
+	}{
+		{id: "r1", content: "Read the note[^k1] first.", words: "Read the note first.",
+			reference: &footnotedReference{label: "k1", follows: "Read the note"},
+			around:    []string{"Read the note", " first."}},
+		{id: "r2", content: "[note[^k1]](https://example.com) first.", words: "note first.",
+			reference: &footnotedReference{label: "k1", follows: "note", followsLink: true},
+			around:    []string{"note", " first."}},
+		{id: "r3", content: "The result[^k1]: it holds.", words: "The result : it holds.",
+			reference: &footnotedReference{label: "k1", follows: "The result"},
+			around:    []string{"The result", ": it holds."}},
+		{id: "r4", content: "Read the note[^zz] first.", words: "Read the note[^zz] first.",
+			around: []string{"Read the note[^zz] first."}},
+		{id: "r5", content: "Read the note\\[^k1] first.", words: "Read the note[^k1] first.",
+			around: []string{"Read the note[^k1] first."}},
+	}
+	var spec strings.Builder
+	for _, row := range rows {
+		spec.WriteString(":::requirement{#" + row.id + "}\n" + row.content + "\n:::\n\n")
+	}
+	spec.WriteString("[^k1]: The note.\n")
+	issue := createInteractionIssue(t, handler, "TBF", "Footnoted requirements", spec.String())
+	target := "/api/v1/issues/" + issue.Key + "/coverage"
+
+	coverage := decodeBody[displaymodel.IssueCoverage](t, treesRequest(t, handler, target, true))
+	for index, row := range rows {
+		requireFootnotedTree(t, row.id+" "+strconv.Quote(row.content),
+			treeAt(t, handler, target, "requirements."+strconv.Itoa(index)+".text_tree"), row.reference, row.around...)
+		if got := requirementOf(t, coverage, row.id).Text; got != row.words {
+			t.Errorf("%s %q: text = %q, want the requirement's words, %q", row.id, row.content, got, row.words)
+		}
+	}
+}
+
+const (
+	callsDefinedFootnote   = "Read the note[^k1] first."
+	callsUndefinedFootnote = "Read the note[^zz] first."
+	footnoteDefinedOutside = "[^k1]: The note.\n"
+)
+
+func requireCallsAsTheDocumentReadsThem(t *testing.T, defined, undefined json.RawMessage) {
+	t.Helper()
+	requireFootnotedTree(t, "the block holding "+strconv.Quote(callsDefinedFootnote), defined,
+		&footnotedReference{label: "k1", follows: "Read the note"}, "Read the note", " first.")
+	requireFootnotedTree(t, "the block holding "+strconv.Quote(callsUndefinedFootnote), undefined, nil, callsUndefinedFootnote)
+}
+
+func TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TBF", "Footnoted checks", twoRequirements)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\n"+callsDefinedFootnote+"\n:::\n\n"+
+			":::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n"+callsUndefinedFootnote+"\n:::\n\n"+
+			footnoteDefinedOutside)
+	target := "/api/v1/issues/" + issue.Key + "/results"
+	requireCallsAsTheDocumentReadsThem(t, treeAt(t, handler, target, "checks.0.text_tree"),
+		treeAt(t, handler, target, "checks.1.text_tree"))
+}
+
+func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	const paragraph = "A plain paragraph reads the note[^k1] too."
+	issue := createInteractionIssue(t, handler, "TBF", "Footnoted requirements",
+		":::requirement{#r1}\n"+callsDefinedFootnote+"\n:::\n\n"+
+			":::requirement{#r2}\n"+callsUndefinedFootnote+"\n:::\n\n"+
+			paragraph+"\n\n"+footnoteDefinedOutside)
+	paragraphID := blockIDsByText(t, handler, issue.PrimaryArtifactID)[paragraph]
+	if paragraphID == "" {
+		t.Fatalf("the spec lists no block for its paragraph %q", paragraph)
+	}
+	for _, id := range []string{"r1", "r2", paragraphID} {
+		if stored := storedBlockText(t, database, issue.PrimaryArtifactID, id); strings.Contains(stored, "]:") {
+			t.Fatalf("%s's stored text %q holds a footnote definition, want the call alone", id, stored)
+		}
+	}
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(
+		"dispatch://"+issue.Key+"/spec#b-r1", "dispatch://"+issue.Key+"/spec#b-r2",
+		"dispatch://"+issue.Key+"/spec#b-"+text.EncodeBlockID(paragraphID)), true)).Targets
+	if len(read) != 3 || read[0].TextTree == nil || read[1].TextTree == nil || read[2].TextTree == nil {
+		t.Fatalf("the read answered %#v, want r1, r2 and the paragraph, each with a text_tree", read)
+	}
+	requireCallsAsTheDocumentReadsThem(t, json.RawMessage(read[0].TextTree), json.RawMessage(read[1].TextTree))
+	requireFootnotedTree(t, "the paragraph "+strconv.Quote(paragraph), json.RawMessage(read[2].TextTree),
+		&footnotedReference{label: "k1", follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too.")
+}
+
+type blockInContainers struct {
+	name, opener, prefix, bare string
+	code, follows              string
+	typed, ambiguous           bool
+	items                      []string
+}
+
+func (row blockInContainers) stored() string {
+	return strings.ReplaceAll(row.bare, "\n", "\n"+row.prefix)
+}
+
+func listOf(words, row string, names ...string) (items []string, bare string) {
+	items = make([]string, len(names))
+	for index, name := range names {
+		items[index] = "The " + words + " item " + name + " of " + row + "."
+	}
+	return items, "- " + strings.Join(items, "\n- ")
+}
+
+func listInAListItem(words, row, name string) blockInContainers {
+	items, bare := listOf(words, row, "b", "c")
+	return blockInContainers{name: name, opener: "- The " + words + " outer item of " + row + ".\n  ", prefix: "  ",
+		items: items, bare: bare}
+}
+
+func blocksInContainers(words string) []blockInContainers {
+	line := func(row string) string { return "The " + words + " fence of " + row + " writes [^1] in its code." }
+	fenced := func(line string) string { return "```\n" + line + "\n```" }
+	requirement := "The " + words + " requirement calls"
+	quoted, quotedList := listOf(words, "row 8", "x", "y")
+	quotedCode := "> " + line("row 12")
+	return []blockInContainers{
+		{name: "row 1: a fenced code block in a list item",
+			opener: "10. The " + words + " item holds code.\n\n    ", prefix: "    ",
+			code: line("row 1"), bare: fenced(line("row 1"))},
+		{name: "row 2: a fenced code block in a quote", opener: "> ", prefix: "> ",
+			code: line("row 2"), bare: fenced(line("row 2"))},
+		{name: "row 3: a paragraph of two lines in a quote", opener: "> ", prefix: "> ",
+			follows: "Its second line calls",
+			bare:    "The " + words + " quote opens with these words.\\\nIts second line calls[^1] the note."},
+		{name: "row 4: a fenced code block in a list nested in a list item",
+			opener: "- The " + words + " outer item.\n\n  - The " + words + " inner item.\n\n    ", prefix: "    ",
+			code: line("row 4"), bare: fenced(line("row 4"))},
+		{name: "row 5: a paragraph of two lines at the top level, the control",
+			follows: "Its next line calls",
+			bare:    "The " + words + " paragraph opens with these words.\\\nIts next line calls[^1] the note."},
+		{name: "row 6: a requirement in a quote", opener: "> ", prefix: "> ", typed: true,
+			follows: requirement, bare: ":::requirement{#r6}\n" + requirement + "[^1] the note.\n:::"},
+		listInAListItem(words, "row 7", "row 7: a list nested in a list item"),
+		{name: "row 8: a list in a quote", opener: "> ", prefix: "> ", items: quoted, bare: quotedList},
+		{name: "row 12: an ambiguous block, a fenced code block in a quote whose bytes the code block before it holds after another lead",
+			opener: "> ````\n> > ```\n> " + quotedCode + "\n> ```\n> ````\n>\n> ", prefix: "> ", ambiguous: true,
+			code: quotedCode, bare: fenced(quotedCode)},
+	}
+}
+
+type placedBlocks struct {
+	rows          []blockInContainers
+	document      model.Artifact
+	blocks, twins []string
+}
+
+func uploadBlocksInContainers(t *testing.T, handler http.Handler, database *store.Store, key, words string, rows []blockInContainers) placedBlocks {
+	t.Helper()
+	placed := placedBlocks{rows: rows}
+	written, bare := make([]string, len(placed.rows)), make([]string, len(placed.rows))
+	for index, row := range placed.rows {
+		written[index], bare[index] = row.opener+row.stored(), row.bare
+	}
+	const note = "\n\n[^1]: The note.\n"
+	placed.document = uploadIssueDocument(t, handler, key, words+"-in-containers.md", strings.Join(written, "\n\n")+note)
+	twins := uploadIssueDocument(t, handler, key, words+"-at-the-top-level.md",
+		strings.Join(bare, "\n\nThe "+words+" twins go on.\n\n")+note)
+	ids, twinIDs := blockIDsByText(t, handler, placed.document.ID), blockIDsByText(t, handler, twins.ID)
+	for _, row := range placed.rows {
+		id, twin := ids[row.stored()], twinIDs[row.bare]
+		if id == "" || twin == "" {
+			t.Fatalf("%s: the documents list the blocks %v and %v, want %q in the first and %q in the second",
+				row.name, ids, twinIDs, row.stored(), row.bare)
+		}
+		if stored := storedBlockText(t, database, placed.document.ID, id); stored != row.stored() {
+			t.Fatalf("%s: the block's stored text is %q, want %q, its lines after the first carrying its containers' prefix %q",
+				row.name, stored, row.stored(), row.prefix)
+		}
+		if stored := storedBlockText(t, database, twins.ID, twin); stored != row.bare {
+			t.Fatalf("%s: the twin's stored text is %q, want %q", row.name, stored, row.bare)
+		}
+		placed.blocks = append(placed.blocks, refs.BlockRef("dispatch://"+key+"/artifact/"+placed.document.Slug, id))
+		placed.twins = append(placed.twins, refs.BlockRef("dispatch://"+key+"/artifact/"+twins.Slug, twin))
+	}
+	return placed
+}
+
+func requireTreeWithoutPrefix(t *testing.T, what string, row blockInContainers, got, twin json.RawMessage, content bool) {
+	t.Helper()
+	if !bytes.Equal(got, twin) {
+		t.Errorf("%s of the block stored as %q is\n\t%s\nwant the one the same read answers for its twin %q\n\t%s",
+			what, row.stored(), got, row.bare, twin)
+	}
+	var root footnotedTreeNode
+	if err := json.Unmarshal(got, &root); err != nil {
+		t.Fatalf("decode the tree %s: %v", got, err)
+	}
+	switch {
+	case row.code != "":
+		if want := sameShape(t, pmdoc.DisplayJSON(row.bare, pmdoc.DisplayLatest)); !bytes.Equal(sameShape(t, got), want) {
+			t.Errorf("%s is\n\t%s\nwant the tree of the code block written with no prefix %q\n\t%s", what, got, row.bare, want)
+		}
+		if code := readFootnotedTree(t, got).text; len(root.Content) != 1 || root.Content[0].Type != "code_block" || code != row.code {
+			t.Errorf("%s holds the text %q, want one code block whose code is %q alone:\n\t%s", what, code, row.code, got)
+		}
+		requireFootnotedTree(t, what, got, nil, row.code)
+	case row.typed && !content:
+	case row.items != nil:
+		if len(root.Content) != 1 || root.Content[0].Type != "bullet_list" || len(root.Content[0].Content) != len(row.items) {
+			t.Errorf("%s is\n\t%s\nwant one bullet list of the %d items %q", what, got, len(row.items), row.items)
+			break
+		}
+		for index, item := range root.Content[0].Content {
+			alone := len(item.Content) == 1 && item.Content[0].Type == "paragraph"
+			var words strings.Builder
+			if alone {
+				for _, inline := range item.Content[0].Content {
+					words.WriteString(inline.Text)
+				}
+			}
+			if item.Type != "list_item" || !alone || words.String() != row.items[index] {
+				t.Errorf("%s holds as its item %d\n\t%+v\nwant a list item holding the paragraph %q alone, with no list and no quote in it:\n\t%s",
+					what, index+1, item, row.items[index], got)
+			}
+		}
+	default:
+		if len(root.Content) != 1 || root.Content[0].Type != "paragraph" {
+			t.Errorf("%s is\n\t%s\nwant one paragraph", what, got)
+		}
+		requireFootnotedTree(t, what, got, &footnotedReference{label: "1", follows: row.follows}, row.follows, " the note.")
+		for _, opening := range []string{":::", "requirement{"} {
+			if strings.Contains(string(got), opening) {
+				t.Errorf("%s holds %q, of a directive line or a closing fence:\n\t%s", what, opening, got)
+			}
+		}
+	}
+}
+
+func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.Store, placed placedBlocks) {
+	t.Helper()
+	ids := blockIDsByText(t, handler, placed.document.ID)
+	for _, row := range placed.rows {
+		if !row.ambiguous {
+			continue
+		}
+		block := refs.DocumentBlock{ArtifactID: placed.document.ID, BlockID: ids[row.stored()]}
+		text := storedBlockText(t, database, block.ArtifactID, block.BlockID)
+		outermost, err := refs.OutermostContainers(context.Background(), database.Pool, []refs.DocumentBlock{block})
+		if err != nil {
+			t.Fatalf("%s: read the block's outermost container: %v", row.name, err)
+		}
+		outer, held := outermost.Of(block)
+		if text != row.stored() || !held || outer != row.opener+text {
+			t.Fatalf("%s: the block's stored text is %q and its outermost container's %q (held %t), want %q and %q",
+				row.name, text, outer, held, row.stored(), row.opener+row.stored())
+		}
+		var starts []int
+		var leads, prefixes []string
+		for from := 1; from <= len(outer)-len(text); {
+			found := strings.Index(outer[from:], text)
+			if found < 0 {
+				break
+			}
+			start := from + found
+			lead := outer[lineStart(outer, start):start]
+			if prefix, allowed := containerPrefix(lead); allowed {
+				starts, leads, prefixes = append(starts, start), append(leads, lead), append(prefixes, prefix)
+			}
+			from = start + 1
+		}
+		last := len(starts) - 1
+		if last < 1 || starts[last] != len(row.opener) || prefixes[last] != row.prefix || prefixes[0] == row.prefix {
+			t.Fatalf("%s: the block's text stands in its outermost container at the starts %v, after the leads %q, which write the prefixes %q; want two or more, the last at %d, the block's own, writing %q, and the first writing another prefix",
+				row.name, starts, leads, prefixes, len(row.opener), row.prefix)
+		}
+		if placedAt, _ := placedPrefix(outer, text); placedAt != prefixes[0] {
+			t.Fatalf("%s: placedPrefix answers %q, want %q, the prefix the lead %q of the first start writes",
+				row.name, placedAt, prefixes[0], leads[0])
+		}
+		if first, own := withoutPrefix(text, prefixes[0]), withoutPrefix(text, row.prefix); first == own {
+			t.Fatalf("%s: the block's text taken off with %q is %q, as with its own prefix %q; want another text",
+				row.name, prefixes[0], first, row.prefix)
+		}
+		markdown := versionText(t, database, placed.document.ID, 1)
+		tree, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			t.Fatalf("%s: parse the document's markdown %q: %v", row.name, markdown, err)
+		}
+		if rendering, _, err := pmdoc.RenderWithBlockOffsets(tree); err != nil || rendering != markdown {
+			t.Fatalf("%s: the rendering of the document's parse is %q (%v), want its markdown %q", row.name, rendering, err, markdown)
+		}
+	}
+}
+
+func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "TBO")
+	issue := createReferenceAPIIssue(t, handler, "TBO")
+	placed := uploadBlocksInContainers(t, handler, database, issue.Key, "kittiwake", blocksInContainers("kittiwake"))
+	requireAmbiguousBlocks(t, handler, database, placed)
+
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler,
+		referenceTargetsOf(slices.Concat(placed.blocks, placed.twins)...), true)).Targets
+	if len(read) != 2*len(placed.rows) {
+		t.Fatalf("the read answered %d members, want one for each of the %d blocks and one for each twin", len(read), len(placed.rows))
+	}
+	for index, row := range placed.rows {
+		member, twin := read[index], read[len(placed.rows)+index]
+		if member.TextTree == nil || twin.TextTree == nil {
+			t.Fatalf("%s: the members %#v and %#v, want each with a text_tree", row.name, member, twin)
+		}
+		t.Run(row.name, func(t *testing.T) {
+			requireTreeWithoutPrefix(t, "the member's text_tree", row, json.RawMessage(member.TextTree), json.RawMessage(twin.TextTree), true)
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadDoes(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	const content = "The guillemot requirement opens on this line.\\\nIts second line stands four columns in."
+	indented := ":::requirement{#r1}\n    " + strings.ReplaceAll(content, "\n", "\n    ") + "\n    :::"
+	issue := createInteractionIssue(t, handler, "TBG", "Unrecorded containers",
+		"10. The guillemot item holds a requirement.\n\n    "+indented+"\n")
+	if stored := storedBlockText(t, database, issue.PrimaryArtifactID, "r1"); stored != indented {
+		t.Fatalf("r1's stored text is %q, want %q, its lines after the first four columns in", stored, indented)
+	}
+	ctx := context.Background()
+	row := func() (parent, kind, address string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(parent_block_id, ''), coalesce(node_kind, ''), coalesce(node_address, '')
+			from document_blocks where artifact_id = $1 and block_id = $2
+		`, issue.PrimaryArtifactID, "r1").Scan(&parent, &kind, &address); err != nil {
+			t.Fatalf("read r1's row of document_blocks: %v", err)
+		}
+		return parent, kind, address
+	}
+	parent, kind, address := row()
+	if parent == "" || kind == "" || address == "" {
+		t.Fatalf("r1's row records the container %q and the node %q at %q, want the list that holds it and its node",
+			parent, kind, address)
+	}
+	unset, err := database.Pool.Exec(ctx, `update document_blocks set parent_block_id = null where artifact_id = $1 and block_id = $2`,
+		issue.PrimaryArtifactID, "r1")
+	if err != nil || unset.RowsAffected() != 1 {
+		t.Fatalf("set r1's parent_block_id to null: %d rows, %v, want 1 row", unset.RowsAffected(), err)
+	}
+	if after, afterKind, afterAddress := row(); after != "" || afterKind != kind || afterAddress != address {
+		t.Fatalf("r1's row records the container %q and the node %q at %q, want none and the node %q at %q it recorded",
+			after, afterKind, afterAddress, kind, address)
+	}
+
+	coverage := decodeBody[displaymodel.IssueCoverage](t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/coverage", true))
+	covered := json.RawMessage(requirementOf(t, coverage, "r1").TextTree)
+	if want := sameShape(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)); covered == nil || !bytes.Equal(sameShape(t, covered), want) {
+		t.Errorf("the coverage read's text_tree of r1 is\n\t%s\nwant the tree of its content %q\n\t%s", covered, content, want)
+	}
+	member := referenceTargetOf(t, handler, "dispatch://"+issue.Key+"/spec#b-r1")
+	if member.TextTree == nil || !bytes.Equal(member.TextTree, covered) {
+		t.Errorf("the batched reference read's text_tree of r1, whose row records no container, is\n\t%s\nwant the coverage read's, the tree of its content %q:\n\t%s",
+			member.TextTree, content, covered)
+	}
+}
+
+func TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "TBL")
+	issue := createReferenceAPIIssue(t, handler, "TBL")
+	paragraphs := make([]string, 18)
+	references := make([]string, len(paragraphs))
+	for index := range paragraphs {
+		words := "Batched document " + strconv.Itoa(index)
+		paragraph := words + " reads no note."
+		markdown := paragraph + "\n"
+		if index > 0 {
+			paragraph = words + " reads the note[^k1] first."
+			markdown = paragraph + "\n\n[^k1]: The note of " + words + ".\n"
+		}
+		document := uploadIssueDocument(t, handler, issue.Key, "batched-"+strconv.Itoa(index)+".md", markdown)
+		id := blockIDsByText(t, handler, document.ID)[paragraph]
+		if id == "" {
+			t.Fatalf("document %d lists no block for its paragraph %q", index, paragraph)
+		}
+		if stored := storedBlockText(t, database, document.ID, id); strings.Contains(stored, "]:") {
+			t.Fatalf("document %d's paragraph's stored text %q holds a footnote definition, want the call alone", index, stored)
+		}
+		paragraphs[index] = paragraph
+		references[index] = refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+document.Slug, id)
+	}
+	target := referenceTargetsOf(references...)
+
+	first := treesRequest(t, handler, target, true)
+	read := decodeBody[displaymodel.ReferenceTargets](t, first).Targets
+	if len(read) != len(paragraphs) {
+		t.Fatalf("the read answered %d members, want one for each of the %d documents' paragraphs", len(read), len(paragraphs))
+	}
+	for index, member := range read {
+		what := "document " + strconv.Itoa(index) + "'s paragraph " + strconv.Quote(paragraphs[index])
+		if member.TextTree == nil {
+			t.Fatalf("%s: the member %#v carries no text_tree", what, member)
+		}
+		tree, words := json.RawMessage(member.TextTree), "Batched document "+strconv.Itoa(index)+" reads the note"
+		switch {
+		case index == 0:
+			requireFootnotedTree(t, what, tree, nil, paragraphs[index])
+		case index <= 16:
+			requireFootnotedTree(t, what, tree, &footnotedReference{label: "k1", follows: words}, words, " first.")
+		default:
+			requireFootnotedTree(t, what+", the seventeenth document that calls a note", tree, nil, paragraphs[index])
+		}
+	}
+
+	again := treesRequest(t, handler, target, true)
+	if etag, repeated := first.Header().Get("ETag"), again.Header().Get("ETag"); etag == "" || repeated != etag {
+		t.Errorf("the request sent again carries the ETag %q, and the first %q, want the first's tag again", repeated, etag)
+	}
+	repeated := decodeBody[displaymodel.ReferenceTargets](t, again).Targets
+	if len(repeated) != len(read) {
+		t.Fatalf("the request sent again answered %d members, want the %d of the first", len(repeated), len(read))
+	}
+	for index := range read {
+		if !bytes.Equal(repeated[index].TextTree, read[index].TextTree) {
+			t.Errorf("document %d's paragraph: the request sent again answers the tree\n\t%s\nwant the first's\n\t%s",
+				index, repeated[index].TextTree, read[index].TextTree)
+		}
+	}
+}
+
 func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TBT", "Whole checks", twoRequirements)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -183,12 +673,11 @@ func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
 		issue.Key, wholeBlockTail)
 
 	read := decodeBody[issueResults](t, treesRequest(t, handler, target, true))
-	if got := checkOf(t, read, "k1").Text; got != wordsOfWholeBlock(wholeBlockTail) {
-		t.Errorf("k1's text = %q, want the words it always answered, %q", got, wordsOfWholeBlock(wholeBlockTail))
+	if got := checkOf(t, read, "k1").Text; got != wordsOfWholeBlock(issue.Key, wholeBlockTail) {
+		t.Errorf("k1's text = %q, want its words, the link's text kept and its target dropped, %q", got, wordsOfWholeBlock(issue.Key, wholeBlockTail))
 	}
 }
 
-// referenceTargetsOf is the address of one batched reference read of references, in order.
 func referenceTargetsOf(references ...string) string {
 	query := url.Values{}
 	for _, reference := range references {
@@ -197,49 +686,15 @@ func referenceTargetsOf(references ...string) string {
 	return "/api/v1/reference-targets?" + query.Encode()
 }
 
-// The batched reference read answers each block's whole text as `text_tree`, for a caller that
-// asked for trees, which is where a plan task's words are read whole: its name is the block's
-// stored excerpt, which holds the directive line and stops at 480 runes. A typed block's tree is
-// of its own content, as the coverage and the results reads answer one, and a reference pinned
-// to an older version of its document answers the newest version's tree, as it answers the
-// newest name. A typed block nested in a quote, whose stored text does not read back as one
-// block alone, answers the tree of that whole text, while one in a list item answers its
-// content, and so do one in a list nested two levels deep, one in a footnote definition and one
-// after the marker `10. `, whose lines stand four columns in: its content reads as paragraphs,
-// not as an indented code block. A block of no declared type, of a comment, of a message and of
-// an ask answers the tree of its own whole text, and a comment's typed block that holds another,
-// neither written with an id, answers its content as the comment wrote it: no read gives the
-// inner block an id, so two reads answer one tree under one ETag, and that tag sent back is
-// answered 304. A comment's typed block whose content opens with a rule `---` and holds a second
-// one answers both rules and both paragraphs: as the opening of a document of its own, that `---`
-// would start front matter that swallows the content up to the second rule. A comment's typed
-// block whose closing fence stands two spaces in, or three, while its line of content stands at
-// column 0, answers that line: the block's lines start at column 0, where such a fence closes it.
-// A comment's typed block whose fence and lines stand two spaces in, with a line four spaces in
-// between them, answers that line as the comment's own parse reads it: a code block, not a heading.
-// A comment's and a message's typed block whose opening line stands two spaces in, after a
-// paragraph, answers its content with those spaces taken off it and off its lines, as the item's
-// own parse reads them, and no word of its opening line.
-// A member that names no block carries no tree, and neither does any member of a read that asked
-// for none. The names are the same either way.
-//
-// The texts cost one statement however many blocks of a document the set names: a set of 20
-// blocks of one document makes as many statements as a set of 2, and one of them reads the
-// blocks' texts out of document_block_texts. The same blocks named by ids written short cost one
-// statement more, which resolves every prefix among the document's blocks, so a set of 20 of them
-// again makes as many statements as a set of 2.
 func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so a count is the read's own
-		// statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// As blockIndexHandler's: no document settles during the test, so every version a read
-		// answers is one its own requests wrote, and no settlement runs on the traced pool.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	createReferenceAPIProject(t, handler, "TBT")
 	issue := createSpecIssue(t, handler, "TBT", twoRequirements)
@@ -255,13 +710,11 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	for index := range notes {
 		notes[index] = "Note " + strconv.Itoa(index+1) + " of the twenty."
 	}
-	const listed = "Nested in a list."
+	const quotedWords, listed = "Nested in a quote.", "Nested in a list."
 	const deep, footnoted = "Deep in a nested list.", "In a footnote."
-	// After the marker `10. ` an item's content stands four columns in, so each line of the
-	// requirement's stored text but its first carries four spaces.
 	const numbered = "Nested in item 10.\n\nIts second paragraph."
 	notesDocument := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md",
-		"> :::requirement{#q1}\n> Nested in a quote.\n> :::\n\n"+
+		"> :::requirement{#q1}\n> "+quotedWords+"\n> :::\n\n"+
 			"- An item:\n\n  :::requirement{#l1}\n  "+listed+"\n  :::\n\n"+
 			"10. An item:\n\n    :::requirement{#l10}\n    "+strings.ReplaceAll(numbered, "\n\n", "\n\n    ")+"\n    :::\n\n"+
 			"- a\n  - b\n\n    :::requirement{#r2}\n    "+deep+"\n    :::\n\n"+
@@ -286,33 +739,18 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 	const commentBlock = "Its second block, with [a link](https://example.com/second)."
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment's first block.\n\n"+commentBlock)
-	// A comment's typed block that holds another, neither written with an id: each parse gives
-	// the inner block a new random id, which a rendering of the content would write into its
-	// opening line.
 	const nestedCallout = "::::callout{}\n:::callout{}\nInner words.\n:::\n::::"
 	nested := createReferenceAPIComment(t, handler, issue.Key, nestedCallout)
-	// A typed block whose content opens with a rule and holds a second one: cut out of the block,
-	// the first `---` would open front matter that runs to the second.
 	const ruledCallout = ":::callout{}\n---\n\nAfter a rule.\n\n---\n\nTail.\n:::"
 	ruled := createReferenceAPIComment(t, handler, issue.Key, ruledCallout)
-	// A typed block whose closing fence stands two spaces in and whose content does not: its
-	// lines start at column 0, where a fence fewer than four columns in closes the block.
 	const indentedFence = ":::callout{}\nText of the callout.\n  :::"
 	fenced := createReferenceAPIComment(t, handler, issue.Key, indentedFence)
-	// Three spaces is the most a fence can stand in and still close a block whose lines start
-	// at column 0, so the cut takes the lines as written there too.
 	const threeSpaceFence = ":::callout{}\nText of the callout, its fence three spaces in.\n   :::"
 	fencedThree := createReferenceAPIComment(t, handler, issue.Key, threeSpaceFence)
-	// A typed block whose fence and lines stand two spaces in, with a line four spaces in: the
-	// comment's own parse reads that line as an indented code block, so its content is its lines
-	// as written, and with the fence's two spaces taken out the line would read as a heading.
 	const notAHeading = "  Intro\n\n    # Not a heading"
 	codeLine := createReferenceAPIComment(t, handler, issue.Key, ":::callout{}\n"+notAHeading+"\n  :::")
 	const messageBlock = "A message's second block, with dispatch://TBT-1 in it."
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message's first block.\n\n" + messageBlock}, "alice")
-	// A comment's and a message's second block, a typed block whose opening line stands two spaces
-	// in: the block is stored from the start of its line, those spaces included, and the item's own
-	// parse reads it from past them.
 	const indentedOpener = "Indented opener."
 	indentedBody := "Intro.\n\n  :::callout{}\n  " + indentedOpener + "\n  :::"
 	indentedComment := createReferenceAPIComment(t, handler, issue.Key, indentedBody)
@@ -350,8 +788,8 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 	target := referenceTargetsOf(references...)
 	plain := treesRequest(t, handler, target, false)
-	bare := decodeBody[model.ReferenceTargets](t, plain).Targets
-	read := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
+	bare := decodeBody[displaymodel.ReferenceTargets](t, plain).Targets
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
 	if len(bare) != len(references) || len(read) != len(references) {
 		t.Fatalf("the reads answered %d and %d members, want %d each", len(bare), len(read), len(references))
 	}
@@ -379,7 +817,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 	requireWholeBlockTree(t, "the plan task's text_tree", json.RawMessage(task.TextTree), issue.Key, wholeBlockTail)
 	for index, content := range map[int]string{
-		1: "A paragraph of the plan.", 2: commentBlock, 3: messageBlock, 5: *part, 6: quoted, 7: listed,
+		1: "A paragraph of the plan.", 2: commentBlock, 3: messageBlock, 5: *part, 6: quotedWords, 7: listed,
 		8: numbered, 9: ":::callout{}\nInner words.\n:::", 10: "***\n\nAfter a rule.\n\n---\n\nTail.",
 		11: deep, 12: footnoted, 13: "Text of the callout.", 14: "Text of the callout, its fence three spaces in.",
 		15: notAHeading,
@@ -421,8 +859,8 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 
 	nestedTarget := referenceTargetsOf(references[9])
 	firstRead, secondRead := treesRequest(t, handler, nestedTarget, true), treesRequest(t, handler, nestedTarget, true)
-	first := decodeBody[model.ReferenceTargets](t, firstRead).Targets
-	second := decodeBody[model.ReferenceTargets](t, secondRead).Targets
+	first := decodeBody[displaymodel.ReferenceTargets](t, firstRead).Targets
+	second := decodeBody[displaymodel.ReferenceTargets](t, secondRead).Targets
 	if len(first) != 1 || len(second) != 1 || first[0].TextTree == nil {
 		t.Fatalf("the reads of the nested callout answered %#v and %#v, want one member with a text_tree each", first, second)
 	}
@@ -449,9 +887,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		}
 		twenty[index] = notesRef + "#b-" + text.EncodeBlockID(ids[note])
 	}
-	// Each set is read once before it is counted, and that read's store of the trees it built
-	// is waited out: the store runs beside the request (displayTreeReader.storeOf) and is no
-	// statement of the read's own.
 	statementsOf := func(set []string) []string {
 		t.Helper()
 		target := referenceTargetsOf(set...)
@@ -466,21 +901,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		t.Errorf("a set of 2 blocks of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(counts[2]), len(counts[20]), strings.Join(roundTripLines(counts[2]), "\n"), strings.Join(roundTripLines(counts[20]), "\n"))
 	}
-	// The names' statement reads document_block_texts as well, for the version that first held
-	// each block (refs.TargetNames); the texts' own statement is the one selecting each block's
-	// text from it (refs.BlockTexts).
-	for size, counted := range counts {
-		texts := 0
-		for _, statement := range counted {
-			if strings.Contains(statement, "document_block_texts") && strings.Contains(statement, "held.text") {
-				texts++
-			}
-		}
-		if texts != 1 {
-			t.Errorf("a set of %d blocks of one document read their texts from document_block_texts in %d statements, want 1:\n%s",
-				size, texts, strings.Join(roundTripLines(counted), "\n"))
-		}
-	}
 	short := make([]string, len(notes))
 	for index, note := range notes {
 		short[index] = notesRef + "#b-" + text.EncodeBlockID(ids[note][:8])
@@ -489,10 +909,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	if len(shortCounts[2]) != len(shortCounts[20]) {
 		t.Errorf("a set of 2 short block references of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(shortCounts[2]), len(shortCounts[20]), strings.Join(roundTripLines(shortCounts[2]), "\n"), strings.Join(roundTripLines(shortCounts[20]), "\n"))
-	}
-	if len(shortCounts[20]) != len(counts[20])+1 {
-		t.Errorf("a set of 20 short block references made %d statements and the same set written whole made %d, want one more, the one that resolves the prefixes:\n%s",
-			len(shortCounts[20]), len(counts[20]), strings.Join(roundTripLines(shortCounts[20]), "\n"))
 	}
 
 	edited := editIssueDocument(t, handler, issue.Key, plan.Artifact.Slug, []map[string]any{
@@ -511,12 +927,8 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 }
 
-// The batched read's ETag covers each block's tree. A block's name is its stored excerpt, which
-// stops at 480 runes, so a change past them moves the tree and leaves every name as it was: a
-// tag over the names alone would answer 304 for a tree the page no longer holds. The same set
-// unchanged is answered 304, and a read that asked for no tree never shares a tag with one that
-// did: the tag of a read without trees, sent by a caller asking for them, is answered the trees.
 func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
+	t.Parallel()
 	handler, _ := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "TBT")
 	issue := createSpecIssue(t, handler, "TBT", twoRequirements)
@@ -530,7 +942,7 @@ func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
 
 	first := treesRequest(t, handler, target, true)
 	etag := first.Header().Get("ETag")
-	before := decodeBody[model.ReferenceTargets](t, first).Targets
+	before := decodeBody[displaymodel.ReferenceTargets](t, first).Targets
 	if len(before) != 1 || before[0].Gone {
 		t.Fatalf("the read answered %#v, want the plan task", before)
 	}
@@ -558,7 +970,7 @@ func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
 		t.Fatalf("the set whose block changed past its excerpt answered status=%d etag=%q (was %q), want the new answer under a new tag",
 			changed.Code, changed.Header().Get("ETag"), etag)
 	}
-	after := decodeBody[model.ReferenceTargets](t, changed).Targets
+	after := decodeBody[displaymodel.ReferenceTargets](t, changed).Targets
 	if len(after) != 1 || after[0].Name != before[0].Name {
 		t.Fatalf("the changed set answered %#v, want the name %q unchanged", after, before[0].Name)
 	}

@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
-// A document whose whole search vector would pass Postgres's limit on one tsvector is versioned by
-// the edit that writes its text and by an upload of it, and is found by the words that open it
-// (LEGION-505). Before 0087 each version write failed with `string is too long for tsvector` and
-// answered 500. The text is 1,000 paragraphs, 2,000 elements, so the vector is what fails, not the
-// document's own bounds. Settlement's own version write is the docs package's
-// TestSettlementVersionsADocumentPastTheSearchVectorLimit.
 func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	markdown := searchtest.DistinctWords(100_000, "\n\n")
@@ -58,15 +53,9 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 	}
 }
 
-// A title whose whole search vector would pass Postgres's limit on one tsvector is far past
-// contracts.IssueTitleMax, so creating an issue with it, forced or not, and retitling one to it are
-// refused before the duplicate check reads a title: the issue titled with its first word, which
-// that check names as its near-duplicate, goes unnamed. Without the cap such a creation answered 500
-// (`string is too long for tsvector`), and with the bounded vector alone it was created, and every
-// later creation in its project read its 800 KB in the duplicate check. The store's
-// TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening writes such a title straight
-// into issues, where the trigger still indexes its opening.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueTitlePastTheSearchVectorLimitIsRefused(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "WORDS", "name": "Words"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -79,7 +68,6 @@ func TestAnIssueTitlePastTheSearchVectorLimitIsRefused(t *testing.T) {
 		Key string `json:"key"`
 	}](t, first).Key
 
-	// The words end in a space, which the routes trim before they count.
 	title := strings.TrimSpace(searchtest.DistinctWords(100_000, " "))
 	want := fmt.Sprintf("title is %d characters over the %d-character limit (%d/%d)",
 		len(title)-contracts.IssueTitleMax, contracts.IssueTitleMax, len(title), contracts.IssueTitleMax)

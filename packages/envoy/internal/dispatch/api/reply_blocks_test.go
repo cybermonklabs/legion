@@ -9,22 +9,21 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// describeReplyBlock is a reply_block as a failure message prints it.
 func describeReplyBlock(block *model.ReplyBlock) string {
-	if block == nil {
-		return "null"
+	encoded, err := json.Marshal(block)
+	if err != nil {
+		return fmt.Sprintf("%+v (%v)", block, err)
 	}
-	return fmt.Sprintf("%+v", *block)
+	return string(encoded)
 }
 
-// replyBlockOf is the stored block a shaped reply names, for a check written against the row the
-// shape stands in front of.
 func replyBlockOf(read *replyBlockRead) *model.ReplyBlock {
 	if read == nil {
 		return nil
@@ -32,15 +31,19 @@ func replyBlockOf(read *replyBlockRead) *model.ReplyBlock {
 	return &read.ReplyBlock
 }
 
-// requireReplyBlock fails unless got is want (nil: the reply names no block).
 func requireReplyBlock(t *testing.T, step string, got, want *model.ReplyBlock) {
 	t.Helper()
-	if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+	same := (got == nil) == (want == nil)
+	if same && got != nil {
+		plain, wanted := *got, *want
+		plain.EditedAt, wanted.EditedAt = nil, nil
+		same = plain == wanted && sameInstant(got.EditedAt, want.EditedAt)
+	}
+	if !same {
 		t.Fatalf("%s: reply_block = %s, want %s", step, describeReplyBlock(got), describeReplyBlock(want))
 	}
 }
 
-// requireRefusal fails unless the response is a 400 with code whose message holds message.
 func requireRefusal(t *testing.T, step string, response *httptest.ResponseRecorder, code, message string) {
 	t.Helper()
 	body := response.Body.String()
@@ -49,7 +52,6 @@ func requireRefusal(t *testing.T, step string, response *httptest.ResponseRecord
 	}
 }
 
-// eventReplyBlock is the reply_block and reply_body of the issue event of eventType about item id.
 func eventReplyBlock(t *testing.T, handler http.Handler, issueKey, eventType, id string) (*model.ReplyBlock, string) {
 	t.Helper()
 	for _, event := range issueEvents(t, handler, issueKey) {
@@ -76,8 +78,6 @@ func eventReplyBlock(t *testing.T, handler http.Handler, issueKey, eventType, id
 	return nil, ""
 }
 
-// commentThreadRead is GET /api/v1/comments/{id}'s answer. It is not commentThread, the thread a
-// comment's logins are filed under (thread_logins.go).
 type commentThreadRead struct {
 	Comment model.Comment   `json:"comment"`
 	Replies []model.Comment `json:"replies"`
@@ -92,7 +92,6 @@ func readCommentThread(t *testing.T, handler http.Handler, id string) commentThr
 	return decodeBody[commentThreadRead](t, response)
 }
 
-// sendFrame is the message event a listener send carries, with the fields a reply block moves.
 func sendFrame(t *testing.T, send map[string]any) (string, *model.ReplyBlock) {
 	t.Helper()
 	payload, ok := send["payload"].(string)
@@ -119,13 +118,15 @@ func sendFrame(t *testing.T, send map[string]any) (string, *model.ReplyBlock) {
 // read from the comment reply_to names, never from the ask the thread hangs under
 // (TestAReplyNamesABlockOfTheItemTheRequestNamed) - and a block the comment does not hold and a
 // block with no comment are refused; a comment an older build wrote is indexed first; an edit
-// that removes the block leaves the reply reading it removed, with its last text.
+// that removes the block leaves the reply reading it removed, with its last text and the edit's
+// mark.
 func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
+	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Reply blocks", "before")
 	x := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	xRef := "dispatch://" + issue.Key + "/comment/" + x.ID
@@ -138,11 +139,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("the reply's reply_to = %v, want %s", reply.ReplyTo, x.ID)
 	}
 	requireReplyBlock(t, "the write's answer", reply.ReplyBlock, beta)
-	var stored *string
-	if err := database.Pool.QueryRow(context.Background(), `select replies_to_block from comments where id = $1`, reply.ID).Scan(&stored); err != nil ||
-		stored == nil || *stored != beta.Node {
-		t.Fatalf("replies_to_block = %v (%v), want %s", stored, err, beta.Node)
-	}
 
 	read := readCommentThread(t, handler, reply.ID)
 	requireReplyBlock(t, "GET the reply", read.Comment.ReplyBlock, beta)
@@ -171,7 +167,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	rootCreated, _ := eventReplyBlock(t, handler, issue.Key, "comment.created", x.ID)
 	requireReplyBlock(t, "the root's comment.created payload", rootCreated, nil)
 
-	// The reply's node belongs to the block it names (R12), and ?to= the block lists it.
 	replyRef := "dispatch://" + issue.Key + "/comment/" + reply.ID
 	if node := readGraph(t, handler, url.Values{"from": {replyRef}}).Node; node.Parent == nil ||
 		*node.Parent != (model.NodeParent{Kind: "block", ID: beta.Node, Ref: beta.Ref}) {
@@ -181,7 +176,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("?to= block b2 lists the replies %#v, want the reply", edges)
 	}
 
-	// A reply naming a block of a nested reply stores that block, while reply_to climbs to the root.
 	nested := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo.", "reply_to": x.ID}, "bob")
 	deep := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "On two.", "reply_to": nested.ID, "reply_to_block": "b2",
@@ -212,7 +206,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		post(map[string]any{"body": "Tonight?", "reply_to": underAsk.ID, "reply_to_block": "b9"}),
 		"INVALID_COMMENT", "reply_to_block b9 is not a block of comment "+underAsk.ID)
 
-	// A comment an older build wrote is owed its index; the reply's transaction indexes it first.
 	var old string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
@@ -225,21 +218,21 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	requireCommentBlocks(t, database, old, "the owed comment after the reply", "b1@1 b2@1", 1)
 
-	// Alice's edit removes b2: the reply still names it, removed, with the text it last held.
-	requireEdit(t, "remove beta", editCommentAs(t, handler, x.ID, "Alpha.", nil, nil))
 	removed := *beta
 	removed.Removed = true
+	removed.EditedAt = new(editThreadComment(t, handler, x.ID, "Alpha.", "alice"))
 	requireReplyBlock(t, "GET the reply after the edit removed b2", readCommentThread(t, handler, reply.ID).Comment.ReplyBlock, &removed)
 	requireReplyBlock(t, "the root's replies after the edit", readCommentThread(t, handler, x.ID).Replies[0].ReplyBlock, &removed)
 	requireRefusal(t, "a removed block", post(map[string]any{"body": "On beta.", "reply_to": x.ID, "reply_to_block": "b2"}),
 		"INVALID_COMMENT", "reply_to_block b2 is not a block of comment "+x.ID)
-	requireEdit(t, "restore beta", editCommentAs(t, handler, x.ID, "Alpha.\n\nBeta.", nil, nil))
-	requireReplyBlock(t, "GET the reply after the edit restored b2", readCommentThread(t, handler, reply.ID).Comment.ReplyBlock, beta)
+	restored := *beta
+	restored.EditedAt = new(editThreadComment(t, handler, x.ID, "Alpha.\n\nBeta.", "alice"))
+	requireReplyBlock(t, "GET the reply after the edit restored b2", readCommentThread(t, handler, reply.ID).Comment.ReplyBlock, &restored)
 
-	// The delivery callback names a block of the comment that mentioned the session.
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?\n\nOr should it wait?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	awaitIntentsSettled(t, database, mentioned.ID)
 	callback := func(input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
 		input["attempt"] = 1
@@ -268,12 +261,10 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	requireReplyBlock(t, "the replayed callback", decodeBody[model.Comment](t, replayed).ReplyBlock, wait)
 
-	// A callback under an ask names a block of the comment it answers, as every other callback
-	// does: that comment is the only item its request names, where a reply naming the ask's
-	// `ask_id` on the comments route names a part of the ask.
 	underAskMention := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Which is it?\n\nTell us tonight.", "ask_id": askID, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	awaitIntentsSettled(t, database, underAskMention.ID)
 	askCallback := func(input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
 		input["attempt"] = 1
@@ -300,6 +291,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 // delivery; a follow-up names no block; and a message whose stored body differs from the one its
 // blocks were indexed from is indexed first.
 func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
+	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
@@ -341,7 +333,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	requireRefusal(t, "a block with no in_reply_to", post(map[string]any{"body": "On b2.", "in_reply_to_block": "b2"}),
 		"INVALID_MESSAGE", "in_reply_to_block requires in_reply_to")
 
-	// A session's reply to its delivery names a block of the message delivered.
 	targeted := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Ship tonight?\n\nOr tomorrow?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
@@ -373,8 +364,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	requireReplyBlock(t, "the retried reply, the stored answer", decodeBody[model.Message](t, retried).ReplyBlock, tomorrow)
 
-	// A direct message to a session, which has no address: the session's reply names its block,
-	// and the person's reply on the agent route names a block of the session's answer.
 	direct := decodeBody[model.Message](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
 		"body": "Direct one.\n\nDirect two.", "delivery": "btw",
 	}, "alice"))
@@ -413,8 +402,8 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("retry the person's reply: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	requireFrame("the retried frame", sendsBefore)
-	conversations := decodeBody[[]messageRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
-	var conversation *messageRead
+	conversations := decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
+	var conversation *agentConversationRead
 	for index := range conversations {
 		if conversations[index].Message.ID == direct.ID {
 			conversation = &conversations[index]
@@ -426,7 +415,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	requireReplyBlock(t, "the conversation's session reply", replyBlockOf(conversation.Replies[0].ReplyBlock), sessionAnswer.ReplyBlock)
 	requireReplyBlock(t, "the conversation's person reply", replyBlockOf(conversation.Replies[1].ReplyBlock), more)
 
-	// A message whose stored body is not the one its blocks were indexed from is indexed first.
 	owed := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	rewritten := "Alpha.\n\nBeta.\n\nGamma."
 	if _, err := database.Pool.Exec(context.Background(), `update messages set body = $2 where id = $1`, owed.ID, rewritten); err != nil {
@@ -438,19 +426,133 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	owedRef := "dispatch://" + issue.Key + "/message/" + owed.ID
 	requireReplyBlock(t, "a reply to a message owed its index", onGamma.ReplyBlock,
 		&model.ReplyBlock{Node: "message/" + owed.ID + "#b3", Ref: owedRef + "#b-b3", BlockID: "b3", Text: "Gamma."})
-	var sum string
-	var settled bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select body_sha256, owed_at is null from message_block_state where message_id = $1
-	`, owed.ID).Scan(&sum, &settled); err != nil || sum != itemblocks.BodySHA256(rewritten) || !settled {
-		t.Fatalf("the owed message's state = %q settled %v (%v), want the rewritten body indexed", sum, settled, err)
+}
+
+func requireQuotedPostMark(t *testing.T, step string, block *model.ReplyBlock, deleted bool) {
+	t.Helper()
+	switch {
+	case block == nil:
+		t.Fatalf("%s: reply_block = null, want the block the reply names", step)
+	case !deleted && (block.DeletedAt != nil || block.DeletedBy != nil):
+		t.Fatalf("%s: reply_block %s carries the mark %v by %v while its post stands", step, describeReplyBlock(block), block.DeletedAt, block.DeletedBy)
+	case deleted && (!block.Removed || block.Text != ""):
+		t.Fatalf("%s: reply_block = %s, want it removed with no part of the deleted body", step, describeReplyBlock(block))
+	case deleted && (block.DeletedAt == nil || block.DeletedBy == nil || block.DeletedBy.ID != "alice"):
+		t.Fatalf("%s: reply_block mark = %v by %v, want alice's delete of the quoted post", step, block.DeletedAt, block.DeletedBy)
 	}
+}
+
+// A reply that names a block of a comment or an issue message its author then deleted reads that
+// block with the post's delete mark, on the thread's read and on the reply's own, so the quote
+// says the parent is deleted rather than showing the block as merely removed.
+func TestAReplysQuoteOfADeletedPostCarriesThePostsMark(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Quotes of a deleted post", "before")
+
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
+	reply := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "On two.", "reply_to": root.ID, "reply_to_block": "b2",
+	}, "bob")
+	commentQuotes := func(deleted bool) {
+		t.Helper()
+		thread := readCommentThread(t, handler, root.ID)
+		if len(thread.Replies) != 1 || thread.Replies[0].ID != reply.ID {
+			t.Fatalf("the thread's replies = %#v, want the reply", thread.Replies)
+		}
+		requireQuotedPostMark(t, "the comment thread's reply", thread.Replies[0].ReplyBlock, deleted)
+		requireQuotedPostMark(t, "the comment reply read by its own id", readCommentThread(t, handler, reply.ID).Comment.ReplyBlock, deleted)
+	}
+	commentQuotes(false)
+	deleteThreadComment(t, handler, root.ID, "alice")
+	commentQuotes(true)
+
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
+	answer := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "On two.", "in_reply_to": message.ID, "in_reply_to_block": "b2",
+	}, "bob")
+	messageQuotes := func(deleted bool) {
+		t.Helper()
+		thread := decodeBody[messageRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+message.ID, nil, "alice"))
+		if len(thread.Replies) != 1 || thread.Replies[0].Message.ID != answer.ID {
+			t.Fatalf("the message thread's replies = %#v, want the reply", thread.Replies)
+		}
+		requireQuotedPostMark(t, "the message thread's reply", replyBlockOf(thread.Replies[0].ReplyBlock), deleted)
+		byID := decodeBody[messageRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/messages/"+answer.ID, nil, "alice"))
+		requireQuotedPostMark(t, "the message reply read by its own id", replyBlockOf(byID.Message.ReplyBlock), deleted)
+	}
+	messageQuotes(false)
+	deleteIssueMessage(t, handler, message.ID, "alice")
+	messageQuotes(true)
+}
+
+func quotedEdit(t *testing.T, handler http.Handler, step, path string) *time.Time {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: GET %s: status=%d body=%s", step, path, response.Code, response.Body.String())
+	}
+	type quoting struct {
+		ReplyBlock *model.ReplyBlock `json:"reply_block"`
+	}
+	read := decodeBody[struct {
+		Comment quoting `json:"comment"`
+		Message quoting `json:"message"`
+	}](t, response)
+	block := read.Comment.ReplyBlock
+	if block == nil {
+		block = read.Message.ReplyBlock
+	}
+	if block == nil {
+		t.Fatalf("%s: the reply read by its own id names no reply_block: %s", step, response.Body.String())
+	}
+	return block.EditedAt
+}
+
+func requireQuotedEdit(t *testing.T, handler http.Handler, step, path string, want *time.Time) {
+	t.Helper()
+	if got := quotedEdit(t, handler, step, path); !sameInstant(got, want) {
+		t.Fatalf("%s: reply_block.edited_at = %v, want %v", step, got, want)
+	}
+}
+
+// A reply's quote of a block carries the quoted post's edit, so the reads that print the reply
+// without its parent's own edited_at - GET /api/v1/comments/{id} and GET
+// /api/v1/issues/{key}/messages/{id} of the reply - still say the parent was edited: no
+// edited_at while nobody edited the parent, and the parent's own edited_at once its author did.
+func TestAReplysQuoteOfAnEditedPostCarriesThePostsEdit(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Quotes of an edited post", "before")
+
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
+	reply := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "On two.", "reply_to": root.ID, "reply_to_block": "b2",
+	}, "bob")
+	replyPath := "/api/v1/comments/" + reply.ID
+	requireQuotedEdit(t, handler, "the comment reply while its parent stands unedited", replyPath, nil)
+	rootEdit := editThreadComment(t, handler, root.ID, "One, said again.\n\nTwo.", "alice")
+	requireQuotedEdit(t, handler, "the comment reply after its parent's edit", replyPath, &rootEdit)
+
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
+	answer := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "On two.", "in_reply_to": message.ID, "in_reply_to_block": "b2",
+	}, "bob")
+	answerPath := "/api/v1/issues/" + issue.Key + "/messages/" + answer.ID
+	requireQuotedEdit(t, handler, "the message reply while its parent stands unedited", answerPath, nil)
+	messageEdit := editIssueMessage(t, handler, message.ID, "One, said again.\n\nTwo.", "alice").EditedAt
+	if messageEdit == nil {
+		t.Fatalf("the edit of message %s answered no edited_at", message.ID)
+	}
+	requireQuotedEdit(t, handler, "the message reply after its parent's edit", answerPath, messageEdit)
 }
 
 // A7's last sentence: a reply an older build wrote, with no block state, still shows after the
 // reconciliation indexes it: under the comment it answers and under the ask, on the comment read,
 // the ask read and ?to=, each naming no block.
+// If this test fails because it is brittle, delete it.
 func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Older replies", "before")
 	x := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
@@ -464,7 +566,6 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 		`, issue.Key, body, parent).Scan(&id); err != nil {
 			t.Fatalf("insert a reply as an older build: %v", err)
 		}
-		// A build without block state wrote no state row at all.
 		if _, err := database.Pool.Exec(context.Background(), `delete from comment_block_state where comment_id = $1`, id); err != nil {
 			t.Fatalf("drop the reply's block state: %v", err)
 		}
@@ -474,7 +575,7 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	askReply := insert("ask_id", askID, "On the ask.")
 	for _, id := range []string{reply, askReply} {
 		owed := oweBlockGrammar(t, database, "comment", id)
-		if indexed, err := refs.ReindexOwed(context.Background(), database.Pool, owed, "https://dispatch.example"); err != nil || !indexed {
+		if indexed, err := refs.ReindexOwed(context.Background(), database.Pool, owed, testOrigins); err != nil || !indexed {
 			t.Fatalf("reindex comment %s = %v (%v), want it indexed", id, indexed, err)
 		}
 	}

@@ -1,47 +1,4 @@
 #!/usr/bin/env bash
-# Drives Dispatch's block graph end to end against a running server, as an agent sees it: a block
-# reference in a comment and the block's backlinks through the API and `dispatch read`; a deleted
-# and restored block; a pinned block reference that changes and is removed; links between the
-# blocks of two documents; each block's changed version; every block part of its document; a link
-# in a list item; who made each node of every kind and when, who last changed it and when, its
-# parent and the parent's version, read by its own reference, as an edge's other end and on the
-# `Node:` line of `dispatch read`; the older document references route; the blocks of comments
-# and messages: a reply that names a block (A7), a mention that starts at a comment's block (A10),
-# the facts of a comment's and a message's block (A11), a block's id kept through a person's edits
-# (A13) and a pinned link to a comment's block (A15); and the parts of an ask — its question, each
-# option and its answer — each named by its own reference and printed on the option's line by
-# `dispatch read` (A6), carrying the facts of every node, a part the ask has dropped included
-# (A11), pinned to a revision of the ask's parts (A15), holding a link of its own (R7), refused by
-# name where the ask holds no such part (R10) and named by a reply that answers that ask (R11).
-# It also reads the bounds the server owns and no client carries: a comment and a message of
-# 48,000 characters taken whole, a paragraph over the block bound refused by name, and
-# `dispatch limits` (A8); a passage only at the end of a block longer than 32,000 characters
-# found by meaning, and a one-line ask option found by its text, each hit naming the block (A9);
-# and a question of 2,001 characters taken by `dispatch ask` and by a document's decision
-# block (A14).
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key), and optionally COMPONENT_SOURCE
-# (where the component nodes come from: `fixture` seeds the harness's fake GitHub, on
-# FAKE_GITHUB_PORT, with a two-component model in acme/r12-arch, replacing every repository it
-# served, and adds that repository as an architecture source of PROJECT; `existing` reads the first
-# project with a component that has a parent, and writes nothing; `none` proves the server has no
-# architecture source; unset, the script reads no component node and says so on one
-# `SKIP: R12 component …` line) and DEV_SIGNIN_LOGIN (a login the server's dev sign-in route,
-# /auth/_dev/signin, signs in: the local harness has it, a deployed server does not). Editing a
-# comment needs the `person` scope, which this script's bearer does not hold, so the A13 and A15
-# comment sections sign a person in with a cookie jar and edit the comments that person wrote;
-# with DEV_SIGNIN_LOGIN unset each prints one `SKIP: … PATCH /api/v1/comments/{id} needs the
-# person scope …` line and every other section runs; the same holds for the answer part of A6's
-# section, whose answer needs that scope too. It writes two issues in PROJECT, the second a child
-# of the first, and four asks, three on the child and one on the first; it resolves every ask it
-# can and closes both issues, also when a check fails, and it removes the source `fixture` added
-# the same way.
-# Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` and the script exits 1.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -82,13 +39,9 @@ esac
 readonly dev_login="${DEV_SIGNIN_LOGIN-}"
 require_commands base64 bun curl jq sleep
 read_bearer
-# No child process inherits the bearer from here: read_bearer has unset it from the environment,
-# curl reads it from a header file, and the CLI gets it in an environment this script builds.
 
 # shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
-# The dashboard's origin, the scheme and host of DISPATCH_URL: a write the person's cookie
-# authenticates must name it (enforceCookieOrigin).
 base_host="${base#*://}"
 readonly origin="${base%%://*}://${base_host%%/*}"
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
@@ -110,7 +63,6 @@ child_closed=0
 ask=""
 ask_resolved=0
 source_path=""
-# close_written ISSUE: closes ISSUE, an issue this script wrote, from cleanup.
 close_written() {
   cli issue-update --issue "$1" --status "done" \
     --reason "block-graph.sh stopped before its last check; closing the issue it wrote." \
@@ -132,7 +84,7 @@ cleanup() {
     close_written "$key"
   fi
   if [[ -n "$source_path" ]]; then
-    send DELETE "$source_path" "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}}')"
+    person_send DELETE "$source_path"
     [[ "$status" == 2?? ]] ||
       printf 'block-graph.sh: could not remove the architecture source %s: HTTP %s: %s\n' \
         "$source_path" "$status" "$(body)" >&2
@@ -144,8 +96,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# posted SECTION WHAT KIND: sets $posted to the id of the KIND (comment or message) the last run
-# of `dispatch comment` or `dispatch message` posted.
 posted() {
   [[ "$(<"$work/out")" =~ Posted\ $3\ ([0-9a-f-]{36}) ]] ||
     fail "$1" "$2" "no $3 id in: $(<"$work/out")"
@@ -154,10 +104,6 @@ posted() {
 
 q() { jq -rn --arg v "$1" '$v|@uri'; }
 
-# request AS METHOD PATH [JSON]: sends METHOD PATH as AS: `agent`, with the bearer in $work/auth,
-# or `person`, with the session cookie the dev sign-in left in $work/jar and the dashboard's origin,
-# which the server requires of every write a cookie authenticates. The answer's body goes to
-# $work/body and its HTTP status to $status.
 request() {
   local -a auth data=()
   if [[ "$1" == person ]]; then
@@ -170,21 +116,27 @@ request() {
     "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 
-# send METHOD PATH [JSON]: request as the agent.
 send() { request agent "$@"; }
-# person_send METHOD PATH [JSON]: request as the person DEV_SIGNIN_LOGIN signed in.
 person_send() { request person "$@"; }
 
-# get PATH: send GET PATH.
 get() { send GET "$1"; }
 body() { head -c 600 "$work/body"; }
 
-# want_status CODE SECTION WHAT: the last answer's status is CODE.
 want_status() {
   [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
 }
 
-# expect SECTION WHAT WANT JQ-ARGS...: jq -cS JQ-ARGS over the last answer's body prints WANT.
+dev_signin() {
+  [[ ! -s "$work/jar" ]] || return 0
+  status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
+    "$base/auth/_dev/signin?login=$(q "$dev_login")" 2>"$work/curl")" ||
+    status="curl failed: $(<"$work/curl")"
+  want_status 302 "$1" "dev sign-in as $dev_login"
+  grep -q $'\tdsession\t' "$work/jar" ||
+    fail "$1" "dev sign-in as $dev_login" "the answer set no session cookie"
+  pass "$1" "signed in as $dev_login"
+}
+
 expect() {
   local section="$1" what="$2" want="$3" got
   shift 3
@@ -193,12 +145,8 @@ expect() {
   pass "$section" "$what"
 }
 
-# block_ref DOCUMENT ID: a block reference. Fixture ids hold only [A-Za-z0-9_-], and of those
-# encodeBlockId writes only `_` encoded, as %5F.
 block_ref() { printf '%s#b-%s' "$1" "${2//_/%5F}"; }
 
-# doc_edit SECTION WHAT ARTIFACT OPS: applies OPS through `dispatch doc-edit`; sets $version to the
-# version the edit wrote.
 doc_edit() {
   run "$1" "$2" doc-edit --issue "$key" --artifact "$3" --ops-json "$4"
   [[ "$(<"$work/out")" =~ Applied\ [0-9]+\ ops\ \(version\ ([0-9]+)\) ]] ||
@@ -206,9 +154,6 @@ doc_edit() {
   version="${BASH_REMATCH[1]}"
 }
 
-# upload SECTION NAME FILE [ISSUE]: uploads FILE as the document NAME of ISSUE (default $key)
-# through `dispatch artifact`; sets $doc_ref and $doc_id. --force writes the next version of a
-# name the issue already holds, so the helper uploads a name twice as it uploads a new one.
 upload() {
   run "$1" "upload $2" artifact --issue "${4:-$key}" --name "$2" --path "$3" --force
   [[ "$(<"$work/out")" =~ (dispatch://[^\);[:space:]]+)\) ]] ||
@@ -219,9 +164,6 @@ upload() {
   doc_id="$(jq -er '.node.id' "$work/body")" || fail "$1" "read $doc_ref" "no node id: $(body)"
 }
 
-# block_ids SECTION SLUG: writes {block's markdown text: block id} for the issue document SLUG to
-# $work/ids.json. GET …/blocks gives each block's markdown range; the fixtures are ASCII, so jq's
-# character offsets are the server's byte offsets.
 block_ids() {
   get "/api/v1/issues/$key/artifacts/$2/text"
   want_status 200 "$1" "read $2's text"
@@ -233,15 +175,12 @@ block_ids() {
     "$work/body" >"$work/ids.json" || fail "$1" "read $2's blocks" "unreadable: $(body)"
 }
 
-# id_for SECTION TEXT: sets $block_id to the id of the block whose markdown is TEXT.
 id_for() {
   block_id="$(jq -r --arg text "$2" '.[$text] // empty' "$work/ids.json")" ||
     fail "$1" "find the block \"$2\"" "unreadable ids"
   [[ -n "$block_id" ]] || fail "$1" "find the block \"$2\"" "blocks are $(<"$work/ids.json")"
 }
 
-# changed_versions SECTION DOCUMENT: writes {block id: changed_version} of every block part of
-# DOCUMENT to $work/body.
 changed_versions() {
   get "/api/v1/references?to=$(q "$2")&kind=part_of"
   want_status 200 "$1" "read the blocks part of $2"
@@ -252,7 +191,6 @@ changed_versions() {
 
 callout() { printf ':::callout{#%s kind="note" title=""}\n%s\n:::' "$1" "$2"; }
 
-# Setup: the issue whose spec holds X (`ship_it`) and two more callouts.
 printf '%s\n\n%s\n\n%s\n' \
   "$(callout ship_it 'Ship the block graph.')" \
   "$(callout hold_line 'Hold the line on the graph.')" \
@@ -267,7 +205,6 @@ spec="dispatch://$key/spec"
 x="$(block_ref "$spec" ship_it)"
 [[ "$x" == "dispatch://$key/spec#b-ship%5Fit" ]] || fail setup "X's reference" "got $x"
 
-# A1: a comment citing X is an edge to X alone; a comment citing the whole spec is not.
 run A1 "comment citing X" comment --issue "$key" --body "See $x"
 [[ "$(<"$work/out")" =~ Posted\ comment\ ([0-9a-f-]{36}) ]] ||
   fail A1 "comment citing X" "no comment id in: $(<"$work/out")"
@@ -282,8 +219,6 @@ get "/api/v1/references?to=$(q "$x")"
 want_status 200 A1 "?to=X answers"
 expect A1 "?to=X names block ship_it by its encoded reference" \
   "$(jq -cn --arg r "$x" '["block","ship_it",$r]')" '[.node.kind, .node.block_id, .node.ref]'
-# A mention in a comment starts at the comment's block holding it (R7): the source is a node of
-# kind block, id comment/<uuid>#b<n>, whose parent is the comment.
 expect A1 "?to=X lists block b1 of the comment citing X alone, part of the comment" \
   "$(jq -cn --arg c "$comment" '[["block", "comment/\($c)#b1", $c]]')" \
   '[.edges[] | select(.kind == "mentions") | [.node.kind, .node.id, .node.parent.id]]'
@@ -314,8 +249,6 @@ grep -q '^Changed in version: [0-9]' "$work/out" ||
   fail A1 "dispatch read --ref X prints Changed in version" "$(<"$work/out")"
 pass A1 "dispatch read --ref X prints Changed in version"
 
-# A2: deleting X drops every link to it; restoring X with its id brings each one back. cites.md
-# cites only X, so block-links from it to the spec holds the one link to X.
 printf 'This document cites %s\n' "$x" >"$work/cites.md"
 upload A2 cites.md "$work/cites.md"
 cites="$doc_ref"
@@ -323,8 +256,6 @@ cites_id="$doc_id"
 get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
 want_status 200 A2 "block-links cites.md -> spec answers"
 expect A2 "block-links cites.md -> spec holds the link to X" '["ship_it"]' '[.links[].to.block_id]'
-# A comment's block is named by its kind, its id and its comment, a block node of cites.md by its
-# document's reference.
 x_sources="$(jq -cn --arg c "$comment" --arg d "$cites" '["block comment/\($c)#b1 of \($c)", $d] | sort')"
 readonly source_of='.node.document // "\(.node.kind) \(.node.id) of \(.node.parent.id)"'
 get "/api/v1/references?to=$(q "$x")"
@@ -359,7 +290,6 @@ want_status 200 A2 "block-links answers"
 expect A2 "block-links cites.md -> spec lists the link to X again" '["ship_it"]' \
   '[.links[].to.block_id]'
 
-# Pinned A2 and A15: X pinned at version N reads as changed after a reword, then as removed.
 get "/api/v1/issues/$key/artifacts/spec/text"
 want_status 200 A2/A15 "read the spec's version"
 pinned_version="$(jq -er '.version' "$work/body")" || fail A2/A15 "read the spec's version" "$(body)"
@@ -394,43 +324,39 @@ grep -q "^Removed in version $removed_in" "$work/out" ||
   fail A2/A15 "dispatch read --ref X@vN prints Removed in version" "$(<"$work/out")"
 pass A2/A15 "dispatch read --ref X@vN prints Removed in version $removed_in"
 
-# A4: decisions.md's two blocks cite two spec blocks; one spec block cites decisions.md's first
-# block. block-links lists exactly those links, each in its own direction.
-decisions_slug_ref="dispatch://$key/artifact/decisions-md"
+rollout_slug_ref="dispatch://$key/artifact/rollout-md"
 printf '%s\n\n%s\n' \
   "$(callout first_call "We hold the line: $(block_ref "$spec" hold_line)")" \
   "$(callout second_call "We take the third way: $(block_ref "$spec" third_way)")" \
-  >"$work/decisions.md"
-upload A4 decisions.md "$work/decisions.md"
-decisions="$doc_ref"
-decisions_id="$doc_id"
-[[ "$decisions" == "$decisions_slug_ref" ]] || fail A4 "decisions.md's reference" "got $decisions"
-doc_edit A4 "cite decisions.md's first block from the spec" spec \
-  "$(jq -cn --arg with "A third way stays open: $(block_ref "$decisions" first_call)" \
+  >"$work/rollout.md"
+upload A4 rollout.md "$work/rollout.md"
+rollout="$doc_ref"
+rollout_id="$doc_id"
+[[ "$rollout" == "$rollout_slug_ref" ]] || fail A4 "rollout.md's reference" "got $rollout"
+doc_edit A4 "cite rollout.md's first block from the spec" spec \
+  "$(jq -cn --arg with "A third way stays open: $(block_ref "$rollout" first_call)" \
     '[{op: "replace", find: "A third way stays open.", with: $with}]')"
 
-block_ids A4 decisions-md
+block_ids A4 rollout-md
 id_for A4 "We hold the line: $(block_ref "$spec" hold_line)"
 hold_from="$block_id"
 id_for A4 "We take the third way: $(block_ref "$spec" third_way)"
 third_from="$block_id"
 block_ids A4 spec
-id_for A4 "A third way stays open: $(block_ref "$decisions" first_call)"
+id_for A4 "A third way stays open: $(block_ref "$rollout" first_call)"
 back_from="$block_id"
 
-get "/api/v1/block-links?from=$(q "$decisions")&to=$(q "$spec")"
-want_status 200 A4 "block-links decisions.md -> spec answers"
-expect A4 "block-links decisions.md -> spec has exactly the two links" \
+get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+want_status 200 A4 "block-links rollout.md -> spec answers"
+expect A4 "block-links rollout.md -> spec has exactly the two links" \
   "$(jq -cn --arg a "$hold_from" --arg b "$third_from" '[[$a,"hold_line"],[$b,"third_way"]] | sort')" \
   '[.links[] | [.from.block_id, .to.block_id]] | sort'
-get "/api/v1/block-links?from=$(q "$spec")&to=$(q "$decisions")"
-want_status 200 A4 "block-links spec -> decisions.md answers"
-expect A4 "block-links spec -> decisions.md has exactly the one link" \
+get "/api/v1/block-links?from=$(q "$spec")&to=$(q "$rollout")"
+want_status 200 A4 "block-links spec -> rollout.md answers"
+expect A4 "block-links spec -> rollout.md has exactly the one link" \
   "$(jq -cn --arg a "$back_from" '[[$a,"first_call"]]')" \
   '[.links[] | [.from.block_id, .to.block_id]] | sort'
 
-# A5: an edit to the paragraph in the callout moves that paragraph and the callout alone; an edit
-# to Q moves Q alone. Every block's changed version is compared, not one.
 printf '%s\n\nParagraph Q stands alone.\n\nParagraph R stands last.\n' \
   "$(callout callout_p 'Paragraph P sits in the callout.')" >"$work/changes.md"
 upload A5 changes.md "$work/changes.md"
@@ -469,9 +395,8 @@ changed_versions A5 "$changes"
 expect A5 "after Q's edit Q alone moves to $q_version" \
   "$(versions "$p_version" "$p_version" "$q_version" "$first")" '.'
 
-# R6/A10: every block of each document is part of it, and nothing else is.
 for document in "spec $spec $spec_id" "cites.md $cites $cites_id" \
-  "decisions.md $decisions $decisions_id" "changes.md $changes $changes_id"; do
+  "rollout.md $rollout $rollout_id" "changes.md $changes $changes_id"; do
   read -r name ref id <<<"$document"
   get "/api/v1/artifacts/$id/blocks"
   want_status 200 R6/A10 "read $name's blocks"
@@ -483,7 +408,6 @@ for document in "spec $spec $spec_id" "cites.md $cites $cites_id" \
     '[.edges[] | select(.kind == "part_of") | .node.block_id] | sort'
 done
 
-# R7: a mention in a list item starts at the item's paragraph, not at the list.
 printf -- '- The first item cites nothing.\n- The second item cites %s\n' "$spec" >"$work/list.md"
 upload R7 list.md "$work/list.md"
 list="$doc_ref"
@@ -500,11 +424,6 @@ expect R7 "the mention in the second item starts at the item's paragraph" \
   "$(jq -cn --arg id "$item_paragraph" '[$id]')" \
   --arg spec "$spec" '[.edges[] | select(.kind == "mentions" and .node.ref == $spec) | .block.block_id]'
 
-# R12/A11: every node of every kind carries who made it and when, who last changed it and when,
-# its parent and the version of the parent it belongs to: read by its own reference, as the other
-# end of an edge, and on the `Node:` line of `dispatch read`. `facts` projects a node's six facts,
-# each actor as its kind and id and each time as whether it is set; `same` is what an edge's other
-# end shares with the node its own reference reads; `instant` is a timestamp's epoch seconds.
 readonly defs='
   def facts: {made_by: [.made_by[] | {kind, id}], made_at: (.made_at != null),
     changed_by: [.changed_by[] | {kind, id}], changed_at: (.changed_at != null),
@@ -518,21 +437,17 @@ readonly defs='
 '
 me="$(jq -cn --arg s "$session" '[{kind: "session", id: $s}]')"
 
-# parent_of KIND ID [REF]: a node's parent.
 parent_of() {
   jq -cn --arg kind "$1" --arg id "$2" --arg ref "${3-}" \
     '{kind: $kind, id: $id} + (if $ref == "" then {} else {ref: $ref} end)'
 }
 
-# wanted MADE_BY CHANGED_BY PARENT VERSION: the facts of a node whose two times are set.
 wanted() {
   jq -cnS --argjson made "$1" --argjson changed "$2" --argjson parent "$3" --argjson version "$4" \
     '{made_by: $made, made_at: true, changed_by: $changed, changed_at: true, parent: $parent,
       parent_version: $version}'
 }
 
-# node_facts WHAT REF WANT [SECTION]: ?to=REF's node carries the facts WANT; the answer stays in
-# $work/body. SECTION names the checks, R12 when absent.
 node_facts() {
   local section="${4:-R12}"
   get "/api/v1/references?to=$(q "$2")"
@@ -540,21 +455,17 @@ node_facts() {
   expect "$section" "$1 carries its facts" "$3" "$defs .node | facts"
 }
 
-# changed_later WHAT: the node node_facts last read was changed after it was made.
 changed_later() {
   expect R12 "$1 is later than its making" true \
     "$defs (.node.changed_at | instant) > (.node.made_at | instant)"
 }
 
-# node_of SECTION REF: sets $node to the `same` projection of ?to=REF's node.
 node_of() {
   get "/api/v1/references?to=$(q "$2")"
   want_status 200 "$1" "?to=$2 answers"
   node="$(jq -cS "$defs .node | same" "$work/body")" || fail "$1" "read ?to=$2's node" "$(body)"
 }
 
-# node_line SECTION WHAT PREFIX MIDDLE SUFFIX: the last CLI output holds one `Node:` line, and it
-# is PREFIX, then MIDDLE somewhere, and ends with SUFFIX; each part matched as written.
 node_line() {
   local line
   line="$(grep '^Node: ' "$work/out")" || fail "$1" "$2" "no Node: line in: $(<"$work/out")"
@@ -563,8 +474,6 @@ node_line() {
   pass "$1" "$2"
 }
 
-# Setup beside $key: a child issue, retitled; an ask on it, reworded; a comment on a quote of its
-# spec and a reply; a message and a reply; a file and a picture.
 printf 'Child spec paragraph for the facts check.\n\nSecond paragraph.\n' >"$work/child.md"
 run R12 "create the child issue" issue --project "$project" --title "Block graph facts check" \
   --parent "$key" --spec-file "$work/child.md" --force
@@ -616,12 +525,10 @@ reply_message_ref="$child_ref/message/${BASH_REMATCH[1]}"
 printf 'plain notes\n' >"$work/notes.txt"
 upload R12 notes.txt "$work/notes.txt" "$child"
 file_ref="$doc_ref"
-# A 1x1 PNG.
 base64 -d >"$work/pixel.png" <<<'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 upload R12 pixel.png "$work/pixel.png" "$child"
 image_ref="$doc_ref"
 
-# Each node the setup wrote, read by its own reference.
 of_child="$(parent_of issue "$child" "$child_ref")"
 node_facts "$child" "$child_ref" \
   "$(wanted "$me" "$me" "$(parent_of issue "$key" "dispatch://$key")" null)"
@@ -640,7 +547,6 @@ node_facts "the message" "$message_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the reply message" "$reply_message_ref" \
   "$(wanted "$me" "$me" "$(parent_of message "$message" "$message_ref")" null)"
 
-# Blocks where they still exist: X was deleted for good above, and is read by its removed pin.
 node_facts "paragraph P of changes.md" "$(block_ref "$changes" "$p")" \
   "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$p_version")"
 node_facts "paragraph R of changes.md" "$(block_ref "$changes" "$r")" \
@@ -650,7 +556,6 @@ expect R12 "paragraph R, never edited, was last changed when it was made" true \
 node_facts "the removed pin $pin" "$pin" \
   "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec")" "$((removed_in - 1))")"
 
-# The other end of an edge carries the node's own facts.
 node_of R12 "$head_ref"
 get "/api/v1/references?from=$(q "$reply_ref")"
 want_status 200 R12 "?from=<reply> answers"
@@ -658,25 +563,27 @@ expect R12 "?from=<reply>'s replies_to node is the comment as its own reference 
   "[$node]" "$defs"'[.edges[] | select(.kind == "replies_to") | .node | same]'
 get "/api/v1/references?from=$(q "$ask_ref")&kind=followed_by"
 want_status 200 R12 "?from=<ask>&kind=followed_by answers"
-expect R12 "the session following the ask has no recorded facts" \
-  "$(jq -cnS --arg s "$session" '[{kind: "session", id: $s, made_by: [], made_at: null,
-    changed_by: [], changed_at: null, parent: null, parent_version: null}]')" \
-  "$defs"'[.edges[] | select(.kind == "followed_by") | .node | same]'
+expect R12 "the session following the ask carries its store row's facts: made by itself, no parent" \
+  "$(jq -cnS --arg s "$session" --argjson facts "$(wanted "$me" "$me" null null)" \
+    '[{kind: "session", id: $s} + $facts]')" \
+  "$defs"'[.edges[] | select(.kind == "followed_by") | .node | {kind, id} + facts]'
+expect R12 "the session following the ask, never changed, was last changed when it was made" true \
+  '[.edges[] | select(.kind == "followed_by") | .node | .made_at == .changed_at] == [true]'
 node_of R12 "$(block_ref "$list" "$item_paragraph")"
 get "/api/v1/references?from=$(q "$list")"
 want_status 200 R12 "?from=list.md answers"
 expect R12 "R7's mention starts at a block carrying the block's own facts" "[$node]" \
   --arg spec "$spec" \
   "$defs"'[.edges[] | select(.kind == "mentions" and .node.ref == $spec) | .block | same]'
-node_of R12 "$decisions"
-decisions_node="$node"
+node_of R12 "$rollout"
+rollout_node="$node"
 node_of R12 "$spec"
 spec_node="$node"
 node_of R12 "$(block_ref "$spec" hold_line)"
 hold_node="$node"
-get "/api/v1/block-links?from=$(q "$decisions")&to=$(q "$spec")"
-want_status 200 R12 "block-links decisions.md -> spec answers"
-expect R12 "block-links' from is decisions.md as its own reference reads it" "$decisions_node" \
+get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+want_status 200 R12 "block-links rollout.md -> spec answers"
+expect R12 "block-links' from is rollout.md as its own reference reads it" "$rollout_node" \
   "$defs .from | same"
 expect R12 "block-links' to is the spec as its own reference reads it" "$spec_node" \
   "$defs .to | same"
@@ -686,9 +593,6 @@ expect R12 "every link's two ends carry all six facts" true \
 expect R12 "the link to hold_line ends at the block as its own reference reads it" "[$hold_node]" \
   "$defs"'[.links[] | select(.to.block_id == "hold_line") | .to | same]'
 
-# component_node TIMES: reads component $component of $component_project and its part_of edge to
-# its parent $component_parent. TIMES is `recorded` when the import that projected it recorded its
-# times, and `unrecorded` when it may predate them.
 component_node() {
   local component_ref="dispatch://$component_project/component/$component"
   local component_parent_ref="dispatch://$component_project/component/$component_parent"
@@ -702,7 +606,6 @@ component_node() {
     expect R12 "component $component carries its facts, its times recorded at the import" \
       "$(wanted '[]' '[]' "$of_parent" null)" "$defs .node | facts"
   else
-    # A component imported before its times were recorded has them null.
     expect R12 "component $component carries its facts" \
       "$(jq -cnS --argjson parent "$of_parent" '{made_by: [], changed_by: [], parent: $parent,
         parent_version: null, times: [true, true]}')" \
@@ -715,9 +618,11 @@ component_node() {
     "[$component_parent_node]" "$defs"'[.edges[] | select(.kind == "part_of") | .node | same]'
 }
 
-# Components, from the source COMPONENT_SOURCE names.
 case "$component_source" in
   fixture)
+    [[ -n "$dev_login" ]] || fail R12 component \
+      "COMPONENT_SOURCE=fixture adds an architecture source, a write of a setting, which needs the settings scope: set DEV_SIGNIN_LOGIN, whose person holds it"
+    dev_signin R12
     arch_repo="acme/r12-arch"
     jq -cn --arg repo "$arch_repo" '{($repo): {contents: "read", installation_id: 367, files: {
       "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
@@ -729,8 +634,7 @@ case "$component_source" in
       status="curl failed: $(<"$work/curl")"
     want_status 200 R12 "seed the fake GitHub with $arch_repo"
     source_path="/api/v1/projects/$project/architecture-sources/$arch_repo"
-    send PUT "$source_path" \
-      "$(jq -cn --arg s "$session" '{branch: "main", actor: {kind: "session", id: $s}}')"
+    person_send PUT "$source_path" '{"branch": "main"}'
     want_status 200 R12 "add $arch_repo as an architecture source of $project"
     send POST "$source_path/sync"
     want_status 200 R12 "sync $arch_repo"
@@ -776,10 +680,7 @@ component with a parent: COMPONENT_SOURCE=existing needs one"
     ;;
 esac
 
-# The CLI prints the facts of the node it reads on its Node: line.
 run R12 "dispatch read --ref <anchored comment>" read --ref "$head_ref"
-# A session actor holding a service token prints `session <id> (as <service>)`, so each check
-# leaves room for that label after the session id.
 node_line R12 "dispatch read --ref <anchored comment> prints its facts" \
   "Node: comment $head_ref · made by session $session" " at " \
   " · part of $child_spec (version $anchored_version)"
@@ -792,16 +693,11 @@ node_line R12 "dispatch read --issue $child prints its facts" \
   "Node: issue $child_ref · made by session $session" " · changed by session $session" \
   " · part of dispatch://$key"
 
-# The older references route keeps decisions.md, which cites only blocks of the spec, as a source.
 get "/api/v1/artifacts/$spec_id/references"
 want_status 200 older-route "GET /artifacts/<spec>/references answers"
-expect older-route "referenced_by keeps decisions.md" 1 \
-  --arg d "$decisions_id" '[.referenced_by[] | select(.kind == "artifact" and .id == $d)] | length'
+expect older-route "referenced_by keeps rollout.md" 1 \
+  --arg d "$rollout_id" '[.referenced_by[] | select(.kind == "artifact" and .id == $d)] | length'
 
-# A7: a reply names the block it answers. A comment reply through `--reply-to <comment>#b-b2` is a
-# replies_to edge to block b2, listed once, under b2, on ?to=<comment>, and `dispatch read` quotes
-# the block; a reply to the whole comment is an edge to the comment and names no block. The same
-# for a message reply through `--in-reply-to <message>#b-b2`.
 agent_actor="$(jq -cn --arg s "$session" '{kind: "session", id: $s}')"
 run A7 "comment X of two paragraphs" comment --issue "$key" --body $'Alpha.\n\nBeta.'
 posted A7 "comment X of two paragraphs" comment
@@ -887,7 +783,6 @@ grep -qxF 'Re: block b2: Delta.' "$work/out" ||
     "$(<"$work/out")"
 pass A7 "dispatch read --ref <message reply naming b2> prints Re: block b2: Delta."
 
-# Negative controls: a block the item does not hold is refused, by name.
 send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg x "$cx" --argjson a "$agent_actor" \
   '{body: "On a block X lacks.", reply_to: $x, reply_to_block: "b9", actor: $a}')"
 want_status 400 A7 "a reply_to_block of b9"
@@ -899,7 +794,6 @@ want_status 400 A7 "an in_reply_to_block of b9"
 expect A7 "an in_reply_to_block of b9 answers 400 INVALID_MESSAGE naming b9" true \
   '.code == "INVALID_MESSAGE" and (.error | contains("in_reply_to_block b9 "))'
 
-# A10, the comment half: a link in a comment's second paragraph starts at that paragraph's block.
 run "A10 comment" "comment citing the spec from its second paragraph" comment --issue "$key" \
   --body "$(printf 'This paragraph cites nothing.\n\nThis one cites %s' "$spec")"
 posted "A10 comment" "comment citing the spec from its second paragraph" comment
@@ -916,10 +810,6 @@ expect "A10 comment" "?to=<spec> lists block b2 of the comment, part of the comm
   --arg c "$citing" \
   '[.edges[] | select(.node.parent.id == $c) | [.kind, .node.kind, .node.id, .node.block_id]]'
 
-# A11, comment and message blocks: a block of a comment and of a message carries R12's facts, read
-# by its own reference, as an edge's other end and on the `Node:` line. A comment's block is part
-# of the comment at the revision its text last changed in; a message's is part of the message, which
-# has no versions. A reply naming a block is part of that block.
 node_facts "block b2 of comment X" "$cx_b2" \
   "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref")" 1)" A11
 expect A11 "block b2 of comment X, never edited, was last changed when it was made" true \
@@ -956,20 +846,10 @@ run A11 "dispatch read --ref <M#b-b1>" read --ref "$mx_ref#b-b1"
 node_line A11 "dispatch read --ref <M#b-b1> prints its facts" \
   "Node: block $mx_ref#b-b1 · made by session $session" " at " " · part of $mx_ref"
 
-# A13 and A15 edit comments a person wrote: PATCH /api/v1/comments/{id} is a person's write, by its
-# author alone. DEV_SIGNIN_LOGIN signs the person in once, the session cookie kept in $work/jar.
 if [[ -n "$dev_login" ]]; then
-  status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
-    "$base/auth/_dev/signin?login=$(q "$dev_login")" 2>"$work/curl")" ||
-    status="curl failed: $(<"$work/curl")"
-  want_status 302 A13 "dev sign-in as $dev_login"
-  grep -q $'\tdsession\t' "$work/jar" ||
-    fail A13 "dev sign-in as $dev_login" "the answer set no session cookie"
-  pass A13 "signed in as $dev_login"
+  dev_signin A13
 fi
 
-# person_comment SECTION WHAT BODY: the person writes a comment of BODY on $key; sets $posted to
-# its id.
 person_comment() {
   person_send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg b "$3" '{body: $b}')"
   want_status 201 "$1" "$2"
@@ -978,12 +858,6 @@ person_comment() {
   posted="$(jq -er '.id' "$work/body")" || fail "$1" "$2" "no comment id: $(body)"
 }
 
-# edit_comment SECTION WHAT COMMENT BODY STARTS: the person edits COMMENT to BODY as the dashboard's
-# editor saves an edit: GET …/blocks gives the comment's revision, sent as base_revision, and each
-# block's text, and every block id the JSON object STARTS names is carried to where that block
-# starts in BODY, the first place BODY holds the text STARTS gives it or, given null, the block's
-# text as GET …/blocks read it. The fixtures are ASCII, so jq's offsets are UTF-16 offsets. Leaves
-# GET …/blocks after the edit in $work/body and the comment's new revision in $revision.
 edit_comment() {
   get "/api/v1/comments/$3/blocks"
   want_status 200 "$1" "read comment $3's blocks before: $2"
@@ -1003,8 +877,6 @@ edit_comment() {
     fail "$1" "read comment $3's blocks after: $2" "not indexed: $(body)"
 }
 
-# reply_block_is WHAT TEXT REMOVED: the agent's A13 reply names block b2 of the person's comment,
-# whose text is TEXT, and REMOVED (true or false) says whether no current revision holds it.
 reply_block_is() {
   get "/api/v1/comments/$a13_reply"
   want_status 200 A13 "read the reply after $1"
@@ -1013,13 +885,8 @@ reply_block_is() {
     '.comment.reply_block | [.block_id, .text, .removed]'
 }
 
-# A13: the person's edits keep a cited paragraph's id. An agent's reply names b2 of the person's
-# comment; the person moves b2 first, rewords it, splits it, deletes it and writes it back, each
-# saved with the block ids carried as the dashboard's editor carries them, and after each the reply
-# names b2 with its current text, or its last text and removed. A body holding block HTML is stored
-# byte for byte, and block HTML added elsewhere leaves b2's changed revision where it was.
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: A13 PATCH /api/v1/comments/{id} needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A13\n'
+  printf 'SKIP: A13 PATCH /api/v1/comments/{id} is sent only by the comment author, and the comments A13 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A13\n'
 else
   person_comment A13 "the person writes a comment of three paragraphs" \
     $'First.\n\nSecond.\n\nThird.'
@@ -1049,7 +916,6 @@ else
     '[.blocks[] | select(.id == "b2") | .changed_revision]'
   reply_block_is "the reword" "Second, reworded." false
 
-  # The split's carried from for b2 is its start, which stays in the first part.
   edit_comment A13 "split b2" "$person_cited" $'Second,\n\nreworded.\n\nFirst.\n\nThird.' \
     '{"b1": null, "b2": "Second,", "b3": null}'
   expect A13 "the split keeps b2 on its first part and gives the second a new id" \
@@ -1062,7 +928,6 @@ else
   expect A13 "the deletion leaves no block b2" '[]' '[.blocks[] | select(.id == "b2")]'
   reply_block_is "the deletion" "Second," true
 
-  # Written back uncarried, b2's last text takes its id back.
   edit_comment A13 "write b2's text back" "$person_cited" \
     $'Second,\n\nreworded.\n\nFirst.\n\nThird.' '{"b1": null, "b3": null, "b4": null}'
   expect A13 "writing the text back restores b2" \
@@ -1096,7 +961,6 @@ else
     "$(jq -cn '[["text", "Above."], ["text", "<div>\nx\n</div>"], ["text", "Below."]]')" \
     '[.blocks[] | [.type, .text]]'
 
-  # Negative control: a carried id the comment never had is refused, and the body stays.
   get "/api/v1/comments/$person_cited/blocks"
   want_status 200 A13 "read the comment's revision"
   person_send PATCH "/api/v1/comments/$person_cited" \
@@ -1111,15 +975,12 @@ else
     '.comment.body'
 fi
 
-# A15, the comment half: a link pinned to a revision of a comment's block reads the block as that
-# revision held it, and says it changed after the person rewords it and was removed after the
-# person deletes it. A message never changes, so a pinned message block is no reference.
 get "/api/v1/references?to=$(q "$mx_ref#b-b1@v1")"
 want_status 400 "A15 comment" "?to=<message block>@v1"
 expect "A15 comment" "a pinned message block on ?to= answers 400 INVALID_REFERENCE" \
   '"INVALID_REFERENCE"' '.code'
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: A15 comment PATCH /api/v1/comments/{id} needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A15 comment\n'
+  printf 'SKIP: A15 comment PATCH /api/v1/comments/{id} is sent only by the comment author, and the comments A15 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A15 comment\n'
 else
   person_comment "A15 comment" "the person writes comment Y of two paragraphs" $'Alpha.\n\nBeta.'
   y="$posted"
@@ -1168,22 +1029,7 @@ else
   pass "A15 comment" "?to=Y#b-b2 of the deleted block is 404"
 fi
 
-# A6: an ask's parts — its question, each option and its answer — are blocks of the graph. Each is
-# named by `dispatch://KEY/ask/<id>#b-<part>`, reads its own text and facts, and `dispatch read`
-# prints each option's own reference on the option's line with the edges that reach that part under
-# it (A6); each part carries R12's facts, one the ask has dropped included (A11); a part pinned to a
-# revision reads the text that revision held, says it changed after a reword and was removed after
-# the drop (A15); a bare dispatch:// URL in a question, in an option and in an answer starts at that
-# part, and the target counts each written link once (R7); a part no revision of the ask holds is
-# refused by name (R10); and a reply that answers the ask names the part it answers (R11). No part id
-# is guessed: every one of them comes from the ask's own read or from its part_of edges. Answering
-# needs the person scope (POST /api/v1/asks/{id}/answer), which this script's bearer does not
-# hold, so the answer part and R7's third link run under DEV_SIGNIN_LOGIN; every other check runs
-# on any server.
 
-# ask_parts SECTION WHAT ASK: reads the ask; sets $parts_revision to the revision of its parts,
-# $option_parts to its options' part ids in the ask's order, and $answer_part to its answer's part
-# id ("" while it holds no answer).
 ask_parts() {
   local part
   get "/api/v1/asks/$3"
@@ -1197,8 +1043,6 @@ ask_parts() {
   done
 }
 
-# part_node SECTION WHAT ASK REF ID TEXT: ?to=REF reads part ID of ASK, a block node of the ask
-# carrying TEXT and the revision its text last changed in; the answer stays in $work/body.
 part_node() {
   get "/api/v1/references?to=$(q "$4")"
   want_status 200 "$1" "$2"
@@ -1209,8 +1053,6 @@ part_node() {
       .node.parent.id, .node.changed_version]'
 }
 
-# The ask the parts of another ask name by a bare URL (R7): nothing edits it, so the three links
-# stand while the counts below are read.
 run A6 "an ask for three links to name" ask --issue "$key" \
   --question "The block graph check names this ask from the question, an option and the answer of \
 another ask, to read that one written link is counted once. $recommendation"
@@ -1219,8 +1061,6 @@ another ask, to read that one written link is counted once. $recommendation"
 named_ask="${BASH_REMATCH[1]}"
 named_ref="dispatch://$key/ask/$named_ask"
 
-# The ask whose parts A6, A11, A15, R10 and R11 read: a question and two options, each option's
-# text its label, an em dash and its description, as the server writes a part's text.
 parts_question="Which day does the block graph check ship the ask parts on? Recommendation: Monday, \
 so this check reads a part before the week's reviews."
 monday="Monday — Ship at the start of the week."
@@ -1245,8 +1085,6 @@ pass A6 "the ask's read names each option's part ($monday_part, $tuesday_part) a
 monday_ref="$(block_ref "$parts_ref" "$monday_part")"
 tuesday_ref="$(block_ref "$parts_ref" "$tuesday_part")"
 
-# Every part of the ask is part_of it, the question among them, and the question's part id is read
-# from that list: no read of an ask carries it.
 get "/api/v1/references?to=$(q "$parts_ref")&kind=part_of"
 want_status 200 A6 "?to=<ask>&kind=part_of answers"
 expect A6 "?to=<ask>&kind=part_of lists its two options and one part more, its question" \
@@ -1254,15 +1092,12 @@ expect A6 "?to=<ask>&kind=part_of lists its two options and one part more, its q
   --arg m "$monday_part" --arg t "$tuesday_part" \
   '[.edges[] | select(.kind == "part_of") | .node.block_id] as $ids
    | {parts: ($ids | length), options: ($ids | map(select(. == $m or . == $t)) | sort)}'
-# No read of an ask names its question's part, so the question is the part its options and its
-# answer do not name; the read below is what proves that part holds the question.
 question_part="$(jq -er --arg m "$monday_part" --arg t "$tuesday_part" \
   'first(.edges[] | select(.kind == "part_of") | .node.block_id | select(. != $m and . != $t))' \
   "$work/body")" ||
   fail A6 "the question is a part of the ask" "the parts are $(body)"
 question_ref="$(block_ref "$parts_ref" "$question_part")"
 
-# Each part is addressable by its own reference.
 part_node A6 "the question reads by its own reference" "$parts_ask" "$question_ref" \
   "$question_part" "$parts_question"
 part_node A6 "the first option reads by its own reference" "$parts_ask" "$monday_ref" \
@@ -1270,9 +1105,6 @@ part_node A6 "the first option reads by its own reference" "$parts_ask" "$monday
 part_node A6 "the second option reads by its own reference" "$parts_ask" "$tuesday_ref" \
   "$tuesday_part" "$tuesday"
 
-# A6: a comment cites the first option alone; the ask's read prints that option's own reference on
-# the option's line, with the edge that reaches the part under it, and the option nothing cites
-# carries no such list.
 run A6 "a comment citing the first option" comment --issue "$child" \
   --body "We take $monday_ref."
 posted A6 "a comment citing the first option" comment
@@ -1292,7 +1124,7 @@ grep -qxF -- "- $tuesday ($tuesday_ref)" "$work/out" ||
 pass A6 "read shows it on the option"
 mapfile -t under < <(grep -A 2 -xF -- "- $monday ($monday_ref)" "$work/out")
 [[ "${#under[@]}" == 3 && "${under[1]}" == "  Referenced by:" &&
-  "${under[2]}" == "  - mentions comment $citing_ref block b1 "* ]] ||
+  "${under[2]}" == "  - mentions from comment $citing_ref block b1 "* ]] ||
   fail A6 "read lists the comment citing the option under that option" \
     "$(printf '%s\n' "${under[@]-}")"
 pass A6 "read lists the comment citing the option under that option"
@@ -1301,7 +1133,6 @@ mapfile -t under < <(grep -A 1 -xF -- "- $tuesday ($tuesday_ref)" "$work/out")
   fail A6 "the option nothing cites lists no reference of its own" "$(printf '%s\n' "${under[@]}")"
 pass A6 "the option nothing cites lists no reference of its own"
 
-# The CLI names a part by what it is, and prints the part's own facts on its `Node:` line (A11).
 run A6 "dispatch read --ref <first option>" read --ref "$monday_ref"
 grep -qxF "Option $monday_part of ask $parts_ask (changed in revision 1):" "$work/out" ||
   fail A6 "dispatch read --ref <first option> names it as the ask's option" "$(<"$work/out")"
@@ -1314,8 +1145,6 @@ grep -qxF "Question $question_part of ask $parts_ask (changed in revision 1):" "
   fail A6 "dispatch read --ref <question> names it as the ask's question" "$(<"$work/out")"
 pass A6 "dispatch read --ref <question> names it as the ask's question"
 
-# A11: a part carries the six facts of every node, read by its own reference and as the other end
-# of the comment's edge.
 of_parts_ask="$(parent_of ask "$parts_ask" "$parts_ref")"
 asked_facts="$(wanted "$me" "$me" "$of_parts_ask" 1)"
 node_facts "the first option" "$monday_ref" "$asked_facts" A11
@@ -1326,17 +1155,13 @@ want_status 200 A11 "?from=<citing comment>&kind=mentions answers"
 expect A11 "the mention's other end is the option as its own reference reads it" "[$node]" \
   "$defs"'[.edges[] | select(.kind == "mentions") | .node | same]'
 
-# R10: a part no revision of the ask holds is refused, naming the part and the ask.
 get "/api/v1/references?to=$(q "$(block_ref "$parts_ref" b9)")"
 want_status 404 R10 "?to=<ask>#b-b9"
 expect R10 "?to=<ask>#b-b9 is 404 NOT_FOUND naming the part and the ask" true \
   --arg a "$parts_ask" '.code == "NOT_FOUND" and (.error | contains("no part \"b9\" in ask \($a)"))'
 
-# R11: a reply that answers an ask (`--reply-to-ask`) names a part of that ask, and every read of
-# it carries that part with its text.
 run R11 "a reply naming the first option" comment --issue "$child" --reply-to-ask "$monday_ref" \
   --body "Monday works: the check runs at the start of the week."
-# A reply under an ask reports `Replied on ask <id> (comment <uuid>; …)`, not a posted comment.
 [[ "$(<"$work/out")" =~ Replied\ on\ ask\ $parts_ask\ \(comment\ ([0-9a-f-]{36}) ]] ||
   fail R11 "a reply naming the first option" "no reply id in: $(<"$work/out")"
 part_reply="${BASH_REMATCH[1]}"
@@ -1356,9 +1181,6 @@ grep -qxF "Re: block $monday_part: $monday" "$work/out" ||
   fail R11 "dispatch read --ref <reply> quotes the part it answers" "$(<"$work/out")"
 pass R11 "dispatch read --ref <reply> quotes the part it answers"
 
-# R7: a bare dispatch:// URL in a question and in an option starts at that part and nowhere else,
-# and the target counts each written link once — the question's link is held by the ask's own row
-# and by its question part, and counts once.
 run "R7 ask" "an ask naming the target from its question and an option" ask --issue "$child" \
   --question "Does $named_ref close before this check ends? Recommendation: it closes with the \
 check, which reads how often one link counts." \
@@ -1397,11 +1219,9 @@ else
   [[ -n "$answer_part" ]] ||
     fail "R7 ask" "the answered ask's read names its answer's part" "$(body)"
   pass "R7 ask" "the answered ask's read names its answer's part ($answer_part)"
-  # The answer's part text is the labels it selected, " - " and the text it was given.
   part_node A6 "the answer reads by its own reference" "$r7_ask" \
     "$(block_ref "$r7_ref" "$answer_part")" "$answer_part" \
     "Close with the check - $answer_text"
-  # The answerer made the answer part, where the ask's author made its question and its options.
   node_facts "the answer part" "$(block_ref "$r7_ref" "$answer_part")" \
     "$(wanted "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
       "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
@@ -1419,9 +1239,6 @@ else
     '.ask.referenced_by_count'
 fi
 
-# A15, the ask clause: a comment links the second option bare and pinned to the revision it stands
-# at; the reword leaves the bare link reading the new text and the pinned one reading the revision
-# it names, changed; the drop makes the pinned link read removed and the bare one 404.
 tuesday_pin="$tuesday_ref@v1"
 run "A15 ask" "a comment linking the second option bare and pinned" comment --issue "$child" \
   --body "Unpinned $tuesday_ref, pinned $tuesday_pin."
@@ -1479,19 +1296,10 @@ grep -qxF "Part $tuesday_part of ask $parts_ask:" "$work/out" ||
     "$(<"$work/out")"
 pass "A15 ask" "dispatch read --ref <second option>@v1 names a part the ask no longer places"
 
-# A11 for a part the ask has dropped: it carries the same six facts, part of the ask at the
-# revision its text last changed in, the reword's.
 node_facts "the dropped option" "$tuesday_pin" "$(wanted "$me" "$me" "$of_parts_ask" 2)" A11
 
-# A8: a body is held block by block, not as a whole. A comment and a message of 48,000
-# characters in sixteen paragraphs are taken and read back whole, where every client refused a
-# body over 32,000 before; one paragraph of 32,001 characters is sent by the command and refused
-# by the server, which names the block that passed the bound; and `dispatch limits` prints the
-# bounds a write is held to, read from the server itself.
 printf 'SKIP: A8 the stand-in published for an event NATS refuses is proved by a Go test (TestRunPublishesAStandInForAnEventNATSRefuses in packages/envoy/internal/dispatch/outbox) instead: this harness runs with NATS off (DISPATCH_NATS_DISABLED=1) and its broker has no maximum payload to set, so no write here can make NATS refuse an envelope\n'
 
-# One paragraph of 2,998 characters, built from a short word so no token passes Postgres's bound
-# on one indexed word; the first paragraph carries two characters more, so the body is 48,000.
 a8_paragraph="bodyline "
 while ((${#a8_paragraph} < 2998)); do a8_paragraph+="$a8_paragraph"; done
 a8_paragraph="${a8_paragraph:0:2998}"
@@ -1520,8 +1328,6 @@ want_status 200 A8 "read the 48,000-character message back"
 expect A8 "the message reads back whole, every one of its 48,000 characters" '[48000,true]' \
   --rawfile want "$work/a8-body.md" '[(.message.body | length), (.message.body == $want)]'
 
-# The command sends the over-long paragraph: nothing on this side refuses it, and the words the
-# agent reads are the server's, naming the block and its length.
 a8_over="$a8_paragraph"
 while ((${#a8_over} < 32001)); do a8_over+="$a8_paragraph"; done
 a8_over="${a8_over:0:32001}"
@@ -1545,9 +1351,6 @@ grep -qE "^An ask's question and its options together: [0-9,]+ characters" "$wor
   fail A8 "dispatch limits prints the ask bound" "$(<"$work/out")"
 pass A8 "dispatch limits prints the bounds the server holds a write to"
 
-# wait_until SECTION WHAT SECONDS CHECK: runs CHECK every two seconds until it succeeds, and
-# fails SECTION once SECONDS have passed. The embedding queue reads its rows in the background,
-# so a search by meaning is ready a moment after the write, not with it.
 wait_until() {
   local section="$1" what="$2" seconds="$3" check="$4" deadline=$((SECONDS + $3))
   until "$check"; do
@@ -1557,25 +1360,16 @@ wait_until() {
   pass "$section" "$what"
 }
 
-# A9: meaning search reads windows of neighbouring blocks, so a passage only at the end of a
-# block longer than 32,000 characters - past the cut the whole-text embedding made - is found,
-# and the hit names the block that matched. `block_id` is what proves the meaning list found it:
-# a hit only the keyword list found carries none. The harness's embedder hashes a text's words
-# (`DISPATCH_DEV_EMBEDDER`, packages/envoy/internal/dispatch/embed/dev.go), so it ranks by the
-# words a query and a window share: a query sharing no term with the text would be near no
-# window at all and would prove nothing, where a query of the passage's own words, which stand
-# nowhere else in the document, reaches the one window that covers the end of the block. The
-# block's filler is a multiple of the window's 1,200 characters, so that last window is the
-# window's 200-character overlap and the passage, and the passage is most of what it embeds.
-# A one-line ask option is the second half: a search for its text names that option's part.
-get "/api/v1/search/coverage"
+a9_coverage_filled() {
+  get "/api/v1/search/coverage"
+  [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
+}
+wait_until A9 "the server's coverage counts are filled" 120 a9_coverage_filled
 want_status 200 A9 "read meaning search's coverage"
 a9_identity="$(jq -r '.identity // ""' "$work/body")"
 if [[ -z "$a9_identity" ]]; then
   printf 'SKIP: A9 this server has no embedder (GET /api/v1/search/coverage answers identity null), so no window is embedded and neither the passage at the end of a long block nor an ask option can be found by meaning; run against a server with an embedder configured, or the local harness, which sets DISPATCH_DEV_EMBEDDER=1\n'
 else
-  # Words no two alike, so the 200 characters of filler the last window carries weigh little
-  # beside the passage; 27 windows of 1,200 characters, the passage alone in the twenty-eighth.
   a9_filler="The quarry crew logs its shift here: winch cables inspected, ladder bolts torqued, \
 drainage sumps pumped, floodlight housings cleaned, radio batteries swapped, haul road graded, \
 weighbridge calibrated, blast shelters aired, cabinets restocked, bowsers filled, conveyor \
@@ -1640,9 +1434,6 @@ pelicans hum beneath a frosted chapel."
     --reason "block-graph.sh read this ask by meaning; nothing waits on a person."
 fi
 
-# A14: a question of 2,001 characters, one longer than the length every client refused before and
-# well inside the bound the server holds an ask's wording to, is taken by `dispatch ask` and by a
-# decision block in a document.
 a14_head="The quarry crew raises one signal at the end of a shift, and this question carries the \
 whole case so a reader decides from it alone. "
 a14_tail=" Which day does the crew raise it? Recommendation: Monday, so the week opens with it."
@@ -1653,15 +1444,22 @@ a14_question="$a14_head${a14_filler:0:$((2001 - ${#a14_head} - ${#a14_tail}))}$a
   fail A14 "the question is 2,001 characters" "it is ${#a14_question}"
 pass A14 "the question is 2,001 characters"
 
-run A14 "an ask whose question is 2,001 characters" ask --issue "$child" \
-  --question "$a14_question"
-[[ "$(<"$work/out")" =~ Asked\ ([0-9a-f-]{36}) ]] ||
-  fail A14 "an ask whose question is 2,001 characters" "no ask id in: $(<"$work/out")"
-a14_ask="${BASH_REMATCH[1]}"
+send POST "/api/v1/issues/$child/asks" \
+  "$(jq -cn --arg q "$a14_question" --argjson a "$agent_actor" '{question: $q, actor: $a}')"
+want_status 400 A14 "refuse a route question of 2,001 characters"
+expect A14 "the refusal tells the caller to shorten the question" '[true,true]' \
+  '[.code == "CAP_EXCEEDED", (.error | contains("Shorten the question to 1,000 characters or fewer"))]'
+
+a14_route_question="$a14_head${a14_filler:0:$((1000 - ${#a14_head} - ${#a14_tail}))}$a14_tail"
+send POST "/api/v1/issues/$child/asks" \
+  "$(jq -cn --arg q "$a14_route_question" --argjson a "$agent_actor" '{question: $q, actor: $a}')"
+want_status 201 A14 "open an ask whose question is 1,000 characters"
+a14_ask="$(jq -er '.id' "$work/body")" ||
+  fail A14 "an ask whose question is 1,000 characters" "no ask id in: $(body)"
 get "/api/v1/asks/$a14_ask"
-want_status 200 A14 "read the 2,001-character question back"
-expect A14 "the ask holds the question whole" '[2001,true]' \
-  --arg want "$a14_question" '[(.ask.question | length), (.ask.question == $want)]'
+want_status 200 A14 "read the 1,000-character question back"
+expect A14 "the ask holds the question whole" '[1000,true]' \
+  --arg want "$a14_route_question" '[(.ask.question | length), (.ask.question == $want)]'
 
 doc_edit A14 "a decision block whose question is 2,001 characters" changes.md \
   "$(jq -cn --arg q "$a14_question" \
@@ -1679,7 +1477,7 @@ wait_until A14 "the decision block becomes an ask holding the 2,001-character qu
   60 a14_block_ask_written
 run A14 "resolve the decision block's ask" resolve-ask --ask "$a14_block_ask" --kind resolved \
   --reason "block-graph.sh read this question's length; nothing waits on a person."
-run A14 "resolve the 2,001-character ask" resolve-ask --ask "$a14_ask" --kind resolved \
+run A14 "resolve the 1,000-character ask" resolve-ask --ask "$a14_ask" --kind resolved \
   --reason "block-graph.sh read this question's length; nothing waits on a person."
 
 run A6 "resolve the ask whose parts the check read" resolve-ask --ask "$parts_ask" --kind resolved \

@@ -7,33 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// mergeForwardMessage publishes one message of a merge forward (record.MergeForwardMessage,
-// dispatch://INFRA-4374 R1) to the Envoy topic of the role it names on the row's issue, and to
-// nothing else: the ask that the implementer merge the base forward and push, the hold that tells
-// the worker of the phase the issue stays in to stop writing the workspace while it does, and, once
-// the merge lands, the landed to that worker and the review to the reviewer of an issue past its
-// review (payload.Message). It stops nothing it reaches.
-//
-// The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
-// message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
-// no phase start carries the ask, so a released implementer that is not told never merges, and the
-// conflicting head stands with no CI and nobody at work on it. So the row is delivered as
-// deliverHeld delivers a held message: a released role is woken, and the row waits until a session
-// holds the role.
-//
-// Each attempt first reads the issue, its pull request and whether its tree lingers in one
-// transaction, and finishes the row undelivered, with one log line naming why, once the message is
-// no longer to be delivered by the workflow's rule for these rows (workflow.MergeForwardAt): the
-// record holds no such issue, the issue has left the workflow, its tree lingers, the record holds
-// no pull request or one that is not open, it holds no merge forward or one of another head, or the
-// row is an ask or a hold and the merge forward has landed. Role-message rows run in no order of
-// the issue's, so a hold still queued behind its landed would otherwise tell the worker to wait for
-// a head that already came. What follows - a claim that failed or retired, the design gate, the
-// wake and the publish - is deliverHeld's, as it is a merge-queue removal's.
 func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage) error {
 	if r.notices == nil {
 		return errors.New("merge-forward message executor has no Envoy publisher")
@@ -41,16 +21,16 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	if r.supervisor == nil {
 		return errors.New("merge-forward message executor has no claim supervisor")
 	}
-	token, err := roleToken(r.project, row, payload.Role)
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	var issue *record.Issue
 	var pr *record.PullRequest
 	var left string
-	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, row.Issue, payload.Step, payload.Head)
+		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, row.Issue, payload)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the issue and the pull request of %s: %w", row.Issue, err)
@@ -59,13 +39,60 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		left = "the issue is not recorded"
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "step", payload.Step, "head", payload.Head}
+	var end func(context.Context, bool, uint64) error
+	ask := payload.Step == record.MergeForwardAsk
+	if ask {
+		end = func(ctx context.Context, delivered bool, told uint64) error {
+			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, attributes)
+		}
+	}
 	if left != "" {
+		if err := r.endUndelivered(ctx, row, end); err != nil {
+			return err
+		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
+		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
-		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, payload.Role)
+	if err != nil {
+		return fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
+	}
+	message := payload.MessageOf(row.Issue, *pr, reviews)
+	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
+		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
 		attributes: attributes,
 		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox merge-forward message delivered"})
+		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
+		creditUnnamedHolder: ask, reviews: reviews,
+		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
+}
+
+func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
+	var launch uint64
+	var asked bool
+	if err := store.TransactScoped(ctx, r.pool, "end a merge-forward ask", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		launch = 0
+		held, err := r.heldClaim(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		if !record.ClaimEnded(held.State) {
+			launch = held.Generation
+		}
+		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, r.log, tx, row.Issue, payload, token, delivered, told, launch, r.now().UTC())
+		return err
+	}); err != nil {
+		return fmt.Errorf("end the merge-forward ask of %s to its %s: %w", row.Issue, payload.Role, err)
+	}
+	if asked {
+		r.log.Info("outbox merge-forward ask sent again, to a launch its row did not reach", append(attributes, "told", told, "launch", launch)...)
+	}
+	return nil
 }

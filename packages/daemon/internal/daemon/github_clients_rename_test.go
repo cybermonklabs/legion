@@ -13,34 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The three GitHub clients a tree recorded before its repository's transfer reaches that no other
-// rename test drives: the required-checks pass's read of a recorded pull request
-// (required_checks.go's implementClient), the review App's read of a review author's permission
-// (review_permission.go's reviewAppClient) and the read a record's repository and default branch
-// are filled from (defaultbranch.go's fetch). Each is one of the places the issue's first
-// requirement names, and each takes a repository a record names — sjawhar/legion, the name the
-// record keeps for its whole life — into a GitHub call and a token mint.
-//
-// Each is driven in both owner-set states, since the two differ in nothing a GitHub call should
-// see: state B serves one more repository of the owner the transfer moved the repository away
-// from, which is what production did on 2026-11-06 when it added sjawhar/oh-my-pi to the
-// project's mapping, and under the owner rule this replaced that one addition switched the pair
-// off and addressed every call at sjawhar. What each case records is the repository path of the
-// request and the owner the token was minted for; none of these three calls carries a `head=`.
 func TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes(t *testing.T) {
+	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
 	for _, site := range []struct {
-		name string
-		// app is the App whose installation token the call is made on.
-		app appauth.AppRole
-		// path is what the call asks for under the repository it addresses, "" for the read of
-		// the repository itself.
-		path string
-		// answer is GitHub's answer, given the `<owner>/<name>` the request addressed.
+		name   string
+		app    appauth.AppRole
+		path   string
 		answer func(addressed string) string
-		// call makes the one call over a runtime whose mapping is the state's, and holds what it
-		// answered.
-		call func(t *testing.T, repos *repositories, api string)
+		call   func(t *testing.T, repos *repositories, api string)
 	}{
 		{
 			name: "the required-checks pass's read of a recorded pull request",

@@ -12,14 +12,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// measuresFixture is the delivery measures package's testdata/dora-fixture.json (the prototype's
-// web/fixtures/dataset.json with its names replaced): the settings, the four issues, the 14
-// population pull requests and the 8 deploy runs with their production job.
 type measuresFixture struct {
 	Settings struct {
 		DeployRepo           string   `json:"deploy_repo"`
@@ -72,9 +70,6 @@ type measuresFixture struct {
 
 const measuresFixtureWindow = "from=2026-08-30T00:00:00Z&to=2026-09-27T20:00:00Z"
 
-// seedMeasuresFixture writes the fixture's settings, issues, pull requests, runs and jobs through
-// the same store calls intake and reconcile use, so Dispatch derives each PR's deploy from the
-// stored rows (containment.go FirstShippingApply) as it does in production.
 func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 	t.Helper()
 	ctx := t.Context()
@@ -159,10 +154,11 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 		for _, job := range jobs {
 			list = append(list, job)
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, fixture.Settings.DeployRepo, run.RunID, list, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, fixture.Settings.DeployRepo, run.RunID, nil, list, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed jobs of run %d: %v", run.RunID, err)
 		}
 	}
+	deliverytest.ShipAsALinearHistory(t, pool)
 	return fixture
 }
 
@@ -213,6 +209,7 @@ func seedMeasuresSettings(t *testing.T, database *store.Store) {
 }
 
 func TestGetDeliveryMeasuresWithoutSettingsIs404(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/measures", nil, "alice")
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"DELIVERY_NOT_CONFIGURED"`) {
@@ -221,6 +218,7 @@ func TestGetDeliveryMeasuresWithoutSettingsIs404(t *testing.T) {
 }
 
 func TestGetDeliveryMeasuresRejectsMalformedWindow(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedMeasuresSettings(t, database)
 	for _, target := range []string{
@@ -236,9 +234,8 @@ func TestGetDeliveryMeasuresRejectsMalformedWindow(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryMeasuresIsAgentReadable: an agent optimizing against the measures reads them
-// with its bearer, as a person's browser does; an anonymous caller reads nothing.
 func TestGetDeliveryMeasuresIsAgentReadable(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedMeasuresSettings(t, database)
 	target := "/api/v1/delivery/measures?" + measuresFixtureWindow
@@ -250,11 +247,8 @@ func TestGetDeliveryMeasuresIsAgentReadable(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow: the timeline's read carries, as
-// `measures`, exactly what GET /api/v1/delivery/measures answers for the same window, search and
-// facets, so the Delivery page reads the population once when no brush narrows the measures.
-// Only computed_at, the moment each answer was computed, may differ.
 func TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedMeasuresFixture(t, database)
 	for _, query := range []string{
@@ -286,13 +280,8 @@ func TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryMeasuresComputesTheFixture writes the fixture to Postgres and reads the measures
-// back. The expected numbers are the stored path's: the prototype's own computeDora over the PRs
-// with each deploy derived by the prototype's own containment from the fixture's runs
-// (`bun /tmp/plan567s23/dump-dora-stored.ts` from the prototype's web/), which is what Dispatch
-// derives from the stored rows; measures_test.go's TestComputeOnStoredContainment holds the same
-// set.
 func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	fixture := seedMeasuresFixture(t, database)
 
@@ -303,9 +292,9 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	}
 	assertMeasuresFloat(t, "deploy_frequency.per_day", result.DeployFrequency.PerDay, 0.17341040462427745)
 	assertMeasuresFloat(t, "deploy_frequency.with_prs_per_day", result.DeployFrequency.WithPRsPerDay, 0.17341040462427745)
-	assertMeasuresSpread(t, "merge_to_production", result.LeadTime.MergeToProduction, 510, 2736, 3840)
-	assertMeasuresSpread(t, "first_commit_to_production", result.LeadTime.FirstCommitToProduction, 1380, 2988, 4380)
-	assertMeasuresSpread(t, "opened_to_production", result.LeadTime.OpenedToProduction, 1260, 2874, 4320)
+	assertMeasuresSpread(t, "merge_to_production", result.LeadTime.MergeToProduction, 960, 2760, 3840)
+	assertMeasuresSpread(t, "first_commit_to_production", result.LeadTime.FirstCommitToProduction, 1440, 3000, 4380)
+	assertMeasuresSpread(t, "opened_to_production", result.LeadTime.OpenedToProduction, 1380, 2880, 4320)
 	assertMeasuresSpread(t, "opened_to_merge", result.LeadTime.OpenedToMerge, 330, 462, 1080)
 	assertMeasuresFloat(t, "rework_share", result.ReworkShare, 4.0/14)
 	if s := result.DeployRunSuccess; s.Concluded != 7 || s.ReachedProduction != 5 || s.Cancelled != 1 || s.Rate == nil {
@@ -339,7 +328,6 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 		t.Errorf("status = %+v, want the fixture to miss deploys a day and merge to production", body.Status)
 	}
 	if body.Status.ChangeFailureRate == nil {
-		// flags_source none still has 5 successful deploys to judge the per-deploy rate over.
 		t.Error("status.change_failure_rate = null, want a verdict over 5 deploys")
 	}
 	timeline := getDeliveryTimeline(t, handler, measuresFixtureWindow)
@@ -353,7 +341,6 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 		t.Error("computed_at is zero")
 	}
 
-	// The repository facet narrows the PR-derived measures; deploys_with_prs is the deploy's.
 	repo := getDeliveryMeasures(t, handler, measuresFixtureWindow+"&repo=acme/widgets").Measures
 	assertMeasuresFloat(t, "repo facet rework_share", repo.ReworkShare, 4.0/13)
 	assertMeasuresSpread(t, "repo facet opened_to_merge", repo.LeadTime.OpenedToMerge, 360, 468, 1080)
@@ -361,7 +348,6 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 		t.Errorf("repo facet deploys_with_prs = %d, want 5", repo.DeployFrequency.DeploysWithPRs)
 	}
 
-	// The deployed facet narrows PRs, never runs.
 	deployed := getDeliveryMeasures(t, handler, measuresFixtureWindow+"&deployed=deployed").Measures
 	assertMeasuresSpread(t, "deployed facet opened_to_merge", deployed.LeadTime.OpenedToMerge, 300, 474, 1080)
 	assertMeasuresFloat(t, "deployed facet rework_share", deployed.ReworkShare, 1.0/3)
@@ -369,8 +355,6 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 		t.Errorf("deployed facet successful_deploys = %d, want 5", deployed.DeployFrequency.SuccessfulDeploys)
 	}
 
-	// The issue facet keeps #103, #109 and #113; deploys_with_prs still counts every deploy that
-	// shipped a window PR (only runs 503 and 504 ship an ACME-101 PR, so a faceted count would be 2).
 	issue := getDeliveryMeasures(t, handler, measuresFixtureWindow+"&issue=ACME-101").Measures
 	assertMeasuresSpread(t, "issue facet opened_to_merge", issue.LeadTime.OpenedToMerge, 360, 360, 360)
 	assertMeasuresFloat(t, "issue facet rework_share", issue.ReworkShare, 0)
@@ -378,9 +362,6 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 		t.Errorf("issue facet deploys_with_prs = %d, want 5", issue.DeployFrequency.DeploysWithPRs)
 	}
 
-	// A ninth run started in the window whose production job succeeded, on branch feature/x: not
-	// a deploy (LEGION-294's "a successful production job on main"), and every number stays as it
-	// was. Its head commit is after acme/widgets#113's merge, so on main it would ship #113 too.
 	ninthStarted := time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC)
 	ninthDone := time.Date(2026, 9, 20, 10, 30, 0, 0, time.UTC)
 	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
@@ -391,10 +372,10 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed run 509: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, fixture.Settings.DeployRepo, 509, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, fixture.Settings.DeployRepo, 509, nil, []delivery.DeliveryRunJob{{
 		Repo: fixture.Settings.DeployRepo, RunID: 509, Name: fixture.Settings.ProductionJobNames[0],
 		CompletedAt: &ninthDone, Conclusion: new(delivery.DeliveryJobConclusionSuccess),
-	}}, true); err != nil {
+	}}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run 509's production job: %v", err)
 	}
 	ninth := getDeliveryMeasures(t, handler, measuresFixtureWindow)

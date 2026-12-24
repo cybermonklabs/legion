@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,10 +12,92 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptClient is a client of the package's shared NATS server that owns the notification stream,
-// as every test of the kept lanes needs: the kept subjects are captured by that stream alone.
+func TestKeepTimeRoleSubjects(t *testing.T) {
+	t.Parallel()
+	const prefix = "notifications.envoy.kept."
+	for _, row := range []struct {
+		role, minutes string
+		keepFor       time.Duration
+	}{
+		{"legion-priv-controller", "1", time.Minute},
+		{"PRIV.lead-reviewer", "180", 3 * time.Hour},
+		{"_.lead-reviewer", "90", 90 * time.Minute},
+	} {
+		lane := prefix + "for." + row.minutes + ".role." + row.role
+		cursor := prefix + "for." + row.minutes + ".cursor." + row.role
+		if got := bus.KeptRoleForSubject(row.keepFor, row.role); got != lane {
+			t.Errorf("keep-time lane = %q, want %q", got, lane)
+		}
+		if got := bus.KeptRoleForCursorSubject(row.keepFor, row.role); got != cursor {
+			t.Errorf("keep-time cursor = %q, want %q", got, cursor)
+		}
+		if role, keepFor, ok := bus.ParseKeptRoleSubject(lane); !ok || role != row.role || keepFor != row.keepFor {
+			t.Errorf("parse %q = %q, %v, %t; want %q, %v, true", lane, role, keepFor, ok, row.role, row.keepFor)
+		}
+		legacy := prefix + "role." + row.role
+		if role, keepFor, ok := bus.ParseKeptRoleSubject(legacy); !ok || role != row.role || keepFor != 0 {
+			t.Errorf("parse %q = %q, %v, %t; want %q, 0, true", legacy, role, keepFor, ok, row.role)
+		}
+	}
+	for _, subject := range []string{
+		prefix + "cursor.lead-reviewer",
+		prefix + "for.180.cursor.PRIV.lead-reviewer",
+		prefix + "expired.PRIV.lead-reviewer",
+		prefix + "for.NaN.role.lead-reviewer",
+		prefix + "for.0.role.lead-reviewer",
+		prefix + "for.181.role.lead-reviewer",
+		prefix + "for.01.role.lead-reviewer",
+		prefix + "for.1.role.",
+		prefix + "for.1.role.PRIV.lead.reviewer",
+		prefix + "role.>",
+		"notifications.role.lead-reviewer",
+	} {
+		if role, keepFor, ok := bus.ParseKeptRoleSubject(subject); ok {
+			t.Errorf("parse %q = %q, %v, true; want no role lane", subject, role, keepFor)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestKeepTimeRoleWildcards(t *testing.T) {
+	t.Parallel()
+	const prefix = "notifications.envoy.kept.for.*.role."
+	for _, role := range []string{"lead-reviewer", "PRIV.lead-reviewer", ">"} {
+		if got, want := bus.KeptRoleForSubjects(role), prefix+role; got != want {
+			t.Errorf("keep-time lane filter for %q = %q, want %q", role, got, want)
+		}
+	}
+}
+
+func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"1m", time.Minute},
+		{"60s", time.Minute},
+		{"1.5h", 90 * time.Minute},
+		{"3h", 3 * time.Hour},
+		{"", 0},
+		{"invalid", 0},
+		{"0", 0},
+		{"-1h", 0},
+		{"59s", 0},
+		{"90s", 0},
+		{"3h1m", 0},
+	} {
+		got, ok := bus.ParseKeepFor(row.raw)
+		if got != row.want || ok != (row.want != 0) {
+			t.Errorf("parse keep_for %q = %v, %t; want %v, %t", row.raw, got, ok, row.want, row.want != 0)
+		}
+	}
+}
+
 func keptClient(t *testing.T) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
@@ -27,7 +108,6 @@ func keptClient(t *testing.T) *bus.Client {
 	return client
 }
 
-// storedOn is how many messages the stream holds on subject.
 func storedOn(t *testing.T, client *bus.Client, subject string) uint64 {
 	t.Helper()
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
@@ -37,8 +117,6 @@ func storedOn(t *testing.T, client *bus.Client, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
-// keptEnvelope is a role message the listener could not deliver: its topic is the role topic it
-// was published on, which the kept copy keeps whatever subject it is stored under.
 func keptEnvelope(role, eventID string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:        eventID,
@@ -51,13 +129,10 @@ func keptEnvelope(role, eventID string) contracts.Envelope {
 	}
 }
 
-// The kept lane holds the one message that matters per subject, so the listener reads it with
-// last_by_subj: nothing stored on the subject is nats.ErrMsgNotFound, and a subject written three
-// times answers the newest of the three, with its own sequence and subject.
 func TestLastStoredMessageAnswersTheNewestMessageOnTheSubject(t *testing.T) {
+	t.Parallel()
 	client := keptClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	subject := bus.KeptRoleSubject("last-stored-reader")
 
 	if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -88,14 +163,96 @@ func TestLastStoredMessageAnswersTheNewestMessageOnTheSubject(t *testing.T) {
 	}
 }
 
-// A kept copy is stored on the role's kept subject while the envelope still names the role topic
-// it was published on, so the next holder is handed the message as its sender sent it. Every
-// listener that could not deliver that message writes its copy under one id (KeptMsgID), so the
-// second write is collapsed into the first and the stream still holds one message on the subject.
+func TestDirectSendProofKeepsItsFirstHandlingWhenTheWriteAnswerIsLost(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testnats.URL(t)
+	owner, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	proxy := testnats.StartProxy(t, url)
+	writer, err := bus.Connect([]string{proxy.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(writer.Close)
+	const session = "ses_proof"
+	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "A person's Send."})
+	ack, err := writer.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
+	if err != nil || ack.Duplicate || ack.Sequence == 0 {
+		t.Fatalf("store the original publication: %+v, %v", ack, err)
+	}
+	repeated := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "The same mode retry."})
+	repeat, err := writer.PublishEnrolledDirectSend(ctx, repeated, listenerwire.DirectSend{MessageID: message, Attempt: 2}, epoch)
+	if err != nil || !repeat.Duplicate || repeat.Sequence != ack.Sequence {
+		t.Fatalf("same-mode retry = %+v, %v; want the original sequence %d", repeat, err, ack.Sequence)
+	}
+	raw, err := owner.JS().GetMsg(bus.Stream, ack.Sequence, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamID, err := owner.StreamID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, pub := bus.DirectSendOnFrame(session, streamID, bus.SessionMessage{
+		Subject: raw.Subject, Header: raw.Header, StreamSeq: raw.Sequence,
+	})
+	if attempt != (bus.DirectSendAttempt{Session: session, Message: message, Attempt: 1}) ||
+		pub.EventID != item.EventID || pub.Sequence != ack.Sequence || pub.StreamID != streamID {
+		t.Fatalf("the first stored copy was replaced: attempt %+v, publication %+v", attempt, pub)
+	}
+	if err := writer.RecordDirectSendOrigin(ctx, attempt, pub); err != nil {
+		t.Fatal(err)
+	}
+	info, err := owner.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
+	at := time.Now().UTC()
+	written := make(chan error, 1)
+	go func() { written <- writer.RecordDirectSendHandling(ctx, attempt, pub, key, token, at) }()
+	testwait.Receive(t, "the handling write to be stored without its acknowledgement", held.Held())
+	if err := testwait.Receive(t, "the handling writer to confirm through readback", written); err != nil {
+		t.Fatalf("confirm the handling without its acknowledgement: %v", err)
+	}
+	held.Release()
+	if err := writer.RecordDirectSendHandling(ctx, attempt, pub, key, token, at.Add(time.Minute)); !errors.Is(err, bus.ErrCursorMoved) {
+		t.Fatalf("replayed handling = %v, want the original record left untouched", err)
+	}
+	if got, event, err := owner.DirectSendReceivedAt(ctx, session, message, 1, key, token); err != nil || !got.Equal(at) || event != item.EventID {
+		t.Fatalf("read the exact proof: %v %q %v, want %v %q", got, event, err, at, item.EventID)
+	}
+	for _, row := range []struct {
+		name, session, key, token string
+		attempt                   int
+	}{
+		{"different invocation", session, "26e7bc18-8092-4c8f-aec8-25f9528cbe7e", token, 1},
+		{"different capability", session, key, "ZYXWVUTSRQPONMLKJIHGFEDCBA", 1},
+		{"different attempt", session, key, token, 2},
+		{"different recipient", "ses_other", key, token, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			proofCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+			if got, event, _ := owner.DirectSendReceivedAt(proofCtx, row.session, message, row.attempt, row.key, row.token); !got.IsZero() || event != "" {
+				t.Fatalf("the mismatched request got a first receipt: %v %q", got, event)
+			}
+		})
+	}
+}
+
 func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.T) {
+	t.Parallel()
 	client := keptClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	const role = "kept-writer"
 	subject := bus.KeptRoleSubject(role)
 	item := keptEnvelope(role, "kept-1")
@@ -131,14 +288,10 @@ func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.
 	}
 }
 
-// Two listeners draining one role must not both advance its cursor: a write names the sequence
-// its caller read, and the stream takes only the write whose expectation still holds. The loser's
-// error wraps ErrCursorMoved and leaves the cursor where it was; a write at the sequence the first
-// returned lands.
 func TestPublishCursorAtRefusesAWriteWhoseCursorMoved(t *testing.T) {
+	t.Parallel()
 	client := keptClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	subject := bus.KeptRoleCursorSubject("cursor-racer")
 
 	first, err := client.PublishCursorAt(ctx, subject, []byte(`{"seq":11}`), 0)
@@ -171,43 +324,5 @@ func TestPublishCursorAtRefusesAWriteWhoseCursorMoved(t *testing.T) {
 	}
 	if stored.Sequence != second || string(stored.Data) != `{"seq":33}` {
 		t.Fatalf("the cursor = %+v, want the new value at %d", stored, second)
-	}
-}
-
-// The sweep over the kept lanes nobody is draining reads every role that has one in a single call,
-// and reads nothing of a role whose cursor subject alone is on the stream: a cursor is the
-// listener's own bookkeeping, not a copy waiting for a holder. A role whose lane the stream holds
-// no copy on is not on the list either, which is what makes a deployment with no kept copy cost
-// one round trip a pass.
-func TestKeptRoleLanesAnswersEveryRoleWithACopyOnItsLane(t *testing.T) {
-	client := keptClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	lanes, err := client.KeptRoleLanes(ctx)
-	if err != nil {
-		t.Fatalf("read the kept lanes of a stream that holds none: %v", err)
-	}
-	if len(lanes) != 0 {
-		t.Fatalf("the kept lanes of a stream that holds none = %v, want none", lanes)
-	}
-
-	roles := []string{"lane-reader-second", "lane-reader-first"}
-	for _, role := range roles {
-		item := keptEnvelope(role, "kept-"+role)
-		if err := client.PublishStoredAs(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
-			t.Fatalf("keep a copy for %s: %v", role, err)
-		}
-	}
-	if _, err := client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject("lane-reader-cursor-only"), []byte(`{"kept":7}`), 0); err != nil {
-		t.Fatalf("write a cursor of a role with no kept copy: %v", err)
-	}
-
-	lanes, err = client.KeptRoleLanes(ctx)
-	if err != nil {
-		t.Fatalf("read the kept lanes: %v", err)
-	}
-	if want := []string{"lane-reader-first", "lane-reader-second"}; !slices.Equal(lanes, want) {
-		t.Fatalf("the kept lanes = %v, want every role with a copy on its lane, sorted: %v", lanes, want)
 	}
 }

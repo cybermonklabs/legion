@@ -10,22 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A wake brings a released pod back and tells the role why it came back; it hands the architect
-// no phase entry's work, so its start carries no entry (workflow's wakeRow) and the claim's two
-// entry numbers stand where the entry's own start left them, the turn that takes the wake's task
-// included (supervise.Claim.GivenEntry and ServedEntry). The architect's phases row stands with
-// them: the record still names the entry it was handed and the work of it.
-//
-// The resume of a cancelled idle release is the other start of this shape (releaseResume), which
-// carries no task at all and so delivers nothing to move either number.
 func TestTheArchitectEntryNumbersStandThroughAWakeStartTheArchitectConfirms(t *testing.T) {
+	t.Parallel()
 	r := newMainPathRig(t, true)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	// The architect takes the work of the entry its admission raised, which is the premise: both
-	// numbers stand on that entry.
 	r.takeTheTask()
 	entry := rolePhaseRow(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if entry.Entry != 1 || entry.EntryTask == "" {
@@ -38,7 +29,6 @@ func TestTheArchitectEntryNumbersStandThroughAWakeStartTheArchitectConfirms(t *t
 	}
 
 	wake := workflow.WakeTask(pods.WakeBackstop, "nothing else asked for it", workflow.StoppedByRelease)
-	// The wake's start row, which runStarts runs as the supervise lane does.
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.key, record.SuperviseRequest{Op: "start", Tree: mainPathRoot,
 		Role: claim.RoleArchitect, Generation: r.issue().Generation, Task: wake}, time.Now().UTC()))
 	r.runStarts()

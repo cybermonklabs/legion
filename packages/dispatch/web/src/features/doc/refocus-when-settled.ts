@@ -1,77 +1,175 @@
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
+import {
+  acrossTheBox,
+  scrollportTop,
+  thePageLeftIt,
+  thePageWillScroll,
+  whatScrolls,
+  whereTheReaderIs,
+} from "./readers-place";
+import {
+  aPressIsHeldNow,
+  followThePress,
+  movesTheReader,
+  THE_READERS_EVENTS,
+  thePageMovedIt,
+} from "./readers-scroll";
 
-/** What a reader does to move on from where a link put them: press, scroll, touch or type. */
-const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
+const LIMIT_MS = 30_000;
 
-/** How long the drawn document must hold its height before the focus runs again: long enough
- *  that a run of cards landing one after another is waited out once rather than chased, short
- *  enough that a reader who followed a link sees the target without reading somewhere else
- *  first. */
-export const QUIET_MS = 200;
+const CORRECTION_SCROLL_MS = 250;
 
-/** How long a re-run is waited for at all. A drawing that never settles - a card that re-measures
- *  itself forever - must not leave the listeners armed for the life of the page, and a target
- *  moved by something that late is better left where the reader has it. */
-export const LIMIT_MS = 3_000;
+const STILL_PX = 1;
 
-/**
- * Runs `refocus` (every focus in the live document, through `ProofDocument`'s `focusInEditor`,
- * and a past version's highlighted mark in `VersionView`) once more after the drawing around its
- * target has settled, so the focus lands on its target whether or not everything above it had
- * drawn when it first ran.
- *
- * Two things draw after the editor has opened and scrolled to its target, and each one above the
- * target pushes it down: the page's mermaid diagrams, drawn in Dispatch's Mermaid worker
- * (`features/refs/mermaid-diagrams.ts`), and the document's own blocks - a decision block's
- * hosted card, a picture, a font - which grow `drawn`, the editor's drawn root. The focus scrolls
- * smoothly, and a script scroll during a smooth scroll cuts it short, so it runs again once, when
- * the diagrams have settled and `drawn` has held its height for `QUIET_MS`, rather than being
- * corrected as each piece lands.
- *
- * With nothing that can move the target - no diagram waiting, and a `drawn` whose height never
- * changes - it does not run again and the target is pulsed once. A caller with no drawn root to
- * name (a reading column, whose scroll container keeps its own size whatever its content does)
- * passes none and waits on the diagrams alone.
- *
- * It runs only if the reader has not pressed, scrolled, touched or typed since this was called,
- * so a reader who moved on is never pulled back. Returns the dispose, which removes the
- * listeners and drops the re-run; they also go once the re-run has run or the limit has passed.
- */
-export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => void {
+type SelectionPoints = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
+
+function selectionNow(): SelectionPoints | null {
+  const selection = document.getSelection();
+  if (selection === null) return null;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  return { anchorNode, anchorOffset, focusNode, focusOffset };
+}
+
+function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): boolean {
+  return (
+    a?.anchorNode === b?.anchorNode &&
+    a?.anchorOffset === b?.anchorOffset &&
+    a?.focusNode === b?.focusNode &&
+    a?.focusOffset === b?.focusOffset
+  );
+}
+
+export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): () => void {
   const diagrams = mermaidDrawsWaiting();
   if (!diagrams && drawn === undefined) return () => {};
   let done = false;
-  let moved = false;
-  let quiet: number | undefined;
+  let frame: number | undefined;
   let limit: number | undefined;
   let sizes: ResizeObserver | undefined;
+  const heard =
+    drawn === undefined
+      ? THE_READERS_EVENTS
+      : THE_READERS_EVENTS.filter((type) => type !== "scroll");
+  const carryingBox = (): HTMLElement | null => (drawn === undefined ? null : whatScrolls(drawn));
+  const whereTheDocumentStands = (): number => {
+    if (drawn === undefined) return 0;
+    return drawn.getBoundingClientRect().top - scrollportTop(carryingBox());
+  };
+  let left = whereTheReaderIs(carryingBox());
+  let leftAcross = acrossTheBox(carryingBox());
+  let stood = whereTheDocumentStands();
+  let correcting: number | undefined;
+  const remember = (box: HTMLElement | null) => {
+    left = whereTheReaderIs(box);
+    leftAcross = acrossTheBox(box);
+    stood = whereTheDocumentStands();
+  };
+  let thePagesSelection = selectionNow();
   const stop = () => {
     if (done) return;
     done = true;
-    window.clearTimeout(quiet);
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
     window.clearTimeout(limit);
+    window.clearTimeout(correcting);
     sizes?.disconnect();
-    for (const type of READER_ACTIONS) window.removeEventListener(type, stop, true);
+    for (const type of heard) window.removeEventListener(type, acted, true);
+    window.removeEventListener("focusin", focused, true);
+    window.removeEventListener("scroll", scrolled, true);
+    document.removeEventListener("selectionchange", selected);
+    releaseThePress();
   };
-  const run = () => {
-    if (done) return;
+  let theReaderActed = false;
+  const acted = (event: Event) => {
+    if (event.type !== "scroll" && (event.type !== "keydown" || event instanceof KeyboardEvent)) {
+      theReaderActed = true;
+    }
+    if (movesTheReader(event)) stop();
+  };
+  const focused = (event: Event) => {
+    if (drawn !== undefined && event.target instanceof Node && drawn.contains(event.target)) {
+      return;
+    }
+    if (!theReaderActed) return;
     stop();
-    refocus();
   };
-  // Something that can have moved the target has just happened: the re-run waits for the quiet
-  // after the last of them, and for the diagrams, whichever comes later.
+  const corrected = (box: HTMLElement | null) => {
+    if (drawn === undefined) return;
+    remember(box);
+    window.clearTimeout(correcting);
+    correcting = window.setTimeout(() => {
+      correcting = undefined;
+      remember(carryingBox());
+    }, CORRECTION_SCROLL_MS);
+  };
+  const scrolled = (event: Event) => {
+    const box = carryingBox();
+    const at = whereTheReaderIs(box);
+    const across = acrossTheBox(box);
+    const pressHeld = aPressIsHeldNow();
+    if (!pressHeld && at === left && across === leftAcross) return;
+    if (thePageMovedIt(box)) {
+      corrected(box);
+      return;
+    }
+    if (across === leftAcross && Math.abs(whereTheDocumentStands() - stood) < STILL_PX) {
+      remember(box);
+      return;
+    }
+    if (movesTheReader(event)) {
+      stop();
+      return;
+    }
+    if (correcting !== undefined || frame !== undefined) {
+      remember(box);
+      return;
+    }
+    stop();
+  };
+  const selected = () => {
+    if (drawn === undefined) return;
+    const selection = document.getSelection();
+    if (selection === null || sameSelection(selection, thePagesSelection)) return;
+    const { anchorNode, focusNode } = selection;
+    if (
+      (anchorNode !== null && drawn.contains(anchorNode)) ||
+      (focusNode !== null && drawn.contains(focusNode))
+    ) {
+      stop();
+    }
+  };
   const moving = () => {
-    if (done) return;
-    moved = true;
-    window.clearTimeout(quiet);
-    quiet = window.setTimeout(() => {
-      if (!mermaidDrawsWaiting()) run();
-    }, QUIET_MS);
+    if (done || frame !== undefined) return;
+    frame = window.requestAnimationFrame(() => {
+      frame = undefined;
+      if (done) return;
+      const box = carryingBox();
+      const from = whereTheReaderIs(box);
+      const fromAcross = acrossTheBox(box);
+      const selectedBefore = selectionNow();
+      if (drawn !== undefined) thePageWillScroll(box);
+      refocus();
+      if (
+        drawn !== undefined &&
+        (whereTheReaderIs(box) !== from || acrossTheBox(box) !== fromAcross)
+      ) {
+        thePageLeftIt(box);
+      }
+      const selectedAfter = selectionNow();
+      if (!sameSelection(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
+      corrected(box);
+    });
   };
-  for (const type of READER_ACTIONS) {
-    window.addEventListener(type, stop, { capture: true, passive: true });
+  for (const type of heard) {
+    window.addEventListener(type, acted, { capture: true, passive: true });
   }
-  limit = window.setTimeout(() => (moved ? run() : stop()), LIMIT_MS);
+  window.addEventListener("focusin", focused, { capture: true, passive: true });
+  const releaseThePress = followThePress();
+  if (drawn !== undefined) {
+    window.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    document.addEventListener("selectionchange", selected);
+  }
+  corrected(carryingBox());
+  limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
     let height = drawn.getBoundingClientRect().height;
     sizes = new ResizeObserver(() => {

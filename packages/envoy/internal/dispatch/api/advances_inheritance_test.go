@@ -1,20 +1,3 @@
-// advances_inheritance_test.go reads the `advances` relation as an issue below the one that
-// states it answers it: the inheritance walk every issue read climbs (issueAdvancesTerms) and
-// the descent the listing's filter makes of the same rule (issueAdvancesFilterTerms), on the
-// database store/storetest's Open clones from this package's migrated template, through the
-// handler the neighbouring tests drive (newTestHandlerWithStore, dispatchRequest).
-//
-// A relation is stated on one issue and read on every issue below it, in any project, so the
-// trees here stand in three of them and each read is held to say, row by row, whether the issue
-// states the relation itself or inherits it. The filter is read the same way: by the keys it
-// answers for one priority, for two named together, for none, for the two together, paged, and
-// after the priority is deleted — a priority whose state is `gone` is no priority, so the work
-// under it advances none.
-//
-// The listing also draws the two fault lists of GET /api/v1/priorities, which the page's one
-// Issues table renders: `advances=any` beside `none`, a repeated `status`, and the move into
-// `backlog` or `icebox` under `?moved=true`. Each is read here on its own, and then the two
-// listings that ask for the faults are held to the issues that route's own two lists answer.
 package api
 
 import (
@@ -27,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func TestAdvancesInheritance(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
 		createTestProject(t, handler, project)
@@ -47,8 +33,6 @@ func TestAdvancesInheritance(t *testing.T) {
 		"id": "hold-the-line", "title": "Hold the line", "owner": "alice",
 	}, "alice").ID
 
-	// A tree in each of three projects, each root stating the one relation. ALPHA's is the
-	// deeper one: a second child, which states a second priority, with a child of its own.
 	trees := map[string]string{}
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
 		root := createAdvancingIssue(t, handler, map[string]any{
@@ -72,33 +56,55 @@ func TestAdvancesInheritance(t *testing.T) {
 	}, "alice")
 	trees["ALPHA second child"], trees["ALPHA second grandchild"] = served.Key, servedChild.Key
 
-	// Work that advances nothing, which is what `advances=none` answers and what the two keys
-	// together answer beside a tree.
 	unrelated := createAdvancingIssue(t, handler, map[string]any{
 		"project": "BETA", "title": "Unrelated work", "force": true,
 	}, "alice")
 
-	// The whole tree of the related root in each project, each row saying own or inherited.
 	shipTree := map[string][]string{}
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
 		shipTree[trees[project+" root"]] = []string{shipTheDaemon + " own"}
 		shipTree[trees[project+" child"]] = []string{shipTheDaemon + " inherited"}
 		shipTree[trees[project+" grandchild"]] = []string{shipTheDaemon + " inherited"}
 	}
-	// The child that states the second priority serves both, and so does its own child; the
-	// issues above it serve the first alone, which is already written above: a relation on a
-	// child places nothing above it.
 	shipTree[served.Key] = []string{cutTheQueue + " own", shipTheDaemon + " inherited"}
 	shipTree[servedChild.Key] = []string{cutTheQueue + " inherited", shipTheDaemon + " inherited"}
 	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+shipTheDaemon, shipTree)
 
-	// The second priority answers that child and its children alone.
 	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+cutTheQueue, map[string][]string{
 		served.Key:      {cutTheQueue + " own", shipTheDaemon + " inherited"},
 		servedChild.Key: {cutTheQueue + " inherited", shipTheDaemon + " inherited"},
 	})
 
-	// A tree as deep as the parent-depth cap: refs.IssueDepthCap links below its root, which is
+	keepTheLights := createTestPriority(t, handler, map[string]any{
+		"id": "keep-the-lights-on", "title": "Keep the lights on", "owner": "bob",
+	}, "alice").ID
+	lightsParent := createAdvancingIssue(t, handler, map[string]any{
+		"project": "ALPHA", "title": "Lights parent", "force": true, "advances": []string{keepTheLights},
+	}, "alice")
+	lightsInherited := createAdvancingIssue(t, handler, map[string]any{
+		"project": "ALPHA", "title": "Lights child that inherits", "force": true, "parent": lightsParent.Key,
+	}, "alice")
+	lightsRestated := createAdvancingIssue(t, handler, map[string]any{
+		"project": "ALPHA", "title": "Lights child that restates", "force": true, "parent": lightsParent.Key,
+		"advances": []string{keepTheLights},
+	}, "alice")
+	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+keepTheLights, map[string][]string{
+		lightsParent.Key:    {keepTheLights + " own"},
+		lightsInherited.Key: {keepTheLights + " inherited"},
+		lightsRestated.Key:  {keepTheLights + " own"},
+	})
+	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+keepTheLights+"&own=true", map[string][]string{
+		lightsParent.Key: {keepTheLights + " own"},
+	})
+	ownShip := map[string][]string{}
+	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
+		ownShip[trees[project+" root"]] = []string{shipTheDaemon + " own"}
+	}
+	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+shipTheDaemon+"&own=true", ownShip)
+	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+cutTheQueue+"&own=true", map[string][]string{
+		served.Key: {cutTheQueue + " own", shipTheDaemon + " inherited"},
+	})
+
 	// the deepest chain a write allows (refuseParentTooDeep), under a priority of its own.
 	chain := make([]string, 0, refs.IssueDepthCap+1)
 	for depth := range refs.IssueDepthCap + 1 {
@@ -117,15 +123,12 @@ func TestAdvancesInheritance(t *testing.T) {
 		deepTree[key] = []string{holdTheLine + " inherited"}
 	}
 	assertAdvancesRead(t, handler, "/api/v1/issues?advances="+holdTheLine, deepTree)
-	// The deepest issue of that chain reads its inherited relation on its own read too, which
-	// is the walk climbing the whole cap rather than the listing's descent.
 	deepest := readTestIssue(t, handler, chain[len(chain)-1])
 	if got := advanceEntries(deepest.Advances); !slices.Equal(got, []string{holdTheLine + " inherited"}) {
 		t.Fatalf("the issue %d links below its root advances %v, want %s inherited",
 			refs.IssueDepthCap, got, holdTheLine)
 	}
 
-	// `advances=none` finds neither tree, and finds the work that advances nothing.
 	none := listedIssueKeys(t, handler, "/api/v1/issues?advances=none")
 	for key := range shipTree {
 		if slices.Contains(none, key) {
@@ -141,8 +144,6 @@ func TestAdvancesInheritance(t *testing.T) {
 		t.Fatalf("the work advancing no priority = %v, want %s among it", none, unrelated.Key)
 	}
 
-	// Two `advances` keys are one union: the second priority's two issues and the deep chain,
-	// and nothing else.
 	union := listedIssueKeys(t, handler, "/api/v1/issues?advances="+cutTheQueue+"&advances="+holdTheLine)
 	wantUnion := append([]string{served.Key, servedChild.Key}, chain...)
 	slices.Sort(wantUnion)
@@ -151,9 +152,6 @@ func TestAdvancesInheritance(t *testing.T) {
 			len(got), got, len(wantUnion))
 	}
 
-	// A priority and `none` together, with `open` both ways. One issue of the tree and one that
-	// advances nothing are closed, so the open read answers neither and the read that does not
-	// ask for open work answers both.
 	closedUnder := trees["BETA grandchild"]
 	closedUnplaced := createAdvancingIssue(t, handler, map[string]any{
 		"project": "BETA", "title": "Finished and under nothing", "force": true,
@@ -190,8 +188,6 @@ func TestAdvancesInheritance(t *testing.T) {
 			len(open), len(everything))
 	}
 
-	// The paged answer and its total: consecutive pages cover the tree once, and the total is
-	// every issue the filter matches however small the page.
 	target := "/api/v1/issues?advances=" + shipTheDaemon
 	whole := listedIssueKeys(t, handler, target)
 	paged := []string{}
@@ -212,7 +208,6 @@ func TestAdvancesInheritance(t *testing.T) {
 		t.Fatalf("the pages together answer %v, want the unpaged listing's %v", paged, whole)
 	}
 
-	// A priority whose state is `gone` is no priority: its tree advances none.
 	if deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+holdTheLine,
 		nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete %s: status=%d body=%s", holdTheLine, deleted.Code, deleted.Body.String())
@@ -220,8 +215,6 @@ func TestAdvancesInheritance(t *testing.T) {
 	if keys := listedIssueKeys(t, handler, "/api/v1/issues?advances="+holdTheLine); len(keys) != 0 {
 		t.Fatalf("the deleted priority answers %v, want no issue", keys)
 	}
-	// The whole tree answers `advances=none` now, and no other `advances` key draws it: a
-	// relation to a priority that is gone is no relation to a priority at all.
 	nowNone := listedIssueKeys(t, handler, "/api/v1/issues?advances=none")
 	stillUnderShip := listedIssueKeys(t, handler, "/api/v1/issues?advances="+shipTheDaemon)
 	for _, key := range chain {
@@ -232,9 +225,6 @@ func TestAdvancesInheritance(t *testing.T) {
 			t.Fatalf("%s is drawn under %s after its own priority was deleted", key, shipTheDaemon)
 		}
 	}
-	// Every row of the tree, and the root's own read, answers no relation to it either: the
-	// listing row's `advances` and the issue read say what the filter says. GAMMA's other tree
-	// is under the live priority, so the chain is the whole of GAMMA's work under none.
 	deepRows := map[string][]string{}
 	for _, key := range chain {
 		deepRows[key] = []string{}
@@ -245,15 +235,8 @@ func TestAdvancesInheritance(t *testing.T) {
 	}
 }
 
-// TestAdvancesToAGonePriorityReadAsNone reads an issue's relations once one of its priorities is
-// deleted. A priority whose state is `gone` is no priority, so the issue read and the listing row
-// answer neither the issue's own relation to it nor the one an issue below inherits, as the
-// `advances` filter already does. The revision still counts every tuple of the issue's own set,
-// the relation to the gone priority among them, so it does not move when the priority is deleted
-// and does move when a write retracts a live one. A whole-set write neither states nor retracts
-// the relation to the gone priority: the read never offers it, a write naming it is refused, and
-// the log keeps the tuple that stated it.
 func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	createTestProject(t, handler, "CORE")
@@ -279,8 +262,6 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 		t.Fatalf("delete %s: status=%d body=%s", dropped, deleted.Code, deleted.Body.String())
 	}
 
-	// The issue read answers the live priority alone, own and inherited, and the revision of
-	// each issue is the one it had: deleting a priority writes no tuple of any issue's set.
 	want := map[string][]string{
 		root.Key:  {kept + " own"},
 		child.Key: {kept + " inherited"},
@@ -298,24 +279,20 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 		t.Fatalf("%s's revision is %d after the delete, want the %d its relation to the gone priority holds",
 			only.Key, got, onlyRevision)
 	}
-	// Every listing row says the same, and the filter agrees with the rows.
 	assertAdvancesRead(t, handler, "/api/v1/issues?project=CORE", want)
 	assertAdvancesRead(t, handler, "/api/v1/issues?project=CORE&advances=none", map[string][]string{only.Key: {}})
 	if keys := listedIssueKeys(t, handler, "/api/v1/issues?advances="+dropped); len(keys) != 0 {
 		t.Fatalf("the deleted priority answers %v, want no issue", keys)
 	}
 
-	// A write naming the gone priority again is refused, as a new relation to it is.
 	restated := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+root.Key, map[string]any{
 		"advances": []string{kept, dropped}, "advances_revision": rootRevision,
 	}, "alice")
-	if code, text := refusalOf(t, restated); restated.Code != http.StatusBadRequest || code != codeAdvancesInput {
+	if code, text := refusalOf(t, restated); restated.Code != http.StatusBadRequest || code != apicode.AdvancesInput.V1Name() {
 		t.Fatalf("a write naming the gone priority: status=%d code=%s error=%q, want 400 %s",
-			restated.Code, code, text, codeAdvancesInput)
+			restated.Code, code, text, apicode.AdvancesInput.V1Name())
 	}
 
-	// A whole-set write of nothing retracts the live relation, one act, and leaves the tuple that
-	// stated the gone one as the newest of its pair; the revision moves past that retraction.
 	retracted := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+root.Key, map[string]any{
 		"advances": []string{}, "advances_revision": rootRevision,
 	}, "alice")
@@ -342,16 +319,13 @@ func TestAdvancesToAGonePriorityReadAsNone(t *testing.T) {
 	}
 }
 
-// assertAdvancesRead holds one `advances` listing to the issues it answers and to what each row
-// says of every relation it carries: "<priority> own" for the issue's own relation and
-// "<priority> inherited" for one an issue above it states.
 func assertAdvancesRead(t *testing.T, handler http.Handler, target string, want map[string][]string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	rows := decodeBody[[]model.IssueSummary](t, response)
+	rows := decodeBody[[]displaymodel.IssueSummary](t, response)
 	got := make(map[string][]string, len(rows))
 	for _, row := range rows {
 		got[row.Key] = advanceEntries(row.Advances)
@@ -370,28 +344,23 @@ func assertAdvancesRead(t *testing.T, handler http.Handler, target string, want 
 	}
 }
 
-// listedIssuePage reads one paged listing: the page's rows and the count of every issue the
-// filters match, which the same statement made of the same snapshot.
-func listedIssuePage(t *testing.T, handler http.Handler, target string) model.IssueSummaryPage {
+func listedIssuePage(t *testing.T, handler http.Handler, target string) displaymodel.IssueSummaryPage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[model.IssueSummaryPage](t, response)
+	return decodeBody[displaymodel.IssueSummaryPage](t, response)
 }
 
-// TestListIssuesFiltersByRepeatedStatus reads `status` as a list: the issues standing in any
-// status named, one value meaning what it meant when the key took one, a repeat of one status the
-// same as naming it once, and no value or a blank one every status.
 func TestListIssuesFiltersByRepeatedStatus(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "STAT")
 	keys := map[string]string{}
 	for _, status := range []string{model.IssueStatusTriage, "todo", "in_progress", "backlog", "done"} {
 		moved := status
 		if status == model.IssueStatusTriage {
-			// Every issue is created in triage, so that one is written with no move.
 			moved = ""
 		}
 		keys[status] = seedPriorityIssue(t, handler, "STAT", "Work in "+status, moved, "", nil)
@@ -419,12 +388,8 @@ func TestListIssuesFiltersByRepeatedStatus(t *testing.T) {
 	}
 }
 
-// TestAStatusTheLifecycleDoesNotHoldIsNoRefusal holds the listing to what it answered before
-// `status` repeated, when a value was matched as written: a status the lifecycle does not hold,
-// or one spelled in another case, is a status no issue stands in, so alone it answers the empty
-// list (an empty page, counting none, when paged) and beside a status of the lifecycle it adds
-// nothing. Neither is refused, so no caller the listing answered then meets a refusal now.
 func TestAStatusTheLifecycleDoesNotHoldIsNoRefusal(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "STAT")
 	seedPriorityIssue(t, handler, "STAT", "Work in triage", "", "", nil)
@@ -446,13 +411,8 @@ func TestAStatusTheLifecycleDoesNotHoldIsNoRefusal(t *testing.T) {
 	}
 }
 
-// TestAdvancesAnyIsTheComplementOfNone reads `advances=any` as the issues `advances=none` leaves
-// out, over the same listing: an issue that states a live priority, one that inherits it from an
-// issue above it, and none else. An issue above the one that states it inherits nothing, and an
-// issue under a priority that is gone advances none, as `none` already reads both. The two
-// keywords together are the whole listing, a priority id beside `any` adds nothing to it, and
-// the complement holds inside a narrower listing too.
 func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
+	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	for _, project := range []string{"LEFT", "RIGHT"} {
 		createTestProject(t, handler, project)
@@ -491,12 +451,10 @@ func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
 	if got := sorted("/api/v1/issues?advances=any&advances=" + kept); !slices.Equal(got, wantAny) {
 		t.Fatalf("any beside %s answers %v, want any's own %v", kept, got, wantAny)
 	}
-	// Each row of either listing says what the filter says of it.
 	assertAdvancesRead(t, handler, "/api/v1/issues?advances=any", map[string][]string{
 		root: {kept + " own"}, child: {kept + " inherited"}, grandchild: {kept + " inherited"}, stated: {kept + " own"},
 	})
 
-	// Inside a narrower listing the two keywords still split it in two.
 	for _, narrowed := range []string{"project=LEFT", "project=RIGHT", "status=in_progress", "status=triage&status=todo"} {
 		whole := sorted("/api/v1/issues?" + narrowed)
 		some := sorted("/api/v1/issues?" + narrowed + "&advances=any")
@@ -515,12 +473,8 @@ func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
 	}
 }
 
-// TestListIssuesAnswersTheMoveOnlyWhenAsked reads moved_at and moved_by on the listing. Without
-// `?moved=true` no row carries either field, paged or not. With it, an issue standing in
-// `backlog` or `icebox` carries the time and the actor of its newest move into either, a later
-// write that moves no status leaving them where they are; an issue whose status was written with
-// no event, one moved there and out again, and one never moved carry neither field.
 func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	createTestProject(t, handler, "MOVE")
@@ -539,8 +493,6 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 	moveTestIssue(t, handler, returned, "todo", "bob")
 	never := seedPriorityIssue(t, handler, "MOVE", "Never parked", "", "", nil)
 
-	// The move into icebox, and the retitle after it, which is the issue's newest event and moves
-	// no status: the listing answers the first.
 	var wantAt, retitledAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		select created_at from events
@@ -572,13 +524,13 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("list ?%s: status=%d body=%s", query, response.Code, response.Body.String())
 		}
-		var rows []model.IssueSummary
+		var rows []displaymodel.IssueSummary
 		if strings.Contains(query, "limit=") {
-			rows = decodeBody[model.IssueSummaryPage](t, response).Issues
+			rows = decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
 		} else {
-			rows = decodeBody[[]model.IssueSummary](t, response)
+			rows = decodeBody[[]displaymodel.IssueSummary](t, response)
 		}
-		byKey := map[string]model.IssueSummary{}
+		byKey := map[string]displaymodel.IssueSummary{}
 		for _, row := range rows {
 			byKey[row.Key] = row
 		}
@@ -600,7 +552,6 @@ func TestListIssuesAnswersTheMoveOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-// faultListingStatuses are the statuses each fault reads, as the listing's repeated `status`.
 func faultListingStatuses(statuses []string) string {
 	var query strings.Builder
 	for _, status := range statuses {
@@ -609,25 +560,18 @@ func faultListingStatuses(statuses []string) string {
 	return query.String()
 }
 
-// TestTheListingAnswersTheFaultLists holds the two listings the priorities page draws its fault
-// lists with to the two lists GET /api/v1/priorities answers for the same deployment, which is
-// seeded under the fifty rows each list there is cut at: work in flight under no priority is
-// `advances=none` over the four statuses work runs in, and priority work parked is
-// `advances=any` over `backlog` and `icebox` with `?moved=true`, whose rows carry the same time
-// and actor of the move as the parked list's. The seed holds each case either list turns on: own
-// and inherited relations, a relation on a child that places nothing above it, a priority that
-// is gone, work parked under no priority, work parked with no recorded move, and finished work.
+const backlogTabListing = "/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&moved=true"
+
 func TestTheListingAnswersTheFaultLists(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	for _, project := range []string{"CORE", "OPS"} {
 		createTestProject(t, handler, project)
 	}
-	for _, id := range []string{"ship-the-daemon", "park-the-bus", "gone-goal"} {
+	for _, id := range []string{"ship-the-daemon", "pace-the-work", "gone-goal"} {
 		createTestPriority(t, handler, map[string]any{"id": id, "title": id}, "alice")
 	}
 
-	// In flight under no priority, a root whose child carries the relation among them, and in
-	// flight under a priority, own and inherited.
 	seedPriorityIssue(t, handler, "CORE", "Unplaced in progress", "in_progress", "", nil)
 	seedPriorityIssue(t, handler, "OPS", "Unplaced in testing", "testing", "", nil)
 	seedPriorityIssue(t, handler, "CORE", "Unplaced in review", "needs_review", "", nil)
@@ -637,18 +581,20 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 	seedPriorityIssue(t, handler, "CORE", "Placed by inheritance in testing", "testing", placed, nil)
 	seedPriorityIssue(t, handler, "OPS", "In review under the gone goal", "needs_review", "", []string{"gone-goal"})
 
-	// Parked under a priority, through a parent, on its own, and with no recorded move; parked
-	// under none and under the gone goal; and finished work under a priority.
-	parkedParent := seedPriorityIssue(t, handler, "CORE", "Parked work's parent", "todo", "", []string{"park-the-bus"})
-	parkedChild := seedPriorityIssue(t, handler, "CORE", "Parked work", "todo", parkedParent, nil)
-	moveTestIssue(t, handler, parkedChild, "backlog", "bob")
+	backlogParent := seedPriorityIssue(t, handler, "CORE", "Backlog work's parent", "todo", "", []string{"pace-the-work"})
+	backlogChild := seedPriorityIssue(t, handler, "CORE", "Backlog work", "todo", backlogParent, []string{"ship-the-daemon"})
+	moveTestIssue(t, handler, backlogChild, "backlog", "bob")
+	inheritedOnly := seedPriorityIssue(t, handler, "CORE", "In backlog under its parent's priority alone", "todo", backlogParent, nil)
+	moveTestIssue(t, handler, inheritedOnly, "backlog", "bob")
+	restated := seedPriorityIssue(t, handler, "CORE", "In backlog restating its parent's priority", "todo", backlogParent, []string{"pace-the-work"})
+	moveTestIssue(t, handler, restated, "backlog", "bob")
 	seedPriorityIssue(t, handler, "OPS", "Iced on its own", "icebox", "", []string{"ship-the-daemon"})
-	unrecorded := seedPriorityIssue(t, handler, "OPS", "Parked with no recorded move", "todo", "", []string{"park-the-bus"})
+	unrecorded := seedPriorityIssue(t, handler, "OPS", "In backlog with no recorded move", "todo", "", []string{"pace-the-work"})
 	if _, err := database.Pool.Exec(context.Background(), `update issues set status = 'backlog' where key = $1`, unrecorded); err != nil {
-		t.Fatalf("park %s with no event: %v", unrecorded, err)
+		t.Fatalf("move %s to backlog with no event: %v", unrecorded, err)
 	}
-	seedPriorityIssue(t, handler, "OPS", "Parked under nothing", "backlog", "", nil)
-	seedPriorityIssue(t, handler, "OPS", "Parked under the gone goal", "icebox", "", []string{"gone-goal"})
+	seedPriorityIssue(t, handler, "OPS", "In backlog under nothing", "backlog", "", nil)
+	seedPriorityIssue(t, handler, "OPS", "Iced under the gone goal", "icebox", "", []string{"gone-goal"})
 	seedPriorityIssue(t, handler, "CORE", "Finished under a priority", "done", "", []string{"ship-the-daemon"})
 	if deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/gone-goal",
 		nil, "alice"); deleted.Code != http.StatusNoContent {
@@ -656,14 +602,23 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 	}
 
 	body := readPriorities(t, handler, "")
-	unplaced, parked := body.WorkUnderNoPriority, body.PriorityWorkParked
+	unplaced, inBacklog := body.WorkUnderNoPriority, body.PriorityWorkParked
+	notFaulted := map[string]string{
+		inheritedOnly: "it names no priority itself",
+		restated:      "the issue above it carries the priority it names",
+	}
+	for key, why := range notFaulted {
+		if slices.Contains(faultKeys(inBacklog.Issues), key) {
+			t.Fatalf("the priorities read lists %s as priority work in backlog or icebox, want it left out: %s", key, why)
+		}
+	}
 	if unplaced.Count != 5 || len(unplaced.Issues) != unplaced.Count {
 		t.Fatalf("the priorities read counts %d issues in flight under no priority and draws %d, want all 5 drawn",
 			unplaced.Count, len(unplaced.Issues))
 	}
-	if parked.Count != 3 || len(parked.Issues) != parked.Count {
-		t.Fatalf("the priorities read counts %d parked priority issues and draws %d, want all 3 drawn",
-			parked.Count, len(parked.Issues))
+	if inBacklog.Count != 3 || len(inBacklog.Issues) != inBacklog.Count {
+		t.Fatalf("the priorities read counts %d priority issues in backlog or icebox and draws %d, want all 3 drawn",
+			inBacklog.Count, len(inBacklog.Issues))
 	}
 
 	unplacedListing := "/api/v1/issues?advances=none" + faultListingStatuses(model.IssueStatusesInFlight)
@@ -672,37 +627,49 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 		t.Fatalf("%s answers %v, want the work in flight under no priority %v", unplacedListing, got, want)
 	}
 
-	parkedListing := "/api/v1/issues?advances=any&moved=true" + faultListingStatuses(model.IssueStatusesParked)
-	response := dispatchRequest(t, handler, http.MethodGet, parkedListing, nil, "alice")
+	response := dispatchRequest(t, handler, http.MethodGet, backlogTabListing, nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("list %s: status=%d body=%s", parkedListing, response.Code, response.Body.String())
+		t.Fatalf("list %s: status=%d body=%s", backlogTabListing, response.Code, response.Body.String())
 	}
-	rows := map[string]model.IssueSummary{}
-	for _, row := range decodeBody[[]model.IssueSummary](t, response) {
+	rows := map[string]displaymodel.IssueSummary{}
+	for _, row := range decodeBody[[]displaymodel.IssueSummary](t, response) {
 		rows[row.Key] = row
 	}
-	if got, want := slices.Sorted(maps.Keys(rows)), slices.Sorted(slices.Values(faultKeys(parked.Issues))); !slices.Equal(got, want) {
-		t.Fatalf("%s answers %v, want the parked priority work %v", parkedListing, got, want)
+	for key, why := range notFaulted {
+		if _, listed := rows[key]; listed {
+			t.Fatalf("%s answers %s, want it left out: %s", backlogTabListing, key, why)
+		}
 	}
-	for _, fault := range parked.Issues {
+	if got, want := slices.Sorted(maps.Keys(rows)), slices.Sorted(slices.Values(faultKeys(inBacklog.Issues))); !slices.Equal(got, want) {
+		t.Fatalf("%s answers %v, want the priority work in backlog or icebox %v", backlogTabListing, got, want)
+	}
+	for _, fault := range inBacklog.Issues {
 		row := rows[fault.Key]
 		sameAt := (row.MovedAt == nil) == (fault.MovedAt == nil) && (row.MovedAt == nil || row.MovedAt.Equal(*fault.MovedAt))
 		sameBy := (row.MovedBy == nil) == (fault.MovedBy == nil) && (row.MovedBy == nil || *row.MovedBy == *fault.MovedBy)
 		if !sameAt || !sameBy {
-			t.Fatalf("%s says %s was moved at %v by %v, where the parked list says %v by %v",
-				parkedListing, fault.Key, row.MovedAt, row.MovedBy, fault.MovedAt, fault.MovedBy)
+			t.Fatalf("%s says %s was moved at %v by %v, where the read's list says %v by %v",
+				backlogTabListing, fault.Key, row.MovedAt, row.MovedBy, fault.MovedAt, fault.MovedBy)
 		}
 		if got, want := advanceEntries(fault.Advances), advanceEntries(row.Advances); !slices.Equal(got, want) {
-			t.Fatalf("the parked list says %s advances %v, where %s answers %v", fault.Key, got, parkedListing, want)
+			t.Fatalf("the read's list says %s advances %v, where %s answers %v", fault.Key, got, backlogTabListing, want)
 		}
 	}
-	if got := advanceEntries(parkedRow(t, body, parkedChild).Advances); !slices.Equal(got, []string{"park-the-bus inherited"}) {
-		t.Fatalf("the parked list says %s advances %v, want park-the-bus inherited from its parent", parkedChild, got)
+	if got := advanceEntries(backlogRow(t, body, backlogChild).Advances); !slices.Equal(got, []string{"pace-the-work inherited", "ship-the-daemon own"}) {
+		t.Fatalf("the read's list says %s advances %v, want ship-the-daemon its own and pace-the-work inherited from its parent",
+			backlogChild, got)
 	}
-	if row := rows[parkedChild]; row.MovedBy == nil || *row.MovedBy != (model.Actor{Kind: "user", ID: "bob", Proven: true}) {
-		t.Fatalf("%s says %s was moved by %v, want bob, so the comparison above is of a recorded move", parkedListing, parkedChild, row.MovedBy)
+	scoped := "/api/v1/issues?advances=pace-the-work&open=true"
+	scopedKeys := listedIssueKeys(t, handler, scoped)
+	for key := range notFaulted {
+		if !slices.Contains(scopedKeys, key) {
+			t.Fatalf("%s answers %v, want %s among them: it advances pace-the-work", scoped, scopedKeys, key)
+		}
+	}
+	if row := rows[backlogChild]; row.MovedBy == nil || *row.MovedBy != (model.Actor{Kind: "user", ID: "bob", Proven: true}) {
+		t.Fatalf("%s says %s was moved by %v, want bob, so the comparison above is of a recorded move", backlogTabListing, backlogChild, row.MovedBy)
 	}
 	if row := rows[unrecorded]; row.MovedAt != nil || row.MovedBy != nil {
-		t.Fatalf("%s says %s was moved at %v by %v, want neither: no event records its move", parkedListing, unrecorded, row.MovedAt, row.MovedBy)
+		t.Fatalf("%s says %s was moved at %v by %v, want neither: no event records its move", backlogTabListing, unrecorded, row.MovedAt, row.MovedBy)
 	}
 }

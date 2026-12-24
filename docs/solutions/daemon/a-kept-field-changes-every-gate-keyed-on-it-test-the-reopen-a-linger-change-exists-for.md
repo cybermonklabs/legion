@@ -110,7 +110,7 @@ driven end to end — direct and at cap — as its first test, before the mechan
 
 ## A corrective push that rides a conflict-forced rebase records three fingerprints
 
-The rebase was Sami's one allowed kind (GitHub `CONFLICTING`, #1186 had touched the same
+The rebase was the one allowed kind (GitHub `CONFLICTING`, #1186 had touched the same
 `AGENTS.md` row). Because the same push carried the fixes, the skill's `fingerprint <a> → <b>;
 changed` comment cannot by itself tell the reviewer what changed the hash. Record three:
 

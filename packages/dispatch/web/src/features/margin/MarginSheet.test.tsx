@@ -1,11 +1,24 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
+import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymapScope } from "../shell/keymap";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { MarginSheet } from "./MarginSheet";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const specArtifact: Artifact = {
   created_at: "2026-09-10T00:00:00Z",
@@ -23,9 +36,10 @@ const specArtifact: Artifact = {
 };
 
 test("an issue margin offers Comments and Pinned, Comments first", () => {
-  const view = render(
+  const view = renderWithQueries(
     <MarginSheet
       model={{
+        readerNavigated: () => false,
         actions: {
           closeComposer: () => {},
           discardKeptDraft: () => {},
@@ -46,9 +60,10 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         items: {
           actionFailure: undefined,
           answeredAsksPending: false,
-          asksPending: false,
+          arriving: false,
           commentsPending: false,
           commentsError: false,
+          commentsFetching: false,
           decisions: [],
           historicalAsks: [],
           keptDrafts: [],
@@ -86,6 +101,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           showResolved: false,
         },
         sheet: {
+          closedByReader: () => false,
           closeThread: () => {},
           expanded: false,
           replySending: false,
@@ -124,6 +140,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
     <QueryClientProvider client={queryClient}>
       <MarginSheet
         model={{
+          readerNavigated: () => false,
           actions: {
             closeComposer: () => {},
             discardKeptDraft: () => {},
@@ -150,8 +167,9 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           items: {
             actionFailure: undefined,
             answeredAsksPending: false,
-            asksPending: false,
+            arriving: false,
             commentsError: false,
+            commentsFetching: false,
             commentsPending: false,
             decisions: [],
             historicalAsks: [],
@@ -197,6 +215,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             showResolved: false,
           },
           sheet: {
+            closedByReader: () => false,
             closeThread: () => {},
             expanded: true,
             replySending: false,
@@ -270,6 +289,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
       <KeymapProvider>
         <MarginSheet
           model={{
+            readerNavigated: () => false,
             actions: {
               closeComposer: () => {},
               discardKeptDraft: () => {},
@@ -290,8 +310,9 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
-              asksPending: false,
+              arriving: false,
               commentsError: false,
+              commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
@@ -336,6 +357,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               showResolved: false,
             },
             sheet: {
+              closedByReader: () => false,
               closeThread: () => {
                 closed = true;
               },
@@ -424,6 +446,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
       <KeymapProvider>
         <MarginSheet
           model={{
+            readerNavigated: () => false,
             actions: {
               closeComposer: () => {},
               discardKeptDraft: () => {},
@@ -446,8 +469,9 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
-              asksPending: false,
+              arriving: false,
               commentsError: false,
+              commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
@@ -502,6 +526,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               showResolved: false,
             },
             sheet: {
+              closedByReader: () => false,
               closeThread: () => {},
               expanded: true,
               replySending: false,
@@ -529,5 +554,190 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
   } finally {
     view.unmount();
     window.matchMedia = originalMatchMedia;
+  }
+});
+
+function IssuePageKeys({ children }: { children: ReactNode }): ReactNode {
+  useKeymapScope("issue");
+  useSelectionBarKeys("issue");
+  return children;
+}
+
+test("in the review panel below xl, q and d act on the words selected in it, as the selection bar shows them", async () => {
+  const user = userEvent.setup();
+  const root: Comment = {
+    anchor: null,
+    ask_id: null,
+    turn: null,
+    author: { id: "bob", kind: "user" },
+    body: "Review this paragraph.",
+    created_at: "2026-09-10T00:00:00Z",
+    edited_at: null,
+    id: "comment-sheet",
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    ...commentDeliveryFields(),
+  };
+  const ask = issueAsk({ id: "ask-sheet", question: "Which release path?" });
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: query === COMPACT_VIEWPORT_QUERY,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const getAsk = mockAskReads([ask]);
+  const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssuePageKeys>
+            <MarginSheet
+              model={{
+                readerNavigated: () => false,
+                actions: {
+                  closeComposer: () => {},
+                  discardKeptDraft: () => {},
+                  onAction: () => {},
+                  onComposerKindChange: () => undefined,
+                  onEdit: async () => undefined,
+                  onRetryAction: () => {},
+                  onUnpin: () => {},
+                  onUnpinConversation: () => {},
+                  onRetryAnsweredAsk: undefined,
+                  onRetryComments: () => {},
+                  onRetryIssue: () => {},
+                  onToggleResolved: () => {},
+                  onToggleThread: () => {},
+                  onEditingChange: () => {},
+                },
+                composer: undefined,
+                items: {
+                  actionFailure: undefined,
+                  answeredAsksPending: false,
+                  arriving: false,
+                  commentsError: false,
+                  commentsFetching: false,
+                  commentsPending: false,
+                  decisions: [],
+                  historicalAsks: [],
+                  keptDrafts: [],
+                  isClosed: false,
+                  issueError: false,
+                  owner: { key: "CORE-1", kind: "issue" },
+                  issuePending: false,
+                  marginRef: { current: null },
+                  needsYou: [ask],
+                  onSelectCard: () => {},
+                  openAskCount: 1,
+                  pendingActionIds: new Set<string>(),
+                  pinned: [],
+                  pinnedConversations: [],
+                  pinnedIds: [],
+                  resolvedThreads: [],
+                  foldedAskCount: 0,
+                  threads: [
+                    {
+                      anchor: root.anchor,
+                      key: root.id,
+                      lastReplyAt: undefined,
+                      replies: [],
+                      resolved: false,
+                      root: { comment: root, kind: "comment" },
+                    },
+                  ],
+                  viewerLogin: "alice",
+                  visibleArtifact: specArtifact,
+                },
+                placement: { blockPlacements: new Map(), markPlacements: new Map() },
+                selection: {
+                  expandedThreadKey: root.id,
+                  editingCommentId: undefined,
+                  savingCommentEditId: undefined,
+                  hoveredItemId: undefined,
+                  hoveredMarkId: undefined,
+                  landedCard: undefined,
+                  routeMarkedItemId: undefined,
+                  selectedItemId: undefined,
+                  showResolved: false,
+                },
+                sheet: {
+                  closedByReader: () => false,
+                  closeThread: () => {},
+                  expanded: true,
+                  replySending: false,
+                  thread: undefined,
+                  toggle: () => {},
+                },
+                filter: { blockId: undefined, clear: () => {} },
+                tab: { set: () => {}, value: "comments" },
+              }}
+            />
+          </IssuePageKeys>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const panel = await screen.findByRole("dialog", { name: "Review panel" });
+    const card = within(panel).getByTestId(`margin-comment-${root.id}`);
+    await waitFor(() => {
+      if (card.querySelector(".dispatch-markdown")?.textContent !== root.body) {
+        throw new Error("the comment's words have not rendered");
+      }
+    });
+    const panelToggle = within(panel).getByRole("button", { name: /^Close review panel/ });
+    act(() => panelToggle.focus());
+    selectWords(card, ".dispatch-markdown");
+    await user.keyboard("q");
+    const reply = within(panel).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await waitFor(() => expect(reply.value).toBe(`> ${root.body}\n\n`));
+
+    const askCard = panel.querySelector<HTMLElement>(`[data-ask-card="${ask.id}"]`);
+    if (askCard === null) throw new Error("the panel draws no card for the ask");
+    await waitFor(() => {
+      const question = askCard.querySelector("[data-ask-question] .dispatch-markdown");
+      if (question?.textContent !== ask.question) {
+        throw new Error("the question's words have not rendered");
+      }
+    });
+    const askBody = askCard.querySelector<HTMLElement>("[data-ask-answering]");
+    if (askBody === null) throw new Error("the ask's card draws no ask body");
+    stateCardBox(askBody);
+    act(() => panelToggle.focus());
+    selectWords(askCard, "[data-ask-question] .dispatch-markdown");
+    await user.keyboard("d");
+    await waitFor(() =>
+      expect(defineWords).toHaveBeenCalledWith(
+        { ask_id: ask.id, words: [ask.question] },
+        expect.anything()
+      )
+    );
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    view.unmount();
+    window.matchMedia = originalMatchMedia;
+    defineWords.mockRestore();
+    getAsk.mockRestore();
+    whoAmI.mockRestore();
   }
 });

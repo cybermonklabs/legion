@@ -5,20 +5,12 @@ import (
 	"testing"
 )
 
-// artifactsProjectDocumentsVersion is the migration that adds artifacts_project_documents, the
-// partial index of a project's unlinked documents a copied ask block's lookups read (LEGION-651).
 const artifactsProjectDocumentsVersion = 91
 
-// TestMigrationIndexesAProjectsUnlinkedDocuments runs the shipped migration files, never a constant
-// copy of them: a database at the version before, holding an issue's spec, a project document and
-// an agent conversation's file, migrates to this one, keeps all three rows, and indexes only the
-// project document, under the predicate the copy lookups use.
 func TestMigrationIndexesAProjectsUnlinkedDocuments(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, artifactsProjectDocumentsVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", artifactsProjectDocumentsVersion-1, err)
-	}
+	store := openMigratedTestStore(t, artifactsProjectDocumentsVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -52,8 +44,6 @@ func TestMigrationIndexesAProjectsUnlinkedDocuments(t *testing.T) {
 	if definition != want {
 		t.Errorf("artifacts_project_documents = %q, want %q", definition, want)
 	}
-	// The index holds the project document alone: the issue's spec and the conversation's file
-	// fall outside its predicate.
 	var indexed []string
 	rows, err := store.Pool.Query(ctx, `
 		select slug from artifacts where issue_key is null and session_id is null and project_key = 'CORE'

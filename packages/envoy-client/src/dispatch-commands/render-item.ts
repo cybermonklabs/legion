@@ -1,4 +1,6 @@
 import type {
+  Actor,
+  AskOption,
   AskRead,
   AskWithTrees,
   BlockPath,
@@ -9,32 +11,27 @@ import type {
   MessageRead,
   OpenAsk,
   OpenAsksResponse,
+  PostHistoryRead,
 } from "@legion/contracts";
-import { actorActText, encodeBlockId } from "@legion/contracts";
-import { actorText } from "../actor-text";
+import { actorActText, encodeBlockId, POST_HISTORY_PAGE_LIMIT } from "@legion/contracts";
+import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "../ask-answer";
-import type { DispatchClient } from "../dispatch-http";
+import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import { ownerTitle } from "../dispatch-owner";
+import { leftOutAt, leftOutWords, orLeftOut } from "./as-of";
 import type { ResolvedArtifact } from "./context";
 import { dispatchAnswered } from "./failures";
 import { linkFor } from "./links";
 import { edgeLine, graphSectionLines } from "./render-graph";
+import { priorityText } from "./render-issue";
 
-/**
- * An ask's read. Each option and the answer is a part of the ask in the reference graph, so each
- * is named by its own reference (`dispatch://KEY/ask/<id>#b-<part>`) with, under it, the edges
- * pointing at that part; `askRef` is the ask's own address those are built from. Every other
- * edge stays under the ask, the ones at its question among them: no read carries the question's
- * part id. An ask whose parts carry no id — an older server, or an ask the index has not reached,
- * whose revision is 0 — reads as it did before the parts: its options bare, every edge under the
- * ask.
- */
 export function askSummary(
   { ask, replies, answers }: AskRead,
   askRef: string,
   pictures: readonly string[],
   incoming: GraphReferences | string,
-  outgoing: GraphReferences | string
+  outgoing: GraphReferences | string,
+  asOf?: string
 ): string {
   const answer = ask.answer;
   const earlierAnswers = (answers ?? []).slice(0, -1);
@@ -42,21 +39,29 @@ export function askSummary(
   const partRef = (id: string) => `${askRef}#b-${encodeBlockId(id)}`;
   const chain = (replies ?? []).flatMap((reply) => [
     `${reply.id} · ${actorText(reply.author)}`,
-    `Body: ${reply.body}`,
+    ...postBodyLines(reply, asOf),
   ]);
   const resolutionWords = dispatchWordsText(ask.resolution?.dispatch_words);
+  const question: string | undefined = ask.question;
+  const options: AskWithTrees["options"] | undefined = ask.options;
+  const optionLines =
+    options === undefined
+      ? [`Options: ${leftOutWords(asOf)}`]
+      : [
+          "Options:",
+          ...((options ?? []).length === 0
+            ? ["- none"]
+            : (options ?? []).flatMap((option) => [
+                `- ${optionText(option)}${option.id === undefined ? "" : ` (${partRef(option.id)})`}`,
+                ...partReferenceLines(parts.at, option.id),
+              ])),
+        ];
   return [
-    `Question: ${ask.question}`,
+    `Question: ${orLeftOut(question, asOf)}`,
     ...anchorLines(ask),
-    "Options:",
-    ...((ask.options ?? []).length === 0
-      ? ["- none"]
-      : (ask.options ?? []).flatMap((option) => [
-          `- ${option.label}${option.description ? ` — ${option.description}` : ""}${option.id === undefined ? "" : ` (${partRef(option.id)})`}`,
-          ...partReferenceLines(parts.at, option.id),
-        ])),
+    ...optionLines,
     `State: ${ask.state}`,
-    // A read can name the ask by its block's id; the writes to it take this one.
+    ...(ask.edited_at == null ? [] : [`Edited: ${ask.edited_at}`]),
     `Ask id: ${ask.id}`,
     "Answer:",
     ...(answer === null
@@ -83,10 +88,6 @@ export function askSummary(
           "Resolution:",
           `- By: ${ask.resolution.actor.id}`,
           `- Kind: ${ask.resolution.kind}`,
-          // A decline the person wrote no note with holds no reason, so the line is left out
-          // rather than printed empty; the sentences Dispatch wrote for the asking agent stand
-          // on a bullet of their own, under the label every reader of them names them with
-          // (`dispatchWordsText`), so nobody reads them as the person's words.
           ...(ask.resolution.reason === "" ? [] : [`- Reason: ${ask.resolution.reason}`]),
           ...(resolutionWords === undefined ? [] : [`- ${resolutionWords}`]),
         ]),
@@ -97,11 +98,10 @@ export function askSummary(
   ].join("\n");
 }
 
-/** An ask's inbound edges split by the part each points at: `at` holds the edges at one of its
- *  options or at its answer, keyed by that part's id, and `rest` is what the ask's own section
- *  keeps — the edges at the ask itself and at its question. An edge listed under its part names
- *  no block: the line above it is that part. A graph the server could not serve is passed on as
- *  it is, and so is one read of an ask whose parts carry no id. */
+export function optionText(option: Pick<AskOption, "label" | "description">): string {
+  return `${option.label}${option.description ? ` — ${option.description}` : ""}`;
+}
+
 function askPartEdges(
   ask: AskWithTrees,
   incoming: GraphReferences | string
@@ -128,15 +128,13 @@ function askPartEdges(
   return { at, rest: { node: incoming.node, edges: rest } };
 }
 
-/** The edges at one part of an ask, indented under the line naming that part. A part nothing
- *  points at, and one the ask carries no id for, print nothing. */
 function partReferenceLines(at: Map<string, GraphEdge[]>, id: string | undefined): string[] {
   const edges = id === undefined ? undefined : at.get(id);
   if (edges === undefined || edges.length === 0) return [];
-  return ["  Referenced by:", ...edges.map((edge) => `  ${edgeLine(edge)}`)];
+  return ["  Referenced by:", ...edges.map((edge) => `  ${edgeLine(edge, "in")}`)];
 }
 
-function openAskAge(ageSeconds: number): string {
+export function openAskAge(ageSeconds: number): string {
   const seconds = Math.max(0, Math.floor(ageSeconds));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -147,77 +145,114 @@ function openAskAge(ageSeconds: number): string {
   return `${days}d${hours % 24 === 0 ? "" : ` ${hours % 24}h`}`;
 }
 
-/** A person a Dispatch answer names, or undefined where it names none: the field absent, or
- *  empty. Every line that prints a person reads it through this, so none prints an empty name. */
 export function namedPerson(person: string | undefined): string | undefined {
   return person === undefined || person === "" ? undefined : person;
 }
 
-/** The person a question reaches, for every line that names one: an open-asks row, and the
- *  answers of the two writes that carry a question, the ask create's and the approval request's.
- *  It is the server's `waiting_on_person`, the one rule every read of that person shares
- *  (`askedOfPersonExpression` in `packages/envoy/internal/dispatch/api/ask_rows.go`): the person
- *  the question was handed to, else the issue's assignee, else the project's default assignee.
- *  Every project names a default assignee, so the server names a person for every question it
- *  stores. It is undefined only from a Dispatch older than that rule, and the line then names
- *  nobody rather than claiming a person. */
 export function waitsOnPerson(ask: { readonly waiting_on_person?: string }): string | undefined {
   return namedPerson(ask.waiting_on_person);
 }
 
-/** One row of `dispatch open-asks`, in both of the listing's groups: the person it is asked of
- *  is on every row, since one row renderer is one rule. That person is the server's
- *  `waiting_on_person`, resolved as the ask is read: the person it was handed to, else the
- *  assignee of its issue, else the default assignee of its project, which every project names,
- *  so the server names a person for every ask, an ask on a project document included. The word
- *  is the ask card's own, `asked of`, rather than `waiting on`, because a row under `Waiting on
- *  agent (N):` waits on the agent - the next move there is the agent's, and naming the person
- *  must not claim otherwise. A Dispatch older than that rule answers no person, and the row
- *  then says nobody rather than printing an empty name (`waitsOnPerson`). */
-function openAskLine(ask: OpenAsk, linkBase: string | undefined): string {
-  const priority = ask.priority === null ? "" : `P${ask.priority} · `;
-  return `- ${openAskAge(ask.age_seconds)} · ${priority}${ownerTitle(ask.owner)} · asked of ${waitsOnPerson(ask) ?? "nobody"} · ${ask.question} · ${linkFor(ask.ref, linkBase)}`;
+function openAskLine(ask: OpenAsk, linkBase: string | undefined, asOf: string | undefined): string {
+  const priority = priorityText(ask);
+  const person = waitsOnPerson(ask) ?? (asOf === undefined ? "nobody" : `(${leftOutAt(asOf)})`);
+  return `- ${openAskAge(ask.age_seconds)} · ${priority === undefined ? "" : `${priority} · `}${ownerTitle(ask.owner)} · asked of ${person} · ${ask.question} · ${linkFor(ask.ref, linkBase)}`;
 }
 
-/** `dispatch open-asks` as text, each ask linked against `linkBase`, the base `linkBaseOf`
- *  answers (the command's own, or the Claude Code session hook's), or printed as its
- *  `dispatch://` reference where there is none (`linkFor`). */
 export function formatOpenAsksSummary(
   response: OpenAsksResponse,
-  linkBase: string | undefined
+  linkBase: string | undefined,
+  { project, asOf }: { project?: string | undefined; asOf?: string | undefined } = {}
 ): string {
-  const scope = "active open asks you authored on open issues and project documents";
   if (response.count === 0) {
-    return ["There are no unanswered asks for this session.", `Scope: ${scope}.`].join("\n");
+    return (
+      project === undefined
+        ? [
+            "There are no unanswered asks for this session.",
+            "Scope: active open asks you authored on open issues and project documents.",
+          ]
+        : [
+            `There are no unanswered asks in the ${project} project.`,
+            `Scope: active open asks on the ${project} project's open issues and documents, whoever authored them.`,
+          ]
+    ).join("\n");
   }
+  const asks = `${response.count} unanswered ${response.count === 1 ? "ask" : "asks"}`;
   const waitingOnHuman = (response.asks ?? []).filter((ask) => ask.waiting_on === "human");
   const waitingOnAgent = (response.asks ?? []).filter((ask) => ask.waiting_on === "agent");
   return [
-    `${response.count} unanswered ${response.count === 1 ? "ask" : "asks"} you authored on active issues and project documents.`,
+    project === undefined
+      ? `${asks} you authored on active issues and project documents.`
+      : `${asks} on the ${project} project's active issues and documents, whoever authored them.`,
     "",
     `Waiting on human (${waitingOnHuman.length}):`,
-    ...waitingOnHuman.map((ask) => openAskLine(ask, linkBase)),
+    ...waitingOnHuman.map((ask) => openAskLine(ask, linkBase, asOf)),
     "",
     `Waiting on agent (${waitingOnAgent.length}):`,
-    ...waitingOnAgent.map((ask) => openAskLine(ask, linkBase)),
+    ...waitingOnAgent.map((ask) => openAskLine(ask, linkBase, asOf)),
   ].join("\n");
 }
+function postBodyLines(
+  post: {
+    readonly body: string;
+    readonly edited_at?: string | null;
+    readonly deleted_at?: string | null;
+    readonly deleted_by?: Actor | null;
+  },
+  asOf?: string
+): string[] {
+  if (post.deleted_at != null) return [deletedMark(post.deleted_at, post.deleted_by)];
+  const body: string | undefined = post.body;
+  return [
+    ...(post.edited_at == null ? [] : [`Edited: ${post.edited_at}`]),
+    `Body: ${orLeftOut(body, asOf)}`,
+  ];
+}
+
+export function postHistorySummary(
+  kind: "Comment" | "Message",
+  ref: string,
+  id: string,
+  read: PostHistoryRead
+): string {
+  const entries = read.entries ?? [];
+  const deleted = read.deleted_at != null;
+  const oldest = entries.at(-1);
+  const route = `/api/v1/${kind === "Comment" ? "comments" : "messages"}/${id}/history`;
+  return [
+    `${kind} history: ${ref}`,
+    ...(read.deleted_at == null ? [] : [deletedMark(read.deleted_at, read.deleted_by)]),
+    ...(entries.length === 0
+      ? ["- none"]
+      : entries.flatMap((entry) => [
+          `${entry.edited_at} · ${actorText(entry.edited_by)}`,
+          ...(deleted ? [] : [`Body: ${entry.body}`]),
+        ])),
+    ...(entries.length < POST_HISTORY_PAGE_LIMIT || oldest === undefined
+      ? []
+      : [
+          `This is the newest page, and a page holds ${POST_HISTORY_PAGE_LIMIT} rows: GET ${route}?before=${oldest.edited_at} reads any older rows.`,
+        ]),
+  ].join("\n");
+}
+
 export function commentSummary(
   { comment, replies }: CommentRead,
-  graph: readonly string[]
+  graph: readonly string[],
+  asOf?: string
 ): string {
   const root = [
     `${comment.id} · ${actorText(comment.author)}`,
     ...anchorLines(comment),
-    ...replyBlockLines(comment),
-    `Body: ${comment.body}`,
+    ...replyBlockLines(comment, asOf),
+    ...postBodyLines(comment, asOf),
   ];
   const chain = (replies ?? []).flatMap((reply) => [
     `${reply.id} · ${actorText(reply.author)}`,
     ...anchorLines(reply),
-    ...replyBlockLines(reply),
+    ...replyBlockLines(reply, asOf),
     ...(reply.answers != null && reply.answers !== comment.id ? [`Answers: ${reply.answers}`] : []),
-    `Body: ${reply.body}`,
+    ...postBodyLines(reply, asOf),
   ]);
   return [
     "Comment:",
@@ -228,20 +263,50 @@ export function commentSummary(
   ].join("\n");
 }
 
-/** The block of its parent a reply answers: its id and the head of its text, or that no current
- *  revision of the parent holds it. A comment or message that answers no block prints nothing. */
-function replyBlockLines(record: Pick<Comment, "reply_block">): string[] {
+export function commentsSummary(
+  issueKey: string,
+  comments: readonly Comment[],
+  asOf?: string
+): string {
+  return [
+    `Comments: ${issueKey}`,
+    ...(comments.length === 0
+      ? ["- none"]
+      : comments.flatMap((comment) => [
+          `${comment.id} · ${actorText(comment.author)} · ${comment.created_at}`,
+          ...anchorLines(comment),
+          ...replyBlockLines(comment, asOf),
+          ...(comment.reply_to === null ? [] : [`Reply to: ${comment.reply_to}`]),
+          ...(comment.answers != null && comment.answers !== comment.reply_to
+            ? [`Answers: ${comment.answers}`]
+            : []),
+          ...(comment.ask_id == null ? [] : [`Ask: ${comment.ask_id}`]),
+          ...postBodyLines(comment, asOf),
+        ])),
+  ].join("\n");
+}
+
+function replyBlockLines(record: Pick<Comment, "reply_block">, asOf: string | undefined): string[] {
   const block = record.reply_block;
   if (block === undefined || block === null) return [];
+  if (block.deleted_at != null) {
+    return [
+      `Re: block ${block.block_id} (parent deleted): ${deletedMark(block.deleted_at, block.deleted_by)}`,
+    ];
+  }
+  const removed: boolean | undefined = block.removed;
+  if (removed === true)
+    return [withEditedMark(`Re: block ${block.block_id} (removed)`, block.edited_at)];
+  const head =
+    removed === undefined && asOf !== undefined
+      ? `Re: block ${block.block_id} (whether it was removed is ${leftOutAt(asOf)})`
+      : `Re: block ${block.block_id}`;
+  const text: string | undefined = block.text;
   return [
-    block.removed
-      ? `Re: block ${block.block_id} (removed)`
-      : `Re: block ${block.block_id}: ${textHead(block.text)}`,
+    withEditedMark(text === undefined ? head : `${head}: ${textHead(text)}`, block.edited_at),
   ];
 }
 
-/** An anchored record's quote, then where its block stands: the position, or why the read could
- *  not place it. A record without an anchor prints neither. */
 function anchorLines(
   record: Pick<Comment, "anchor" | "anchor_block" | "anchor_block_error">
 ): string[] {
@@ -256,11 +321,6 @@ function anchorLines(
   ];
 }
 
-/** Where an anchor's block stands. Every node from the top-level block down reads `type[index]`;
- *  in a table the row and cell read instead as `row 5 (Red-teamer loop), column Due`: the row's
- *  index (0 is the header), labelled by its cells before the anchored column — blank cells and
- *  bare numbers dropped, since a `#` column repeats the index — and the column's header, or its
- *  index where no header cell covers it. */
 export function positionText(block: BlockPath): string {
   const { table, path } = block;
   const segments = (path ?? []).map((entry) => `${entry.type}[${entry.index}]`);
@@ -281,17 +341,18 @@ export function positionText(block: BlockPath): string {
 
 export function messageSummary(
   { message, replies }: MessageRead,
-  graph: readonly string[]
+  graph: readonly string[],
+  asOf?: string
 ): string {
   const root = [
     `${message.id} · ${actorText(message.author)}`,
-    ...replyBlockLines(message),
-    `Body: ${message.body}`,
+    ...replyBlockLines(message, asOf),
+    ...postBodyLines(message, asOf),
   ];
   const chain = (replies ?? []).flatMap((reply) => [
     `${reply.id} · ${actorText(reply.author)}`,
-    ...replyBlockLines(reply),
-    `Body: ${reply.body}`,
+    ...replyBlockLines(reply, asOf),
+    ...postBodyLines(reply, asOf),
   ]);
   return [
     "Message:",
@@ -302,29 +363,23 @@ export function messageSummary(
   ].join("\n");
 }
 
-/** Each open thread anchored on the document, in full, as dispatch_doc_read prints it: an open ask
- *  with its question and every reply under it (a comment whose `ask_id` names the ask), then each
- *  open comment thread with its root and every reply in order. A reply carries no anchor, so the
- *  threads are read from the owner's comments unfiltered and grouped by their ask or root. A
- *  resolved or answered ask and a resolved thread are not printed, nor are their replies. */
 export async function openAnchoredThreads(
   client: DispatchClient,
-  resolved: ResolvedArtifact
+  resolved: ResolvedArtifact,
+  read: AsOfRead = {}
 ): Promise<string[]> {
   const asksPromise =
     resolved.owner.kind === "project"
-      ? client.getArtifactAsks(resolved.artifact.id)
+      ? client.getArtifactAsks(resolved.artifact.id, undefined, read)
       : Promise.resolve(resolved.issue?.open_asks ?? []);
   const commentsPromise =
     resolved.owner.kind === "project"
-      ? client.getArtifactComments(resolved.artifact.id)
-      : client.getComments(resolved.issue?.key ?? "");
+      ? client.getArtifactComments(resolved.artifact.id, read)
+      : client.getComments(resolved.issue?.key ?? "", read);
   const commentsResultPromise = commentsPromise.then(
     (value) => ({ status: "fulfilled" as const, value }),
     (reason) => ({ status: "rejected" as const, reason })
   );
-  // An ask error takes precedence over a comment error. Capture a concurrent comment failure
-  // so it is handled without delaying an ask failure.
   const asks = (await asksPromise).filter(
     (ask) => ask.state === "open" && ask.anchor?.artifact_id === resolved.artifact.id
   );
@@ -337,14 +392,15 @@ export async function openAnchoredThreads(
   for (const comment of comments) {
     if (comment.ask_id) askReplies.get(comment.ask_id)?.push(comment);
   }
-  const askThreads = asks.map((ask) =>
-    [
+  const askThreads = asks.map((ask) => {
+    const question: string | undefined = ask.question;
+    return [
       `ask ${ask.id} · ${actorText(ask.author)} · ${ask.created_at}`,
       ...anchorLines(ask),
-      `Question: ${ask.question}`,
-      ...threadReplyLines(askReplies.get(ask.id) ?? []),
-    ].join("\n")
-  );
+      `Question: ${orLeftOut(question, read.asOf)}`,
+      ...threadReplyLines(askReplies.get(ask.id) ?? [], read.asOf),
+    ].join("\n");
+  });
   const byId = new Map(comments.map((comment) => [comment.id, comment]));
   const roots = comments.filter(
     (comment) =>
@@ -362,23 +418,20 @@ export async function openAnchoredThreads(
     [
       `comment ${root.id} · ${actorText(root.author)} · ${root.created_at}`,
       ...anchorLines(root),
-      `Body: ${root.body}`,
-      ...threadReplyLines(replies.get(root.id) ?? []),
+      ...postBodyLines(root, read.asOf),
+      ...threadReplyLines(replies.get(root.id) ?? [], read.asOf),
     ].join("\n")
   );
   return [...askThreads, ...commentThreads];
 }
 
-/** A thread's replies as dispatch_doc_read prints them under their ask or root comment. */
-function threadReplyLines(replies: readonly Comment[]): string[] {
+function threadReplyLines(replies: readonly Comment[], asOf: string | undefined): string[] {
   return replies.flatMap((reply) => [
     `reply ${reply.id} · ${actorText(reply.author)} · ${reply.created_at}`,
-    `Body: ${reply.body}`,
+    ...postBodyLines(reply, asOf),
   ]);
 }
 
-/** The root of a reply's thread: Dispatch points `reply_to` at the root, and an older row may point
- *  at another reply, so the walk follows it up. undefined for a chain that leaves the list or loops. */
 function threadRootId(comment: Comment, byId: ReadonlyMap<string, Comment>): string | undefined {
   const seen = new Set<string>();
   let current = comment;

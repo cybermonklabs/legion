@@ -1,12 +1,15 @@
 package approval
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -15,8 +18,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 const (
@@ -72,14 +81,163 @@ type recordView struct {
 	// record read-only: nobody decides it here until the judge has given it up, and if the judge
 	// cannot decide it, it comes back to its person as an ordinary card.
 	JudgeDeciding bool
+	// Profiles is each profile the record asks for, with the scope an approval grants
+	// (profileViewOf); none for a record of stored secrets alone and for a machine login.
+	Profiles []profileView
+	// Proxied is each stored secret the record asks for that its proxy tag puts behind a kind,
+	// served by its own name with no profile, with the scope an approval grants (proxiedViewOf):
+	// its kind, the hosts and the requests the kind lets its credential reach.
+	Proxied []proxiedView
+	// Unproxied is the OAuth scope of each stored secret behind no kind.
+	Unproxied []scopeView
+	// Projects is one row per requested secret tagged with a Dispatch project: the secret, its
+	// project, whether that project is private (or one Dispatch does not hold), and whether the
+	// requesting session names it. Empty for a record touching no project, which prints as before.
+	Projects []projectRow
+	// SessionProjects are the projects the session names: those of the credential that asked and
+	// of the one the request hangs off now, which differ after the session moves to another box
+	// (requests.RecordDetail.SessionProjects).
+	SessionProjects []string
+	// Unanswered, when not empty, is the one sentence the page prints for a record Dispatch could
+	// not say whether the person may see (requests.ErrProjectAccessUnavailable): the page then
+	// prints its id and that sentence and nothing else of it, no button included (unansweredView).
+	Unanswered string
 }
 
-// tokenFields are the hidden fields every decision form carries: the records the page printed with
-// a button, the token binding them to the session, and its expiry.
+// unansweredText is what the page says of a request Dispatch could not answer for, after "the
+// secrets broker": in that request's own box and in its outcome line alike.
+const unansweredText = "could not ask Dispatch whether you may see this request, so it shows nothing of it and cannot decide it until Dispatch answers. Try again shortly."
+
+// unansweredView is record id as the page prints it when Dispatch could not say whether the
+// person may see it: its id and unansweredText, and nothing the record holds, since its names and
+// its reason may be a private project's.
+func unansweredView(id string) recordView {
+	return recordView{ID: id, Unanswered: "The secrets broker " + unansweredText}
+}
+
+// unansweredOutcome is the outcome line of record id when Dispatch could not say whether the
+// person may see it: its id rather than its names, for the same reason.
+func unansweredOutcome(id string) string {
+	return id + ": unavailable: the secrets broker " + unansweredText
+}
+
+// projectRow is one tagged secret of a record as the page prints it.
+type projectRow struct {
+	Secret, Project string
+	Private, Named  bool
+}
+
+// profileView is one profile a record asks for as the page prints it: its name and its source,
+// and, for a GitHub profile, its accounts, its repositories, its permissions and the target the
+// record narrows it to (for a profile whose value is the App's own token, what that token is
+// granted in their place), for a Google profile the scopes its token is minted for, and, for a
+// profile behind the proxy, the hosts its credential may go to. A field the profile has none of
+// is "", and the page prints no line for it.
+type profileView struct {
+	Name, Source                                string
+	Accounts, Repositories, Permissions, Target string
+	// AppToken is what a profile whose github.value is githubname.ValueApp grants, which has no
+	// account, repository, permission or target to print: the App's own JSON Web Token, and where
+	// the proxy lets it go. It is "" for every other profile, which prints the four fields before.
+	AppToken     string
+	GoogleScopes string
+	ProxyHosts   string
+	ProxyHeaders string
+}
+
+// appTokenGrant is what an approval of a profile whose github.value is githubname.ValueApp
+// grants: the App's JSON Web Token has no account and no permission, and the proxy lets it into
+// no route but GET and HEAD under /app of the GitHub API host, which read every installation of
+// the App, whatever accounts and permissions the profile names. That is a limit, not a promise of
+// every such route: the secret's kind and the profile can refuse more (proxy's serveBound).
+const appTokenGrant = "the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
+
+// profileViewOf is p as the page prints it, from the live profiles file, the record's own target
+// and the hosts its credential may go to (requests.RecordProfile, hostsWords). A GitHub profile
+// that names no repository reaches every repository its installations on its accounts reach.
+// A record that names no target asks for the whole profile.
+// A profile of the App's own token says what that token is granted (appTokenGrant) in place of
+// both and of the accounts and permissions, none of which it has.
+func profileViewOf(p requests.RecordProfile) profileView {
+	v := profileView{Name: p.Name, Source: p.Profile.Source, ProxyHosts: hostsWords(p),
+		ProxyHeaders: strings.Join(p.Headers, ", "), GoogleScopes: strings.Join(p.Scopes, ", ")}
+	if p.Kind != "" && len(p.Headers) == 0 {
+		v.ProxyHeaders = "none: the kind sends no header"
+	}
+	if block := p.Profile.GitHub; block != nil && block.Value == githubname.ValueApp {
+		v.AppToken = appTokenGrant
+	} else if block != nil {
+		v.Accounts = strings.Join(block.Accounts, ", ")
+		v.Repositories = "every repository the App's installations on these accounts reach"
+		if block.Repositories != nil {
+			v.Repositories = strings.Join(block.Repositories, ", ")
+		}
+		levels := make([]string, 0, len(block.Permissions))
+		for _, permission := range slices.Sorted(maps.Keys(block.Permissions)) {
+			levels = append(levels, permission+": "+block.Permissions[permission])
+		}
+		v.Permissions = strings.Join(levels, ", ")
+		v.Target = cmp.Or(p.Target, "none: the whole profile above")
+	}
+	if block := p.Profile.Google; block != nil {
+		v.GoogleScopes = strings.Join(block.Scopes, ", ")
+	}
+	return v
+}
+
+// proxiedView is one stored secret a record asks for that is served by its own name behind a
+// kind, as the page prints it: its name, the kind, the hosts the kind lets its credential go to and
+// the requests the kind allows there. Such a secret has no profile, so the kind is the whole of
+// where an approval sends its credential.
+type proxiedView struct {
+	Name, Kind, ProxyHosts, ProxyHeaders, Allow string
+}
+
+// proxiedViewOf is p, a stored secret behind a kind with no profile (requests.RecordProfile with
+// no Profile), as the page prints it: its kind, the hosts its credential may go to (hostsWords) and
+// the kind's allow rows, each as policy.RowWords words a row. A kind with no allow allows any
+// request on its hosts, and one with an empty allow none, and the page says each rather than print
+// no rows, which would read as the other.
+func proxiedViewOf(p requests.RecordProfile) proxiedView {
+	v := proxiedView{Name: p.Name, Kind: p.Kind, ProxyHosts: hostsWords(p), ProxyHeaders: strings.Join(p.Headers, ", ")}
+	switch {
+	case p.Allow == nil:
+		v.Allow = "any method on any path of these hosts"
+	case len(p.Allow) == 0:
+		v.Allow = "none: the kind allows no request"
+	default:
+		rows := make([]string, len(p.Allow))
+		for i, row := range p.Allow {
+			rows[i] = policy.RowWords(row)
+		}
+		v.Allow = strings.Join(rows, ", ")
+	}
+	return v
+}
+
+// hostsWords is the hosts p's credential may go to (requests.RecordProfile.Hosts) as the page
+// prints them: none for a name behind no kind, whose credential the release hands to the command,
+// and for a profile whose own allow holds no row, which no kind's hosts can be, a line that says
+// so rather than no line, which would read as a name behind no proxy.
+func hostsWords(p requests.RecordProfile) string {
+	switch {
+	case p.Kind == "":
+		return ""
+	case len(p.Hosts) == 0:
+		return "none: the profile's allow names no request"
+	}
+	return strings.Join(p.Hosts, ", ")
+}
+
+// scopeView is an unproxied secret's effective OAuth scopes.
+type scopeView struct{ Name, Scopes string }
+
+// tokenFields binds every printed record to the digest of the scope it showed.
 type tokenFields struct {
 	Printed []string
 	Token   string
 	Expires string
+	Scopes  []string
 }
 
 // pageView is the record page.
@@ -115,6 +273,26 @@ type pageView struct {
 // and for how long, and what Deny and the expiry do. A machine login's record is printed with
 // the note that its typed code is decided on Dispatch's machine-login page, and offers no
 // button.
+//
+// A signed-in person the page may show no secret request is refused before any record is read,
+// so the answer is the same for an id a record has as for one none has: a person Dispatch calls a
+// restricted member, who is no approver of a secret, is answered 403 saying so, and one whose
+// member kind the broker cannot learn 503, each with nothing of any record
+// (requests.Machine.DecidesSecrets, read as the decision reads it). Each page names the person and
+// the record, so the person can sign in as someone else (?switch=1), which then names no
+// login_hint, the record unread.
+//
+// A record Dispatch could not say whether the person may see (requests.ErrProjectAccessUnavailable)
+// is that one request unavailable, not the page: it answers 503 with the record's box saying so
+// and showing nothing else of it (unansweredView), and the outcome lines and the other pending
+// requests print as ever. Its sign-in as someone else names no login_hint, since the approver is
+// part of what it does not show; a record the person may not see answers 404 before it, as an id
+// no record has. The record is read for the person (requests.Machine.ReadRecordFor), which reads
+// whether they may see it from its rows first and the record only after: so a record signed for
+// another broker address, which this broker cannot read, answers a person it hides from 404 too.
+// Each other pending record is read for the person the same way, though the list just showed it
+// them: a record whose secret the policy tagged with a private project since the list read it is
+// left off, never printed with a project nobody asked whether they may see.
 func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session) {
 	id := r.PathValue("record")
 	if !record.ValidID(id) {
@@ -126,8 +304,15 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		p.beginSignIn(w, r, id, "", switching)
 		return
 	}
-	detail, err := p.cfg.Machine.ReadRecord(r.Context(), id)
+	if !p.mayShowRecords(w, r, sess, id, switching) {
+		return
+	}
+	detail, err := p.cfg.Machine.ReadRecordFor(r.Context(), id, sess.Login)
+	unanswered := errors.Is(err, requests.ErrProjectAccessUnavailable)
 	switch {
+	case unanswered:
+		slog.Warn("approval page: Dispatch could not say whether the person may see the request", "record", id, "login", sess.Login, "error", err)
+		detail = requests.RecordDetail{RecordID: id}
 	case errors.Is(err, pgx.ErrNoRows):
 		m := say("No such request", "The secrets broker has no credential request "+id+".")
 		m.Login = sess.Login
@@ -143,19 +328,24 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 	}
 
 	now := time.Now()
-	main := p.recordView(detail, sess.Login, now)
+	main, status := unansweredView(id), http.StatusServiceUnavailable
+	if !unanswered {
+		main, status = p.recordView(detail, sess.Login, now), http.StatusOK
+	}
 	view := pageView{
 		chrome:          chrome{Title: "Approve a secret request", Login: sess.Login, Record: id},
 		Records:         []recordView{main},
 		MachineLoginURL: p.cfg.MachineLoginURL,
 	}
-	if view.Outcomes, err = p.outcomes(r.Context(), r.URL.Query().Get("decided"), sess.Login, now, detail); err != nil {
+	if view.Outcomes, err = p.outcomes(r.Context(), r.URL.Query().Get("decided"), r.URL.Query().Get("refused"), sess.Login, now, detail, unanswered); err != nil {
 		writeUnavailable(w, "read the decided requests", err)
 		return
 	}
 	var printed []string
+	digests := make(map[string]string)
 	if main.Buttons {
 		printed = append(printed, id)
+		digests[id] = detail.ScopeDigest
 	}
 	pending, err := p.cfg.Machine.PendingForApprover(r.Context(), sess.Login, requests.PendingStates{})
 	if err != nil {
@@ -170,30 +360,92 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 			view.Unshown++
 			continue
 		}
-		other, err := p.cfg.Machine.ReadRecord(r.Context(), s.RecordID)
-		if err != nil {
+		other, err := p.cfg.Machine.ReadRecordFor(r.Context(), s.RecordID, sess.Login)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, requests.ErrProjectAccessUnavailable):
+			continue
+		case err != nil:
 			writeUnavailable(w, "read a pending request", err)
 			return
 		}
 		if v := p.recordView(other, sess.Login, now); v.Buttons {
 			view.Records = append(view.Records, v)
 			printed = append(printed, v.ID)
+			digests[v.ID] = other.ScopeDigest
 		}
 	}
 	if len(printed) > 0 {
-		expires := now.Add(tokenLifetime).Unix()
-		view.Form = tokenFields{Printed: printed, Token: pageToken(sess.secret, expires, printed), Expires: strconv.FormatInt(expires, 10)}
+		if view.Form, err = pageForm(sess.secret, now.Add(tokenLifetime).Unix(), printed, digests); err != nil {
+			writeUnavailable(w, "sign the page's decision form", err)
+			return
+		}
 	}
 	if len(printed) > 1 {
 		view.ApproveAll = printed
 	}
-	writePage(w, http.StatusOK, "record.html", view)
+	writePage(w, status, "record.html", view)
+}
+
+// The words of the page that shows a signed-in person no secret request (mayShowRecords). The 403
+// opens with the restricted-member clause, as every refusal of such a person does
+// (projectaccess.NoApprover). The 503 shows no outcome of a decision either, so it says so rather
+// than that nothing was decided: a decision made before Dispatch stopped answering stands.
+const (
+	restrictedViewer = "A person Dispatch calls a restricted member is no approver of a secret, and Dispatch calls you one, so this page shows you no secret request."
+	kindUnreadViewer = "The secrets broker could not ask Dispatch whether you may decide secret requests, so this page shows you none, nor what became of a decision you made. Try again shortly."
+)
+
+// mayShowRecords reports whether the page may show sess's person a secret request at all, and
+// otherwise answers for it, having read no record: a person Dispatch calls a restricted member is
+// refused 403 NOT_APPROVER, and one whose member kind the broker cannot learn 503, which writes no
+// ERROR line, since Dispatch not answering is no fault of the page's. A person refused here who
+// asks to sign in as someone else (switching) is sent to sign in, naming no login_hint: the
+// record that would name one is not read. The person's kind is read as the decision reads it
+// (requests.Machine.DecidesSecrets), so a page that shows a request offers a decision that reads
+// the same answer while it is young, and within projectaccess.RelayedReadBound on the page's clock
+// (pageClock), so a Dispatch that does not answer leaves the person waiting no longer than a route
+// Dispatch relays: one call to Dispatch may take longer.
+func (p *Page) mayShowRecords(w http.ResponseWriter, r *http.Request, sess Session, id string, switching bool) bool {
+	read, cancel := p.pageClock().WithTimeout(r.Context(), projectaccess.RelayedReadBound)
+	decides, err := p.cfg.Machine.DecidesSecrets(read, sess.Login)
+	cancel()
+	if err == nil && decides {
+		return true
+	}
+	if switching {
+		p.beginSignIn(w, r, id, "", true)
+		return false
+	}
+	if err != nil {
+		if r.Context().Err() == nil {
+			slog.Warn("approval page: Dispatch could not say whether the person may decide secret requests", "login", sess.Login, "error", err)
+		}
+		m := say("Unavailable", kindUnreadViewer)
+		m.Login, m.Record = sess.Login, id
+		writeMessage(w, http.StatusServiceUnavailable, "", m)
+		return false
+	}
+	m := say("Not yours to decide", restrictedViewer)
+	m.Login, m.Record = sess.Login, id
+	writeMessage(w, http.StatusForbidden, codeRestrictedViewer, m)
+	return false
+}
+
+// restrictedDecider reports whether Dispatch calls login, the page's signed-in person, a
+// restricted member, read as mayShowRecords reads it (requests.Machine.DecidesSecrets, within
+// projectaccess.RelayedReadBound on the page's clock). A read that fails reports false: the
+// decision asks again, and refuses what it cannot check.
+func (p *Page) restrictedDecider(ctx context.Context, login string) bool {
+	read, cancel := p.pageClock().WithTimeout(ctx, projectaccess.RelayedReadBound)
+	defer cancel()
+	decides, err := p.cfg.Machine.DecidesSecrets(read, login)
+	return err == nil && !decides
 }
 
 // approverHint is approver as a login_hint: the person's own login, and nothing for a shared
-// secret, whose approver is anyone signed in.
+// secret, whose approver is anyone signed in, or a group's, whose approver is no one login.
 func approverHint(approver string) string {
-	if approver == record.AnyoneApprover {
+	if _, group := record.GroupOf(approver); approver == record.AnyoneApprover || group {
 		return ""
 	}
 	return approver
@@ -208,7 +460,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 		Reason:            d.Reason, Lifetime: "until the session ends",
 		RequestedAt: d.RequestedAt.UTC().Format(timeLayout), ExpiresAt: d.ExpiresAt.UTC().Format(timeLayout),
 		Approver: approverText(d.Approver), State: d.State,
-		MayDecide: record.MayDecide(d.Kind, d.Approver, d.Service, login),
+		MayDecide: record.MayDecide(d.Kind, d.Approver, d.Service, login, p.cfg.Machine.Groups),
 	}
 	if d.Session.Request != "" && d.Session.Request != d.Session.Enrollment {
 		v.RequestSession = d.Session.Request
@@ -226,6 +478,21 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 	}
 	v.JudgeDeciding = v.Pending && d.JudgeDeciding
 	v.Buttons = v.Pending && !v.MachineLogin && v.MayDecide && !v.JudgeDeciding
+	for _, profile := range d.Profiles {
+		if profile.Profile == nil {
+			if profile.Kind != "" {
+				v.Proxied = append(v.Proxied, proxiedViewOf(profile))
+			} else if len(profile.Scopes) > 0 {
+				v.Unproxied = append(v.Unproxied, scopeView{Name: profile.Name, Scopes: strings.Join(profile.Scopes, ", ")})
+			}
+			continue
+		}
+		v.Profiles = append(v.Profiles, profileViewOf(profile))
+	}
+	v.SessionProjects = d.SessionProjects
+	for _, sp := range d.SecretProjects {
+		v.Projects = append(v.Projects, projectRow{Secret: sp.Name, Project: sp.Project, Private: sp.Private, Named: slices.Contains(d.SessionProjects, sp.Project)})
+	}
 	return v
 }
 
@@ -271,14 +538,31 @@ func approverText(approver string) string {
 	if approver == record.AnyoneApprover {
 		return "anyone signed in to this broker"
 	}
+	if group, ok := record.GroupOf(approver); ok {
+		return "a member of the group " + group
+	}
 	return approver
 }
 
 // outcomes is one line for each record id the comma-separated decided names, at most maxRecords
 // of them, each said from the broker's own record now and never from the URL: an id that is not a
-// record id, or names no record, gets none. read is the record the page has just read, which a
-// decision's own page always names, so it is not read again.
-func (p *Page) outcomes(ctx context.Context, decided, login string, now time.Time, read requests.RecordDetail) ([]string, error) {
+// record id, or names no record, gets none, and nor does a record of a private project login may
+// not see (requests.Machine.ReadRecordFor), whose line would print its secrets' names. read is the
+// record the page has just read, which a decision's own page always names, so it is not read
+// again; readUnanswered says Dispatch could not say whether login may see it. A record Dispatch
+// could not answer for gets the line that it is unavailable, naming its id and nothing it holds
+// (unansweredOutcome), and the other lines print as ever. refused is the comma-separated id:code
+// pairs ServeDecide wrote for the records it could not decide (refusalCodes); a record still
+// pending names the reason its code picks, and a pair whose code is not one of them is ignored, so
+// the address picks among the broker's own sentences and writes none of its own.
+func (p *Page) outcomes(ctx context.Context, decided, refused, login string, now time.Time, read requests.RecordDetail, readUnanswered bool) ([]string, error) {
+	codes := make(map[string]string)
+	for pair := range strings.SplitSeq(refused, ",") {
+		id, code, ok := strings.Cut(pair, ":")
+		if _, known := refusalSentences[code]; ok && known && record.ValidID(id) {
+			codes[id] = code
+		}
+	}
 	var lines []string
 	var seen []string
 	for id := range strings.SplitSeq(decided, ",") {
@@ -289,44 +573,57 @@ func (p *Page) outcomes(ctx context.Context, decided, login string, now time.Tim
 			break
 		}
 		seen = append(seen, id)
+		if id == read.RecordID && readUnanswered {
+			lines = append(lines, unansweredOutcome(id))
+			continue
+		}
 		d := read
 		if id != read.RecordID {
 			var err error
-			d, err = p.cfg.Machine.ReadRecord(ctx, id)
+			d, err = p.cfg.Machine.ReadRecordFor(ctx, id, login)
 			switch {
+			case errors.Is(err, requests.ErrProjectAccessUnavailable):
+				lines = append(lines, unansweredOutcome(id))
+				continue
 			case errors.Is(err, pgx.ErrNoRows):
 				continue
 			case err != nil:
 				return nil, err
 			}
 		}
-		lines = append(lines, outcome(d, login, now))
+		lines = append(lines, outcome(d, login, now, codes[id], p.cfg.Machine.Groups))
 	}
 	return lines, nil
 }
 
-// outcome says what became of a record a decision named, from its state now.
+// outcome says what became of a record a decision named, from its state now, to login, whom
+// groups says is or is not a member of a group approver. refusal is the code of why this page's
+// decision of it was refused (refusalSentences), empty when it was not.
 //
 // "already decided: " opens the line whenever somebody other than the reader decided the record,
-// the model judge and the current policy included: the reader clicked Approve and got the
-// broker's refusal, and what they must read first is that the record was already decided and by
-// whom. A record nobody decided — one that expired, or that its requesting session withdrew —
-// has no decider to compare, and its own line says what became of it.
-func outcome(d requests.RecordDetail, login string, now time.Time) string {
+// the model judge and the current policy included, and whenever the broker refused this page's
+// decision of it as already decided (refusedTerminal), a decision of the reader's own included:
+// the reader clicked Approve and got the broker's refusal, and what they must read first is that
+// the record was already decided and by whom. A record nobody decided — one that expired, or that
+// its requesting session withdrew — has no decider to compare, and its own line says what became
+// of it.
+func outcome(d requests.RecordDetail, login string, now time.Time, refusal string, groups record.Groups) string {
 	what := strings.Join(d.Identifiers, ", ") + ": "
 	switch {
 	case d.Kind != record.KindAgentSecret:
 		return what + "a machine login, which is decided by typing its code on Dispatch's machine-login page."
-	case d.Decided == nil && !record.MayDecide(d.Kind, d.Approver, d.Service, login):
+	case d.Decided == nil && !record.MayDecide(d.Kind, d.Approver, d.Service, login, groups):
 		return what + "not yours to decide; only " + approverText(d.Approver) + " may."
 	case d.Decided == nil && !d.ExpiresAt.After(now):
 		return what + "expired before anyone decided it."
+	case d.Decided == nil && refusalSentences[refusal] != "":
+		return what + refusalSentences[refusal]
 	case d.Decided == nil:
 		return what + "still pending; it was not decided."
 	}
 	by, _ := decidedBy(*d.Decided)
 	at := d.Decided.At.UTC().Format(timeLayout)
-	if by != "" && by != login {
+	if refusal == refusedTerminal || by != "" && by != login {
 		what += "already decided: "
 	}
 	switch d.Decided.Event {
@@ -348,20 +645,37 @@ func outcome(d requests.RecordDetail, login string, now time.Time) string {
 	return what + d.Decided.Event + " at " + at + "."
 }
 
-// pageMAC binds a page's decision forms to the session whose secret it is and to exactly the
-// records printed with a button: HMAC-SHA256 under the raw session secret, which only the browser
-// holding the cookie has (Postgres keeps its hash), over "approve-page", the expiry and the sorted
-// record ids, each line-separated. Record ids are fixed-length hex, so the message is unambiguous.
-func pageMAC(secret []byte, expires int64, printed []string) []byte {
-	sorted := slices.Sorted(slices.Values(printed))
+// pageMAC signs the v2 form, its expiry and each record=digest line in page order.
+func pageMAC(secret []byte, expires int64, printed []string, digests map[string]string) []byte {
 	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte("approve-page\n" + strconv.FormatInt(expires, 10) + "\n" + strings.Join(sorted, "\n")))
+	mac.Write([]byte("approve-page/v2\n" + strconv.FormatInt(expires, 10)))
+	for _, id := range printed {
+		mac.Write([]byte("\n" + id + "=" + digests[id]))
+	}
 	return mac.Sum(nil)
 }
 
-// pageToken is pageMAC hex-encoded, as a page's decision forms carry it.
-func pageToken(secret []byte, expires int64, printed []string) string {
-	return hex.EncodeToString(pageMAC(secret, expires, printed))
+// pageToken is pageMAC hex-encoded.
+func pageToken(secret []byte, expires int64, printed []string, digests map[string]string) string {
+	return hex.EncodeToString(pageMAC(secret, expires, printed, digests))
+}
+
+// pageForm is the decision form of a page that prints each of printed with buttons, in page
+// order, each with digests' digest of the scope it shows: the token signs each record=digest line
+// (pageToken) and the hidden scope_digest fields carry the same lines, which ServeDecide reads back
+// (scopeDigests). A printed record whose digest is no digest (record.ValidID), an empty one among
+// them, is an error naming it, and no form: a form that signed "id=" would be refused on every
+// post (PAGE_TOKEN_INVALID).
+func pageForm(secret []byte, expires int64, printed []string, digests map[string]string) (tokenFields, error) {
+	scopes := make([]string, len(printed))
+	for i, id := range printed {
+		digest := digests[id]
+		if !record.ValidID(digest) {
+			return tokenFields{}, fmt.Errorf("record %s has no scope digest to sign (%q)", id, digest)
+		}
+		scopes[i] = id + "=" + digest
+	}
+	return tokenFields{Printed: printed, Token: pageToken(secret, expires, printed, digests), Expires: strconv.FormatInt(expires, 10), Scopes: scopes}, nil
 }
 
 // recordIDs reads a form's record ids, in order and each once, refusing any that is not a record
@@ -395,13 +709,31 @@ func firstRecordID(values []string) string {
 // nothing, a POST from any other origin (sameOrigin), one whose form cannot be read, and one
 // whose token does not bind it to this session and to a printed set holding every record it
 // names, or whose token has expired. A POST whose session has lapsed decides nothing either, and
-// answers 200 with a page linking the first record the form names: the page's
-// Content-Security-Policy has form-action 'self', which forbids answering a form post with a
-// redirect to the sign-in provider, so the person follows that link and signs in from the
-// record's own page. Each record is then decided on its own by requests.Machine.ApplyDecision as
-// the session's person, so who may decide, the current policy and RECORD_TERMINAL stay that
-// function's: a replayed form decides nothing again. It answers 303 to the first record's page
-// with the decided ids, whose outcomes that page reads from the records themselves.
+// answers 200 with a page linking the first record the form names (writeSignedOut).
+// A signed scope that changed is refused for that record alone with SCOPE_CHANGED. A record the
+// broker process could not decide under the committed policy revision, after its one catch-up
+// (policy.ErrPolicyStale), stops the form there: it answers 503 POLICY_STALE naming the records it
+// committed before and every record it did not decide (writePolicyStale).
+// Each record is decided on its own by
+// requests.Machine.ApplyPageDecision under the session, so who may decide, the current policy and
+// RECORD_TERMINAL stay that function's: a replayed form decides nothing again. It answers 303 to
+// the first record's page with the decided ids, whose outcomes that page reads from the records
+// themselves.
+//
+// sess is the session the route read before the body arrived, and a body can be held back for
+// as long as the connection stays open, so each record's decision reads the session again in
+// its own transaction, under the person's lock (store.HoldBrowserSessionTx): a session ended in
+// the meantime — a sign-out, `broker end-sessions`, or the revoke of an account that no longer
+// holds the person's address (enroll.Service.RevokePersonSubject) — decides nothing more, and the
+// POST answers as a lapsed session's does. The revoke takes that lock too, so a decision either
+// commits before the revoke reads the person's sessions, made while the account still held the
+// address, or waits for the revoke to commit and decides nothing.
+//
+// Once the form checks out, and before any record is decided, the hold gate (Config.Hold) is
+// asked whether Dispatch holds the signed-in person, so no ask is made under the person's lock
+// that each decision takes: a held approver's POST decides nothing and is answered the page's
+// refusal, 403 in the broker's own words, and while the gate cannot tell, the same page with 503.
+// The hold is asked before the restricted-member read. The record's own page asks nothing.
 func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session) {
 	if !p.sameOrigin(r) {
 		refuseOrigin(w)
@@ -413,13 +745,7 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 		return
 	}
 	if !sess.live() {
-		m := say("Not signed in", "Your sign-in to the secrets broker has ended, so nothing was decided.")
-		if id := firstRecordID(r.PostForm["record"]); id != "" {
-			m.Link = &link{Href: approvePrefix + id, Text: "Open the request again to sign in"}
-		} else {
-			m.Lines = append(m.Lines, "This form names no request, so open the request's page again from the Inbox to sign in.")
-		}
-		writeMessage(w, http.StatusOK, "", m)
+		writeSignedOut(w, r.PostForm["record"])
 		return
 	}
 	form := r.PostForm
@@ -436,14 +762,15 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	decide, decideOK := recordIDs(form["record"])
 	expires, err := strconv.ParseInt(form.Get("expires"), 10, 64)
 	token, tokenErr := hex.DecodeString(form.Get("token"))
+	digests, digestsOK := scopeDigests(form["scope_digest"])
 	if !printedOK || !decideOK || len(decide) == 0 || err != nil || tokenErr != nil {
 		writeMessage(w, http.StatusBadRequest, codeDecisionRecordsInvalid, say("Not a decision", "The form names no request it may decide, so nothing was decided."))
 		return
 	}
 	switch {
-	case !hmac.Equal(token, pageMAC(sess.secret, expires, printed)):
+	case !digestsOK || len(digests) != len(printed) || !hmac.Equal(token, pageMAC(sess.secret, expires, printed, digests)):
 		writeMessage(w, http.StatusForbidden, codePageTokenInvalid, say("Refused",
-			"This form was not made for your sign-in, so nothing was decided. Open the request again."))
+			"This form does not match the page the broker made for your sign-in, so nothing was decided. Open the request again."))
 		return
 	case time.Now().Unix() >= expires:
 		writeMessage(w, http.StatusForbidden, codePageExpired, say("Page expired",
@@ -457,56 +784,236 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 			return
 		}
 	}
-	decided := false
+	if p.refuseHeld(w, r, sess.Login) {
+		return
+	}
+	restricted := approve && p.restrictedDecider(r.Context(), sess.Login)
+	var ended, stale bool
+	var refused, committed []string
 	for _, id := range decide {
-		outcome, made := p.decide(r.Context(), id, approve, sess.Login)
-		decided = decided || made
+		outcome, code, made := "refused: "+requests.ErrRestrictedDecider.Error(), refusedRestricted, false
+		if !restricted {
+			outcome, code, made, ended = p.decide(r.Context(), id, approve, sess, digests[id])
+		}
+		if made {
+			committed = append(committed, id)
+		}
 		slog.Info("approval page decision", "login", sess.Login, "record", id, "decision", form.Get("decision"),
 			"outcome", outcome)
+		if code == codePolicyStale {
+			stale = true
+			break
+		}
+		if code != "" {
+			refused = append(refused, id+":"+code)
+		}
+		if ended {
+			break
+		}
 	}
-	// One write for the POST, however many records it named, and none at all when it decided
-	// none: what GET /signin/status answers is when a person last approved or denied something
-	// on a page (status.go), and the rollout's step 3 opens on that answer. A form resent after
-	// its records were decided, or one a person may not decide, must leave the time where it was.
-	if decided {
+	if len(committed) > 0 {
 		p.recordDecision(r.Context())
 	}
-	redirect(w, http.StatusSeeOther, "/approve/"+decide[0]+"?decided="+strings.Join(decide, ","))
+	if ended {
+		writeSignedOut(w, decide)
+		return
+	}
+	if stale {
+		writePolicyStale(w, decide, committed)
+		return
+	}
+	to := "/approve/" + decide[0] + "?decided=" + strings.Join(decide, ",")
+	if len(refused) > 0 {
+		to += "&refused=" + strings.Join(refused, ",")
+	}
+	redirect(w, http.StatusSeeOther, to)
 }
 
-// decide decides one record as login and answers what became of it, for the log, and whether this
-// POST decided it: an approval or a denial the broker applied now, which is what the sign-in
-// status's last decision counts. A record already decided, expired, gone, or one login may not
-// decide, is decided by nobody here. A machine login is never decided here, whatever a form says:
-// its typed code is decided on Dispatch's page. An approval the broker recorded as a denial
-// answers with that decision's own detail, so the person who pressed approve reads which secret
-// refused it and why rather than one fixed sentence.
-func (p *Page) decide(ctx context.Context, id string, approve bool, login string) (string, bool) {
+// writePolicyStale answers a decision POST that stopped at a record the broker process could not
+// decide under the committed policy revision (requests' fence, policy.ErrPolicyStale): 503
+// POLICY_STALE, naming the records of decide this POST committed, each in its own transaction
+// before it stopped, and every other record of the form, which it did not decide. The person
+// sends the form again, or opens the requests again, once the broker has the revision.
+func writePolicyStale(w http.ResponseWriter, decide, committed []string) {
+	m := say("Policy behind", "The secrets broker's policy is behind the committed policy revision, so it stopped deciding this form. Try again shortly.")
+	if len(committed) > 0 {
+		m.Lines = append(m.Lines, "Decided: "+strings.Join(committed, ", ")+".")
+	}
+	var undecided []string
+	for _, id := range decide {
+		if !slices.Contains(committed, id) {
+			undecided = append(undecided, id)
+		}
+	}
+	m.Lines = append(m.Lines, "Not decided: "+strings.Join(undecided, ", ")+".")
+	writeMessage(w, http.StatusServiceUnavailable, codePolicyStale, m)
+}
+
+// refuseHeld asks the hold gate whether Dispatch holds login, the signed-in approver, and answers
+// the page's refusal when it does or cannot tell, reporting whether it refused, by the gate's
+// Verdict and in its words (hold.Verdict.Refusal): 403 for hold.Held, and 503 for every kind that
+// decides nothing, a held answer the gate could not keep among them, saying why in fixed words and
+// logging the gate's own error, which can carry the database's user, name and address, alone. A
+// broker with no gate holds nobody.
+func (p *Page) refuseHeld(w http.ResponseWriter, r *http.Request, login string) bool {
+	v := p.cfg.Hold.Decide(r.Context(), login)
+	status, code, words := v.Refusal()
+	switch v.Kind {
+	case hold.Served:
+		return false
+	case hold.Held:
+		writeMessage(w, status, code, say("Held", words+".", "Nothing was decided."))
+	default:
+		slog.Error("approval page: whether Dispatch holds the approver cannot be read, so nothing was decided", "login", login, "error", v.Err)
+		writeMessage(w, status, code, say("Unavailable", strings.ToUpper(words[:1])+words[1:]+".", "Nothing was decided. Try again shortly."))
+	}
+	return true
+}
+
+// writeSignedOut answers a POST whose session is not live, or ended while it was being decided:
+// 200 saying nothing was decided, with a page linking the first record the form names. It is a
+// page rather than a redirect to the sign-in provider because the page's Content-Security-Policy
+// has form-action 'self', which forbids answering a form post with one, so the person follows
+// that link and signs in from the record's own page.
+func writeSignedOut(w http.ResponseWriter, records []string) {
+	m := say("Not signed in", "Your sign-in to the secrets broker has ended, so nothing was decided.")
+	if id := firstRecordID(records); id != "" {
+		m.Link = &link{Href: approvePrefix + id, Text: "Open the request again to sign in"}
+	} else {
+		m.Lines = append(m.Lines, "This form names no request, so open the request's page again from the Inbox to sign in.")
+	}
+	writeMessage(w, http.StatusOK, "", m)
+}
+
+// scopeDigests reads record=digest fields. Repeated copies from the page's
+// individual forms must agree; a malformed or conflicting field is invalid.
+func scopeDigests(values []string) (map[string]string, bool) {
+	digests := make(map[string]string, len(values))
+	for _, value := range values {
+		id, digest, ok := strings.Cut(value, "=")
+		if !ok || !record.ValidID(id) || !record.ValidID(digest) {
+			return nil, false
+		}
+		if prior, repeated := digests[id]; repeated && prior != digest {
+			return nil, false
+		}
+		digests[id] = digest
+	}
+	return digests, true
+}
+
+// refusalSentences is what the page says of a record its decision could not decide, by the code
+// decide answered for it: a fixed set, so the address that carries the code to the page it lands
+// on picks among these sentences and writes none of its own. A record the decision left pending
+// reads one of them in place of "still pending; it was not decided.". Two refusals need no code: a
+// record a private project refused the person is hidden from them on the page they land on, as an
+// id no record has (requests.Machine.ReadRecordFor), and one Dispatch could not answer for prints its
+// own line (unansweredOutcome). A person Dispatch called a restricted member when they decided
+// (refusedRestricted) lands on a page that shows them nothing while Dispatch still calls them one
+// (mayShowRecords), and reads the sentence wherever it is shown.
+var refusalSentences = map[string]string{
+	refusedPolicy:      "still pending; it was not decided: the current policy no longer lets you approve it.",
+	refusedChain:       "still pending; it was not decided: its approval chain no longer verifies.",
+	refusedError:       "still pending; it was not decided: the secrets broker could not decide it. Try again shortly.",
+	refusedGroupUnread: "still pending; it was not decided: who may ask for it names a Google group the broker has not read in the last two hours. Approve it again once the group is read.",
+	refusedRestricted:  "still pending; it was not decided: Dispatch called you a restricted member, who decides no secret request.",
+	refusedScope:       "still pending; it was not decided: the request changed after the page was made. Open the request again to read its current scope.",
+	refusedTerminal:    "",
+}
+
+// The codes refusalSentences maps, which decide answers.
+const (
+	refusedPolicy      = "policy"
+	refusedChain       = "chain"
+	refusedError       = "error"
+	refusedGroupUnread = "group-unread"
+	refusedRestricted  = "restricted"
+	refusedScope       = "SCOPE_CHANGED"
+	refusedTerminal    = "already-decided"
+)
+
+// codePolicyStale is what decide answers for a record the broker process could not decide under
+// the committed policy revision (policy.ErrPolicyStale), and the code the form's 503 answer notes
+// (writePolicyStale), which the answer's record counts as HTTP_503 (writeMessage): no per-record
+// refusal, since it stops the whole form.
+const codePolicyStale = "POLICY_STALE"
+
+// decide decides one record under sess and answers what became of it, for the log, the code of
+// why the broker refused to decide it (refusalSentences), empty when it did not refuse or when the
+// page it lands on says why already, whether this POST decided it, and whether sess had ended: an
+// approval or a denial the broker applied now, which is what the sign-in status's last decision
+// counts. A record already decided, expired, gone, or one the session's person may not decide, is
+// decided by nobody here, and neither is one whose decision found the session ended
+// (store.ErrBrowserSessionEnded). An approval whose target the policy took out before
+// the page was made is refused by the current policy (requests.ErrTargetRefused).
+// A machine login is decided on Dispatch's page. An approval recorded as a denial answers with that
+// decision's own detail, so the person who pressed approve reads which secret refused it and why
+// rather than one fixed sentence. A record Dispatch could not say whether the person may see
+// (requests.ErrProjectAccessUnavailable) is decided by nobody, and the POST's other records are
+// decided as ever: the page it lands on says that one is unavailable. An approval for which
+// Dispatch could not say whether the request's person is a restricted member, and any decision for
+// which it could not say whether the deciding person is one
+// (*projectaccess.MemberKindUncheckable), is decided by nobody either, and its page says it could
+// not be decided; neither writes an ERROR line. A deciding person Dispatch calls a restricted
+// member decides nothing (requests.ErrRestrictedDecider), and its code says so
+// (refusedRestricted). A record of a private project the person may not see is "no such record",
+// as for an id no record has (the machine's refusal is pgx.ErrNoRows alone), so the POST tells
+// them nothing of it. A refusal record.ErrNotApprover carries for a record whose approver line
+// names someone else is said by the page it lands on in its own words ("not yours to decide"), and
+// carries no code; one for a record the person may still see and decide is the current policy's —
+// its owner, a max-grant or a withheld name moved since the page was printed — or, where a name's
+// requesters name a group the broker has not read in the last two hours, that group's
+// (requests.ErrRequestersGroupUnread), which the same approval passes once the group is read.
+func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session, shownDigest string) (outcome, refusal string, made, ended bool) {
+	login := sess.Login
 	kind, err := p.cfg.Machine.RecordKind(ctx, id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return "no such record", false
+		return "no such record", "", false, false
 	case err != nil:
 		slog.Error("approval page: read the record's kind", "record", id, "error", err)
-		return "error", false
+		return "error", refusedError, false, false
 	case kind != record.KindAgentSecret:
-		return "not decided: a machine login", false
+		return "not decided: a machine login", "", false, false
 	}
-	decision, err := p.cfg.Machine.ApplyDecision(ctx, id, approve, login)
+	decision, err := p.cfg.Machine.ApplyPageDecision(ctx, id, approve, store.BrowserSessionRef{Hash: sha256.Sum256(sess.secret), Login: sess.Login}, shownDigest)
 	switch {
 	case err == nil && decision.State == "denied" && approve && decision.Detail != "":
-		return "denied: " + decision.Detail, true
+		return "denied: " + decision.Detail, "", true, false
 	case err == nil:
-		return decision.State, true
+		return decision.State, "", true, false
+	case errors.Is(err, store.ErrBrowserSessionEnded):
+		return "not decided: the sign-in has ended", "", false, true
+	case errors.Is(err, pgx.ErrNoRows):
+		return "no such record", "", false, false
 	case errors.Is(err, requests.ErrExpired):
-		return "expired", false
+		return "expired", "", false, false
 	case errors.Is(err, requests.ErrTerminal):
-		return "already decided", false
-	case errors.Is(err, record.ErrNotApprover), errors.Is(err, requests.ErrGrantChainInvalid):
-		return "refused: " + err.Error(), false
+		return "already decided", refusedTerminal, false, false
+	case errors.Is(err, requests.ErrScopeChanged):
+		return "refused: " + err.Error(), refusedScope, false, false
+	case errors.Is(err, policy.ErrPolicyStale):
+		return "not decided: " + err.Error(), codePolicyStale, false, false
+	case errors.Is(err, requests.ErrGrantChainInvalid):
+		return "refused: " + err.Error(), refusedChain, false, false
+	case errors.Is(err, requests.ErrTargetRefused):
+		return "refused: " + err.Error(), refusedPolicy, false, false
+	case errors.Is(err, requests.ErrRequestersGroupUnread):
+		return "refused: " + err.Error(), refusedGroupUnread, false, false
+	case errors.Is(err, requests.ErrRestrictedDecider):
+		return "refused: " + err.Error(), refusedRestricted, false, false
+	case errors.Is(err, record.ErrNotApprover):
+		if d, read := p.cfg.Machine.ReadRecord(ctx, id); read == nil && !record.MayDecide(d.Kind, d.Approver, d.Service, login, p.cfg.Machine.Groups) {
+			return "refused: " + err.Error(), "", false, false
+		}
+		return "refused: " + err.Error(), refusedPolicy, false, false
+	case errors.Is(err, requests.ErrProjectAccessUnavailable), errors.Is(err, podperson.ErrRosterUnavailable):
+		return "unavailable: " + err.Error(), "", false, false
+	case errors.As(err, new(*projectaccess.MemberKindUncheckable)):
+		return "unavailable: " + err.Error(), refusedError, false, false
 	case errors.Is(err, requests.ErrJudgeHolds):
-		return "refused: the model judge is deciding this request", false
+		return "refused: the model judge is deciding this request", "", false, false
 	}
 	slog.Error("approval page: decide the record", "record", id, "error", err)
-	return "error", false
+	return "error", refusedError, false, false
 }

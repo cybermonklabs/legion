@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,16 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// cmdCacheToken is the bearer token the cache command's tests hand the cache, and the fetch's
-// present.
 const cmdCacheToken = "cache-token-of-acme-widgets"
 
-// writeCacheToken is a file, outside the issue volume and TMPDIR, holding body.
 func writeCacheToken(t *testing.T, body string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "cache-token")
@@ -30,14 +31,12 @@ func writeCacheToken(t *testing.T, body string) string {
 	return file
 }
 
-// cacheArgs are a cache pod's container's: the volume's root, and an address of the test's own.
 func (v *issueVolume) cacheArgs() []string {
 	return []string{"cache", "--repo", winitRepo, "--root", v.root, "--listen", "127.0.0.1:0"}
 }
 
-// Every refusal `cache` makes happens before it runs git, listens or writes anything: its root is
-// as it was, and no one-shot credential is left in its TMPDIR.
 func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		args func(v *issueVolume) []string
@@ -58,10 +57,9 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			says: func(*issueVolume) string { return `--repo "../x" has a ".." segment` },
 		},
 		{
-			// --repo is read first: the root and the token are wrong too.
 			name: "a bad --repo, before every other input",
 			args: func(*issueVolume) []string { return []string{"cache", "--repo", "acme", "--root", "cache"} },
-			env:  func(t *testing.T, _ *issueVolume) { fixtureenv.Unset(t, "LEGION_PROVISION_TOKEN_FILE") },
+			env:  func(t *testing.T, v *issueVolume) { delete(v.env, "LEGION_PROVISION_TOKEN_FILE") },
 			code: 1,
 			says: func(*issueVolume) string { return `--repo must be "owner/name" (got "acme")` },
 		},
@@ -79,30 +77,30 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name: "LEGION_REPOSITORY_CACHE_TOKEN_FILE unset",
-			env:  func(t *testing.T, _ *issueVolume) { fixtureenv.Unset(t, "LEGION_REPOSITORY_CACHE_TOKEN_FILE") },
+			env:  func(t *testing.T, v *issueVolume) { delete(v.env, "LEGION_REPOSITORY_CACHE_TOKEN_FILE") },
 			code: 1,
 			says: func(*issueVolume) string { return "LEGION_REPOSITORY_CACHE_TOKEN_FILE is not set" },
 		},
 		{
 			name: "a bearer token file that is blank",
-			env: func(t *testing.T, _ *issueVolume) {
-				t.Setenv("LEGION_REPOSITORY_CACHE_TOKEN_FILE", writeCacheToken(t, " \n"))
+			env: func(t *testing.T, v *issueVolume) {
+				v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, " \n")
 			},
 			code: 1,
 			says: func(*issueVolume) string { return "LEGION_REPOSITORY_CACHE_TOKEN_FILE names " },
 		},
 		{
 			name: "LEGION_PROVISION_TOKEN_FILE unset",
-			env:  func(t *testing.T, _ *issueVolume) { fixtureenv.Unset(t, "LEGION_PROVISION_TOKEN_FILE") },
+			env:  func(t *testing.T, v *issueVolume) { delete(v.env, "LEGION_PROVISION_TOKEN_FILE") },
 			code: 1,
 			says: func(*issueVolume) string { return "LEGION_PROVISION_TOKEN_FILE is not set" },
 		},
 		{
 			name: "a provisioning token file that is absent",
-			env:  func(t *testing.T, v *issueVolume) { t.Setenv("LEGION_PROVISION_TOKEN_FILE", v.token+".absent") },
+			env:  func(t *testing.T, v *issueVolume) { v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token + ".absent" },
 			code: 1,
-			says: func(v *issueVolume) string {
-				return "LEGION_PROVISION_TOKEN_FILE names " + v.token + ".absent, which could not be read"
+			says: func(*issueVolume) string {
+				return "LEGION_PROVISION_TOKEN_FILE names a file that could not be read: it does not exist"
 			},
 		},
 		{
@@ -119,15 +117,15 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 		},
 		{
 			name: "no git on PATH",
-			env:  func(t *testing.T, _ *issueVolume) { t.Setenv("PATH", t.TempDir()) },
+			env:  func(t *testing.T, v *issueVolume) { v.env["PATH"] = t.TempDir() },
 			code: 1,
 			says: func(*issueVolume) string { return "git is not on PATH" },
 		},
 		{
 			name: "an unknown flag",
-			args: func(v *issueVolume) []string { return append(v.cacheArgs(), "--feed", v.feed) },
+			args: func(v *issueVolume) []string { return append(v.cacheArgs(), "--unused-option", v.root) },
 			code: 2,
-			says: func(*issueVolume) string { return "-feed" },
+			says: func(*issueVolume) string { return "-unused-option" },
 		},
 		{
 			name: "a positional argument",
@@ -138,9 +136,8 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := newIssueVolume(t).withRemote(t, "main")
-			v.setenv(t)
-			t.Setenv("LEGION_PROVISION_TOKEN_FILE", v.token)
-			t.Setenv("LEGION_REPOSITORY_CACHE_TOKEN_FILE", writeCacheToken(t, cmdCacheToken))
+			v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
+			v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken)
 			if tc.env != nil {
 				tc.env(t, v)
 			}
@@ -148,7 +145,7 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			if tc.args != nil {
 				args = tc.args(v)
 			}
-			code, stdout, stderr := runWorkspaceInitHere(args)
+			code, stdout, stderr := v.run(args)
 			if code != tc.code || !strings.Contains(stderr, tc.says(v)) {
 				t.Fatalf("exit %d, stderr %q; want %d naming %q", code, stderr, tc.code, tc.says(v))
 			}
@@ -168,21 +165,18 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 	}
 }
 
-// `cache` exits 1 for every failure, a failure from GitHub too: the fetch's exit 3 for a cause
-// outside an issue's volume (workspace.InitExitOutsideVolume) is an issue pod's alone. Here GitHub
-// answers the cache's first clone with a 403, and the cache, with no clone to serve, ends.
 func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) {
+	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
-	attempts := v.failClones(t, "remote: Write access to repository not granted.\nfatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 403\n")
-	v.setenv(t)
-	t.Setenv("LEGION_PROVISION_TOKEN_FILE", v.token)
-	t.Setenv("LEGION_REPOSITORY_CACHE_TOKEN_FILE", writeCacheToken(t, cmdCacheToken))
+	attempts := v.failFetches(t, 128, "remote: Write access to repository not granted.\nfatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 403\n")
+	v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
+	v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var stdout, stderr lockedBuffer
 	exited := make(chan int, 1)
 	go func() {
-		exited <- run(ctx, append([]string{"legion", "workspace-init"}, v.cacheArgs()...), &stdout, &stderr)
+		exited <- v.runContext(ctx, v.cacheArgs(), &stdout, &stderr)
 	}()
 
 	select {
@@ -190,35 +184,29 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 		if says := "The requested URL returned error: 403"; code != 1 || !strings.Contains(stderr.String(), says) {
 			t.Fatalf("cache exited %d, stderr %q; want 1 naming %q", code, stderr.String(), says)
 		}
-	case <-time.After(winitWait):
-		t.Fatalf("cache did not end after GitHub refused its first clone: stdout %q, stderr %q", stdout.String(), stderr.String())
+	case <-time.After(testwait.Remaining(t)):
+		t.Fatalf("cache did not end after GitHub refused its first clone, before its testwait bound expired: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
-	if got := cloneAttempts(t, attempts); got != 1 {
-		t.Fatalf("git cloned %d times, want 1", got)
+	if got := fetchAttempts(t, attempts); got != 1 {
+		t.Fatalf("git fetched %d times, want 1", got)
 	}
 }
 
-// `cache` serves the repository's cache until its context ends: it says where it listens, clones
-// the repository onto its root with the provisioning token handed to git as a one-shot credential
-// under its TMPDIR, answers /healthz ready at the remote's head to a request carrying no token,
-// holds no token on the volume, and
-// exits 0 once stopped.
 func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
+	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
-	v.setenv(t)
-	t.Setenv("LEGION_PROVISION_TOKEN_FILE", v.token)
-	t.Setenv("LEGION_REPOSITORY_CACHE_TOKEN_FILE", writeCacheToken(t, cmdCacheToken+"\n"))
+	v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
+	v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken+"\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var stdout, stderr lockedBuffer
 	exited := make(chan int, 1)
 	go func() {
-		exited <- run(ctx, append([]string{"legion", "workspace-init"}, v.cacheArgs()...), &stdout, &stderr)
+		exited <- v.runContext(ctx, v.cacheArgs(), &stdout, &stderr)
 	}()
 
 	address := ""
-	deadline := time.Now().Add(winitWait)
-	if !testwait.Holds(winitWait, 10*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			if found, ok := strings.CutPrefix(line, "workspace-init cache: serving acme/widgets on "); ok {
 				address = found
@@ -229,14 +217,17 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 	var health repocache.Health
-	if !testwait.Holds(time.Until(deadline), 20*time.Millisecond, func() bool {
-		request, err := http.NewRequest(http.MethodGet, "http://"+address+"/healthz", nil)
+	wait := testwait.Remaining(t)
+	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
+	defer readyCancel()
+	if !testwait.Holds(wait, 20*time.Millisecond, func() bool {
+		request, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+address+"/healthz", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("GET /healthz: %v (each read's bound is %s); stdout %q, stderr %q", err, wait.Round(time.Millisecond), stdout.String(), stderr.String())
 		}
 		err = json.NewDecoder(response.Body).Decode(&health)
 		response.Body.Close()
@@ -253,26 +244,162 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	if main := v.git(t, "--git-dir="+filepath.Join(v.root, "acme", "widgets.git"), "log", "-1", "--format=%s", "refs/heads/main"); main != "seed" {
 		t.Fatalf("the cache's main is %q, want the remote's", main)
 	}
-	credential, err := os.ReadFile(v.credentialLog)
-	if err != nil {
-		t.Fatalf("the clone recorded no credential: %v", err)
+	credential := logLines(t, v.credentialLog)
+	if len(credential) < 2 {
+		t.Fatalf("GitHub was reached with %q, want at least the first fill's read of GitHub's HEAD and its fetch", credential)
 	}
-	tokenFile, held, _ := strings.Cut(strings.TrimSpace(string(credential)), " ")
-	if held != "ghs_test" || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
-		t.Fatalf("the clone was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
+	for _, line := range credential {
+		tokenFile, held := line, ""
+		if i := strings.LastIndexByte(line, ' '); i >= 0 {
+			tokenFile, held = line[:i], line[i+1:]
+		}
+		if held != provisionToken || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
+			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
+		}
 	}
-	holdsNoToken(t, v.root, "while the cache serves")
+	v.holdsNoToken(t, "while the cache serves")
 
 	cancel()
-	select {
-	case code := <-exited:
-		if code != 0 {
-			t.Fatalf("cache exited %d once stopped, stderr %q", code, stderr.String())
-		}
-	case <-time.After(winitWait):
-		t.Fatal("cache did not stop with its context")
+	if code := testwait.Receive(t, "the cache to stop with its context", exited); code != 0 {
+		t.Fatalf("cache exited %d once stopped, stderr %q", code, stderr.String())
 	}
 	if entries, err := os.ReadDir(v.tmp); err != nil || len(entries) != 0 {
 		t.Fatalf("TMPDIR holds %v (%v) once the cache stopped, want its credential gone", entries, err)
 	}
+}
+
+const cmdTestBucket = "example-legion-packs"
+
+func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.Header, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s: %v", request.URL.Path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read GET %s: %v", request.URL.Path, err)
+	}
+	return response.StatusCode, response.Header, body
+}
+
+func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		bucket bool
+	}{
+		{"with the bucket set it uploads the clone's packs and serves /packs", true},
+		{"with the bucket unset it sends the double nothing and /packs is 404", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := newIssueVolume(t).withRemote(t, "main")
+			cache, planted := v.startPacksCache(t, tc.bucket)
+			ctx := testwait.Context(t)
+			var addresses []string
+			if tc.bucket {
+				status, _, body := cacheGet(t, ctx, cache.base+"/packs", cmdCacheToken)
+				if status != http.StatusOK {
+					t.Fatalf("/packs answered %d, not 200: %s; stdout %q, stderr %q", status, body, cache.stdout.String(), cache.stderr.String())
+				}
+				objects := requireBucketManifest(t, v, body, planted)
+				if got := cache.double.Count(fakegcs.RouteUpload).Requests; got < len(objects) {
+					t.Errorf("the double received %d uploads for the %d objects /packs lists", got, len(objects))
+				}
+				for _, object := range objects {
+					addresses = append(addresses, object.URL)
+					status, _, got := cacheGet(t, ctx, object.URL, "")
+					sum := sha256.Sum256(got)
+					if status != http.StatusOK || int64(len(got)) != object.Size || hex.EncodeToString(sum[:]) != object.SHA256 {
+						t.Errorf("the signed download of %s answered %d and %d bytes, not 200 and the %d bytes of SHA-256 %s", object.Name, status, len(got), object.Size, object.SHA256)
+					}
+				}
+			} else {
+				status, header, body := cacheGet(t, ctx, cache.base+"/packs", cmdCacheToken)
+				if status != http.StatusNotFound || header.Get(workspace.CacheRepositoryHeader) != "" {
+					t.Errorf("/packs with no bucket answered %d naming %q: %s; want the mux's 404 naming nothing", status, header.Get(workspace.CacheRepositoryHeader), body)
+				}
+				if requests := cache.double.Requests(); len(requests) != 0 {
+					t.Errorf("a cache with no bucket sent the double %d requests: %v", len(requests), requests)
+				}
+			}
+
+			if code := cache.stop(); code != 0 {
+				t.Fatalf("cache exited %d once stopped, stderr %q", code, cache.stderr.String())
+			}
+			stdout, stderr := cache.stdout.String(), cache.stderr.String()
+			for _, secret := range append([]string{"X-Goog-", cmdCacheToken, planted}, addresses...) {
+				if strings.Contains(stdout+stderr, secret) {
+					t.Errorf("the cache printed %q: stdout %q, stderr %q", secret, stdout, stderr)
+				}
+			}
+			if tc.bucket && !strings.Contains(stdout, "workspace-init cache: listed ") {
+				t.Errorf("the cache did not say it listed its packs: stdout %q", stdout)
+			}
+		})
+	}
+}
+
+func requireBucketManifest(t *testing.T, v *issueVolume, body []byte, planted string) []workspace.PackObject {
+	t.Helper()
+	var manifest workspace.PackManifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		t.Fatalf("/packs answered no manifest: %v", err)
+	}
+	if manifest.Bucket != cmdTestBucket {
+		t.Errorf("the manifest names bucket %q, not %s", manifest.Bucket, cmdTestBucket)
+	}
+	plantedListed := false
+	for _, ref := range manifest.Refs {
+		switch {
+		case ref.Path == "refs/heads/main":
+			plantedListed = plantedListed || string(ref.Bytes) == planted+"\n"
+		case ref.Path == "packed-refs":
+			for _, line := range strings.Split(strings.TrimSpace(string(ref.Bytes)), "\n") {
+				if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+					continue
+				}
+				if !strings.HasSuffix(line, " refs/heads/main") {
+					t.Errorf("the manifest's packed-refs holds %q, which the narrowed clone does not", line)
+				}
+				plantedListed = plantedListed || line == planted+" refs/heads/main"
+			}
+		case strings.HasPrefix(ref.Path, "refs/"):
+			t.Errorf("the manifest lists the ref %s, which the narrowed clone does not hold", ref.Path)
+		}
+	}
+	if !plantedListed {
+		t.Errorf("the manifest's refs hold no refs/heads/main at %s", planted)
+	}
+	want := v.cachePacks(t)
+	got := map[string]string{}
+	for _, object := range manifest.Objects {
+		if local, held := want[object.Name]; !held || local.size != object.Size {
+			t.Errorf("the manifest lists %s of %d bytes, which the clone holds as %+v (held: %t)", object.Name, object.Size, local, held)
+		}
+		got[object.Name] = object.SHA256
+	}
+	if len(want) < 2 || len(got) != len(want) {
+		t.Errorf("the manifest lists %v, not the clone's packs and indexes %v", got, want)
+	}
+	for name, local := range want {
+		if got[name] != local.sha256 {
+			t.Errorf("the manifest lists %s with SHA-256 %q, not the clone's file's %s", name, got[name], local.sha256)
+		}
+		if stem, pack := strings.CutSuffix(name, ".pack"); pack {
+			if _, indexed := got[stem+".idx"]; !indexed {
+				t.Errorf("the manifest lists %s without its index", name)
+			}
+		}
+	}
+	return manifest.Objects
 }

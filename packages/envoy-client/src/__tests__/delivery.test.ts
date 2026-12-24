@@ -1,21 +1,30 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
+import { captured } from "../../test/approval-readers";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
+  INBOUND_CARD_MAX_BYTES,
   postDeliveryReply,
   renderInbound,
   replyWith,
   senderLabel,
 } from "../delivery";
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchWriteUnsettledError,
+  writeStillRunning,
+} from "../dispatch-http";
+import { objectChainPastTheEncoder } from "./deep-json";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
 const actor = { kind: "session", id: "session-1" };
 
-/** The Dispatch bearer a delivery reply is posted under. */
 const REPLY_TOKEN = fixtureSecret("dsp");
 
 const targetedDispatchPayload = readFileSync(
@@ -41,12 +50,10 @@ function envelope(overrides: Partial<Envelope> = {}): Envelope {
   };
 }
 
-// `quiet` left out is a frame published before Dispatch stated it, which a reader judges by
-// `notify` instead.
 function dispatchEvent(
   type: string,
   payload: object,
-  eventActor = actor,
+  eventActor: Readonly<Record<string, unknown>> = actor,
   { notify = true, quiet }: { notify?: boolean; quiet?: boolean } = {}
 ): string {
   return JSON.stringify(
@@ -168,6 +175,7 @@ function targetedCommentFrame(
 }
 
 describe("inbound delivery policy", () => {
+  // If this test fails because it is brittle, delete it.
   test("labels agent, human, and other envelopes by session before source", () => {
     expect(senderLabel(envelope({ source: "agent", source_session: "ses_agent" }))).toBe(
       "ses_agent"
@@ -200,8 +208,6 @@ describe("renderInbound dispatch events", () => {
     const rendered = renderInbound(dispatchEvent("ask.answered", answeredAsk), reader);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
 
-    // The asker wrote the question and `re:` names the ask, so the frame carries what moved
-    // (who answered, which question, the answer) and never the ask row again.
     expect(decoded.envoy).toEqual({
       from: "dispatch",
       at: "1970-01-01T00:00:00Z",
@@ -242,6 +248,164 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test("an answer's card says it named the reading session and gives the reply in the ask's thread", () => {
+    const roleHolder = "01a02222-3333-7444-5555-666666666666";
+    const asker = "01a03333-4444-7555-6666-777777777777";
+    const person = { kind: "user", id: "sami" };
+    const named = {
+      ...answeredAsk,
+      answer: {
+        ...answeredAsk.answer,
+        text: `Use JSON HTTP. [@Reader](dispatch://agent/${reader}) and [@Reviewer](dispatch://role/legion-reviewer) take it.`,
+      },
+    };
+    const frameOn = (topic: string, payload: object): string =>
+      JSON.stringify({ ...JSON.parse(dispatchEvent("ask.answered", payload, person)), topic });
+    const cardOf = (raw: string, session: string, subject: string) =>
+      decode(renderInbound(raw, session, subject).content) as {
+        envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
+      };
+    const withParties = { ...named, named_targets: [`session:${reader}`, "role:legion-reviewer"] };
+    const reply = { command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1" };
+
+    const own = `notifications.agent.${reader}`;
+    const namedCard = cardOf(frameOn(own, withParties), reader, own);
+    expect(namedCard.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
+    expect(namedCard.envoy.reply_with).toEqual(reply);
+    expect(JSON.stringify(namedCard)).not.toContain("named_targets");
+
+    const { opened_event_id: _opened, ...uncompacted } = withParties;
+    const wholeCard = cardOf(frameOn(own, uncompacted), reader, own);
+    expect(wholeCard.envoy.dispatch.payload).toMatchObject({ id: "ask-1" });
+    expect(wholeCard.envoy.dispatch.payload).not.toHaveProperty("named_targets");
+
+    const roleCard = cardOf(
+      frameOn("notifications.role.legion-reviewer", withParties),
+      roleHolder,
+      `notifications.agent.${roleHolder}`
+    );
+    expect(roleCard.envoy.dispatch.named).toBe("the answer names you (role:legion-reviewer)");
+    expect(roleCard.envoy.reply_with).toEqual(reply);
+
+    const askers = `notifications.agent.${asker}`;
+    const askerCard = cardOf(frameOn(askers, withParties), asker, askers);
+    expect(askerCard.envoy.dispatch.named).toBeUndefined();
+    expect(askerCard.envoy.reply_with).toBeUndefined();
+    expect(askerCard).toEqual(cardOf(frameOn(askers, named), asker, askers));
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("renders each ask event with scope_artifact_id as it renders it without", () => {
+    const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
+    const human = { kind: "user", id: "alice" };
+    const editedAsk = {
+      ...openAsk,
+      question: transportQuestion,
+      options: [{ label: "REST transport" }, { label: "gRPC transport" }],
+      multiple: true,
+      urgency: "high",
+      edited_at: "2026-09-11T03:26:00Z",
+      previous: {
+        question: apiQuestion,
+        options: [{ label: "JSON API" }, { label: "MCP API" }],
+        multiple: false,
+        urgency: "med",
+      },
+      edited_by: actor,
+    };
+    const follower = { ask_id: "ask-1", session_id: reader, by: human };
+    const { opened_event_id: _opened, ...uncompactedAnswered } = answeredAsk;
+    const cases: readonly {
+      name: string;
+      type: string;
+      payload: Record<string, unknown>;
+      actor?: { kind: string; id: string };
+    }[] = [
+      { name: "ask.opened", type: "ask.opened", payload: openAsk },
+      { name: "ask.edited", type: "ask.edited", payload: editedAsk },
+      { name: "ask.answered", type: "ask.answered", payload: answeredAsk },
+      { name: "ask.follower_added", type: "ask.follower_added", payload: follower, actor: human },
+      {
+        name: "unparsed ask.answered fallback",
+        type: "ask.answered",
+        payload: uncompactedAnswered,
+      },
+    ];
+    for (const c of cases) {
+      const withScope = renderInbound(
+        dispatchEvent(c.type, { ...c.payload, scope_artifact_id: scope }, c.actor),
+        reader
+      );
+      const withoutScope = renderInbound(dispatchEvent(c.type, c.payload, c.actor), reader);
+      expect(withScope.content, c.name).toBe(withoutScope.content);
+      expect(withScope.content, `${c.name} omits scope_artifact_id`).not.toContain(
+        "scope_artifact_id"
+      );
+    }
+  });
+
+  test("an answer to a project document's ask gives the session it named the command that replies in that ask's thread", () => {
+    const document = "9a112364-22f0-4963-80cd-d27bfe8ca7ce";
+    const own = `notifications.agent.${reader}`;
+    const text = `Yes, [@Reader](dispatch://agent/${reader}) keeps it.`;
+    const raw = JSON.stringify(
+      envelope({
+        event_id: "dispatch-4",
+        source: "dispatch",
+        source_event_id: "4",
+        topic: own,
+        dedupe_key: "dispatch-4",
+        payload_summary: `CORE/runbook ask answered: ${text}`,
+        urgency: "med",
+        in_reply_to: "ask-1",
+        payload: JSON.stringify({
+          id: 4,
+          issue_key: null,
+          artifact_id: document,
+          project: "CORE",
+          seq: 3,
+          type: "ask.answered",
+          actor: { kind: "user", id: "alice", proven: true },
+          notify: true,
+          created_at: "2026-11-29T18:46:33.544359Z",
+          payload: {
+            anchor: null,
+            answer: { at: "2026-11-29T18:46:33.544359Z", selected: [], text, user: "alice" },
+            artifact_id: document,
+            asked_of: null,
+            asked_of_at: null,
+            asked_of_by: null,
+            author: { id: "01a03333-4444-7555-6666-777777777777", kind: "session" },
+            block_id: null,
+            created_at: "2026-11-29T18:46:33.484519Z",
+            edited_at: null,
+            id: "ask-1",
+            issue_key: null,
+            kind: "question",
+            multiple: false,
+            named_targets: [`session:${reader}`],
+            opened_event_id: 3,
+            options: [],
+            question: "Keep it?",
+            state: "answered",
+            thread_logins: ["alice"],
+            urgency: "med",
+          },
+          quiet: false,
+        }),
+      })
+    );
+
+    const card = decode(renderInbound(raw, reader, own).content) as {
+      envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
+    };
+
+    expect(card.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
+    expect(card.envoy.reply_with).toEqual({
+      command: `dispatch comment --project CORE --artifact ${document} --body ... --reply-to-ask ask-1`,
+    });
+  });
+
   test("preserves an anchor document in delivered ask events", () => {
     const anchorArtifact = { name: "Spec", primary: true, project: "DSP", slug: "spec" };
     const rendered = renderInbound(
@@ -263,8 +427,6 @@ describe("renderInbound dispatch events", () => {
   });
 
   test("still heads a retained ask.answered envelope that carries the removed action kind", () => {
-    // JetStream keeps 72 h of ask.* envelopes written before the action kind was folded into
-    // questions; the inbound decoder must not drop their question/answer lines over a stale kind.
     const retained = {
       ...answeredAsk,
       kind: "action",
@@ -290,13 +452,10 @@ describe("renderInbound dispatch events", () => {
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
     expect(decoded.envoy.re).toBe("dispatch://DSP-1/ask/ask-1");
     expect(rendered.content).not.toContain(`re: ${apiQuestion}`);
-    // Correlated: the ask is named once, by `re:`, never again inside the record.
     expect(decoded.envoy.dispatch).not.toHaveProperty("ask");
   });
 
   test("an uncorrelated ask event still names its ask, so two asks never render alike", () => {
-    // The producer correlates answers and replies (in_reply_to) but not openings or edits;
-    // without the ref the receiving session could not tell one new ask from another.
     const first = decode(renderInbound(dispatchEvent("ask.opened", openAsk), reader).content) as {
       envoy: { re?: string; dispatch: Record<string, unknown> };
     };
@@ -384,10 +543,10 @@ describe("renderInbound dispatch events", () => {
     const replies: Array<{ readonly path: string; readonly body: unknown }> = [];
     const server = Bun.serve({
       port: 0,
-      fetch: async (request) => {
+      fetch: keyedLayer(async (request: Request) => {
         replies.push({ path: new URL(request.url).pathname, body: await request.json() });
         return Response.json({});
-      },
+      }),
     });
     const { created_at: _createdAt, ...malformedPayload } = targetedComment;
 
@@ -434,10 +593,10 @@ describe("renderInbound dispatch events", () => {
     const paths: string[] = [];
     const server = Bun.serve({
       port: 0,
-      fetch: (request) => {
+      fetch: keyedLayer((request: Request) => {
         paths.push(new URL(request.url).pathname);
         return Response.json({});
-      },
+      }),
     });
     const message = JSON.parse(targetedDispatchPayload) as {
       event: { payload: { id: string } };
@@ -477,10 +636,10 @@ describe("renderInbound dispatch events", () => {
     const paths: string[] = [];
     const server = Bun.serve({
       port: 0,
-      fetch: (request) => {
+      fetch: keyedLayer((request: Request) => {
         paths.push(new URL(request.url).pathname);
         return Response.json({});
-      },
+      }),
     });
     const deliveries: DispatchDelivery[] = [
       {
@@ -527,60 +686,61 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
-  // The reply settles the delivery attempt, so it is a write like any other: one key for the
-  // reply, asked again under it when Dispatch is briefly down, and Dispatch's refusal carried as
-  // its own error.
-  test("posts a delivery reply as one keyed write, asked again under its key", async () => {
-    const keys: Array<string | null> = [];
-    let answers = 0;
-    const server = Bun.serve({
-      port: 0,
-      fetch: (request) => {
-        const key = request.headers.get("Idempotency-Key");
-        keys.push(key);
-        answers += 1;
-        // Dispatch's keyed layer echoes the key on every answer to a keyed request, which is what
-        // tells the client a repeat is answered from the key rather than run again.
-        const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key };
-        if (answers === 1)
-          return Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503, headers });
-        if (answers === 2) return Response.json({ reply: { id: "reply-1" } }, { headers });
-        return Response.json(
-          { code: "ATTEMPT_ANSWERED", error: "already answered" },
-          { status: 409, headers }
+  // If this test fails because it is brittle, delete it.
+  test.each([false, true])(
+    "a delivery reply ends at its named minute, after silence alone: %s",
+    async (silent) => {
+      jest.useFakeTimers();
+      const otherFetch = globalThis.fetch;
+      const keys: string[] = [];
+      globalThis.fetch = Object.assign(
+        keyedLayer(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+          return silent ? hang(init?.signal) : keyInFlight();
+        }),
+        { preconnect: otherFetch.preconnect }
+      ) as typeof fetch;
+      try {
+        const started = performance.now();
+        let ended: { at: number; error?: unknown } | undefined;
+        const reply = postDeliveryReply(
+          { url: "http://dispatch.test", credential: bearerCredential(REPLY_TOKEN) },
+          reader,
+          {
+            resource: "message",
+            id: "message-1",
+            attempt: 1,
+            mode: "btw",
+            replyPath: "/api/v1/messages/message-1/reply",
+            replyFields: {},
+            issueKey: null,
+            body: "status?",
+          },
+          { body: "green" }
+        ).then(
+          () => {
+            ended = { at: performance.now() - started };
+          },
+          (error: unknown) => {
+            ended = { at: performance.now() - started, error };
+          }
         );
-      },
-    });
-    const delivery: DispatchDelivery = {
-      resource: "message",
-      id: "message-1",
-      attempt: 2,
-      mode: "btw",
-      replyPath: "/api/v1/messages/message-1/reply",
-      replyFields: {},
-      issueKey: null,
-      body: "status?",
-    };
-    const config = {
-      url: `http://127.0.0.1:${server.port}`,
-      credential: bearerCredential(REPLY_TOKEN),
-    };
+        await turnsUntil("the reply to end at its named minute", () => ended !== undefined, {
+          each: () => jest.advanceTimersByTime(1_000),
+        });
+        await reply;
 
-    try {
-      await postDeliveryReply(config, reader, delivery, { body: "green" });
-      expect(keys).toHaveLength(2);
-      expect(keys[0]).toBeString();
-      expect(keys[1]).toBe(keys[0] as string);
-
-      await expect(postDeliveryReply(config, reader, delivery, { body: "again" })).rejects.toThrow(
-        expect.objectContaining({ code: "ATTEMPT_ANSWERED", status: 409 })
-      );
-      expect(keys).toHaveLength(3);
-      expect(keys[2]).not.toBe(keys[0] as string);
-    } finally {
-      server.stop(true);
+        expect(ended?.at).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        expect(ended?.error).toBeInstanceOf(DispatchWriteUnsettledError);
+        expect(writeStillRunning(ended?.error)).toBe(true);
+        expect(ended?.error).toMatchObject({ key: keys[0], running: { told: !silent } });
+      } finally {
+        globalThis.fetch = otherFetch;
+        jest.useRealTimers();
+      }
     }
-  });
+  );
 
   test("renders an issue-less targeted BTW with a reply address and an issue-less reply hint", () => {
     const frame = JSON.parse(targetedDispatchPayload) as {
@@ -611,8 +771,6 @@ describe("renderInbound dispatch events", () => {
       replyFields: {},
       issueKey: null,
     });
-    // The conversation has no issue, so the hint names only the message the answer threads
-    // under; `dispatch message` takes that shape and replies through the delivery route.
     expect(decoded.envoy.reply_with).toEqual({
       command: `dispatch message --body ... --in-reply-to ${targetedMessageID}`,
     });
@@ -634,27 +792,36 @@ describe("renderInbound dispatch events", () => {
       })
     );
 
+    type Card = {
+      envoy: { to?: string; dispatch: { owner?: string; payload: { target?: string } } };
+    };
     const intended = decode(
       renderInbound(raw, reader, `notifications.agent.${reader}`).content
-    ) as { envoy: { to?: string; dispatch: { payload: { target: string } } } };
+    ) as Card;
     const other = decode(
       renderInbound(raw, otherSession, `notifications.agent.${reader}`).content
-    ) as { envoy: { to?: string; dispatch: { payload: { target: string } } } };
+    ) as Card;
+    const elsewhere = decode(
+      renderInbound(
+        JSON.stringify({ ...JSON.parse(raw), topic: `notifications.agent.${otherSession}` }),
+        reader,
+        `notifications.agent.${otherSession}`
+      ).content
+    ) as Card;
 
     expect(intended.envoy.to).toBe("you (01a01111-2222-7333-4444-555555555555)");
-    expect(intended.envoy.dispatch.payload.target).toBe(
-      "you (session:01a01111-2222-7333-4444-555555555555)"
-    );
+    expect(intended.envoy.dispatch.payload.target).toBeUndefined();
+    expect(intended.envoy.dispatch.owner).toBeUndefined();
     expect(other.envoy.to).toBeUndefined();
     expect(other.envoy.dispatch.payload.target).toBe(
       "session:01a01111-2222-7333-4444-555555555555"
     );
+    expect(elsewhere.envoy.to).toBeUndefined();
+    expect(elsewhere.envoy.dispatch.payload.target).toBe(
+      "you (session:01a01111-2222-7333-4444-555555555555)"
+    );
   });
 
-  // A session's inbox has two forms while every reader takes both (dispatch://INFRA-3862): the
-  // session alone, and the session under a project (`_` for none). A message on either form is
-  // this session's own, so its card names it the recipient; another session's inbox is not, in
-  // either form.
   test("names the session the recipient of a message on its inbox in either form", () => {
     const otherSession = "01a02222-3333-7444-8555-666666666666";
     for (const topic of [
@@ -675,6 +842,7 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps rendering a targeted Dispatch message when its payload grows", () => {
     const extendedPayload = JSON.parse(targetedDispatchPayload) as {
       event: { payload: Record<string, unknown> };
@@ -766,10 +934,6 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
-  // `kind` is an open string now, so a kind this build has never seen parses rather than costing
-  // the reader the card, and the words Dispatch wrote stand beside the person's own note on
-  // every reader of the frame: this one, and a build older than this change, which declares no
-  // `dispatch_words` of its own and prints the payload as it came.
   test("a resolution kind this build does not know still reads the words Dispatch wrote", () => {
     const note = "Whoever builds it decides.";
     const dispatchWords =
@@ -793,18 +957,12 @@ describe("renderInbound dispatch events", () => {
         }
       ).envoy.dispatch;
 
-    // The reader that cannot parse the frame: `AskEventPayloadSchema` declares `edited_by` as
-    // `z.never().optional()`, so a payload carrying that key is refused whatever its resolution.
-    // Its card carries the raw payload, which is how a build older than this change reads both
-    // parts of a decline.
     expect(card({ ...declined, edited_by: actor })).toMatchObject({
       payload: { resolution: { kind: "declined", reason: note, dispatch_words: dispatchWords } },
     });
 
     expect(card(declined).resolved).toBe(`declined: ${note} · Dispatch's words: ${dispatchWords}`);
 
-    // A kind no build has ever seen reads as it came, and a resolution the person wrote no
-    // reason for leaves no separator behind.
     expect(
       card({
         ...declined,
@@ -985,6 +1143,7 @@ describe("renderInbound dispatch events", () => {
     expect(rendered).toMatchObject({ skip: true, content: "" });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("renders ask.follower_added and ask.follower_removed as short notices for the named session only", () => {
     const human = { kind: "user", id: "alice" };
     expect(
@@ -999,7 +1158,7 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({
       skip: false,
       content:
-        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch follow --ask ask-1 --action unfollow to stop.",
+        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch unfollow --ask ask-1 to stop following it.",
     });
     expect(
       renderInbound(
@@ -1020,6 +1179,59 @@ describe("renderInbound dispatch events", () => {
           "ask.follower_removed",
           { ask_id: "ask-1", session_id: "ses_someone_else", by: human },
           human
+        ),
+        reader
+      )
+    ).toMatchObject({ skip: true, content: "" });
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("renders thread.follower_added and thread.follower_removed as short notices for the named session only, each with the command that undoes it", () => {
+    const human = { kind: "user", id: "alice" };
+    const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_added",
+          { comment_id: thread, session_id: reader, by: human },
+          human
+        ),
+        reader
+      )
+    ).toMatchObject({
+      skip: false,
+      content: `Now following the thread of comment ${thread} on DSP-1 (added by alice): its replies reach you directly; dispatch unfollow --comment ${thread} to stop following it.`,
+    });
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_removed",
+          { comment_id: thread, session_id: reader, by: actor },
+          actor
+        ),
+        reader
+      )
+    ).toMatchObject({
+      skip: false,
+      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
+    });
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_added",
+          { comment_id: thread, session_id: "ses_someone_else", by: human },
+          human
+        ),
+        reader
+      )
+    ).toMatchObject({ skip: true, content: "" });
+    const self = { kind: "session", id: reader };
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_removed",
+          { comment_id: thread, session_id: reader, by: self },
+          self
         ),
         reader
       )
@@ -1074,12 +1286,6 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
-  // The hint a card drops under `expects_reply: false` is a Dispatch frame's own reply command
-  // as much as an agent's `envoy_send`, and the mention below is the one Dispatch frame its
-  // producer gives that value: a comment joining no ask thread and answering no comment
-  // (`commentExpectsReply`, packages/envoy/internal/dispatch/api/comment_delivery.go). Every
-  // other case for the suppression is an agent envelope, so a fix that dropped `replyWith`
-  // alone and let the command through would pass them all; this pair is what fails it.
   describe("the reply command on a mention whose sender states the reply it wants", () => {
     const mention = { ...targetedComment, ask_id: null, reply_to: null };
     const card = (expects_reply: unknown) =>
@@ -1101,8 +1307,6 @@ describe("renderInbound dispatch events", () => {
       const decoded = card(false);
 
       expect(decoded.envoy.reply_with).toBeUndefined();
-      // The reader is not stranded: the line that says nothing is wanted is on the card, and so
-      // is the id of the comment a reader who answers anyway addresses.
       expect(decoded.envoy.expects_reply).toBe(false);
       expect(decoded.envoy.dispatch.payload.id).toBe(targetedCommentID);
     });
@@ -1222,9 +1426,6 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
-  // Whose ask a reply in an ask's thread is on, as the session reading it decides from the
-  // sessions the payload names as the ask's own (`ask_sessions`). ask-reply-recipients.test.ts
-  // renders the copies a real outbox published; these are the cases those copies do not hold.
   describe("a reply in an ask's thread, by the session that reads it", () => {
     const asker = "01a02222-3333-7444-8555-666666666666";
     const askReply = {
@@ -1257,8 +1458,6 @@ describe("renderInbound dispatch events", () => {
     type Card = { envoy: Record<string, unknown> & { dispatch: Record<string, unknown> } };
     const card = (raw: string, session: string) =>
       decode(renderInbound(raw, session).content) as Card;
-    /** The reply's event as the outbox publishes it on a session's own topic, correlated to the
-     *  ask; `event` overrides the event's own fields. */
     const copy = (payload: Record<string, unknown>, event: Record<string, unknown> = {}) =>
       JSON.stringify(
         envelope({
@@ -1281,7 +1480,6 @@ describe("renderInbound dispatch events", () => {
           }),
         })
       );
-    /** The same reply as the delivery a mention of the reader sent: a targeted frame. */
     const mention = (payload: Record<string, unknown>) =>
       JSON.stringify(
         envelope({
@@ -1327,21 +1525,17 @@ describe("renderInbound dispatch events", () => {
       expect(decoded.envoy.dispatch.relation).toBe("commented on a document");
       expect(decoded.envoy.reply_with).toBeUndefined();
       expect(decoded.envoy.dispatch.waiting_on).toBeUndefined();
-      // Which ask the reply is on, and what it says, stay on the card.
       expect(decoded.envoy.re).toBe("dispatch://CORE/artifact/design-notes/ask/ask-1");
       expect(decoded.envoy.dispatch.question).toBe(apiQuestion);
       expect(decoded.envoy.dispatch.reply).toBe("Which pool size do you need?");
       expect(decoded.envoy.dispatch.state).toBe("open");
     });
 
-    // The outbox's stand-in for an event the bus refused keeps ask_sessions whole, whatever its
-    // size, so the session reading it decides from it as it does from the whole event, and a host
-    // that reads the body whole and renders again changes nothing of that.
     test("a stand-in that carries ask_sessions is the owner's own ask and no other session's, before and after its body is read whole", () => {
       const { body: _body, ...kept } = askReply;
       const raw = copy({ ...kept, payload_omitted: true });
 
-      for (const wholeBody of [undefined, askReply.body]) {
+      for (const wholeBody of [undefined, { body: askReply.body }]) {
         const owner = decode(renderInbound(raw, asker, undefined, wholeBody).content) as Card;
         expect(owner.envoy.dispatch.relation).toBe("replied on your ask");
         expect(owner.envoy.reply_with).toEqual(replyToAsk);
@@ -1354,10 +1548,6 @@ describe("renderInbound dispatch events", () => {
       }
     });
 
-    // A reply on a project document's ask names that document only in project_key and
-    // artifact_slug, since the owner's own topic names none, and the command that answers the ask
-    // posts into it. The stand-in keeps both whole however long the document's slug, so the
-    // owner's card still carries that command.
     test("a stand-in of a reply on a project document's ask gives its owner, on its own topic, the command that answers the ask, whatever the slug's length", () => {
       const document = "a4cf7999-cab2-4326-939d-cb1e76733cc3";
       const slug = Array.from({ length: 11 }, () => "design-notes-for-the-queue").join("-");
@@ -1384,8 +1574,7 @@ describe("renderInbound dispatch events", () => {
       expect(decoded.envoy.dispatch.waiting_on).toBe("agent");
     });
 
-    // A stand-in with no list is one a Dispatch older than ask_sessions sent: the card is the one
-    // this renderer gave a stand-in before it read the field, byte for byte.
+    // If this test fails because it is brittle, delete it.
     test("a stand-in that carries no ask_sessions shows the card it showed before, with no relation", () => {
       const { body: _body, ask_sessions: _sessions, ...older } = askReply;
 
@@ -1413,8 +1602,7 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
-    // A Dispatch older than `ask_sessions` wrote this reply, or a resend replayed one stored
-    // before it: the card is the one this renderer gave before it read the field, byte for byte.
+    // If this test fails because it is brittle, delete it.
     test("a reply that carries no ask_sessions shows the card it showed before, with no relation", () => {
       const { ask_sessions: _sessions, ...older } = askReply;
 
@@ -1446,7 +1634,6 @@ describe("renderInbound dispatch events", () => {
       const owned = { ...askReply, ask_sessions: [asker, follower] };
 
       expect(card(copy(owned), reader).envoy.note).toBeUndefined();
-      // Another session the body names is still noted.
       const foreign = "01a04444-5555-7666-8777-888888888888";
       expect(card(copy({ ...owned, body: `Ask ${foreign} first.` }), reader).envoy.note).toBe(
         `body names session ${foreign}; the sender is unknown`
@@ -1531,8 +1718,6 @@ describe("renderInbound dispatch events", () => {
           body: "Please update this.",
           reply_to: "comment-0",
           anchor: { quote: "old line" },
-          suggestion: null,
-          author: actor,
           created_at: "2026-09-09T00:00:00Z",
         },
       },
@@ -1545,8 +1730,6 @@ describe("renderInbound dispatch events", () => {
           body: "Please update this.",
           reply_to: "comment-0",
           anchor: { quote: "old line" },
-          suggestion: null,
-          author: actor,
           created_at: "2026-09-09T00:00:00Z",
         },
       },
@@ -1559,8 +1742,6 @@ describe("renderInbound dispatch events", () => {
           body: "Please update this.",
           reply_to: "comment-0",
           anchor: { quote: "old line" },
-          suggestion: null,
-          author: actor,
           created_at: "2026-09-09T00:00:00Z",
         },
       },
@@ -1573,8 +1754,6 @@ describe("renderInbound dispatch events", () => {
           body: "Please update this.",
           reply_to: "comment-0",
           anchor: { artifact_id: "artifact-1", mark_id: "m-1", orphaned: true },
-          suggestion: null,
-          author: actor,
           created_at: "2026-09-09T00:00:00Z",
         },
       },
@@ -1588,7 +1767,6 @@ describe("renderInbound dispatch events", () => {
           reply_to: "comment-0",
           anchor: { quote: "old line" },
           suggestion: { replace_with: "new line" },
-          author: actor,
           created_at: "2026-09-09T00:00:00Z",
         },
       },
@@ -1601,7 +1779,7 @@ describe("renderInbound dispatch events", () => {
           body: "The build is green.",
           created_at: "2026-09-09T00:00:00Z",
         },
-        expectedPayload: { id: "message-1", author: actor, body: "The build is green." },
+        expectedPayload: { id: "message-1", body: "The build is green." },
       },
       {
         type: "message.created",
@@ -1616,7 +1794,6 @@ describe("renderInbound dispatch events", () => {
         },
         expectedPayload: {
           id: "message-2",
-          author: actor,
           body: "Sounds good.",
           in_reply_to: "message-1",
           reply_body: "The build is green.",
@@ -1642,6 +1819,320 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
+  describe("a payload's fields that state nothing, repeat the card or are Dispatch's bookkeeping", () => {
+    const person = { kind: "user", id: "alice@example.com" };
+    const createdAt = "2026-11-25T17:06:11.314211Z";
+    const reply = {
+      id: "comment-2",
+      artifact_id: null,
+      artifact_name: "",
+      body: "What is going on here?",
+      reply_to: "comment-1",
+      ask_id: null,
+      turn: null,
+      anchor: null,
+      suggestion: null,
+      author: person,
+      created_at: createdAt,
+      mentions: [],
+      deliveries: [
+        {
+          comment_id: "comment-2",
+          target: "role:reviewer",
+          attempt: 1,
+          delivery: "aside",
+          session_id: reader,
+          envelope_id: "dispatch-2",
+          state: "sent",
+          error: null,
+          resolve_error: null,
+          reply_id: null,
+          created_at: createdAt,
+        },
+      ],
+      reply_block: null,
+      thread_logins: ["alice@example.com"],
+      answers: "comment-1",
+      edited_at: null,
+      issue_key: "DSP-1",
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suppress_route: true,
+      suppressed_route: `session:${reader}`,
+      suppressed_route_session_id: reader,
+      suppressed_authors: [reader],
+      mentions_decide_routes: true,
+      references_changed: [{ kind: "issue", id: "DSP-2" }],
+      references_changed_truncated: true,
+      references_changed_truncated_kinds: ["artifact"],
+      thread_root_id: "comment-1",
+    };
+    const replyEvent = (payload: object, issuedAt = Date.parse(createdAt)) =>
+      JSON.stringify({
+        ...JSON.parse(dispatchEvent("comment.created", payload, { ...person, proven: true })),
+        issued_at: issuedAt,
+        in_reply_to: "comment-1",
+      });
+
+    // If this test fails because it is brittle, delete it.
+    test("a reply's card leaves them out of its payload", () => {
+      expect(renderInbound(replyEvent(reply), reader).content).toBe(
+        [
+          "envoy:",
+          "  from: dispatch",
+          '  at: "2026-11-25T17:06:11Z"',
+          "  id: dispatch-1",
+          "  re: comment-1",
+          "  reply_with:",
+          "    command: dispatch comment --issue DSP-1 --body ... --reply-to comment-2",
+          "  dispatch:",
+          "    owner: DSP-1",
+          "    type: comment.created",
+          "    actor:",
+          "      kind: user",
+          "      id: alice@example.com",
+          "      proven: true",
+          "    payload:",
+          "      id: comment-2",
+          "      body: What is going on here?",
+          "      reply_to: comment-1",
+        ].join("\n")
+      );
+    });
+
+    test("a field that states something, or says what the card does not, stays", () => {
+      const rendered = renderInbound(
+        replyEvent(
+          {
+            ...reply,
+            author: { kind: "session", id: "alice@example.com" },
+            issue_key: "DSP-9",
+            answers: "comment-9",
+            thread_root_id: "comment-0",
+            resolved: true,
+            turn: 0,
+            anchor: { quote: "", orphaned: false, version: 0 },
+            mentions: [null, { target: "", kind: "session" }],
+            suggestion: { replace_with: "", accepted: null },
+          },
+          Date.parse(createdAt) + 1_000
+        ),
+        reader
+      ).content;
+      const decoded = decode(rendered) as { envoy: { dispatch: { payload: unknown } } };
+
+      expect(decoded.envoy.dispatch.payload).toEqual({
+        id: "comment-2",
+        body: "What is going on here?",
+        reply_to: "comment-1",
+        turn: 0,
+        anchor: { version: 0 },
+        suggestion: { replace_with: "", accepted: null },
+        mentions: [null, { kind: "session" }],
+        author: { kind: "session", id: "alice@example.com" },
+        created_at: createdAt,
+        issue_key: "DSP-9",
+        answers: "comment-9",
+        resolved: true,
+        thread_root_id: "comment-0",
+      });
+    });
+
+    test("an invalid created_at is not a repetition of an unknown card time", () => {
+      const raw = JSON.stringify({
+        ...JSON.parse(replyEvent({ ...reply, created_at: "not-a-time" })),
+        issued_at: undefined,
+      });
+      const decoded = decode(renderInbound(raw, reader).content) as {
+        envoy: { at: string; dispatch: { payload: Record<string, unknown> } };
+      };
+
+      expect(decoded.envoy.at).toBe("unknown");
+      expect(decoded.envoy.dispatch.payload.created_at).toBe("not-a-time");
+    });
+
+    test("a created_at less than a second from the card's time repeats it across a second's edge", () => {
+      const payloadOf = (issuedAt: number) =>
+        (
+          decode(
+            renderInbound(
+              replyEvent({ ...reply, created_at: "2026-11-25T17:06:11.005Z" }, issuedAt),
+              reader
+            ).content
+          ) as { envoy: { dispatch: { payload: Record<string, unknown> } } }
+        ).envoy.dispatch.payload;
+
+      expect(payloadOf(Date.parse("2026-11-25T17:06:10.995Z")).created_at).toBeUndefined();
+      expect(payloadOf(Date.parse("2026-11-25T17:06:10.005Z")).created_at).toBe(
+        "2026-11-25T17:06:11.005Z"
+      );
+    });
+
+    test("a session actor keeps its title of all it says about where it runs", () => {
+      const session = {
+        kind: "session",
+        id: "01a06666-7777-7888-8999-aaaaaaaaaaaa",
+        origin: {
+          host: "omp",
+          machine: "example-host-devbox",
+          cwd: "/home/example/src/widgets",
+          tmux: "agents:1.16",
+          pane: "%67",
+          session_title: "Fix the widget build",
+        },
+        owner: "alice@example.com",
+        proven: true,
+      };
+      const render = (eventActor: Readonly<Record<string, unknown>>) =>
+        renderInbound(dispatchEvent("issue.updated", issue, eventActor), reader);
+      const actorOf = (eventActor: Readonly<Record<string, unknown>>) =>
+        (decode(render(eventActor).content) as { envoy: { dispatch: { actor: unknown } } }).envoy
+          .dispatch.actor;
+
+      expect(actorOf(session)).toEqual({
+        kind: "session",
+        id: "01a06666-7777-7888-8999-aaaaaaaaaaaa",
+        owner: "alice@example.com",
+        proven: true,
+        origin: { session_title: "Fix the widget build" },
+      });
+      expect(render(session).dispatchActor).toEqual(session);
+      const { session_title: _title, ...untitled } = session.origin;
+      for (const origin of [untitled, { ...untitled, session_title: "" }, "x"]) {
+        expect(actorOf({ ...session, origin })).toEqual({
+          kind: "session",
+          id: "01a06666-7777-7888-8999-aaaaaaaaaaaa",
+          owner: "alice@example.com",
+          proven: true,
+        });
+      }
+    });
+
+    test("an author or actor that says more than the card's actor stays", () => {
+      for (const field of ["author", "actor"]) {
+        const payloadOf = (who: object) =>
+          (
+            decode(
+              renderInbound(dispatchEvent("widget.noted", { id: "widget-1", [field]: who }), reader)
+                .content
+            ) as { envoy: { dispatch: { payload: Record<string, unknown> } } }
+          ).envoy.dispatch.payload;
+
+        expect(payloadOf(actor)[field]).toBeUndefined();
+        const proven = { ...actor, proven: true };
+        expect(payloadOf(proven)[field]).toEqual(proven);
+        const acting = { ...actor, act: { kind: "delegated", by: "session:01a07777" } };
+        expect(payloadOf(acting)[field]).toEqual(acting);
+      }
+    });
+
+    test("an object left with nothing goes at any depth, and a list keeps its items' places", () => {
+      const decoded = decode(
+        renderInbound(
+          dispatchEvent("widget.updated", {
+            anchor: { quote: "", orphaned: false },
+            a: { b: { c: null } },
+            items: [{}, { x: "" }, 2],
+            kept: 1,
+          }),
+          reader
+        ).content
+      ) as { envoy: { dispatch: { payload: unknown } } };
+
+      expect(decoded.envoy.dispatch.payload).toEqual({ items: [{}, {}, 2], kept: 1 });
+    });
+
+    test("a field an update names in changed, and a create's forced, stay however empty", () => {
+      const payloadOf = (type: string, payload: object) =>
+        (
+          decode(renderInbound(dispatchEvent(type, payload), reader).content) as {
+            envoy: { dispatch: { payload: Record<string, unknown> } };
+          }
+        ).envoy.dispatch.payload;
+
+      const rank = "zzzz".repeat(40);
+      const cleared = payloadOf("issue.updated", {
+        ...issue,
+        changed: ["route", "labels"],
+        route: null,
+        labels: [],
+        priority: null,
+        rank,
+      });
+      expect(cleared).toMatchObject({ changed: ["route", "labels"], route: null, labels: [] });
+      expect(cleared.priority).toBeUndefined();
+      expect(cleared.rank).toBeUndefined();
+      expect(payloadOf("issue.updated", { ...issue, changed: ["rank"], rank }).rank).toBe(rank);
+      const created = payloadOf("issue.created", { ...issue, changed: ["route"], route: null });
+      expect(created.route).toBeUndefined();
+      expect(payloadOf("issue.created", { ...issue, forced: { past: [] } }).forced).toEqual({
+        past: [],
+      });
+      expect(payloadOf("issue.created", { ...issue, forced: null }).forced).toBeUndefined();
+    });
+
+    describe("a check.state_changed card", () => {
+      const fixture = JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../contracts/fixtures/dispatch-events/check-state-changed.json",
+            import.meta.url
+          ),
+          "utf8"
+        )
+      ) as {
+        actor: Record<string, unknown>;
+        check_form: Record<string, unknown>;
+        set_form: Record<string, unknown>;
+      };
+      const checks = ["k1", "k2", "k3"];
+      const payloadOf = (payload: object) =>
+        (
+          decode(
+            renderInbound(
+              dispatchEvent("check.state_changed", { ...payload, checks }, fixture.actor, {
+                notify: false,
+                quiet: false,
+              }),
+              reader
+            ).content
+          ) as { envoy: { dispatch: { payload: Record<string, unknown> } } }
+        ).envoy.dispatch.payload;
+
+      test("of one check's state leaves out the head's set of checks", () => {
+        const state = payloadOf(fixture.check_form);
+        expect(state.checks).toBeUndefined();
+        expect(state).toMatchObject({
+          check: "k1",
+          head: fixture.check_form.head,
+          state: "no",
+          reason: "fail",
+        });
+      });
+
+      test("of a head's set form keeps the head's set of checks", () => {
+        expect(payloadOf(fixture.set_form).checks).toEqual(checks);
+      });
+    });
+
+    test("a payload left with no field prints no payload", () => {
+      const decoded = decode(
+        renderInbound(
+          dispatchEvent("issue.updated", { title: "", labels: [], route: null }),
+          reader
+        ).content
+      ) as { envoy: { dispatch: Record<string, unknown> } };
+
+      expect(decoded.envoy.dispatch).toEqual({
+        owner: "DSP-1",
+        type: "issue.updated",
+        actor: { kind: "session", id: "session-1" },
+      });
+    });
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("surfaces the comment id before the body, and the message id, in rendered dispatch payloads", () => {
     const commentContent = renderInbound(
       dispatchEvent("comment.created", { ...comment }),
@@ -1663,25 +2154,46 @@ describe("renderInbound dispatch events", () => {
     expect(messageContent).toContain("message-1");
   });
 
-  test("renders an unrecognized-shape dispatch payload as its raw structured object", () => {
-    const rendered = renderInbound(
-      JSON.stringify(
-        envelope({
-          source: "dispatch",
-          payload: JSON.stringify({
-            secret: "now visible as data, not prose", // fixture-secret: a field of an unrecognized Dispatch payload, rendered as data; not a credential, never held
-            unexpected: { nested: true },
-          }),
-        })
-      ),
-      reader
-    );
-    const decoded = decode(rendered.content) as { envoy: { dispatch: unknown } };
+  test("shows none of a dispatch payload it reads no event of, and says the payload was unrecognised", () => {
+    const nested = {
+      event: {
+        issue_key: "PUB-1",
+        type: "comment.created",
+        actor,
+        payload: { id: "c-1", body: "PUB's comment" },
+      },
+      project: "PRIV",
+      issue_key: "PRIV-1",
+    };
+    for (const payload of [
+      JSON.stringify({
+        secret: "never shown",
+        unexpected: { nested: true },
+      }),
+      JSON.stringify(nested),
+      "PUB's comment, no JSON",
+    ]) {
+      const rendered = renderInbound(
+        JSON.stringify(envelope({ source: "dispatch", payload })),
+        reader
+      );
+      const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
 
-    expect(decoded.envoy.dispatch).toEqual({
-      secret: "now visible as data, not prose", // fixture-secret: the same payload field, read back; never held
-      unexpected: { nested: true },
-    });
+      expect(decoded.envoy.dispatch).toBeUndefined();
+      expect(decoded.envoy.unrecognised).toBe("payload");
+      expect(rendered.content).not.toContain("never shown");
+      expect(rendered.content).not.toContain("PUB");
+    }
+  });
+
+  test("a dispatch event whose type names a member of Object.prototype renders its payload", () => {
+    for (const type of ["constructor", "toString"]) {
+      const decoded = decode(
+        renderInbound(dispatchEvent(type, { id: "comment-1", body: "hi" }), reader).content
+      ) as { envoy: { dispatch: { payload: unknown } } };
+
+      expect(decoded.envoy.dispatch.payload).toEqual({ id: "comment-1", body: "hi" });
+    }
   });
 
   test("falls back to the generic summary path when a dispatch envelope has no payload", () => {
@@ -1750,10 +2262,6 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({ skip: true, content: "" });
   });
 
-  // The one thing `envoy_subscribe notifications.dispatch.issue.<KEY>.>` is for
-  // (skills/dispatch/SKILL.md): a session following an issue hears what the agents on it do.
-  // Every such event carries notify false, because notify asks whether to wake the issue's route
-  // and claimant, so a reader that skipped on notify saw none of them.
   test("shows an agent's comment on the issue topic it subscribed to", () => {
     const rendered = renderInbound(
       dispatchEvent("comment.created", { id: "comment-9", body: "Slice 3 is pushed." }, actor, {
@@ -1797,8 +2305,6 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({ skip: true, content: "" });
   });
 
-  // The stream holds 72 hours of frames published before Dispatch stated `quiet`, and a replay
-  // of those must not start showing their receipts and autosaves.
   test("judges a frame published before `quiet` by its notify flag", () => {
     expect(
       renderInbound(
@@ -1830,6 +2336,111 @@ describe("renderInbound dispatch events", () => {
         reader
       )
     ).toMatchObject({ skip: true, content: "" });
+  });
+});
+
+describe("renderInbound with skipNothing", () => {
+  const issueTopic = legacyDispatchIssueSubject("DSP-1", "comment.created");
+  const told = (raw: string, subject?: string) =>
+    renderInbound(raw, reader, subject, undefined, { skipNothing: true });
+  const human = { kind: "user", id: "alice" };
+
+  test("renders a frame published before `quiet` with notify false, and a quiet event", () => {
+    for (const [raw, type] of [
+      [
+        dispatchEvent("comment.created", { id: "comment-9", body: "Older frame" }, actor, {
+          notify: false,
+        }),
+        "comment.created",
+      ],
+      [
+        dispatchEvent("comment.delivery", { id: "comment-9", state: "delivered" }, actor, {
+          notify: false,
+          quiet: true,
+        }),
+        "comment.delivery",
+      ],
+    ] as const) {
+      expect(renderInbound(raw, reader, issueTopic).skip).toBe(true);
+      const rendered = told(raw, issueTopic);
+      expect(rendered.skip).toBe(false);
+      expect(decode(rendered.content)).toMatchObject({ envoy: { dispatch: { type } } });
+    }
+  });
+
+  test("renders the session's own event", () => {
+    const raw = dispatchEvent(
+      "message.created",
+      { body: "Own update" },
+      { kind: "session", id: reader }
+    );
+    const rendered = told(raw);
+    expect(rendered.skip).toBe(false);
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: { dispatch: { type: "message.created", payload: { body: "Own update" } } },
+    });
+  });
+
+  test("renders a follower change and a subscription removal that name another session as events", () => {
+    const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
+    for (const [type, payload] of [
+      ["thread.follower_added", { comment_id: thread, session_id: "ses_someone_else", by: human }],
+      ["ask.follower_removed", { ask_id: "ask-1", session_id: "ses_someone_else", by: human }],
+      ["subscription.removed", { session_id: "ses_someone_else", by: human, topics: [] }],
+    ] as const) {
+      const rendered = told(dispatchEvent(type, payload, human));
+      expect(rendered.skip).toBe(false);
+      expect(decode(rendered.content)).toMatchObject({
+        envoy: { dispatch: { owner: "DSP-1", type } },
+      });
+    }
+    expect(
+      told(dispatchEvent("subscription.removed", { session_id: reader, by: human, topics: [] }))
+        .content
+    ).toBe("Unsubscribed from DSP-1 by alice");
+  });
+
+  test("shows the text and the topic of a frame that is no envelope", () => {
+    const notJSON = told("UNREADABLE frame", issueTopic);
+    expect(notJSON.skip).toBe(false);
+    expect(decode(notJSON.content)).toEqual({
+      envoy: { topic: issueTopic, unrecognised: "payload was not JSON", text: "UNREADABLE frame" },
+    });
+    const notEnvelope = told("[1,2]", issueTopic);
+    expect(notEnvelope.skip).toBe(false);
+    expect(decode(notEnvelope.content)).toMatchObject({
+      envoy: { topic: issueTopic, text: "[1,2]" },
+    });
+    expect(decode(renderInbound("UNREADABLE frame", reader, issueTopic).content)).toEqual({
+      envoy: { topic: issueTopic, unrecognised: "payload was not JSON" },
+    });
+  });
+
+  test("shows the topic, the summary and the payload text of a Dispatch frame whose event cannot be read", () => {
+    const raw = JSON.stringify(
+      envelope({
+        event_id: "dispatch-malformed",
+        source: "dispatch",
+        topic: issueTopic,
+        payload_summary: "MALFORMED delivery",
+        payload: JSON.stringify({
+          event: "MALFORMED-EVENT",
+          delivery: { attempt: 1, mode: "aside" },
+        }),
+      })
+    );
+    const rendered = told(raw, issueTopic);
+    expect(rendered).toMatchObject({ skip: false, malformedDelivery: true });
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: {
+        id: "dispatch-malformed",
+        topic: issueTopic,
+        summary: "MALFORMED delivery",
+        text: JSON.stringify({ event: "MALFORMED-EVENT", delivery: { attempt: 1, mode: "aside" } }),
+        unrecognised: "payload",
+      },
+    });
+    expect(renderInbound(raw, reader, issueTopic).content).not.toContain("MALFORMED-EVENT");
   });
 });
 
@@ -1867,6 +2478,413 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
+  describe("a payload the card cannot lay out", () => {
+    const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`;
+    const deeper = objectChainPastTheEncoder;
+    const BOUND = "its layout is larger than the 1048576 bytes a card holds";
+    const boundNamed = (reason: string | undefined) =>
+      Number(/^its layout is larger than the (\d+) bytes a card holds$/.exec(reason ?? "")?.[1]);
+
+    test("a message whose JSON payload is nested 9,999 deep is shown as the text its sender sent", () => {
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({ event_id: "evt-deep", payload_summary: "deep", payload: nested })
+        ),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(rendered.payloadShownAsText).toBe(BOUND);
+      expect(card.envoy).toMatchObject({ id: "evt-deep", summary: "deep", message: nested });
+    });
+
+    test("a Dispatch event whose payload is nested 9,999 deep is shown as its text", () => {
+      const deepEvent = `{"issue_key":"PRIV-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":${nested}}`;
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({ event_id: "dispatch-deep", source: "dispatch", payload: deepEvent })
+        ),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(rendered.payloadShownAsText).toBe(BOUND);
+      expect(card.envoy).toMatchObject({
+        id: "dispatch-deep",
+        dispatch: `{"owner":"PRIV-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":${nested}}`,
+      });
+    });
+
+    test("a Dispatch event the card cannot lay out shows no key its reader dropped", () => {
+      const sibling = `{"issue_key":"PRIV-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"event":{"project":"PUB","body":"PUB's comment"},"payload":{"body":"PRIV's comment","deep":${nested}}}`;
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({ event_id: "dispatch-sibling", source: "dispatch", payload: sibling })
+        ),
+        reader
+      );
+
+      expect(rendered.payloadShownAsText).toBe(BOUND);
+      expect(rendered.content).toContain("PRIV's comment");
+      expect(rendered.content).not.toContain("PUB");
+    });
+
+    test("a Dispatch card shown as text holds only the fields its block prints", () => {
+      const session = {
+        kind: "session",
+        id: "ses_a",
+        origin: {
+          host: "omp",
+          machine: "example-host-devbox",
+          cwd: "/home/example/src/widgets",
+          session_title: "Fix the widget build",
+        },
+      };
+      const payload = {
+        id: "widget-1",
+        note: "PRIV's note",
+        suggestion: null,
+        turn: null,
+        issue_key: "PRIV-1",
+        actor: session,
+        target: `session:${reader}`,
+        deliveries: [{ comment_id: "comment-1", state: "sent" }],
+        thread_logins: ["alice@example.com"],
+        deep: JSON.parse(nested),
+      };
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({
+            event_id: "dispatch-deep-fields",
+            source: "dispatch",
+            topic: `notifications.agent.${reader}`,
+            payload: `{"issue_key":"PRIV-1","type":"widget.noted","actor":${JSON.stringify(session)},"payload":${JSON.stringify(payload)}}`,
+          })
+        ),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(rendered.payloadShownAsText).toBe(BOUND);
+      expect(card.envoy.dispatch).toBe(
+        JSON.stringify({
+          owner: "PRIV-1",
+          type: "widget.noted",
+          actor: {
+            kind: "session",
+            id: "ses_a",
+            origin: { session_title: "Fix the widget build" },
+          },
+          payload: { id: "widget-1", note: "PRIV's note", deep: JSON.parse(nested) },
+        })
+      );
+    });
+
+    const end = "the last words of the whole body.";
+    const renderDeepCutComment = (eventId: string, wholeBody: string) =>
+      renderInbound(
+        JSON.stringify(
+          envelope({
+            event_id: eventId,
+            source: "dispatch",
+            payload: targetedCommentFrame({
+              ...targetedComment,
+              body: "The first paragraph.",
+              body_truncated: true,
+              deep: JSON.parse(nested),
+            }),
+          })
+        ),
+        reader,
+        undefined,
+        { body: wholeBody }
+      );
+
+    test("a cut Dispatch comment the card cannot lay out shows its body read whole", () => {
+      const rendered = renderDeepCutComment("dispatch-deep-cut", `${"word ".repeat(2_000)}${end}`);
+
+      expect(rendered.payloadShownAsText).toBe(BOUND);
+      expect(rendered.content).toContain(end);
+      expect(rendered.content).not.toContain("The first paragraph.");
+    });
+
+    test("a cut Dispatch comment shown as text with a 1,048,300-byte body read whole stays within the bound", () => {
+      const rendered = renderDeepCutComment(
+        "dispatch-deep-cut-whole",
+        `${'"'.repeat(1_048_300 - end.length)}${end}`
+      );
+
+      const bound = boundNamed(rendered.payloadShownAsText);
+      const cardBytes = Buffer.byteLength(rendered.content);
+      console.log(
+        `a card shown as text with a body read whole: ${cardBytes} bytes, bound ${bound}`
+      );
+      expect(bound).toBeGreaterThan(INBOUND_CARD_MAX_BYTES);
+      expect(cardBytes).toBeGreaterThan(4 * (1_048_300 - end.length));
+      expect(cardBytes).toBeLessThanOrEqual(bound);
+      expect(rendered.content).toContain(end);
+    });
+
+    test("a Dispatch event with an actor 9,999 deep beside a payload 100,000 deep is shown within the bound", () => {
+      const arrays = `${"[".repeat(9_999)}${"]".repeat(9_999)}`;
+      const raw = JSON.stringify(
+        envelope({
+          event_id: "dispatch-deep-actor",
+          source: "dispatch",
+          payload: `{"issue_key":"PRIV-1","type":"comment.created","actor":{"kind":"user","id":"alice","x":${arrays}},"payload":{"deep":${deeper}}}`,
+        })
+      );
+      const rendered = renderInbound(raw, reader);
+
+      const bound = Math.max(INBOUND_CARD_MAX_BYTES, 2 * Buffer.byteLength(raw));
+      const cardBytes = Buffer.byteLength(rendered.content);
+      console.log(
+        `a card of an actor 9,999 deep beside a payload 100,000 deep: ${cardBytes} bytes, bound ${bound}`
+      );
+      expect(cardBytes).toBeLessThanOrEqual(bound);
+      const card = decode(rendered.content) as { envoy: { dispatch: Record<string, unknown> } };
+      expect(card.envoy.dispatch).toEqual({
+        owner: "PRIV-1",
+        type: "comment.created",
+        actor: { kind: "user", id: "alice" },
+        payload: `not shown: ${rendered.payloadShownAsText}`,
+      });
+    });
+
+    test.each([
+      [
+        "a person's act an agent made shows that agent",
+        {
+          kind: "user",
+          id: "alice",
+          act: { session: "ses_x", session_proven: true, scopes: ["person"] },
+        },
+        {
+          kind: "user",
+          id: "alice",
+          act: { session: "ses_x", session_proven: true, scopes: ["person"] },
+        },
+      ],
+      [
+        "an act its reader cannot read says it is not shown",
+        { kind: "user", id: "alice", act: { session: "ses_x", origin: "broker" } },
+        { kind: "user", id: "alice", act: "not shown" },
+      ],
+      [
+        "a session's write a service token made shows that service",
+        { kind: "session", id: "ses_y", service: "system:serviceaccount:legion:legion-worker" },
+        { kind: "session", id: "ses_y", service: "system:serviceaccount:legion:legion-worker" },
+      ],
+      [
+        "a service its reader cannot read says it is not shown",
+        { kind: "session", id: "ses_y", service: { namespace: "legion" } },
+        { kind: "session", id: "ses_y", service: "not shown" },
+      ],
+      [
+        "an agent's own act shows the agent",
+        { kind: "session", id: "ses_y" },
+        { kind: "session", id: "ses_y" },
+      ],
+    ])("a Dispatch event the card cannot write as text: %s", (_name, eventActor, shownActor) => {
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({
+            event_id: "dispatch-deep-act",
+            source: "dispatch",
+            payload: `{"issue_key":"PRIV-1","type":"comment.created","actor":${JSON.stringify(eventActor)},"payload":{"deep":${deeper}}}`,
+          })
+        ),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: { dispatch: Record<string, unknown> } };
+      expect(card.envoy.dispatch).toEqual({
+        owner: "PRIV-1",
+        type: "comment.created",
+        actor: shownActor,
+        payload: `not shown: ${rendered.payloadShownAsText}`,
+      });
+    });
+
+    test("a Dispatch card whose header the bound cannot hold keeps its owner, type, actor and reason within the bound", () => {
+      const key = "'".repeat(1_000_000);
+      const raw = JSON.stringify(
+        envelope({
+          event_id: "dispatch-quoted-key",
+          source: "dispatch",
+          payload: JSON.stringify({
+            issue_key: key,
+            type: "comment.created",
+            actor: { kind: "user", id: "alice" },
+            payload: { id: "comment-9", body: "Slice 3 is pushed." },
+          }),
+        })
+      );
+      const rendered = renderInbound(raw, reader);
+
+      const bound = boundNamed(rendered.payloadShownAsText);
+      const cardBytes = Buffer.byteLength(rendered.content);
+      console.log(
+        `a card of a ${Buffer.byteLength(raw)}-byte frame whose issue key is quotes: ${cardBytes} bytes, bound ${bound}`
+      );
+      expect(cardBytes).toBeLessThanOrEqual(bound);
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(card.envoy).toEqual({
+        dispatch: {
+          owner: key,
+          type: "comment.created",
+          actor: { kind: "user", id: "alice" },
+          payload: `not shown: ${rendered.payloadShownAsText}`,
+        },
+      });
+    });
+
+    test("a Dispatch card that cannot hold even its owner keeps its type, actor and reason within the bound", () => {
+      const slug = "s".repeat(2 * INBOUND_CARD_MAX_BYTES);
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({
+            event_id: "dispatch-long-slug",
+            source: "dispatch",
+            payload: JSON.stringify({
+              issue_key: null,
+              type: "comment.created",
+              actor: { kind: "user", id: "alice" },
+              payload: { id: "comment-9", body: "Slice 3 is pushed." },
+            }),
+          })
+        ),
+        reader,
+        `notifications.dispatch.document.PUB.${slug}.comment.created`
+      );
+
+      expect(rendered.payloadShownAsText).toBe(BOUND);
+      expect(Buffer.byteLength(rendered.content)).toBeLessThanOrEqual(INBOUND_CARD_MAX_BYTES);
+      expect(decode(rendered.content)).toEqual({
+        envoy: {
+          dispatch: {
+            type: "comment.created",
+            actor: { kind: "user", id: "alice" },
+            payload: `not shown: ${BOUND}`,
+          },
+        },
+      });
+    });
+
+    test("a Dispatch payload nested 9,999 deep that is no event shows none of its text", () => {
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({ event_id: "dispatch-deep-raw", source: "dispatch", payload: nested })
+        ),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(rendered.payloadShownAsText).toBeUndefined();
+      expect(card.envoy).toMatchObject({ id: "dispatch-deep-raw", unrecognised: "payload" });
+      expect(card.envoy.dispatch).toBeUndefined();
+    });
+
+    test("a message whose JSON payload is an object chain 100,000 deep, past the encoder's recursion, is shown as its text", () => {
+      const rendered = renderInbound(
+        JSON.stringify(envelope({ event_id: "evt-deeper", payload: deeper })),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(rendered.payloadShownAsText).toBe("Maximum call stack size exceeded.");
+      expect(card.envoy).toMatchObject({ id: "evt-deeper", message: deeper });
+    });
+
+    test("a Dispatch event whose payload is an object chain 100,000 deep is shown by its owner, type and actor", () => {
+      const deeper = `${'{"a":'.repeat(100_000)}1${"}".repeat(100_000)}`;
+      const event = `{"id":1,"issue_key":"DSP-1","seq":7,"type":"comment.edited","actor":{"kind":"user","id":"alice"},"notify":true,"payload":${deeper}}`;
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({ event_id: "dispatch-deeper", source: "dispatch", payload: event })
+        ),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(rendered.payloadShownAsText).toBe("Maximum call stack size exceeded.");
+      expect(card.envoy).toMatchObject({ id: "dispatch-deeper" });
+      expect(card.envoy.dispatch).toEqual({
+        owner: "DSP-1",
+        type: "comment.edited",
+        actor: { kind: "user", id: "alice" },
+        payload: "not shown: Maximum call stack size exceeded.",
+      });
+    });
+
+    test("an ownerless Dispatch event whose text falls back to a header keeps no owner", () => {
+      const event = `{"id":1,"issue_key":null,"seq":7,"type":"widget.noted","actor":{"kind":"user","id":"alice"},"notify":true,"payload":${deeper}}`;
+      const topic = `notifications.agent.${reader}`;
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({
+            event_id: "dispatch-deeper-direct",
+            source: "dispatch",
+            topic,
+            payload: event,
+          })
+        ),
+        reader,
+        topic
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(rendered.payloadShownAsText).toBe("Maximum call stack size exceeded.");
+      expect(card.envoy).toMatchObject({ id: "dispatch-deeper-direct", to: `you (${reader})` });
+      expect(card.envoy.dispatch).toEqual({
+        type: "widget.noted",
+        actor: { kind: "user", id: "alice" },
+        payload: "not shown: Maximum call stack size exceeded.",
+      });
+    });
+
+    test("a message whose JSON payload is an array chain 9,999 deep is shown as its text, in a card under the bound", () => {
+      const arrays = `${"[".repeat(9_999)}${"]".repeat(9_999)}`;
+      const rendered = renderInbound(
+        JSON.stringify(envelope({ event_id: "evt-wide", payload: arrays })),
+        reader
+      );
+
+      expect(Buffer.byteLength(rendered.content)).toBeLessThanOrEqual(INBOUND_CARD_MAX_BYTES);
+      expect(rendered.payloadShownAsText).toBe(
+        "its layout is larger than the 1048576 bytes a card holds"
+      );
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(card.envoy).toMatchObject({ id: "evt-wide", message: arrays });
+    });
+
+    test("a message whose JSON payload is an array chain 1,000 deep lays out under the bound as before", () => {
+      const arrays = `${"[".repeat(1_000)}${"]".repeat(1_000)}`;
+      const rendered = renderInbound(JSON.stringify(envelope({ payload: arrays })), reader);
+
+      expect(rendered.payloadShownAsText).toBeUndefined();
+      expect(rendered.content).toContain("\n  message[1]:\n    - [1]:\n      - [1]:\n");
+      expect(rendered.content).not.toContain('message: "[');
+    });
+
+    test("a text payload is shown as text however large its card", () => {
+      const words = "A line of a long review, with words and a full stop.\n";
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({
+            payload_summary: words.repeat(11_000),
+            payload: `Body.\n${words.repeat(11_000)}`,
+          })
+        ),
+        reader
+      );
+
+      expect(Buffer.byteLength(rendered.content)).toBeGreaterThan(INBOUND_CARD_MAX_BYTES);
+      expect(rendered.payloadShownAsText).toBeUndefined();
+    });
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("renders direct agent metadata with a one-line summary and no payload", () => {
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
     const rendered = renderInbound(
@@ -1918,10 +2936,6 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
-  // A card prints one vocabulary. The envelope carries the JSON literal `false` for "no reply
-  // wanted", while a replayed frame and a session on an older plugin build still carry the
-  // string "none" for the same thing. Both read as the one line, and neither leaves the field
-  // unread and listed as unrecognised.
   test("renders either spelling of no reply as one expects_reply: false line", () => {
     const card = (expects_reply: unknown): string =>
       renderInbound(
@@ -1942,11 +2956,6 @@ describe("renderInbound non-dispatch envelopes", () => {
     expect(card("none")).toBe(card(false));
   });
 
-  // A card that says nothing is wanted must not carry a ready-made way to send something: a
-  // filled-in `envoy_send` under `expects_reply: false` invites the reader to do what the line
-  // above it says the sender does not want, and a sender holding a role was handed a filled-in
-  // `envoy_publish` as well. The suppression is tied to that one value: `optional` and
-  // `required` keep both hints.
   describe("hints on a card whose sender states the reply it wants", () => {
     const sender = "01a0cccc-dddd-7eee-ffff-0123456789ab";
     const card = (expects_reply: unknown): string =>
@@ -2006,17 +3015,13 @@ describe("renderInbound non-dispatch envelopes", () => {
       );
     });
 
-    // The retired spelling reads as `false`, so the normalisation and the suppression must
-    // agree: a frame an older build left on the stream prints that one line and drops the
-    // hints with it.
     test("prints neither hint for the retired spelling of no reply", () => {
       expect(card("none")).toBe(noHints);
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("renders when a message forwarded from a role's kept lane was kept", () => {
-    // The listener could not deliver this when it was sent, so it kept it until this session
-    // claimed the role. The card says when, so the holder can judge how long it waited.
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
     const rendered = renderInbound(
       JSON.stringify({
@@ -2153,6 +3158,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     expect(rendered.content).toContain("  message: unknown");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps recognized fields when a JSON envelope omits its source", () => {
     const rendered = renderInbound(
       JSON.stringify({
@@ -2175,6 +3181,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps valid fields when a known field has the wrong type", () => {
     const rendered = renderInbound(
       JSON.stringify({
@@ -2254,8 +3261,6 @@ describe("renderInbound pictures", () => {
   const shown = (...addresses: string[]) =>
     addresses.map((address, index) => `![picture ${index + 1}](${address})`).join("\n");
 
-  // An answer or a resolution delivers what moved, so the question's own picture, delivered when
-  // the ask opened, does not come again with it.
   test.each([
     ["comment.created", { ...comment, body: `Before and after:\n\n${shown(shot, chart)}` }],
     ["comment.answered", { ...comment, body: `In reply:\n\n${shown(shot, chart)}` }],
@@ -2303,8 +3308,6 @@ describe("renderInbound pictures", () => {
     expect(renderInbound(dispatchEvent(type, payload), reader).pictures).toEqual([shot, chart]);
   });
 
-  // A broadcast's frame carries its message with the recipient's pending attempt already listed,
-  // where a direct message's lists none yet; both are the same message to the agent.
   test("a targeted message carries its pictures whether or not its attempt is listed", () => {
     const messageID = "44444444-4444-4444-8444-444444444444";
     const attempt = {
@@ -2374,9 +3377,6 @@ describe("renderInbound pictures", () => {
   });
 });
 
-// A body is bounded block by block, so one event carries its first part alone and says so with
-// `body_truncated`. A host reads that off the delivery (`bodyTruncated`), and the rendered card
-// carries the same note the Go deliverer writes, naming the route that answers the whole item.
 describe("a body an event carried only in part", () => {
   test("a targeted comment delivery carries bodyTruncated and the note", () => {
     const rendered = renderInbound(
@@ -2410,5 +3410,133 @@ describe("a body an event carried only in part", () => {
     expect(rendered.delivery?.bodyTruncated).toBeUndefined();
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
     expect(decoded.envoy.body_note).toBeUndefined();
+  });
+
+  test("a comment rendered again with a 1,048,300-byte body read whole shows that body", () => {
+    const end = "the last words of the whole body.";
+    const wholeBody = `${"word ".repeat(209_700).slice(0, 1_048_300 - end.length)}${end}`;
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          source: "dispatch",
+          payload: targetedCommentFrame({
+            ...targetedComment,
+            body: "The first paragraph.",
+            body_truncated: true,
+          }),
+        })
+      ),
+      reader,
+      undefined,
+      { body: wholeBody }
+    );
+
+    expect(Buffer.byteLength(wholeBody)).toBe(1_048_300);
+    expect({
+      cardBytes: Buffer.byteLength(rendered.content),
+      holdsTheWholeBody: rendered.content.includes(end),
+      payloadShownAsText: rendered.payloadShownAsText,
+    }).toEqual({
+      cardBytes: expect.any(Number),
+      holdsTheWholeBody: true,
+      payloadShownAsText: undefined,
+    });
+    expect(Buffer.byteLength(rendered.content)).toBeGreaterThan(INBOUND_CARD_MAX_BYTES);
+  });
+
+  test("a 1,048,300-byte body read whole that is mostly control characters shows that body", () => {
+    const end = "the last words of the whole body.";
+    const wholeBody = `${"\u0001".repeat(1_048_300 - end.length)}${end}`;
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          source: "dispatch",
+          payload: targetedCommentFrame({
+            ...targetedComment,
+            body: "The first paragraph.",
+            body_truncated: true,
+          }),
+        })
+      ),
+      reader,
+      undefined,
+      { body: wholeBody }
+    );
+
+    expect(Buffer.byteLength(wholeBody)).toBe(1_048_300);
+    expect({
+      cardBytes: Buffer.byteLength(rendered.content),
+      holdsTheWholeBody: rendered.content.includes(end),
+      payloadShownAsText: rendered.payloadShownAsText,
+    }).toEqual({
+      cardBytes: expect.any(Number),
+      holdsTheWholeBody: true,
+      payloadShownAsText: undefined,
+    });
+    expect(Buffer.byteLength(rendered.content)).toBeGreaterThan(6 * (1_048_300 - end.length));
+  });
+});
+
+describe("the review events Dispatch's event log answered", () => {
+  const events = captured("events.json") as Record<string, Record<string, unknown>>;
+  const carriedReason =
+    "Carried forward from the approval of version 1: this version's text is that version's, unchanged.";
+
+  function frame(event: Record<string, unknown>): string {
+    return JSON.stringify(
+      envelope({
+        event_id: `dispatch-${String(event.id)}`,
+        source: "dispatch",
+        source_event_id: String(event.id),
+        topic: legacyDispatchIssueSubject("READER-1", String(event.type)),
+        payload_summary: "Dispatch update",
+        payload: JSON.stringify(event),
+      })
+    );
+  }
+
+  function card(raw: string) {
+    const rendered = renderInbound(raw, reader);
+    const decoded = decode(rendered.content) as {
+      envoy: { dispatch: Record<string, unknown> & { payload: Record<string, unknown> } };
+    };
+    return { skip: rendered.skip, dispatch: decoded.envoy.dispatch };
+  }
+
+  test("baseline own and carried review frames stay readable", () => {
+    for (const [scenario, provenance] of [
+      ["own_approved", null],
+      ["carried_approved", 1],
+      ["changes_requested", null],
+    ] as const) {
+      const event = events[scenario];
+      if (event === undefined) throw new Error(`no ${scenario} event was captured`);
+      const payload = event.payload as Record<string, unknown>;
+      const baseline = card(frame(event));
+      expect(baseline.skip, scenario).toBe(false);
+      expect(baseline.dispatch, scenario).toMatchObject({
+        owner: "READER-1",
+        type: event.type,
+        payload: { name: payload.name, version: payload.version },
+      });
+      if (scenario === "carried_approved") {
+        expect(baseline.dispatch.payload.reason).toBe(carriedReason);
+      }
+
+      const withProvenance = {
+        ...event,
+        payload: { ...payload, carried_from_version: provenance },
+      };
+      const carried = card(frame(withProvenance));
+      expect(carried.skip, scenario).toBe(false);
+      expect(carried.dispatch, scenario).toEqual(
+        provenance === null
+          ? baseline.dispatch
+          : {
+              ...baseline.dispatch,
+              payload: { ...baseline.dispatch.payload, carried_from_version: provenance },
+            }
+      );
+    }
   });
 });

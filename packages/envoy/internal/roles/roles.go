@@ -27,34 +27,26 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
-// ClaimStore is where a role's claim is read: store.Registry in the listener, Buckets in
-// Dispatch. Reading is all a resolution asks of it.
+// ClaimStore is where a role's claim is read: the store that holds the claim, or an adapter that
+// reads it another way, bounded or from the stream's leader. Reading is all a resolution asks of it.
 type ClaimStore interface {
-	// RoleClaim returns role's claim, read within ctx, or a zero claim without an error when the
-	// role is unclaimed.
 	RoleClaim(ctx context.Context, role string) (store.RoleClaim, error)
 }
 
-// SessionLookup reads a role holder's session record and judges it: the listener's session
-// registry (cmd/listener's roleHolderSessions, which adds Holder to session.SessionRegistry) and
-// Dispatch's Buckets.
+// SessionLookup reads a role holder's session record and judges it. How fresh the record it reads
+// is, a cached copy, a direct read of the bucket or the bucket stream's leader's answer, is the
+// lookup's choice, which is how one resolution (ResolveHolder) serves callers that need different
+// answers; the judgement is always its own windows'.
 type SessionLookup interface {
-	// Holder returns sessionID's record, read within ctx, whatever state that record is in:
-	// judging it is EntryState's. nats.ErrKeyNotFound says no record stands here at all; any
-	// other error is a read that did not answer, on which nothing is decided about the holder.
 	Holder(ctx context.Context, sessionID string) (session.SessionEntry, error)
-	// EntryState is the state entry's last registration puts its session in (session.StateOf on
-	// the windows this lookup runs with): session.SessionRegistry.EntryState in the listener,
-	// Windows.EntryState in Buckets.
 	EntryState(entry session.SessionEntry) session.State
-	// LastSeen is the last registration this lookup can still name for a session whose record has
-	// gone, and 0 when nothing here can date it.
 	LastSeen(sessionID string) int64
 }
 
@@ -97,44 +89,16 @@ const (
 
 // Resolution is a resolved role holder. Nothing was taken from that holder to reach it.
 type Resolution struct {
-	// State is what the claim came to.
-	State State
-	// Holder is the session the claim named, on Live and Lapsed alike.
-	Holder string
-	// HolderState is the state the holder's own record puts it in (SessionLookup.EntryState):
-	// session.Live on Live, and session.Unresponsive or session.Gone on Lapsed. A holder the
-	// lookup holds no record of is session.Gone, since there is no registration to date it from.
-	HolderState session.State
-	// Entry is the holder's record when one was read, and the zero entry when none stands.
-	Entry session.SessionEntry
-	// LastSeen is when the holder last registered: its record's own time, or what the lookup
-	// still remembers of a session whose record has gone (SessionLookup.LastSeen). It is 0 when
-	// nothing can date the holder - no record and no memory of one - which is not the same as a
-	// holder whose registration is past the gone horizon: a session bucket's maximum age can be
-	// shorter than that horizon, so a caller that gives a dead holder's role up reads this before
-	// it counts a holder dead.
-	LastSeen int64
-	// ClaimRevision is the claim store's revision of the claim record this resolution read, which
-	// GET /v1/roles/<role> reports as claim_revision and a conditional claim names as its
-	// precondition. A claim record stands behind every resolution that names a holder, since no
-	// resolution here takes one away, so it is the revision that record was read at on Live and
-	// Lapsed alike, and zero for Unclaimed.
-	ClaimRevision uint64
-	// HolderClientInstanceID is the client instance of the process the claim this resolution
-	// read names as its holder (store.RoleClaim.ClientInstanceID), which GET /v1/roles/<role>
-	// reports as client_instance_id beside the holder's session id: it is how a client sees
-	// that a role is held under its own session id by another process. It is the claim's own
-	// field on Live and Lapsed alike, since no resolution here releases a claim, and empty
-	// where the claim names no process - a claim an earlier build wrote, or one whose claimant
-	// stated none - and for Unclaimed, where there is no claim at all.
+	State                  State
+	Holder                 string
+	HolderState            session.State
+	Entry                  session.SessionEntry
+	LastSeen               int64
+	ClaimRevision          uint64
 	HolderClientInstanceID string
-	// HolderHandedBack is the hand-back mark the claim this resolution read carries
-	// (store.RoleClaim.HandedBack), which GET /v1/roles/<role> reports as handed_back on both
-	// its answers: the holder handed this role back through a release that could not free the
-	// claim, so no registration renews it any more and the role claim reaper frees the role
-	// one live window and up to one reap interval later. False where no such release reached
-	// the claim, and for Unclaimed, where there is no claim at all.
-	HolderHandedBack bool
+	HolderHandedBack       bool
+	HolderEpoch            uint64
+	HolderClaimedAt        int64
 }
 
 // Step names the read a resolution failed at.
@@ -201,6 +165,44 @@ func ResolutionTooOld(resolvedAt, now time.Time) bool {
 	return !resolvedAt.IsZero() && now.Sub(resolvedAt) >= ForwardFenceAge
 }
 
+// ErrForwardStoredTooLate is the failure of a forward the stream acknowledged after its
+// resolution's fence and acknowledgement window (ForwardStoredTooLate): the holder it was resolved
+// for may have lost the role, and the takeover record that would copy the message to the next
+// holder may have ended (cmd/listener takeoverRecordLife). The forward is no delivery: each path
+// reports it failed and leaves the message to be sent again on a fresh resolution.
+var ErrForwardStoredTooLate = errors.New("the forward was stored after its resolution's fence and acknowledgement window")
+
+// ForwardStoredTooLate reports whether a forward whose holder was resolved at resolvedAt, and
+// whose store the stream acknowledged at storedAt on the forwarding process's clock, came later
+// than ForwardFenceAge and ackWindow after that resolution. A path checks the fence before it
+// publishes (ResolutionTooOld), which bounds when the publish starts and not when the stream
+// stores it: a process held between the two - a stall, a long flush, a reconnect - can have its
+// copy stored after the takeover record that would copy it to the next holder has ended. So each
+// path asks this of the acknowledgement as well, and reports a forward that is too late as failed
+// (ErrForwardStoredTooLate) rather than delivered.
+//
+// A zero resolvedAt is never too late, as it is never too old: the caller read the claim itself
+// just before, such as the kept lane's walk, which reads the claim before each copy.
+//
+// ackWindow is the path's own bound on that wait (cmd/listener roleForwardTimeout, the outbox's
+// send budget). The sum of ForwardFenceAge, ackWindow and the claim route's budget must stay
+// below a takeover record's life (cmd/listener takeoverRecordLife), so that a forward this reports
+// in time is one the record's passes read; a path that adopts this rule checks that sum against
+// its own constants where it can read them.
+func ForwardStoredTooLate(resolvedAt, storedAt time.Time, ackWindow time.Duration) bool {
+	return !resolvedAt.IsZero() && storedAt.Sub(resolvedAt) >= ForwardFenceAge+ackWindow
+}
+
+// ValidClaimKey reports whether key is the key a claim can be keyed by (store.RoleClaimKeyOf):
+// a role token a claim can name (Valid), alone or, for a free-form role under a project, after
+// that project's key and a dot (contracts.RoleClaimKey, read back by contracts.ParseRoleClaimKey).
+// The listener's kept lane asks it of the claim key a give-up path holds, so a role message under
+// a key no claim can carry is kept for none.
+func ValidClaimKey(key string) bool {
+	project, role := contracts.ParseRoleClaimKey(key)
+	return Valid(role) && contracts.RoleClaimKey(project, role) == key
+}
+
 // ResolveHolder resolves role's holder within ctx. It reads the role's claim record from claims
 // (Unclaimed when there is none), then that holder's session record through sessions, and judges
 // the record by the state it puts its session in (SessionLookup.EntryState): Live when it reads
@@ -235,8 +237,6 @@ func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLooku
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return Resolution{Holder: holder}, &ReadError{Step: SessionRead, Holder: holder, Err: err}
 	}
-	// No record to read is no moment to measure the holder from: session.Gone, as session.StateOf
-	// judges an undated record, and dated by whatever the lookup still remembers.
 	state := session.Gone
 	if err == nil {
 		state = sessions.EntryState(entry)
@@ -247,12 +247,6 @@ func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLooku
 	if lastSeen == 0 {
 		lastSeen = sessions.LastSeen(holder)
 	}
-	// The claim record stands whatever the holder's state: nothing here releases one. So the
-	// revision read is the revision a conditional claim can be made against, on Lapsed as on
-	// Live, which is how a scheduler takes a role from a holder that never came back, the
-	// process the claim names is the process holding the role on either state, and a claim its
-	// holder handed back carries that mark on either state too, since nothing here renews or
-	// frees one.
 	resolved := Resolution{
 		State:                  Lapsed,
 		Holder:                 holder,
@@ -262,6 +256,8 @@ func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLooku
 		ClaimRevision:          claim.Revision,
 		HolderClientInstanceID: claim.ClientInstanceID,
 		HolderHandedBack:       claim.HandedBack,
+		HolderEpoch:            claim.HolderEpoch(),
+		HolderClaimedAt:        claim.ClaimedAt,
 	}
 	if state == session.Live {
 		resolved.State = Live

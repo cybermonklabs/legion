@@ -1,24 +1,13 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The rows of TestATakeoverCopyThatStopsOrRunsAgainLosesNothing in which one role message reaches
-// two sessions, each at least once, as R4 allows: Envoy delivers each message at least once, and a
-// copy for the role's next holder does not take the frame from a previous holder that still reads
-// it. Each row starts the same way: A holds the role through a listener that is gone, so no relay
-// of A's reads its consumer, and is sent a role message it does not read; B takes the role and is
-// handed the copy. What A's return does with the frame is the row.
-
-// twoSessionStart is that start: the rig, the role message's event id, and B's stand-in once B has
-// received the copy.
 func twoSessionStart(t *testing.T, row string) (*crashRig, string, *sessionStandIn) {
 	t.Helper()
 	rig := newCrashRig(t)
@@ -28,14 +17,17 @@ func twoSessionStart(t *testing.T, row string) (*crashRig, string, *sessionStand
 	sent := rig.sendTo(a, role, 1, "for "+a+", which does not read it")
 	next := rig.relayed(b, answerDone)
 	rig.claim(rig.mux, b, role)
-	crashAwaitEvents(t, next, sent, nil, b+", handed the copy of what "+a+" did not read")
+	for _, frame := range crashAwaitEvents(t, next, sent, nil, b+", handed the copy of what "+a+" did not read") {
+		if frame.item.EventID == sent[0] {
+			awaitAcked(t, rig.consumers, b, frame.seq)
+		}
+	}
 	return rig, sent[0], next
 }
 
-// twoSessionReceived counts the frames of eventID standIn receives within quiet of the last.
-func twoSessionReceived(standIn *sessionStandIn, eventID string, earlier []relayedFrame) int {
+func twoSessionReceived(frames []relayedFrame, eventID string) int {
 	count := 0
-	for _, frame := range append(earlier, crashDrain(standIn, 2*time.Second)...) {
+	for _, frame := range frames {
 		if frame.item.EventID == eventID {
 			count++
 		}
@@ -43,12 +35,6 @@ func twoSessionReceived(standIn *sessionStandIn, eventID string, earlier []relay
 	return count
 }
 
-// (14) A takes the role back from B where its listener is gone, before any relay of A's read its
-// consumer, and then comes back: its relay finds the frame A never read, and the claim names A, so
-// A receives it. The role message reaches B (the copy) and A (the frame), each once (R4). The
-// control is A coming back while B still holds the role, and taking it back after: its relay
-// copies the frame, a duplicate of B's copy, and acknowledges it, so A does not receive it and B
-// alone holds it.
 func crashTakenBackBeforeItsRelayRan(t *testing.T) {
 	for _, row := range []struct {
 		name           string
@@ -60,8 +46,9 @@ func crashTakenBackBeforeItsRelayRan(t *testing.T) {
 		{"control: A back while B holds the role, then the role taken back: B alone receives it", "14c", false, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig, event, toB := twoSessionStart(t, row.suffix)
-			a, role := "ses_cr"+row.suffix+"_a", "cr"+row.suffix
+			a, b, role := "ses_cr"+row.suffix+"_a", "ses_cr"+row.suffix+"_b", "cr"+row.suffix
 			if row.claimBackFirst {
 				rig.claim(rig.away, a, role)
 			}
@@ -74,37 +61,29 @@ func crashTakenBackBeforeItsRelayRan(t *testing.T) {
 				awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
 				rig.claim(rig.mux, a, role)
 			}
-			if got := twoSessionReceived(back, event, earlier); got != row.wantA {
+			if got := twoSessionReceived(append(earlier, rig.throughHandover(back, a, role)...), event); got != row.wantA {
 				t.Fatalf("%s received %s %d times, want %d", a, event, got, row.wantA)
 			}
-			if got := twoSessionReceived(toB, event, nil); got != 0 {
+			if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
 				t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 			}
 		})
 	}
 }
 
-// (15) A comes back on a listener of the release before this change, whose relay sends every frame
-// whoever holds its role: the row stands in for that relay as it was, pulling A's session consumer
-// and taking and acknowledging each frame (bus.SessionConsumers.Pull), with no code of this
-// release's relay. A receives the frame though B holds the role, and B has the copy, so the role
-// message reaches both, each once (R4; a roll that runs both releases at once). The control is the
-// same return on this release's relay, which copies the frame, a duplicate, and acknowledges it, so
-// A does not receive it.
 func crashRelayOfTheReleaseBefore(t *testing.T) {
 	t.Run("case: A's relay of the release before sends the frame: A and B each receive it once", func(t *testing.T) {
+		t.Parallel()
 		rig, event, toB := twoSessionStart(t, "15")
-		const a = "ses_cr15_a"
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		pull, err := rig.consumers.Pull(ctx, a)
+		const a, b, role = "ses_cr15_a", "ses_cr15_b", "cr15"
+		pull, err := rig.consumers.Pull(rig.ctx, a, fixedConsumerName(t, a))
 		if err != nil {
 			t.Fatalf("pull %s's session consumer as the release before's relay does: %v", a, err)
 		}
 		defer pull.Stop()
 		got := 0
 		for got == 0 {
-			message, err := pull.Next(ctx)
+			message, err := pull.Next(rig.ctx)
 			if err != nil {
 				t.Fatalf("%s's consumer handed no frame of %s to the release before's relay: %v", a, event, err)
 			}
@@ -117,32 +96,26 @@ func crashRelayOfTheReleaseBefore(t *testing.T) {
 			}
 		}
 		awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
-		if got := twoSessionReceived(toB, event, nil); got != 0 {
+		if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
 			t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 		}
 	})
 	t.Run("control: A's relay of this release copies the frame and A does not receive it", func(t *testing.T) {
+		t.Parallel()
 		rig, event, toB := twoSessionStart(t, "15c")
-		const a = "ses_cr15c_a"
+		const a, b, role = "ses_cr15c_a", "ses_cr15c_b", "cr15c"
 		back := startSessionStandIn(t, rig.url, a, answerDone)
 		rig.register(rig.mux, a, "epoch-2")
 		awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
-		if got := twoSessionReceived(back, event, nil); got != 0 {
+		if got := twoSessionReceived(rig.throughHandover(back, a, role), event); got != 0 {
 			t.Fatalf("%s received %s %d times, want none", a, event, got)
 		}
-		if got := twoSessionReceived(toB, event, nil); got != 0 {
+		if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
 			t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 		}
 	})
 }
 
-// takeBack is rows 16 and 17's run: A takes the role and is sent two role-lane messages; it reads
-// the first (done) and only receives the second, and stops. B takes the role and reads none of the
-// copy it is handed, and stops; A comes back while B holds the role, so its relay copies its frame
-// and acknowledges it, and then A takes the role back. It answers the two messages, the frame A
-// received of the second before it stopped, and every frame A receives after it took the role
-// back. The take-back's copy is of B's frame, which the role lane's walk forwards to A, the session
-// the lane's own forward of that message went to before.
 func takeBack(t *testing.T, suffix string) (read, unread contracts.Envelope, before relayedFrame, after []relayedFrame) {
 	t.Helper()
 	rig := newCrashRig(t)
@@ -166,23 +139,20 @@ func takeBack(t *testing.T, suffix string) (read, unread contracts.Envelope, bef
 			before = frame
 		}
 	}
-	first.conn.Close()
+	first.close()
 	awaitNoRelaySubscriber(t, rig.url, a)
 	rig.gone(b)
 	rig.claim(rig.away, b, role)
 	rig.awaitStored(contracts.LegacyAgentSubject(b), unread.EventID, "the walk's forward of the copy to "+b)
+	awaitAckState(t, rig.consumers, a, 1, rig.seqOn(agent, read.EventID))
+	awaitSessionConsumerStored(t, rig.lane, a)
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")
 	awaitAcked(t, rig.consumers, a, rig.seqOn(agent, unread.EventID))
 	rig.claim(rig.mux, a, role)
-	return read, unread, before, crashDrain(back, 3*time.Second)
+	return read, unread, before, rig.throughHandover(back, a, role)
 }
 
-// (16) The take-back: the copy of the frame B did not read reaches A. Its dedupe key is its own
-// (takenFrameDedupeKey), so the walk - this release's, and the release before's, which reads
-// nothing of a copy but its dedupe key - forwards it under an id no earlier forward took, where the
-// role lane's own forward of that message to A would have the stream drop it. The control is the
-// message A read before it stopped, which is not copied and does not come back to A.
 func crashTakeBackReachesThePreviousHolder(t *testing.T) {
 	read, unread, _, after := takeBack(t, "16")
 	counts := map[string]int{}
@@ -197,11 +167,6 @@ func crashTakeBackReachesThePreviousHolder(t *testing.T) {
 	}
 }
 
-// (17) A, which received the message before it stopped, receives it again in the take-back (R4: a
-// host can be handed a message twice). The copy carries the message's own event id and a dedupe
-// key of its own, so a host that already showed the message drops the copy by its event id
-// (packages/envoy-client delivery.ts, createDeliveryDedupe) and does not act on it twice. The
-// control is the frame A received first: the role lane's forward, under the message's own key.
 func crashTakeBackCopyIsTheSameEvent(t *testing.T) {
 	_, unread, before, after := takeBack(t, "17")
 	if strings.TrimPrefix(before.item.DedupeKey, contracts.RoleForwardDedupePrefix) != unread.DedupeKey || before.item.EventID != unread.EventID {
@@ -226,22 +191,18 @@ func crashTakeBackCopyIsTheSameEvent(t *testing.T) {
 	}
 }
 
-// (18) This release's walk hands the new holder each copy once: B takes the role, is handed the
-// copy of A's frame, and reads it; A then comes back while B holds the role, so its relay copies
-// the same frame again, which the stream stores once (takenFrameMsgID), and the sweep runs. B
-// receives the message once, not twice, and the role's kept lane holds one copy of it.
 func crashCopyReachesTheNewHolderOnce(t *testing.T) {
 	rig, event, toB := twoSessionStart(t, "18")
-	a, role := "ses_cr18_a", "cr18"
+	a, b, role := "ses_cr18_a", "ses_cr18_b", "cr18"
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")
 	awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), event))
 	rig.sweep(rig.cfg(), role)
-	if got := twoSessionReceived(toB, event, nil); got != 0 {
-		t.Fatalf("B received %s %d more times after the copy, want none", event, got)
-	}
-	if got := twoSessionReceived(back, event, nil); got != 0 {
+	if got := twoSessionReceived(rig.throughHandover(back, a, role), event); got != 0 {
 		t.Fatalf("A received %s %d times while B holds the role, want none", event, got)
+	}
+	if got := twoSessionReceived(rig.throughHandover(toB, b, role), event); got != 0 {
+		t.Fatalf("B received %s %d more times after the copy, want none", event, got)
 	}
 	crashRequireOneEach(t, "role "+role+"'s kept lane", rig.kept(role), []string{event})
 }

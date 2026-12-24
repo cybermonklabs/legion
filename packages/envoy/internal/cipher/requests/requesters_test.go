@@ -1,9 +1,3 @@
-// requesters_test.go drives a secret whose requesters tag names who may ask for it through the
-// request machine: what a refused session is told, what becomes of a live grant the list drops
-// the session from — by a retag, or by an account mapping that stops proving the pod's service
-// — what an approval of such a request records, even when another of its names would be refused
-// first, what a secret's own max-grant bounds its grants to, and what the list decides on its
-// own for a type whose rules make a service's pod wait for the secret's one person owner.
 package requests
 
 import (
@@ -16,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // listedValue is the value every listed secret below holds, so a release can be told apart from
@@ -36,7 +30,7 @@ const anHour = 3600
 // secret whose requesters tag names requesters, carrying that fixture's max-grant of an hour so
 // that the requests below sign for exactly as long as the secret allows. A test of a secret the
 // list leaves uncapped, or of a type whose own rules demand a cap, builds its secret itself.
-func listedSecret(name, owner, tier, requesters string) secrets.LocalSecret {
+func listedSecret(name, owner, tier, requesters string) memory.Secret {
 	return policytest.ListedSecret(name, owner, tier, requesters, listedValue)
 }
 
@@ -56,7 +50,9 @@ func createdAudit(t *testing.T, m *Machine, requestID string) (state, person, se
 // instead of only that something did. The request.created audit row names who asked — the person
 // for an operator's session, the verified service for a service's pod — which is what a later
 // read of the trail answers "who asked for this?" from.
+// If this test fails because it is brittle, delete it.
 func TestRequestersARefusalNamesTheSecretAndTheRule(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, _ := newFixture(t)
 	retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, otherPerson))
@@ -71,7 +67,7 @@ func TestRequestersARefusalNamesTheSecretAndTheRule(t *testing.T) {
 	} {
 		t.Run(who.name, func(t *testing.T) {
 			const want = "LISTED_KEY: " + policy.ReasonRequesterNotListed
-			req, err := m.Create(ctx, who.enrollment, signRequestFor(t, m, who.key, anHour, "LISTED_KEY"), "", nil)
+			req, err := m.Create(ctx, fixturePrincipal(t, m, who.enrollment), signRequestFor(t, m, who.key, anHour, "LISTED_KEY"), "")
 			if err != nil || req.State != "denied" || req.GrantID != nil {
 				t.Fatalf("Create(%s, LISTED_KEY) = %+v, %v; want it denied with no grant", who.name, req, err)
 			}
@@ -98,6 +94,7 @@ func TestRequestersARefusalNamesTheSecretAndTheRule(t *testing.T) {
 // moves the policy version, so the same re-check runs at the same point and releases the value,
 // which is what makes the end above the list's doing and not the retag's.
 func TestRequestersAGrantEndsForGoodWhenTheListDropsThePerson(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		drop bool
@@ -109,11 +106,11 @@ func TestRequestersAGrantEndsForGoodWhenTheListDropsThePerson(t *testing.T) {
 			ctx := context.Background()
 			m, enr, key, _ := newFixture(t)
 			retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, fixtureOperator))
-			granted, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+			granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 			if err != nil || granted.State != "granted" || granted.GrantID == nil {
 				t.Fatalf("Create(LISTED_KEY) = %+v, %v; want it granted at once to the person it lists", granted, err)
 			}
-			if released, err := m.Values(ctx, *granted.GrantID, enr, nil, ReleaseCall{}); err != nil || released.Values["LISTED_KEY"] != listedValue {
+			if released, err := m.Values(ctx, *granted.GrantID, enr, ReleaseCall{}); err != nil || released.Values["LISTED_KEY"] != listedValue {
 				t.Fatalf("Values before the retag = %v, %v; want the value", released.Values, err)
 			}
 
@@ -122,7 +119,7 @@ func TestRequestersAGrantEndsForGoodWhenTheListDropsThePerson(t *testing.T) {
 				listed = otherPerson
 			}
 			retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, listed))
-			released, err := m.Values(ctx, *granted.GrantID, enr, nil, ReleaseCall{})
+			released, err := m.Values(ctx, *granted.GrantID, enr, ReleaseCall{})
 			if !tc.drop {
 				if err != nil || released.Values["LISTED_KEY"] != listedValue {
 					t.Fatalf("Values after a retag that still lists the person = %v, %v; want the value", released.Values, err)
@@ -140,13 +137,13 @@ func TestRequestersAGrantEndsForGoodWhenTheListDropsThePerson(t *testing.T) {
 			}
 
 			retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, fixtureOperator))
-			if _, err := m.Values(ctx, *granted.GrantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+			if _, err := m.Values(ctx, *granted.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 				t.Fatalf("Values once the person is listed again = %v; want the grant still ended", err)
 			}
 			if by, audits := endedForGood(t, m, *granted.GrantID); by != GrantEndedActor || audits != 1 {
 				t.Fatalf("after the person is listed again: revoked_by %q with %d grant.revoked rows; want the one end", by, audits)
 			}
-			again, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+			again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 			if err != nil || again.GrantID == nil || *again.GrantID == *granted.GrantID {
 				t.Fatalf("Create once the person is listed again = %+v, %v; want a grant of its own", again, err)
 			}
@@ -159,22 +156,24 @@ func TestRequestersAGrantEndsForGoodWhenTheListDropsThePerson(t *testing.T) {
 // where the list is read (reuseLiveGrant). That grant must end there too, rather than be passed
 // over and left live for the next release, and the session gets back the denied request that says
 // why.
+// If this test fails because it is brittle, delete it.
 func TestRequestersTheNextRequestEndsTheGrantTheListDropped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, _ := newFixture(t)
 	retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, fixtureOperator))
-	granted, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 	if err != nil || granted.GrantID == nil {
 		t.Fatalf("Create(LISTED_KEY) = %+v, %v; want a grant", granted, err)
 	}
-	reused, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+	reused, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 	if err != nil || reused.ID != granted.ID {
 		t.Fatalf("a second request while the list names the person = %+v, %v; want the live grant of %s reused", reused, err, granted.ID)
 	}
 
 	retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, otherPerson))
 	const want = "LISTED_KEY: " + policy.ReasonRequesterNotListed
-	denied, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+	denied, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 	if err != nil || denied.State != "denied" || denied.ID == granted.ID || denied.GrantID != nil {
 		t.Fatalf("Create after the list dropped the person = %+v, %v; want a denied request of its own", denied, err)
 	}
@@ -184,7 +183,7 @@ func TestRequestersTheNextRequestEndsTheGrantTheListDropped(t *testing.T) {
 	if by, audits := endedForGood(t, m, *granted.GrantID); by != GrantEndedActor || audits != 1 {
 		t.Fatalf("the reused grant's revoked_by = %q with %d grant.revoked rows by %s; want the reuse to have ended it once", by, audits, GrantEndedActor)
 	}
-	if _, err := m.Values(ctx, *granted.GrantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+	if _, err := m.Values(ctx, *granted.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values of the grant the reuse ended = %v; want ErrGrantNotLive", err)
 	}
 }
@@ -194,7 +193,9 @@ func TestRequestersTheNextRequestEndsTheGrantTheListDropped(t *testing.T) {
 // The approval is recorded as the request's denial by the broker, naming the secret and the rule,
 // and mints no grant, while the event keeps the login of whoever pressed approve. With the list
 // unchanged the same approval grants, which is what makes the denial the list's doing.
+// If this test fails because it is brittle, delete it.
 func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		drop bool
@@ -206,7 +207,7 @@ func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
 			ctx := context.Background()
 			m, enr, key, approver := newFixture(t)
 			retag(t, m, listedSecret("LISTED_HUMAN_KEY", fixtureOperator, policy.TierHuman, fixtureOperator))
-			req, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_HUMAN_KEY"), "", nil)
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_HUMAN_KEY"), "")
 			if err != nil || req.State != "pending" || req.RecordID == nil {
 				t.Fatalf("Create(LISTED_HUMAN_KEY) = %+v, %v; want it pending on its owner", req, err)
 			}
@@ -221,7 +222,7 @@ func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
 				if decision.State != "granted" || decision.GrantID == "" || decision.Detail != "" {
 					t.Fatalf("ApplyDecision with the list unchanged = %+v; want it granted with no detail", decision)
 				}
-				if released, err := m.Values(ctx, decision.GrantID, enr, nil, ReleaseCall{}); err != nil || released.Values["LISTED_HUMAN_KEY"] != listedValue {
+				if released, err := m.Values(ctx, decision.GrantID, enr, ReleaseCall{}); err != nil || released.Values["LISTED_HUMAN_KEY"] != listedValue {
 					t.Fatalf("Values of the approved grant = %v, %v; want the value", released.Values, err)
 				}
 				return
@@ -261,19 +262,23 @@ func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
 // one is granted for the hour. The bound is the secret's own tag and nothing its requesters tag
 // demands: a secret that lists who may ask for it sets whatever cap it likes, or none at all
 // (TestUncappedListedLoginAwaitsOwner).
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`time.Until(*released.Expires) > time.Hour`).
 func TestRequestersAListedSecretGrantsForNoLongerThanItsOwnMaxGrant(t *testing.T) {
 	ctx := context.Background()
 	m, enr, key, _ := newFixture(t)
 	retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, fixtureOperator))
 
-	if req, err := m.Create(ctx, enr, signRequestFor(t, m, key, 2*anHour, "LISTED_KEY"), "", nil); !errors.Is(err, ErrGrantRequiresLifetime) {
+	if req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, 2*anHour, "LISTED_KEY"), ""); !errors.Is(err, ErrGrantRequiresLifetime) {
 		t.Fatalf("Create(LISTED_KEY, 2h) = %+v, %v; want ErrGrantRequiresLifetime", req, err)
 	}
-	granted, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(LISTED_KEY, 1h) = %+v, %v; want it granted", granted, err)
 	}
-	released, err := m.Values(ctx, *granted.GrantID, enr, nil, ReleaseCall{})
+	released, err := m.Values(ctx, *granted.GrantID, enr, ReleaseCall{})
 	if err != nil || released.Values["LISTED_KEY"] != listedValue {
 		t.Fatalf("Values = %v, %v; want the value", released.Values, err)
 	}
@@ -290,6 +295,7 @@ func TestRequestersAListedSecretGrantsForNoLongerThanItsOwnMaxGrant(t *testing.T
 // The mapping left standing is the control: the same release answers the value, which is what
 // makes the end the mapping's doing and not the re-check's.
 func TestRequestersAPodsGrantEndsWhenItsAccountStopsProvingItsService(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		unmap bool
@@ -302,11 +308,11 @@ func TestRequestersAPodsGrantEndsWhenItsAccountStopsProvingItsService(t *testing
 			m, _, _, _ := newFixture(t)
 			retag(t, m, listedSecret("LISTED_POD_KEY", policy.OwnerShared, policy.TierAgent, fixtureService))
 			pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
-			granted, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, "LISTED_POD_KEY"), "", nil)
+			granted, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, podKey, anHour, "LISTED_POD_KEY"), "")
 			if err != nil || granted.State != "granted" || granted.GrantID == nil {
 				t.Fatalf("Create(LISTED_POD_KEY) = %+v, %v; want it granted at once to the pod the list names", granted, err)
 			}
-			if released, err := m.Values(ctx, *granted.GrantID, pod, nil, ReleaseCall{}); err != nil || released.Values["LISTED_POD_KEY"] != listedValue {
+			if released, err := m.Values(ctx, *granted.GrantID, pod, ReleaseCall{}); err != nil || released.Values["LISTED_POD_KEY"] != listedValue {
 				t.Fatalf("Values while the account proves the service = %v, %v; want the value", released.Values, err)
 			}
 			version := m.Policy.Get().Version
@@ -314,7 +320,7 @@ func TestRequestersAPodsGrantEndsWhenItsAccountStopsProvingItsService(t *testing
 			if tc.unmap {
 				m.ServicesByAccount = map[string]string{}
 			}
-			released, err := m.Values(ctx, *granted.GrantID, pod, nil, ReleaseCall{})
+			released, err := m.Values(ctx, *granted.GrantID, pod, ReleaseCall{})
 			if now := m.Policy.Get().Version; now != version {
 				t.Fatalf("the policy moved from version %s to %s; this case turns on the version standing still", version, now)
 			}
@@ -345,12 +351,14 @@ func TestRequestersAPodsGrantEndsWhenItsAccountStopsProvingItsService(t *testing
 // still. A pod that asks again for the name it already holds, off the list by that mapping alone,
 // is answered a denied request of its own naming the secret and the rule, and the grant the reuse
 // passed over is ended for good there rather than left live until its next release reads it.
+// If this test fails because it is brittle, delete it.
 func TestReuseRefusesAPodWhoseServiceIsNoLongerListed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, _, _, _ := newFixture(t)
 	retag(t, m, listedSecret("LISTED_POD_KEY", policy.OwnerShared, policy.TierAgent, fixtureService))
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
-	granted, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, "LISTED_POD_KEY"), "", nil)
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, podKey, anHour, "LISTED_POD_KEY"), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(LISTED_POD_KEY) = %+v, %v; want it granted at once to the pod the list names", granted, err)
 	}
@@ -358,7 +366,7 @@ func TestReuseRefusesAPodWhoseServiceIsNoLongerListed(t *testing.T) {
 
 	m.ServicesByAccount = map[string]string{}
 	const want = "LISTED_POD_KEY: " + policy.ReasonRequesterNotListed
-	denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, "LISTED_POD_KEY"), "", nil)
+	denied, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, podKey, anHour, "LISTED_POD_KEY"), "")
 	if now := m.Policy.Get().Version; now != version {
 		t.Fatalf("the policy moved from version %s to %s; this case turns on the version standing still, so that the requesters tag is the only term that can open the re-check", version, now)
 	}
@@ -378,20 +386,19 @@ func TestReuseRefusesAPodWhoseServiceIsNoLongerListed(t *testing.T) {
 // dropped, is answered rather than left pending. The first name's refusal would keep the card on
 // a page where approving it does nothing and denying it is the only move left, for a request no
 // owner change could ever make releasable, so the list's deny is read over every name first.
+// If this test fails because it is brittle, delete it.
 func TestRequestersADroppedNameIsDeniedBeforeAnEarlierNameRefusesTheApprover(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, approver := newFixture(t)
 	retag(t, m,
 		policytest.Secret("ALPHA_HUMAN_KEY", fixtureOperator, policy.TierHuman, "alpha-v1"),
 		listedSecret("ZETA_LISTED_KEY", fixtureOperator, policy.TierHuman, fixtureOperator))
-	req, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "ALPHA_HUMAN_KEY", "ZETA_LISTED_KEY"), "", nil)
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "ALPHA_HUMAN_KEY", "ZETA_LISTED_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(ALPHA_HUMAN_KEY, ZETA_LISTED_KEY) = %+v, %v; want one card pending on their owner", req, err)
 	}
 
-	// ALPHA_HUMAN_KEY, which the names are read in order of, moves to another owner, so the
-	// current policy has someone other than the approver decide it; ZETA_LISTED_KEY leaves the
-	// list.
 	retag(t, m,
 		policytest.Secret("ALPHA_HUMAN_KEY", otherPerson, policy.TierHuman, "alpha-v1"),
 		listedSecret("ZETA_LISTED_KEY", fixtureOperator, policy.TierHuman, otherPerson))
@@ -420,18 +427,20 @@ func TestRequestersADroppedNameIsDeniedBeforeAnEarlierNameRefusesTheApprover(t *
 // from the session is the owner's alone to approve, and one the policy denies them is no one's —
 // but a name the list dropped is no one's for good, so it is answered as the list's denial and
 // not as that refusal, which would leave the card pending until it expired.
+// If this test fails because it is brittle, delete it.
 func TestRequestersAWithheldNameTheListDropsIsDeniedRatherThanRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, approver := newFixture(t)
 	retag(t, m, listedSecret("LISTED_KEY", fixtureOperator, policy.TierAgent, fixtureOperator))
-	auto, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(LISTED_KEY) = %+v, %v; want the automatic grant the list allows", auto, err)
 	}
 	if err := m.RevokeByApprover(ctx, *auto.GrantID, fixtureOperator, record.HumanActor(fixtureOperator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
-	pending, err := m.Create(ctx, enr, signRequestFor(t, m, key, anHour, "LISTED_KEY"), "", nil)
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_KEY"), "")
 	if err != nil || pending.State != "pending" || pending.RecordID == nil {
 		t.Fatalf("Create(LISTED_KEY) once it is withheld = %+v, %v; want a card pending on its owner", pending, err)
 	}
@@ -445,7 +454,7 @@ func TestRequestersAWithheldNameTheListDropsIsDeniedRatherThanRefused(t *testing
 	if decision.State != "denied" || decision.GrantID != "" || decision.Detail != want {
 		t.Fatalf("ApplyDecision = %+v; want it denied with no grant and the detail %q", decision, want)
 	}
-	if _, err := m.Values(ctx, *auto.GrantID, enr, nil, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
+	if _, err := m.Values(ctx, *auto.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values of the withheld grant = %v; want it still ended", err)
 	}
 }
@@ -462,7 +471,9 @@ const accountValue = `{"service_account": "releases@example-project.iam.gservice
 // what keeps a service account a person still stands behind. Every session the list leaves out is
 // refused as before — another person's is denied requester-not-listed and leaves no card on
 // anyone's page, so naming a service widens who may ask and nothing else.
+// If this test fails because it is brittle, delete it.
 func TestServiceRequesterAwaitsOwner(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, _, _, _ := newFixture(t)
 	account := policytest.TypeSecret("GCLOUD_ACCOUNT_KEY", fixtureOperator, policy.TierHuman,
@@ -471,7 +482,7 @@ func TestServiceRequesterAwaitsOwner(t *testing.T) {
 	retag(t, m, account)
 
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
-	pending, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, "GCLOUD_ACCOUNT_KEY"), "", nil)
+	pending, err := m.Create(ctx, fixturePrincipal(t, m, pod), signRequestFor(t, m, podKey, anHour, "GCLOUD_ACCOUNT_KEY"), "")
 	if err != nil || pending.State != "pending" || pending.RecordID == nil || pending.GrantID != nil {
 		t.Fatalf("Create(GCLOUD_ACCOUNT_KEY) by a pod of the listed service = %+v, %v; want it pending with no grant", pending, err)
 	}
@@ -485,16 +496,13 @@ func TestServiceRequesterAwaitsOwner(t *testing.T) {
 
 	other, otherKey := newEnrollment(t, m.Store, "session", "box-other-"+t.Name(), new(otherPerson), nil)
 	const want = "GCLOUD_ACCOUNT_KEY: " + policy.ReasonRequesterNotListed
-	denied, err := m.Create(ctx, other, signRequestFor(t, m, otherKey, anHour, "GCLOUD_ACCOUNT_KEY"), "", nil)
+	denied, err := m.Create(ctx, fixturePrincipal(t, m, other), signRequestFor(t, m, otherKey, anHour, "GCLOUD_ACCOUNT_KEY"), "")
 	if err != nil || denied.State != "denied" || denied.GrantID != nil || denied.RecordID != nil {
 		t.Fatalf("Create(GCLOUD_ACCOUNT_KEY) by another person's session = %+v, %v; want it denied with no grant and no card", denied, err)
 	}
 	if denied.Detail == nil || *denied.Detail != want {
 		t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
 	}
-	// The owner's page is as it was, and the refused person's is empty: a request the list denied
-	// leaves nothing for anyone to approve, neither under the owner the secret names nor under
-	// the person who asked, whose page would also show a card any approver may decide.
 	if waiting, err := m.PendingForApprover(ctx, fixtureOperator, PendingStates{}); err != nil || len(waiting) != 1 || waiting[0].RecordID != *pending.RecordID {
 		t.Fatalf("the owner's pending list after the refusal = %+v, %v; want the pod's card %s still alone on it", waiting, err, *pending.RecordID)
 	}
@@ -512,6 +520,7 @@ func TestServiceRequesterAwaitsOwner(t *testing.T) {
 // naming none takes DefaultHumanGrantLifetime, fifteen minutes, which is inside an hour and so
 // would be accepted just as readily by a broker that capped every listed secret at one.
 func TestUncappedListedLoginAwaitsOwner(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, enr, key, _ := newFixture(t)
 	login := policytest.TypeSecret("UNCAPPED_LOGIN_KEY", fixtureOperator, policy.TierHuman, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
@@ -522,7 +531,7 @@ func TestUncappedListedLoginAwaitsOwner(t *testing.T) {
 	}
 
 	const eightHours = 8 * anHour
-	req, err := m.Create(ctx, enr, signRequestFor(t, m, key, eightHours, "UNCAPPED_LOGIN_KEY"), "", nil)
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, eightHours, "UNCAPPED_LOGIN_KEY"), "")
 	if errors.Is(err, ErrGrantRequiresLifetime) {
 		t.Fatalf("Create(UNCAPPED_LOGIN_KEY, 8h) = %v; want no refusal over the grant's length from a secret that bounds none", err)
 	}

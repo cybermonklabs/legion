@@ -1,0 +1,82 @@
+package record
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func sameClaimLeft(a, b *ClaimLeft) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Holder == b.Holder && a.Reason == b.Reason && a.At.Equal(b.At)
+}
+
+func TestPutStandingKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	key := "LEGION-212"
+	left := ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+	read := func() *Issue { return readIssue(t, st, records, key) }
+
+	first := issueFixture(key)
+	first.ClaimLeft = &ClaimLeft{Reason: ClaimLeftUnread, At: left.At.Add(-time.Hour)}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, first))
+	})
+	stale := read()
+	if stale.ClaimLeft != nil {
+		t.Fatalf("the record PutStanding first wrote carries claimLeft %+v, want none: its insert names no claim_left", *stale.ClaimLeft)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.RecordClaimLeft(ctx, tx, key, &left))
+	})
+	if got := read().ClaimLeft; !sameClaimLeft(got, &left) {
+		t.Fatalf("after RecordClaimLeft the record carries claimLeft %+v, want %+v", got, left)
+	}
+
+	stale.Title = "Persist every workflow fact, renamed"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, *stale))
+	})
+	got := read()
+	if got.Title != stale.Title {
+		t.Fatalf("PutStanding of the copy read before the entry wrote title %q, want %q", got.Title, stale.Title)
+	}
+	if !sameClaimLeft(got.ClaimLeft, &left) {
+		t.Fatalf("PutStanding of a copy read before RecordClaimLeft left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got.ClaimLeft, left)
+	}
+
+	carrying := *got
+	carrying.ClaimLeft = &ClaimLeft{Reason: ClaimLeftRefused, At: left.At.Add(time.Hour)}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, carrying))
+	})
+	if got := read().ClaimLeft; !sameClaimLeft(got, &left) {
+		t.Fatalf("PutStanding of a copy carrying another entry left claimLeft %+v, want the entry RecordClaimLeft wrote, %+v", got, left)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.RecordClaimLeft(ctx, tx, key, nil))
+	})
+	if got := read().ClaimLeft; got != nil {
+		t.Fatalf("RecordClaimLeft of no entry left claimLeft %+v, want it cleared", *got)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		if err := records.RecordClaimLeft(ctx, tx, "LEGION-999", &left); err != nil {
+			t.Fatalf("RecordClaimLeft of an issue with no record = %v, want no error", err)
+		}
+		unrecorded, err := records.Issue(ctx, tx, "LEGION-999")
+		must(t, err)
+		if unrecorded != nil {
+			t.Fatalf("RecordClaimLeft of an issue with no record wrote %+v, want no record", unrecorded)
+		}
+	})
+}

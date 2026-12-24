@@ -1,54 +1,327 @@
 package workflow
 
 import (
+	"context"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// namingTheReviewRound is task as role is given it, standing in phase at with row its phases row.
-// For the reviewer it is task followed by the daemon's two sentences of the review round
-// (reviewround.Sentences), always its last two, in each phase. In reviewing they name the commit
-// the daemon last recorded for the reviewer (record.PhaseRow.ReviewedHead), or `none` where the row
-// holds none, as in the first round of a generation, and then the entry the row stands at while
-// the row holds the task of that entry (record.PhaseRow.EntryTask), or `none` where it holds no
-// entry's task, as a row a clear emptied (record.Store.ClearGeneration) does until the next entry
-// is raised. Outside reviewing they name `none` for both: a wake queued there is no task of the
-// round, and the outbox can deliver it after the issue is back in reviewing, since a wake names no
-// phase (wakeRow). The entry's sentence is the task's last, the shape the reviewer reads it in.
-// For any other role it is task as it is.
-//
-// The two sentences are the task's last two whatever the row holds, so no text of the task can
-// stand where one of the daemon's sentences stands: a retry's reason or a title that ends with the
-// words ` Last reviewed commit: <sha>.` is followed by the daemon's own sentence, `none` where the
-// row holds no commit. A `none` changes nothing a review can move: the commit moves only for a
-// review of the reviewer's own whose footer names the entry its row stands at while the row holds
-// that entry's task (reviewedCommitStays), which reads the row, never the task.
-//
-// It is one of the two places the sentences enter a task, and its two callers are the places every
-// reviewer's task this release composes passes: the queue, for every task it queues (queuedRow),
-// and the raise of an entry, which stores its task through it (enter). The other is the claim's
-// send of a task no such queue named (supervise's Delivery.message), which names `none` for both.
-// So the reviewer reads the difference from the commit to the head, or the whole change for
-// `none`, and writes the number of the newest entry a task of its session named into the footer of
-// its review.
-//
-// Each sentence is in a task once because of a fact the start carries, never a reading of its
-// text: the stored task of an entry (enter), which already holds them, is sent marked so
-// (record.SuperviseRequest.RoundNamed), and the queue hands it none. It is then sent as stored,
-// naming the commit it was stored with, or `none`, though the row's commit has moved since, so
-// the record holds exactly what the worker is sent.
-func namingTheReviewRound(task string, role claim.Role, at phase.Phase, row record.PhaseRow) string {
+func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, other string) string {
 	if role != claim.RoleReviewer {
-		return task
+		typ := stepTypeOf(stored, row)
+		if !stepTypeNamesTheRound(role, at) || row.StepTask != "" && typ != plan.TypeReview {
+			return task
+		}
+		return namingReviewHead(task, row.ReviewedHead, other)
 	}
 	if at != phase.Reviewing {
-		return task + reviewround.Sentences("", 0)
+		return task + reviewround.RoundSentence("")
 	}
-	var entry int64
-	if row.EntryTask != "" {
-		entry = row.Entry
+	return task + reviewround.RoundSentence(row.ReviewedHead)
+}
+
+func namingReviewHead(task, head, other string) string {
+	switch {
+	case reviewround.IsHead(head):
+		return task + reviewround.CommitSentence(head)
+	case reviewround.IsHead(other):
+		return task + reviewround.AnotherAgentsSentence(other)
 	}
-	return task + reviewround.Sentences(row.ReviewedHead, entry)
+	return task
+}
+
+func reviewRunRow(row record.PhaseRow, run record.Run) record.PhaseRow {
+	if len(row.Reviews) != 0 {
+		row.ReviewedHead = row.Reviews[run.Claim].Head
+	}
+	row.Entry, row.EntryTask, row.Claim = run.Entry.Entry, run.Entry.Task, run.Claim
+	return row
+}
+
+func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, task string, row record.PhaseRow, runs []record.Run) (record.PhaseRow, error) {
+	if len(row.Reviews) != 0 || row.ReviewedHead == "" {
+		return row, nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	if _, err := record.ReviewHistory(project, row); err != nil {
+		return record.PhaseRow{}, err
+	}
+	head := row.ReviewedHead
+	row.ReviewedHead = ""
+	if !claim.IsPlanRoleName(row.Role) {
+		return row, nil
+	}
+	matches := func(run record.Run) bool {
+		return run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
+			run.Ref.Task().String() == task && run.Ref.Kind() == record.PlaceStep && run.Role == row.Role &&
+			(row.StepTask == "" || row.StepTask == task && run.Ref.Position() == row.StepPlace) &&
+			provenReview(run) == head
+	}
+	var selected record.Run
+	found := false
+	for _, run := range runs {
+		if matches(run) {
+			selected, found = run, true
+			break
+		}
+	}
+	if !found && store != nil {
+		run, ran, err := store.LastRunOfRole(ctx, tx, issue.Key, issue.Generation, task, row.Role)
+		if err != nil {
+			return record.PhaseRow{}, err
+		}
+		if ran && matches(run) {
+			selected, found = run, true
+		}
+	}
+	if !found && store != nil && row.StepTask == task && row.StepPlace > 0 {
+		latest, ran, err := store.LatestRun(ctx, tx, issue.Key, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: row.StepPlace})
+		if err != nil {
+			return record.PhaseRow{}, err
+		}
+		if ran {
+			for starts := latest.Ref.Starts(); starts >= 0; starts-- {
+				run := latest
+				if starts != latest.Ref.Starts() {
+					var exists bool
+					run, exists, err = store.RunOfNotice(ctx, tx, issue.Key, record.NoticeStep{
+						Task: task, Kind: record.PlaceStep, Place: row.StepPlace, Starts: starts})
+					if err != nil {
+						return record.PhaseRow{}, err
+					}
+					if !exists {
+						break
+					}
+				}
+				if matches(run) {
+					selected, found = run, true
+					break
+				}
+			}
+		}
+	}
+	if found {
+		recorded := row
+		recorded.Claim, recorded.Entry = selected.Claim, selected.Entry.Entry
+		if err := record.RecordReview(project, &recorded, head); err != nil {
+			return record.PhaseRow{}, err
+		}
+		row.Reviews, row.ReviewedHead = recorded.Reviews, head
+	}
+	return row, nil
+}
+
+func provenReview(run record.Run) string {
+	if run.Entry.Task == "" || run.Entry.Entry <= 0 || run.Mark != record.RunEnded ||
+		run.Kept.Task != run.Ref.Task().String() || run.Kept.Kind != record.PlaceStep || run.Kept.Step != run.Ref.Position() ||
+		run.Kept.Generation != run.Ref.Generation() || run.Kept.Role != string(run.Role) ||
+		plan.Type(run.Kept.Type) != plan.TypeReview || run.Kept.Agent != string(run.Claim) ||
+		run.Kept.Session == nil || *run.Kept.Session == "" ||
+		run.Kept.EndCommit == nil || *run.Kept.EndCommit != run.EndCommit ||
+		run.Kept.EndedAt == nil || run.Kept.Result == nil ||
+		*run.Kept.Result != string(ResultPassed) && *run.Kept.Result != string(ResultFailed) {
+		return ""
+	}
+	return run.EndCommit
+}
+
+func reviewHistoryRows(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, task string, role claim.Role, rows []record.PhaseRow, runs []record.Run) error {
+	for i, row := range rows {
+		if row.Issue != issue.Key || row.Role != role || row.StepTask != task && row.StepTask != "" ||
+			len(row.Reviews) != 0 || row.ReviewedHead == "" {
+			continue
+		}
+		prepared, err := reviewHistoryRow(ctx, tx, store, issue, task, row, runs)
+		if err != nil {
+			return err
+		}
+		rows[i].Reviews = prepared.Reviews
+	}
+	return nil
+}
+
+func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if !recordsSteps(issue) {
+		return nil
+	}
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(rows, func(row record.PhaseRow) bool { return len(row.Reviews) == 0 && row.ReviewedHead != "" }) {
+		return nil
+	}
+	runs, err := e.store.EntryRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	for i, row := range rows {
+		if row.StepTask == "" || len(row.Reviews) != 0 || row.ReviewedHead == "" {
+			continue
+		}
+		prepared, err := reviewHistoryRow(ctx, tx, e.store, issue, row.StepTask, row, runs)
+		if err != nil {
+			return err
+		}
+		if len(prepared.Reviews) == 0 {
+			continue
+		}
+		row.Reviews = prepared.Reviews
+		if err := e.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		rows[i] = row
+	}
+	for _, row := range rows {
+		if row.StepTask != "" || row.StepPlace != 0 || len(row.Reviews) != 0 || row.ReviewedHead == "" {
+			continue
+		}
+		project, err := claim.ProjectToken(issue.Project)
+		if err != nil {
+			return err
+		}
+		if _, err := record.ReviewHistory(project, row); err != nil {
+			return err
+		}
+		var proven record.PhaseRow
+		found, ambiguous := false, false
+		for _, run := range runs {
+			if run.Role != row.Role || run.Ref.Kind() != record.PlaceStep {
+				continue
+			}
+			scoped := row
+			scoped.StepTask, scoped.StepPlace = run.Ref.Task().String(), run.Ref.Position()
+			prepared, err := reviewHistoryRow(ctx, tx, e.store, issue, scoped.StepTask, scoped, []record.Run{run})
+			if err != nil {
+				return err
+			}
+			if len(prepared.Reviews) == 0 {
+				continue
+			}
+			if found {
+				ambiguous = true
+				break
+			}
+			proven, found = prepared, true
+		}
+		if !found || ambiguous {
+			continue
+		}
+		target := -1
+		for j, scoped := range rows {
+			if scoped.Role == row.Role && scoped.StepTask == proven.StepTask && scoped.StepPlace == proven.StepPlace {
+				target = j
+				break
+			}
+		}
+		scoped := record.PhaseRow{Issue: issue.Key, Role: row.Role, StepTask: proven.StepTask, StepPlace: proven.StepPlace,
+			ReviewedHead: proven.ReviewedHead}
+		if target >= 0 {
+			scoped = rows[target]
+		}
+		changed := false
+		for owner, read := range proven.Reviews {
+			if read.Entry > scoped.Reviews[owner].Entry {
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		history := proven.Reviews
+		if target >= 0 {
+			history, err = record.ReviewHistory(project, scoped)
+			if err != nil {
+				return err
+			}
+		}
+		if history == nil {
+			history = make(map[claim.Token]record.ReviewRead, len(proven.Reviews))
+		}
+		for owner, read := range proven.Reviews {
+			if read.Entry > history[owner].Entry {
+				history[owner] = read
+			}
+		}
+		scoped.Reviews = history
+		if err := e.store.PutPhase(ctx, tx, scoped); err != nil {
+			return err
+		}
+		if target >= 0 {
+			rows[target] = scoped
+		}
+	}
+	return nil
+}
+
+func taskReviewer(s TaskScope, rows []record.PhaseRow) (phase.Phase, record.PhaseRow) {
+	return s.at(), phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)
+}
+
+func otherReviewForRound(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, at phase.Phase, stored *record.StoredPlan, rows []record.PhaseRow, row record.PhaseRow) (string, error) {
+	if !recordsSteps(issue) || row.Role == claim.RoleReviewer || !stepTypeNamesTheRound(row.Role, at) || stepTypeOf(stored, row) != plan.TypeReview ||
+		row.ReviewedHead != "" || row.StepTask == "" {
+		return "", nil
+	}
+	if stored == nil {
+		return "", nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	if err := reviewHistoryRows(ctx, tx, store, issue, row.StepTask, row.Role, rows, nil); err != nil {
+		return "", err
+	}
+	return record.AnotherAgentsReview(project, rows, row)
+}
+
+func recordReview(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, row *record.PhaseRow, run record.Run, head string) error {
+	if !recordsSteps(issue) {
+		row.ReviewedHead = head
+		return nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	prepared, err := reviewHistoryRow(ctx, tx, store, issue, run.Ref.Task().String(), *row, []record.Run{run})
+	if err != nil {
+		return err
+	}
+	recorded := reviewRunRow(prepared, run)
+	if err := record.RecordReview(project, &recorded, head); err != nil {
+		return err
+	}
+	row.ReviewedHead, row.Reviews = recorded.ReviewedHead, recorded.Reviews
+	return nil
+}
+
+func stepTypeNamesTheRound(role claim.Role, at phase.Phase) bool {
+	return at == phase.Step && claim.IsPlanRoleName(role)
+}
+
+func stepTypeOf(stored *record.StoredPlan, row record.PhaseRow) plan.Type {
+	if stored == nil {
+		return ""
+	}
+	step, ok := record.StepAt(stored.Steps[row.StepTask], record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace})
+	if !ok {
+		return ""
+	}
+	return step.Type
+}
+
+func NamesTheRound(role claim.Role) bool {
+	return role == claim.RoleReviewer || claim.IsPlanRoleName(role)
 }

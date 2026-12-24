@@ -6,22 +6,12 @@ import (
 	"testing"
 )
 
-// artifactReviewsEventSeqVersion is the migration that adds the sequence of each review's
-// artifact.* event to its row.
 const artifactReviewsEventSeqVersion = 120
 
-// TestMigrationAddsTheReviewsEventSequence: a review recorded before the column reads back with no
-// sequence, so the approval read gives it its time alone; the release before it keeps inserting
-// reviews without the column, and its trigger gives such a review the sequence of the artifact.*
-// event its own transaction appended, at the commit, and leaves a review whose transaction
-// appended none without one; its check is added `not valid`, so the migration reads no row of the
-// table it locks; and a sequence below 1 is refused all the same.
 func TestMigrationAddsTheReviewsEventSequence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, artifactReviewsEventSeqVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", artifactReviewsEventSeqVersion-1, err)
-	}
+	store := openMigratedTestStore(t, artifactReviewsEventSeqVersion-1)
 	var artifactID string
 	for _, seed := range []string{
 		`insert into projects (key, name) values ('TEST', 'Test')`,
@@ -42,8 +32,6 @@ func TestMigrationAddsTheReviewsEventSequence(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, artifactReviewsEventSeqVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", artifactReviewsEventSeqVersion, err)
 	}
-	// The release before the column inserts a review naming no sequence, then appends its event in
-	// the same transaction; the trigger gives the review that event's sequence when it commits.
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the old release's review: %v", err)
@@ -68,7 +56,6 @@ func TestMigrationAddsTheReviewsEventSequence(t *testing.T) {
 	if oldReleaseSeq != 7 {
 		t.Fatalf("the old release's review sequence = %d (0 is none), want its event's 7", oldReleaseSeq)
 	}
-	// A review whose transaction appends no event stays without a sequence.
 	if _, err := store.Pool.Exec(ctx, review, artifactID); err != nil {
 		t.Fatalf("insert a review with no event after the migration: %v", err)
 	}
@@ -82,8 +69,6 @@ func TestMigrationAddsTheReviewsEventSequence(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update artifact_reviews set event_seq = 0 where artifact_id = $1`, artifactID); err == nil || !strings.Contains(err.Error(), "check constraint") {
 		t.Fatalf("a review sequence of zero = %v, want a check constraint to refuse it", err)
 	}
-	// `not valid` is what keeps the migration off the rows: it writes the catalog alone, while an
-	// inline check would read every row under the table's ACCESS EXCLUSIVE lock.
 	var validated bool
 	if err := store.Pool.QueryRow(ctx, `select convalidated from pg_constraint where conname = 'artifact_reviews_event_seq_positive'
 		and conrelid = 'artifact_reviews'::regclass`).Scan(&validated); err != nil {

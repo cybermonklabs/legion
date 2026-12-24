@@ -1,20 +1,30 @@
-// packages/cipher-client/src/environment.ts
-//
-// The variables every program holding one of these identities reads, so a deployment writes one
-// set of values and the Go client (`packages/envoy/internal/cipherclient/environment.go`) and this
-// one are told the same things the same way.
-
+import { lstat, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
-import { importDpopKey, newDpopKey } from "./dpop";
-import { metadataIdentity } from "./metadata-identity";
+import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
+import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
+import { type DpopKey, importDpopKey, newDpopKey } from "./dpop";
+import { readErrorCode } from "./error-text";
+import {
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
+  githubActionsIdentity,
+} from "./github-actions-identity";
+import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
+import { METADATA_HOST_VAR, metadataIdentity } from "./metadata-identity";
+import { paneIdentity } from "./pane-identity";
 import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
 import { projectedToken } from "./projected-token";
+import { settingsFilePath } from "./settings-file";
+import { enrollmentEnded, unrenewable } from "./signin-pass-over";
 import {
   chooseSignIn,
+  NoSignInClientError,
   PERSON_TRADE_VAR,
   PERSON_VAR,
+  personTradeOff,
   SIGNIN_CLIENT_ID_VAR,
   SIGNIN_CLIENT_SECRET_FILE_VAR,
   SIGNIN_DIR_VAR,
@@ -24,62 +34,50 @@ import {
   signInSessionName,
 } from "./signins";
 import type { TokenSource } from "./source";
-import { BrokerTokenClient } from "./token-client";
+import { BrokerTokenClient, sleep } from "./token-client";
+import { TOKEN_FILE_VAR, TokenFileClient } from "./token-file";
+import { SCOPE_READ } from "./wire";
 
-/** Names the secrets broker, as it does for every other form of `agent-secrets`. */
 export const BROKER_URL_VAR = "AGENT_SECRETS_URL";
-/** Says which identity this machine proves. Unset, this machine has none and nothing trades,
- *  which is every deployment that has not turned the exchange on. */
 export const IDENTITY_VAR = "AGENT_SECRETS_MACHINE_IDENTITY";
-/** The projected Kubernetes service-account token file, which {@link IDENTITY_KUBERNETES} reads
- *  and {@link IDENTITY_POOL} federates. */
+export const IDENTITY_TOKEN_FILE = "token-file";
+export { TOKEN_FILE_VAR, type TokenFileClient };
 export const MACHINE_TOKEN_FILE_VAR = "AGENT_SECRETS_MACHINE_TOKEN_FILE";
-/** The audience of this machine's Google identity token: the metadata server mints it for that
- *  audience, and a pool mint names it as the minted token's own. */
-export const MACHINE_AUDIENCE_VAR = "AGENT_SECRETS_MACHINE_AUDIENCE";
-/** The session a trade writes under for a caller that acts as no session of its own, which a
- *  daemon, a command and a helper are ({@link tradeSession}). */
+export { MACHINE_AUDIENCE_VAR };
+export const KEY_DIR_VAR = "AGENT_SECRETS_KEY_DIR";
+export const ROLE_KEY_FILE = "key.pem";
+export const ENROLL_WAIT_VAR = "AGENT_SECRETS_ENROLL_WAIT";
 export const SESSION_VAR = "AGENT_SECRETS_SESSION";
-/** The projects a session works on, project keys separated by white space, which a person's
- *  trade asks the broker to name in its token ({@link tradeProjects}; Go's `ProjectsVar`). The
- *  broker names only projects the person may see. */
 export const PROJECTS_VAR = "AGENT_SECRETS_PROJECTS";
-/** The most projects one token names (`oauthwire.MaxProjects`). */
 export const MAX_PROJECTS = 16;
-/** The workload identity pool provider an external credential is traded at, the full
- *  `//iam.googleapis.com/projects/…` resource name (Go's `PoolAudienceVar`). */
 export const POOL_AUDIENCE_VAR = "AGENT_SECRETS_POOL_AUDIENCE";
-/** The managed identity `generateIdToken` is called on (Go's `PoolAccountVar`). */
 export const POOL_ACCOUNT_VAR = "AGENT_SECRETS_POOL_ACCOUNT";
 
-/** A pod's projected service-account token. */
 export const IDENTITY_KUBERNETES = "kubernetes";
-/** A Compute Engine machine's own Google identity token. */
 export const IDENTITY_METADATA = "metadata";
-/** A Google identity token minted through a workload identity pool, from the projected token
- *  {@link MACHINE_TOKEN_FILE_VAR} names (`pool-identity.ts`): a machine with no Google service
- *  account of its own. */
 export const IDENTITY_POOL = "pool";
+export const IDENTITY_GITHUB_ACTIONS = "github-actions";
+export const IDENTITY_DEVICE_LOGIN = "device-login";
+export const IDENTITY_PANE = "pane";
+export const PANE_REGISTRAR_VAR = "AGENT_SECRETS_PANE_REGISTRAR";
 
-/**
- * The variables this package reads, by name: this module's, and those `signins.ts` reads to find
- * a person's sign-in on this machine and the client that renews it, whose names that module
- * holds (`SIGNIN_DIR_VAR`, `PERSON_VAR`, `SIGNIN_ISSUER_VAR`, `SIGNIN_CLIENT_ID_VAR` and
- * `SIGNIN_CLIENT_SECRET_FILE_VAR`), `PERSON_TRADE_VAR`, which turns a person's trade off for a
- * process whose own credentials are a service's, and `XDG_STATE_HOME` and `HOME`, which its
- * directory is read from when `SIGNIN_DIR_VAR` names none. A caller that keeps what this package
- * made by the environment that made it reads the names here, so a variable added to the package
- * reaches its key.
- */
 export const BROKER_VARIABLES = [
   BROKER_URL_VAR,
   IDENTITY_VAR,
+  TOKEN_FILE_VAR,
   MACHINE_TOKEN_FILE_VAR,
+  KEY_DIR_VAR,
+  PANE_REGISTRAR_VAR,
+  ENROLL_WAIT_VAR,
   MACHINE_AUDIENCE_VAR,
+  METADATA_HOST_VAR,
   SESSION_VAR,
   PROJECTS_VAR,
   POOL_AUDIENCE_VAR,
   POOL_ACCOUNT_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
+  DEVICE_LOGIN_FILE_VAR,
   SIGNIN_DIR_VAR,
   "XDG_STATE_HOME",
   "HOME",
@@ -90,34 +88,22 @@ export const BROKER_VARIABLES = [
   SIGNIN_CLIENT_SECRET_FILE_VAR,
 ] as const;
 
-/** {@link BROKER_VARIABLES}, each an optional string. */
 type BrokerVariables = {
   readonly [Name in (typeof BROKER_VARIABLES)[number]]?: string | undefined;
 };
 
-/** An environment this module reads those variables out of, over whatever else it holds: a
- *  process's own, or a caller's record of one. */
 export type BrokerEnvironment = BrokerVariables & Readonly<Record<string, string | undefined>>;
 
-/** `name`'s value with its whitespace trimmed, or "" when it is unset or blank. */
 function value(env: BrokerEnvironment, name: keyof BrokerVariables): string {
   return (env[name] ?? "").trim();
 }
 
-/** A variable a named identity cannot do without. */
 function required(env: BrokerEnvironment, name: keyof BrokerVariables, kind: string): string {
   const named = value(env, name);
   if (named === "") throw new Error(`${name} is required by ${IDENTITY_VAR}=${kind}`);
   return named;
 }
 
-/**
- * The identity {@link IDENTITY_VAR} names, or undefined when it names none, which is a machine
- * that trades nothing and is no error. A named identity whose own variables are missing throws
- * naming them, since a deployment that asked for one and gave it nothing has a mistake in it.
- * Each kind reads the variables Go's `MachineIdentity` reads for it
- * (`packages/envoy/internal/cipherclient/environment.go`), in the same order.
- */
 export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined {
   const kind = value(env, IDENTITY_VAR);
   switch (kind) {
@@ -139,43 +125,30 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
         tokenAudience,
       });
     }
+    case IDENTITY_GITHUB_ACTIONS: {
+      const requestUrl = required(env, ACTIONS_ID_TOKEN_REQUEST_URL_VAR, kind);
+      const requestToken = required(env, ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR, kind);
+      const audience = required(env, MACHINE_AUDIENCE_VAR, kind);
+      return githubActionsIdentity({ requestUrl, requestToken, audience });
+    }
+    case IDENTITY_DEVICE_LOGIN: {
+      const brokerUrl = required(env, BROKER_URL_VAR, kind);
+      return new DeviceLoginIdentity({ path: deviceLoginFile(env), brokerUrl });
+    }
+    case IDENTITY_PANE:
+      return paneIdentity(required(env, PANE_REGISTRAR_VAR, kind), PANE_REGISTRAR_VAR);
     default:
-      // Its value is not quoted: a secret pasted into the wrong variable would be printed.
       throw new Error(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA} or ${IDENTITY_POOL}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
       );
   }
 }
 
-/**
- * The session a trade writes under, which the broker records the minted token against: `own`,
- * the session the caller is acting as, where it acts as one, and otherwise `AGENT_SECRETS_SESSION`.
- * The Go client reads the same rule out of the same two places
- * (`packages/envoy/internal/cipherclient/environment.go`, `TradeSession`).
- *
- * The caller's own session comes first because a token names one session and the Envoy listener
- * holds every write that acts as a session to the session its token names
- * (`packages/envoy/cmd/listener/brokerauth.go`, `sessionNotBound`): a token minted under some
- * other name is one its own holder cannot spend, so a deployment's variable winning here would
- * turn a refused trade, which says which name the entry fixes, into a 403 on every subscribe,
- * unsubscribe, role claim and send. `AGENT_SECRETS_SESSION` is therefore the name for a caller
- * that acts as no session of its own — a daemon, a command, the helper — and the only name such
- * a caller has.
- */
 export function tradeSession(env: BrokerEnvironment, own = ""): string {
   const acting = own.trim();
   return acting !== "" ? acting : value(env, SESSION_VAR);
 }
 
-/**
- * The projects a person's trade asks for: {@link PROJECTS_VAR}, project keys separated by white
- * space, answered sorted and each once, and empty when it is blank. A value that is no list — a
- * key that is not a project key, a key named twice, more than {@link MAX_PROJECTS} — throws
- * naming the variable, so a session never trades for fewer projects than it was started with.
- * The Go client reads the same variable by the same grammar
- * (`packages/envoy/internal/cipherclient/environment.go`, `TradeProjects`, through
- * `oauthwire.ParseProjects`).
- */
 export function tradeProjects(env: BrokerEnvironment): string[] {
   const keys = value(env, PROJECTS_VAR)
     .split(/\s+/)
@@ -201,89 +174,251 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
   return sorted;
 }
 
-/** A client {@link brokerTokenClient} made, and the sign-in it trades. */
+const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names`;
+
+export function usesTokenFile(env: BrokerEnvironment): boolean {
+  return value(env, IDENTITY_VAR) === IDENTITY_TOKEN_FILE;
+}
+
+export async function tokenFileClient(
+  env: BrokerEnvironment,
+  own = "",
+  read?: ReadTrade
+): Promise<TokenFileClient> {
+  const path = required(env, TOKEN_FILE_VAR, IDENTITY_TOKEN_FILE);
+  const session = required(env, SESSION_VAR, IDENTITY_TOKEN_FILE);
+  if (own.trim() !== "" && own.trim() !== session) {
+    throw new Error(`token file ${TOKEN_FILE_VAR} cannot serve a different session`);
+  }
+  const dir = required(env, KEY_DIR_VAR, IDENTITY_TOKEN_FILE);
+  const pem = await readRequiredRoleKeyPem(dir);
+  return new TokenFileClient(path, await importDpopKey(pem, ROLE_KEY_NAMED), session, read);
+}
+
+async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
+  if (boxKey !== undefined) return boxKey;
+  const dir = value(env, KEY_DIR_VAR);
+  const identity = value(env, IDENTITY_VAR);
+  if (dir !== "" && (identity === IDENTITY_KUBERNETES || identity === IDENTITY_PANE)) {
+    return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED);
+  }
+  return await newDpopKey();
+}
+
+async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefined> {
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "" || value(env, IDENTITY_VAR) !== IDENTITY_METADATA) return undefined;
+  const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env));
+  const key = pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED);
+  const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
+  if (unfinished !== "") {
+    throw new Error(
+      `${ROLE_KEY_NAMED} is not enrolled: the directory holds ${unfinished}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`
+    );
+  }
+  return key;
+}
+
+function enrollWaitMs(env: BrokerEnvironment): number {
+  const raw = value(env, ENROLL_WAIT_VAR);
+  if (raw === "") return ENROLL_WAIT_MS;
+  const ms = goDurationMs(raw);
+  if (ms === undefined || ms < 0) {
+    throw new Error(`${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`);
+  }
+  return ms;
+}
+
+const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
+  ns: 1e-6,
+  us: 1e-3,
+  µs: 1e-3,
+  μs: 1e-3,
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+};
+
+function goDurationMs(text: string): number | undefined {
+  const sign = text.startsWith("-") ? -1 : 1;
+  const rest = text.replace(/^[+-]/, "");
+  if (rest === "0") return 0;
+  if (rest === "") return undefined;
+  const part = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/y;
+  let total = 0;
+  while (part.lastIndex < rest.length) {
+    const match = part.exec(rest);
+    if (match === null) return undefined;
+    total += Number(match[1]) * (GO_DURATION_UNIT_MS[match[2] ?? ""] ?? Number.NaN);
+  }
+  return Number.isFinite(total) ? sign * total : undefined;
+}
+
+const PENDING_MARKER = "enrollment.pending";
+const ENROLLMENT_FILE = "enrollment";
+const ENROLLMENT_ERROR_FILE = "enrollment.error";
+const PENDING_MARKER_LIFE_MS = 160_000;
+const ENROLL_WAIT_MS = 20_000;
+const ENROLL_POLL_MS = 100;
+
+async function launcherKey(
+  dir: string,
+  waitMs: number
+): Promise<{ pem: string | undefined; sawMarker: boolean }> {
+  const deadline = Date.now() + waitMs;
+  let sawMarker = false;
+  for (;;) {
+    const fresh = await freshMarker(dir);
+    sawMarker ||= fresh;
+    const missing = fresh ? await missingSessionFiles(dir) : "";
+    if (missing === "") return { pem: await readKeyFile(dir), sawMarker };
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
+      );
+    }
+    await sleep(ENROLL_POLL_MS, undefined, true);
+  }
+}
+
+async function missingSessionFiles(dir: string): Promise<string> {
+  const missing: string[] = [];
+  for (const name of [ROLE_KEY_FILE, ENROLLMENT_FILE]) {
+    try {
+      await stat(join(dir, name));
+    } catch {
+      missing.push(name);
+    }
+  }
+  return missing.join(" and ");
+}
+
+async function unfinishedEnrollment(
+  dir: string,
+  key: boolean,
+  sawMarker: boolean
+): Promise<string> {
+  const marker = sawMarker || (await holds(dir, PENDING_MARKER));
+  const failed = await holds(dir, ENROLLMENT_ERROR_FILE);
+  const enrollment = await readEnrollmentFile(dir);
+  if (key && enrollment !== undefined && enrollment.trim() !== "") return "";
+  const launcherWasHere =
+    marker ||
+    failed ||
+    key ||
+    enrollment !== undefined ||
+    (await holds(dir, ROLE_KEY_FILE)) ||
+    (await holds(dir, ENROLLMENT_FILE));
+  if (!launcherWasHere) return "";
+  const lacks: string[] = [];
+  if (!key) lacks.push(`no ${ROLE_KEY_FILE}`);
+  if (enrollment === undefined) lacks.push(`no ${ENROLLMENT_FILE}`);
+  else if (enrollment.trim() === "") lacks.push(`an empty ${ENROLLMENT_FILE}`);
+  return lacks.join(" and ");
+}
+
+async function holds(dir: string, name: string): Promise<boolean> {
+  try {
+    await lstat(join(dir, name));
+    return true;
+  } catch (error) {
+    return readErrorCode(error) !== "ENOENT";
+  }
+}
+
+async function readEnrollmentFile(dir: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(dir, ENROLLMENT_FILE), "utf8");
+  } catch (error) {
+    const code = readErrorCode(error);
+    if (code === "ENOENT") return undefined;
+    throw new Error(`read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${code}`);
+  }
+}
+
+async function freshMarker(dir: string): Promise<boolean> {
+  try {
+    return Date.now() - (await stat(join(dir, PENDING_MARKER))).mtimeMs < PENDING_MARKER_LIFE_MS;
+  } catch {
+    return false;
+  }
+}
+
+async function readKeyFile(dir: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(dir, ROLE_KEY_FILE), "utf8");
+  } catch (error) {
+    const code = readErrorCode(error);
+    if (code === "ENOENT") return undefined;
+    throw new Error(`read ${ROLE_KEY_NAMED}: ${code}`);
+  }
+}
+
+function readRequiredRoleKeyPem(dir: string): Promise<string> {
+  return readKeyFile(dir).then((pem) => pem ?? missingKey());
+}
+
+function missingKey(): never {
+  throw new Error(`read ${ROLE_KEY_NAMED}: ENOENT`);
+}
+
 export interface MadeBrokerClient {
   readonly client: BrokerTokenClient;
-  /**
-   * The sign-in the client trades, as its person and its box key's thumbprint, where it trades a
-   * person's; undefined where it trades this machine's own identity. The pair names a sign-in as
-   * the broker records one (the person and the thumbprint of the key the proof is signed with),
-   * so a caller that remembers a sign-in refused for good keys the refusal by it, as Go's
-   * `SignInAuthority.refused` does (`packages/envoy/internal/cipherclient/signinauthority.go`):
-   * only a new `agent-secrets login`, which makes a box key of its own, cures that refusal.
-   */
   readonly signIn: Pick<SignInRecord, "person" | "thumbprint"> | undefined;
 }
 
-/**
- * The client this environment describes for a caller acting as the session `own`, with the
- * sign-in it trades, or undefined where it names no broker or no identity — a machine that trades
- * nothing, which every deployment that has not turned the exchange on is.
- *
- * Where a person has signed in on this machine ({@link chooseSignIn}), the client trades that
- * person: their Google identity token, renewed at their issuer through the sign-in client the
- * deployment configures, is the subject (`person-identity.ts`); this machine's identity is the
- * actor; and the proof is signed with the sign-in's box key, because the broker binds the sign-in
- * to that key's thumbprint and a trade with any other key would be a new sign-in, which a revoke
- * of this one does not reach. It trades under `own`, else under {@link signInSessionName}, and
- * never under `AGENT_SECRETS_SESSION`: the machine trades under that name, and the broker holds a
- * name for one identity, so it would refuse the person. Go's own person trades ask under
- * `SessionFor` alone; this client asks under the caller's own session where it has one, since
- * the Envoy listener holds a session's writes to the session its token names
- * (`packages/envoy/cmd/listener/brokerauth.go`, `sessionNotBound`). It leaves
- * `launcherCredential` unset, because the broker refuses a person's trade that declines
- * (`personDeclinesNothing`, `packages/envoy/internal/cipher/oauth/exchange.go`). It names the
- * projects {@link PROJECTS_VAR} lists ({@link tradeProjects}), which the broker names in the token
- * only when Dispatch says that person may see each one; the machine's own client below names
- * none, since its entry decides its project and the broker refuses one it is told. Every error
- * while it chooses the sign-in, reads it or builds this client is thrown: nothing here answers
- * the machine's own client while a sign-in record is on the machine, so a session never writes
- * as the machine where a person signed in to act. The answer names the sign-in the client trades
- * ({@link MadeBrokerClient}'s `signIn`).
- *
- * The one exception is a process that turns the person trade off ({@link PERSON_TRADE_VAR} set to
- * `off`): it trades the machine as when nobody signed in, even where a sign-in record is on the
- * machine, because its own credentials are a service's — the controller `legion controller start`
- * launches, whose operator's sign-in sits under the HOME it keeps.
- *
- * With no sign-in, it is the machine's own client. The key is this process's own and is made
- * here, once per client, so only its public half ever leaves the process, and the session is
- * {@link tradeSession}'s. It declines the launcher credential its identity holds
- * (`launcherCredential`): every caller of this factory wants a Dispatch access token and nothing
- * else, and none of them reads `credentialId`. A key is this process's and this session's, so
- * asking would write a `launcher_credentials` row and an audit row for every `dispatch` call,
- * every Claude Code hook run, every `envoy-send` and every session of a long-lived Oh My Pi or
- * Claude Code process, each of them on the operator's machine-logins list for its hour and
- * removed by nothing. The machine's own launcher credential is `agent-secrets`' and the
- * helper's, which ask for it.
- */
+export interface ReadTrade {
+  readonly asOf?: string | undefined;
+}
+
 export async function brokerTokenClient(
   env: BrokerEnvironment,
-  own = ""
+  own = "",
+  read?: ReadTrade | undefined
 ): Promise<MadeBrokerClient | undefined> {
   const brokerUrl = value(env, BROKER_URL_VAR);
   const machine = machineIdentity(env);
   if (brokerUrl === "" || machine === undefined) return undefined;
-  // Not quoted: every trade's text names this URL, and a value that is none may be a token pasted
-  // into the variable.
   if (!isHttpUrl(brokerUrl)) throw new Error(`${BROKER_URL_VAR} is not an http or https URL`);
-  const record = await chooseSignIn(env);
-  if (record === undefined) {
+  const narrowed = read === undefined ? {} : { scope: SCOPE_READ, asOf: read.asOf };
+  const heldApart = async () =>
+    read === undefined ? {} : { ...narrowed, holderKey: await newDpopKey() };
+  if (machine instanceof DeviceLoginIdentity) {
+    if (personTradeOff(env)) {
+      throw new Error(
+        `${PERSON_TRADE_VAR}=off turns off every trade made as a person, and ${IDENTITY_VAR}=${IDENTITY_DEVICE_LOGIN} trades this machine's device login as the person who approved it; unset one of them`
+      );
+    }
     const client = new BrokerTokenClient({
       brokerUrl,
-      key: await newDpopKey(),
+      key: await machine.key(),
       subject: machine,
-      session: tradeSession(env, own),
-      launcherCredential: false,
+      session: tradeSession(env, own) || deviceLoginSessionName(await machine.thumbprint()),
+      projects: tradeProjects(env),
+      ...(await heldApart()),
     });
     return { client, signIn: undefined };
   }
+  const boxKey = await enrolledBoxKey(env);
+  const record = await chooseSignIn(env);
+  const machineOwn = async (): Promise<MadeBrokerClient> => {
+    const client = new BrokerTokenClient({
+      brokerUrl,
+      key: await machineKey(env, boxKey),
+      subject: machine,
+      session: tradeSession(env, own),
+      launcherCredential: false,
+      ...narrowed,
+    });
+    return { client, signIn: undefined };
+  };
+  if (record === undefined) return await machineOwn();
   const flow = await signInFlow(env);
-  if (flow === undefined) {
-    throw new Error(
-      `${record.person} is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`
-    );
+  if (unrenewable(record, flow) && (await enrollmentEnded(brokerUrl, record))) {
+    return await machineOwn();
   }
+  if (flow === undefined) throw new NoSignInClientError(settingsFilePath(env) !== "");
   const client = new BrokerTokenClient({
     brokerUrl,
     key: await importDpopKey(record.box_key, `${record.person}'s box key`),
@@ -291,6 +426,7 @@ export async function brokerTokenClient(
     actor: machine,
     session: own.trim() || signInSessionName(record),
     projects: tradeProjects(env),
+    ...(await heldApart()),
   });
   return { client, signIn: { person: record.person, thumbprint: record.thumbprint } };
 }

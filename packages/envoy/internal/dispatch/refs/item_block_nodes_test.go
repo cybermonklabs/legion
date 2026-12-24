@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,14 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const itemBlockServer = "https://dispatch.example"
-
-// insertIndexedItem inserts a comment or an issue message of issueKey with body and indexes it
-// as a write of this build does (indexItemAsAWriteDoes), returning its id.
 func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -31,12 +30,11 @@ func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body st
 	if err := tx.QueryRow(ctx, `insert into `+table+` (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text, created_at`, issueKey, body).Scan(&id, &createdAt); err != nil {
 		t.Fatalf("insert %s: %v", kind, err)
 	}
-	indexItemAsAWriteDoes(t, tx, kind, id, body, itemBlockServer, createdAt)
+	indexItemAsAWriteDoes(t, tx, kind, id, body, testOrigins, createdAt)
 	return id
 }
 
-// edgeSummary is one edge as <direction> <kind> <node kind>:<node id>[@<block id>][^<parent kind>:<parent id>].
-func edgeSummary(edge model.GraphEdge) string {
+func edgeSummary(edge Edge) string {
 	summary := edge.Direction + " " + edge.Kind + " " + edge.Node.Kind + ":" + edge.Node.ID
 	if edge.Block != nil {
 		summary += "@" + edge.Block.BlockID
@@ -49,7 +47,7 @@ func edgeSummary(edge model.GraphEdge) string {
 
 func edgeSummaries(t *testing.T, tx pgx.Tx, query Query) []string {
 	t.Helper()
-	edges, err := Edges(context.Background(), tx, query)
+	edges, err := Edges(context.Background(), tx, model.Actor{}, query)
 	if err != nil {
 		t.Fatalf("read %s edges of %s %s: %v", query.Direction, query.Kind, query.ID, err)
 	}
@@ -61,18 +59,10 @@ func edgeSummaries(t *testing.T, tx pgx.Tx, query Query) []string {
 	return summaries
 }
 
-// previousReleaseNodeKinds is every node kind the release before item blocks resolves: its
-// nodeLoaders keys, written out so a change here cannot move them.
 var previousReleaseNodeKinds = []string{"artifact", "ask", "block", "comment", "component", "issue", "message", "session"}
 
-// A build that predates item blocks knows none of comment_block, message_block and ask_block:
-// during the rolling deploy, and after a rollback, it skips every item-block row as a node kind it
-// does not know (resolveNodes), and lists and counts each item's own mention once, rather than
-// doubling a count or failing a read. It sees exactly this because every row an item block writes
-// is stored under comment_block, message_block or ask_block, never block, which it would resolve
-// through document_blocks. This build lists each block's edge in place of its item's, an ask's
-// question part in place of the ask's own row.
 func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -91,8 +81,8 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	messageBlock := itemBlockNodeID(ItemMessage, message, "b2")
 	citer := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/comment/"+comment+"#b-b2.")
 	ask := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE-2 first?", model.AskOption{Label: "Yes"})
-	askMentions := NewReader(ctx, tx, "ask", ask.ID, itemBlockServer).Mentions(ask.Question)
-	if _, err := replaceRefs(ctx, tx, "ask", ask.ID, text.Refs(askMentions), nil); err != nil {
+	askMentions := NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins).Mentions(ask.Question)
+	if _, err := replaceRefs(ctx, tx, "ask", ask.ID, text.Refs(askMentions), nil, false); err != nil {
 		t.Fatalf("index the ask's own references: %v", err)
 	}
 	indexAskPartsAt(t, tx, ask, 1)
@@ -114,7 +104,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: "ask", ID: ask.ID, Kinds: []string{"mentions"}}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b1"}) {
 		t.Errorf("this build's ask links = %v; want the mention from its question part", got)
 	}
-	counts, err := BacklinkCounts(ctx, tx, "issue", []string{"CORE-2"}, nil)
+	counts, err := BacklinkCounts(ctx, tx, model.Actor{}, "issue", []string{"CORE-2"}, nil)
 	if err != nil {
 		t.Fatalf("count CORE-2 backlinks: %v", err)
 	}
@@ -122,8 +112,6 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		t.Errorf("this build's CORE-2 backlink count = %v; want %v", counts, want)
 	}
 
-	// Every end of an edge an item block wrote, and the refs row of the comment citing a block,
-	// is stored under comment_block, message_block or ask_block, never block.
 	var stored []string
 	if err := tx.QueryRow(ctx, `
 		select coalesce(array_agg(distinct kind order by kind), '{}') from (
@@ -141,8 +129,6 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		t.Errorf("the citing comment's refs row is stored under %q (%v); want %q", cited, err, ItemComment.BlockKind())
 	}
 
-	// The previous release's resolveNodes, which skips a kind its nodeLoaders lacks, resolves
-	// every other end of those edges and no item block; this build resolves the blocks.
 	rows, err := tx.Query(ctx, `
 		select from_kind, from_id from graph_edges where from_kind in ('comment', 'message', 'ask', 'comment_block', 'message_block', 'ask_block')
 		union select to_kind, to_id from graph_edges where to_kind in ('issue', 'comment_block', 'message_block', 'ask_block')`)
@@ -166,21 +152,22 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		slices.Sort(kinds)
 		return kinds
 	}
-	current, err := resolveNodes(ctx, tx, false, ends)
+	current, err := resolveNodes(ctx, tx, model.Actor{}, false, ends)
 	if err != nil {
 		t.Fatalf("resolve the ends: %v", err)
 	}
 	if got, want := resolved(current), []string{"ask", "ask_block", "comment", "comment_block", "issue", "message", "message_block"}; !slices.Equal(got, want) {
 		t.Errorf("this build resolves the kinds %v; want %v", got, want)
 	}
-	loaders := nodeLoaders
-	previous := make(map[string]nodeLoader, len(previousReleaseNodeKinds))
-	for _, kind := range previousReleaseNodeKinds {
-		previous[kind] = loaders[kind]
+	previous := maps.Clone(nodeRegistry)
+	for kind, entry := range previous {
+		if slices.Contains(previousReleaseNodeKinds, kind) {
+			continue
+		}
+		entry.load = nil
+		previous[kind] = entry
 	}
-	nodeLoaders = previous
-	older, err := resolveNodes(ctx, tx, false, ends)
-	nodeLoaders = loaders
+	older, err := resolveNodesWith(ctx, tx, model.Actor{}, false, ends, previous)
 	if err != nil {
 		t.Fatalf("resolve the ends as the previous release: %v", err)
 	}
@@ -189,11 +176,81 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	}
 }
 
-// A block of a comment reaches its item: a document a comment's paragraph cites joins the
-// issue's closure through the comment, and the document's referenced-by lists the comment once,
-// not the block holding the link. A document an item block's reference names reaches nothing:
-// the item is no document.
+func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin fixture transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	const body = "One.\n\nTwo."
+	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", body)
+	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", body)
+	editedAt := time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)
+	deletedAt := time.Date(2026, 11, 2, 10, 45, 0, 0, time.UTC)
+	byAlice := func(actor *model.Actor) bool { return actor != nil && actor.Kind == "user" && actor.ID == "alice" }
+	node := func(step, kind, id string) model.GraphNode {
+		t.Helper()
+		found, ok, err := Node(ctx, tx, model.Actor{}, kind, id, false)
+		if err != nil || !ok {
+			t.Fatalf("%s: the node %s %s = %v, %v; want it", step, kind, id, ok, err)
+		}
+		return found
+	}
+	mark := func(table, id, set string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `update `+table+` set `+set+` where id = $1`, append([]any{id}, args...)...); err != nil {
+			t.Fatalf("mark %s %s: %v", table, id, err)
+		}
+	}
+	commentBlock, messageBlock := "comment/"+comment+"#b1", "message/"+message+"#b1"
+	for _, block := range [][2]string{{"comment_block", commentBlock}, {"message_block", messageBlock}} {
+		if got := node("as written", block[0], block[1]); got.EditedAt != nil || got.DeletedAt != nil || got.DeletedBy != nil {
+			t.Fatalf("as written: the block %s = %#v, want no mark", block[1], got)
+		}
+	}
+
+	mark("comments", comment, `edited_at = $2`, editedAt)
+	mark("messages", message, `edited_at = $2`, editedAt)
+	for _, block := range [][2]string{{"comment_block", commentBlock}, {"message_block", messageBlock}} {
+		if got := node("after the edit", block[0], block[1]); got.EditedAt == nil || !got.EditedAt.Equal(editedAt) || got.DeletedAt != nil {
+			t.Fatalf("after the edit: the block %s = %#v, want the edit at %s alone", block[1], got, editedAt)
+		}
+	}
+
+	mark("messages", message, `deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
+	if got := node("the message's mark", "message_block", messageBlock); got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || !byAlice(got.DeletedBy) {
+		t.Fatalf("the message's block = %#v, want alice's delete at %s", got, deletedAt)
+	}
+
+	mark("comments", comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
+	if _, err := IndexItem(ctx, tx, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
+		t.Fatalf("index the comment's cleared body: %v", err)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		return TombstoneItem(b, ItemComment, comment)
+	}); err != nil {
+		t.Fatalf("tombstone the comment: %v", err)
+	}
+	if _, current, err := Node(ctx, tx, model.Actor{}, "comment_block", commentBlock, false); err != nil || current {
+		t.Fatalf("the deleted comment's block resolves = %v, %v; want no current node", current, err)
+	}
+	removed, held, err := RemovedItemBlockNode(ctx, tx, model.Actor{}, ItemComment, commentBlock, 2)
+	if err != nil || !held {
+		t.Fatalf("the deleted comment's removed block = %v, %v; want its node", held, err)
+	}
+	if removed.EditedAt == nil || !removed.EditedAt.Equal(editedAt) ||
+		removed.DeletedAt == nil || !removed.DeletedAt.Equal(deletedAt) || !byAlice(removed.DeletedBy) {
+		t.Fatalf("the deleted comment's removed block = %#v, want the edit at %s and alice's delete at %s", removed, editedAt, deletedAt)
+	}
+}
+
 func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -207,14 +264,14 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/handbook-md.")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "Cites dispatch://CORE-1/comment/"+comment+"#b-b2.")
 
-	members, truncated, err := Closure(ctx, tx, "CORE-1")
+	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
-	if want := []Member{{RefKey: handbook, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: comment}}}; truncated || !reflect.DeepEqual(members, want) {
-		t.Errorf("closure = %#v (truncated %t); want %#v", members, truncated, want)
+	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "comment", ID: comment})}; !reflect.DeepEqual(references.Members, want) {
+		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
-	citers, err := ReferencedBy(ctx, tx, handbook)
+	citers, err := ReferencedBy(ctx, tx, model.Actor{}, handbook, text.Origins{})
 	if err != nil {
 		t.Fatalf("read referenced-by: %v", err)
 	}
@@ -223,11 +280,8 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	}
 }
 
-// An ask's own refs rows are its question's alone, so a document linked only from one of its
-// options is an edge of ask_block_refs and of nothing else. The closure reads that table too, so
-// the document joins its issue's closure at the depth an item's own link has, with the ask as its
-// via - the rule every item's blocks follow.
 func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -250,26 +304,17 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 		t.Fatalf("the ask holds %d refs rows of its own; the link is meant to be its option's alone", own)
 	}
 
-	members, truncated, err := Closure(ctx, tx, "CORE-1")
+	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
-	if want := []Member{{RefKey: handbook, Depth: 1, Via: model.ReferenceVia{Kind: "ask", ID: ask.ID}}}; truncated || !reflect.DeepEqual(members, want) {
-		t.Errorf("closure = %#v (truncated %t); want %#v", members, truncated, want)
+	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "ask", ID: ask.ID})}; !reflect.DeepEqual(references.Members, want) {
+		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
 }
 
-// BlockTexts reads each block as the one-item read of it does. GET /api/v1/references?to= gives a
-// block node its text through CurrentBlockText, for a document's block, and through
-// CurrentItemBlockText, for a block of a comment, of a message or of an ask; GET
-// /api/v1/reference-targets gives the same blocks theirs through BlockTexts, the batched copy of
-// both, so a fix made to one copy alone would have the two answer one block with two texts.
-// Asked once for the blocks of a document whose second version reworded one, of a comment whose
-// edit reworded one, of an ask whose edit reworded an option, and of a message, one of them past
-// its stored excerpt, it holds an entry for every block, and each is the text the one-item read
-// gives: the reworded blocks' later text, which their first is recorded beside, so a copy that
-// read the oldest text, or a message block's excerpt, fails here.
 func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -283,12 +328,12 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	artifact, document := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	parts := []part{{"intro", "heading", "# Rollout"}, {"plan", "paragraph", "Ship it on Monday."}}
 	markdown, blocks := documentOf(parts)
-	if _, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, nil, nil); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 1 of the document: %v", err)
 	}
 	parts[1].text = "Ship it on Tuesday, after the freeze."
 	markdown, blocks = documentOf(parts)
-	if _, err := IndexBlocks(ctx, tx, artifact, 2, time.Now(), markdown, blocks, nil, nil); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 2, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 2 of the document: %v", err)
 	}
 
@@ -299,7 +344,7 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	if err := tx.QueryRow(ctx, `update comments set body = $2, edited_at = now() where id = $1::uuid returning edited_at`, comment, edited).Scan(&editedAt); err != nil {
 		t.Fatalf("edit the comment: %v", err)
 	}
-	indexItemAsAWriteDoes(t, tx, ItemComment, comment, edited, itemBlockServer, editedAt)
+	indexItemAsAWriteDoes(t, tx, ItemComment, comment, edited, testOrigins, editedAt)
 
 	ask := insertAsk(t, tx, "CORE-1", "Which day do we ship?",
 		model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "before the freeze"})
@@ -313,7 +358,6 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	}
 	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Heads up.\n\n"+long)
 
-	// Each reworded block's first text is on record beside its later one.
 	if at, err := BlockTextAt(ctx, tx, artifact, "plan", 1); err != nil || at.Text == nil || *at.Text != "Ship it on Monday." {
 		t.Fatalf("block plan of the document at version 1 = %+v, %v; want its first text on record", at, err)
 	}
@@ -327,9 +371,14 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 		if at, err := ItemBlockAt(ctx, tx, first.kind, first.id, first.blockID, 1); err != nil || at.Current != 2 || at.Text == nil || *at.Text != first.wants {
 			t.Fatalf("block %s of %s %s at revision 1 = %+v, %v; want its first text on record and revision 2 current", first.blockID, first.kind, first.id, at, err)
 		}
+		node := itemBlockNodeID(first.kind, first.id, first.blockID)
+		missing := itemBlockNodeID(first.kind, first.id, "absent")
+		texts, err := ItemBlockTextsAt(ctx, tx, first.kind, map[string]int{node: 1, missing: 1})
+		if err != nil || len(texts) != 1 || texts[node] != first.wants {
+			t.Fatalf("batch text of %s and missing block at revision 1 = %v, %v; want only %q", node, texts, err, first.wants)
+		}
 	}
 
-	// Each block's target, the text its latest version or revision holds, and its one-item read.
 	type blockRead struct {
 		target Target
 		want   string
@@ -362,9 +411,16 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	for i, read := range reads {
 		targets[i] = read.target
 	}
-	texts, err := BlockTexts(ctx, tx, targets)
+	texts, documents, err := BlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, targets)
 	if err != nil {
 		t.Fatalf("read the blocks' texts in one batch: %v", err)
+	}
+	placed := map[Target]DocumentBlock{
+		reads[0].target: {ArtifactID: artifact, BlockID: "intro"},
+		reads[1].target: {ArtifactID: artifact, BlockID: "plan"},
+	}
+	if !maps.Equal(documents, placed) {
+		t.Errorf("BlockTexts places the document's blocks at %v; want %v", documents, placed)
 	}
 	for _, read := range reads {
 		one, err := read.alone()

@@ -1,0 +1,86 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "shim",
+    srcs = [
+        "agentsecrets.go",
+        "commands.go",
+        "config.go",
+        "outbox.go",
+        "session_evidence.go",
+        "shim.go",
+        "totals.go",
+        "unpushed.go",
+        "workspace_work.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/shim",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redial",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/subreaper",
+        "//packages/daemon/internal/workspace",
+        "//packages/envoy/steprecord",
+    ],
+)
+
+go_test(
+    name = "shim_test",
+    size = "medium",  # keep
+    srcs = [
+        "agentpreload_test.go",
+        "agentsecrets_test.go",
+        "config_test.go",
+        "drain_test.go",
+        "outbox_test.go",
+        "reap_linux_test.go",
+        "redial_test.go",
+        "session_evidence_test.go",
+        "session_id_test.go",
+        "shim_test.go",
+        "stop_test.go",
+        "totals_test.go",
+        "unpushed_read_test.go",
+        "unpushed_test.go",
+        "workspace_work_test.go",
+    ],
+    data = [
+        "//packages/daemon/internal/workspace:all_files",  # keep
+    ],
+    embed = [":shim"],
+    services = ["postgres"],  # keep
+    tags = [
+        "resources:memory:3300",
+        "x86_64",
+    ],  # keep
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/workspace",
+        "//packages/envoy/testexec",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

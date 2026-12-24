@@ -1,20 +1,17 @@
 package main
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// apiAuth hands every handler the principal the request's identity token proved: a projected
-// service-account token's subject, a Google identity token's account. No other credential proves
-// one, so a request on the shared token, on a broker token, or on none carries none. The send
-// route reads it to take a role mark from Dispatch's own principal alone.
 func TestAPIAuthCarriesTheVerifiedPrincipalOfAnIdentityTokenAndOfNoOtherCredential(t *testing.T) {
+	t.Parallel()
 	cluster := newClusterIssuer(t)
 	google := newGoogleStandIn(t, listenerGoogleAccount)
 	var principal string
@@ -23,8 +20,8 @@ func TestAPIAuthCarriesTheVerifiedPrincipalOfAnIdentityTokenAndOfNoOtherCredenti
 		principal, reached = verifiedPrincipal(r), true
 		w.WriteHeader(http.StatusNoContent)
 	})
-	closed := apiAuth(listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google.identities, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})}, recording)
-	open := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})}, recording)
+	closed := apiAuth(listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google.identities, logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})}, recording)
+	open := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})}, recording)
 	for _, tc := range []struct {
 		name      string
 		handler   http.Handler
@@ -47,13 +44,8 @@ func TestAPIAuthCarriesTheVerifiedPrincipalOfAnIdentityTokenAndOfNoOtherCredenti
 	}
 }
 
-// ENVOY_DISPATCH_PRINCIPAL names Dispatch's own principal, read at start beside the bearers' own
-// settings: a projected service-account subject, or a Google service account's address. A value
-// of neither shape refuses the start naming it, and so does one no credential this listener takes
-// could ever prove: a subject with no projected-token verifier, or one ENVOY_OIDC_ACCOUNTS leaves
-// out, and an address with no Google pair, or one ENVOY_OIDC_GOOGLE_ACCOUNTS does not list. Unset
-// names nobody, and then no send may carry a role mark.
 func TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt(t *testing.T) {
+	t.Parallel()
 	const issuer = "https://container.googleapis.com/v1/projects/example/locations/us-central1/clusters/example"
 	const subject = "system:serviceaccount:dispatch:example-dispatch"
 	for _, tc := range []struct {

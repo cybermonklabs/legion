@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testport",
+    srcs = [
+        "claim.go",
+        "claim_linux.go",
+        "claim_other.go",
+        "loopback.go",
+        "reserve.go",
+        "retry.go",
+        "testport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/testport",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "testport_test",
+    srcs = ["loopback_test.go"],
+    embed = [":testport"],
+)

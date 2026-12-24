@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,25 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Dispatch's redelivery sweep asks GitHub for a failed delivery again for up to 72 hours, so a
-// webhook can reach the daemon that long after the events that followed it. A redelivery of a
-// delivery the daemon applied carries that delivery's id and is dropped as a duplicate; the tests
-// here apply a late event whose newer state came from another delivery, or from the daemon's own
-// read of an issue's pull request - the facts that read applies (opened-read, head-read,
-// review-read), each built here as the read builds it - and show that the late event changes no
-// record.
-
-// recordTables is every row of the records a GitHub fact can write - the issues, their phase rows,
-// the pull requests, the production checks and the outbox - as text, to compare before and after a
-// fact.
 func recordTables(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
-	return tablesText(t, pool, "issues", "phases", "pull_requests", "production_checks", "outbox")
+	return tablesText(t, pool, "issues", "phases", "pull_requests", "pull_request_settled_heads", "production_checks", "outbox")
 }
 
-// tablesText is every row of tables as text.
 func tablesText(t *testing.T, pool *pgxpool.Pool, tables ...string) string {
 	t.Helper()
 	var texts []string
@@ -48,19 +38,15 @@ func tablesText(t *testing.T, pool *pgxpool.Pool, tables ...string) string {
 	return strings.Join(texts, "\n")
 }
 
-// githubFacts applies a fact under source github and the event id given, as the daemon's GitHub
-// consumer and its per-issue read do, and fails t on an error.
 func githubFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) {
 	return func(id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", id, fact, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s (%T): %v", id, fact, err)
 		}
 	}
 }
 
-// lateChangesNothing applies fact as a late webhook under an event id of its own, as a redelivery
-// of a delivery the daemon never applied arrives, and fails t when it changed any record.
 func lateChangesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), id string, fact intake.Fact) {
 	t.Helper()
 	before := recordTables(t, pool)
@@ -70,13 +56,10 @@ func lateChangesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	}
 }
 
-// seedLateIssue seeds LEGION-208 in ph with status, at generation 1, with its reviewer's, tester's
-// and implementer's rows and each of rows, and pr as the pull request of its branch when pr is not
-// nil.
 func seedLateIssue(t *testing.T, pool *pgxpool.Pool, ph phase.Phase, status string, pr *record.PullRequest, rows ...record.PhaseRow) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: ph, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: ph, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1}, ph)
 	for _, row := range append([]record.PhaseRow{
 		{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"},
 		{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"},
@@ -89,43 +72,29 @@ func seedLateIssue(t *testing.T, pool *pgxpool.Pool, ph phase.Phase, status stri
 	}
 }
 
-// redRecord is sjawhar/legion#42 on legion/LEGION-208 in state, at head with GitHub's clock at,
-// red on ci, the one check its base branch requires.
 func redRecord(state record.PullRequestState, head string, at time.Time) *record.PullRequest {
 	return &record.PullRequest{State: state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: head, HeadUpdatedAt: at, CheckedHead: head, Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, Snapshot: head + "-red"}
 }
 
-// readOpened is the opened the daemon's read of the issue applies for #42 when the open pull
-// request on its branch is at head with updated_at at and the record does not hold it open (the
-// daemon's issuePullRequest): a reopen when the record holds #42 closed.
 func readOpened(head string, at time.Time, reopened bool) intake.Fact {
 	return intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head,
 		URL: "https://github.com/sjawhar/legion/pull/42", UpdatedAt: at, Reopened: reopened}
 }
 
-// readHead is the synchronize the daemon's read applies when its read of #42 finds GitHub's head
-// at head, with updated_at at (the daemon's followHead).
 func readHead(head string, at time.Time) intake.Fact {
 	return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head, UpdatedAt: at}
 }
 
-// closedAt is #42's close without a merge at head, with updated_at at, as its webhook carries it.
 func closedAt(head string, at time.Time) intake.Fact {
 	return intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, UpdatedAt: at}
 }
 
-// lateMerged is #42's merge at merge commit "merge", as its webhook carries it: with no clock.
 var lateMerged intake.Fact = intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
 
-// After a pull request's lifecycle was recorded - an opened or a reopen the daemon's read of the
-// issue found, a head it followed, or a close its webhook carried - a webhook of an event before
-// it, delivered late, changes nothing: the recorded fact carries GitHub's updated_at as it was
-// read, which no event before that is newer than, and an event older than the recorded clock is a
-// late redelivery (classify.LateLifecycle). The webhook of the event already recorded, arriving
-// afterwards, changes nothing either.
 func TestALateLifecycleEventAfterTheRecordedOneChangesNothing(t *testing.T) {
+	t.Parallel()
 	read := lateApplied
 	for _, tc := range []struct {
 		name     string
@@ -169,14 +138,8 @@ func TestALateLifecycleEventAfterTheRecordedOneChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub sends nothing of a pull request after its merge: it never synchronizes, closes or reopens
-// a merged pull request, and sends the merge once. So a synchronize, a close or a reopen observed
-// after the merge is older than it, and so is a second copy of the merge, whether the merge came
-// from its webhook or from the daemon's read of the pull request; the merge carries no clock to
-// fence them by (classify.LateLifecycle), and each changes nothing. A synchronize newer than the
-// last lifecycle event the record applied, which the clock does not fence, would otherwise move
-// the merged pull request's head and queue a disarm of its merge.
 func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
+	t.Parallel()
 	merged := lateApplied
 	setups := []struct {
 		name  string
@@ -198,11 +161,11 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 			seedLateIssue(t, pool, phase.Merging, "retro", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)),
 				record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "head-c"})
 			seedTreeLifecycle(t, pool, "LEGION-208")
-			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil))
+			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil, testCore))
 			apply("merged-read", lateMerged)
-			assertPhase(t, pool, phase.Done)
-			if check := productionCheck(t, pool, "LEGION-208"); check == nil || !check.Open() || check.MergeSHA != "merge" {
-				t.Fatalf("after the merge the production check is %+v, want it open at merge", check)
+			assertPhase(t, pool, phase.Verifying)
+			if got := len(issueOutboxOf(t, pool, "LEGION-208", "close_read")); got != 1 {
+				t.Fatalf("after the merge the close_read rows = %d, want the one read of the checks", got)
 			}
 			return pool, apply
 		}},
@@ -225,42 +188,87 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub orders a pull request's deciding reviews by when they were submitted, then by id, and
-// the pull request keeps the newest it has had (record.PullRequest.ReviewSeen), whether that one
-// came by its webhook or by the daemon's read of the reviews (the daemon's readReviews, which applies
-// a review its webhook did not bring as the webhook would). A deciding review submitted before it,
-// delivered late, records nothing: the round keeps the newer decision.
-func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
+// GitHub's submission time, then review ID, decides which review stands. Arrival order must not
+// undo an approval when an older request for changes is replayed.
+func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
+	t.Parallel()
 	submitted := lateApplied
-	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
-	read := webhook
-	read.HeadSHA = ""
 	for _, tc := range []struct {
-		name   string
-		newest intake.PullRequestReview
+		name    string
+		olderID int64
+		olderAt time.Time
 	}{
-		{"after the newest review's webhook", webhook},
-		{"after the daemon's read of the newest review", read},
+		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour)},
+		{"lower ID breaks a timestamp tie", 11, submitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-review", tc.newest)
+			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
+				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 			if got := pullRequestAt(t, pool); got.decision != "approved" {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
-			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
-				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("rename the widget", headOne)})
+			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.olderID, SubmittedAt: tc.olderAt,
+				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
 		})
 	}
 }
 
-// A CI settlement whose runs are older, check by check, than the settlement the record holds - the
-// listener's earlier settlement of the head, delivered late - is stale and changes nothing, whether
-// the head stays green and the issue in testing, though the late settlement is red.
+func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
+	t.Parallel()
+	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
+	before, after := raised.Add(-time.Hour), raised.Add(time.Hour)
+	app := func(state, body string, submitted *record.SubmittedReview, at time.Time) intake.PullRequestReview {
+		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: at, State: state, CommitID: headOne,
+			HeadSHA: headOne, Author: testReviewApp, Body: body, Submitted: submitted}
+	}
+	person := func(at time.Time) intake.PullRequestReview {
+		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: at, State: "changes_requested", CommitID: headOne,
+			Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"}
+	}
+	for _, tc := range []struct {
+		name    string
+		review  intake.PullRequestReview
+		decides string
+	}{
+		{name: "a review-App approval whose record names the earlier entry",
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
+		{name: "a person's changes request submitted before the entry was raised", review: person(before)},
+		{name: "a review-App changes request of the earlier entry whose record names another head",
+			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
+		{name: "a review-App approval of the earlier entry submitted after the raise",
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
+		{name: "a review-App approval whose record names no entry",
+			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
+		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
+		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedReviewOf(t, pool, headOne, "green")
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
+			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
+				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
+			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			if tc.decides == "" {
+				lateChangesNothing(t, pool, apply, "late-review", tc.review)
+				if row := reviewerRow(t, pool); row.Decision != nil {
+					t.Fatalf("round 2's decision after the review of round 1 = %+v, want none", *row.Decision)
+				}
+				return
+			}
+			apply("review", tc.review)
+			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != tc.decides {
+				t.Fatalf("round 2's decision = %+v, want the review's %s", row.Decision, tc.decides)
+			}
+		})
+	}
+}
+
 func TestALateSettlementWithLowerRunsChangesNothing(t *testing.T) {
+	t.Parallel()
 	settlement := func(id, generation int64, snapshot string, failing ...string) intake.PullRequestChecks {
 		return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}},
 			Generation: generation, Snapshot: snapshot, Failing: append([]string{}, failing...), Cancelled: []string{}}
@@ -283,13 +291,57 @@ func TestALateSettlementWithLowerRunsChangesNothing(t *testing.T) {
 	}
 }
 
-// latePullRequest reads LEGION-208's pull request back.
+func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
+	t.Parallel()
+	const dev = "legion-implementer[bot]"
+	settled := func(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
+		return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}},
+			Generation: generation, Snapshot: fmt.Sprintf("%s-%d", head, generation), Failing: append([]string{}, failing...), Cancelled: []string{}}
+	}
+	for _, tc := range []struct {
+		name  string
+		reset func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact))
+	}{
+		{"the branch left the head and came back", func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
+			apply("pushed-head-2", sentPush("head", "head-2", dev))
+			apply("moved-to-head-2", namedSync("head", "head-2", dev, lateApplied.Add(time.Minute)))
+			apply("head-2-settled", settled("head-2", 7, 1))
+			apply("pushed-back", sentPush("head-2", "head", dev))
+			apply("moved-back", namedSync("head-2", "head", dev, lateApplied.Add(2*time.Minute)))
+		}},
+		{"the pull request was closed and reopened", func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
+			apply("closed", closedAt("head", lateApplied.Add(time.Minute)))
+			apply("reopened", readOpened("head", lateApplied.Add(2*time.Minute), true))
+		}},
+		{"a new generation cleared it", func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return clearLateGeneration(t, tx, lateApplied.Add(time.Hour))
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedLateIssue(t, pool, phase.Testing, "testing", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+				Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: lateApplied, Failing: []string{}})
+			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply("head-settled", settled("head", 5, 2))
+			tc.reset(t, pool, apply)
+			if pr := latePullRequest(t, pool); pr.State != record.PullRequestOpen || pr.HeadSHA != "head" || pr.CheckedHead == "head" || pr.Run != nil {
+				t.Fatalf("after the reset the pull request is %s at %s, its fence at %q, a head run open %v; want it open at head, its fence elsewhere and no run",
+					pr.State, pr.HeadSHA, pr.CheckedHead, pr.Run != nil)
+			}
+			lateChangesNothing(t, pool, apply, "late-settlement", settled("head", 4, 1, "ci"))
+			assertPhase(t, pool, phase.Testing)
+		})
+	}
+}
+
 func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	t.Helper()
 	var got *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+		got, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		return err
 	})
 	if got == nil {
@@ -298,18 +350,10 @@ func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	return *got
 }
 
-// latePush is the push of legion/LEGION-208 from before to after by pusher, as the push webhook
-// carries it and as the daemon's read rebuilds it from the branch's activity (the daemon's
-// lostPushes).
 func latePush(before, after, pusher string) intake.Push {
 	return intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: before, After: after, Pusher: pusher}
 }
 
-// latePushDecidesNothing applies push as a late webhook under an event id of its own and fails t
-// when it changed the issues, their phase rows, the production checks, the outbox, or the pull
-// request's judgement, pushes or head run. The record's moves may change: a push of a move the
-// record made is kept as that move's push or as a repeat of it (classify.ApplyPush), which only a
-// head's next arrival by that move reads.
 func latePushDecidesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), id string, push intake.Push) {
 	t.Helper()
 	others := []string{"issues", "phases", "production_checks", "outbox"}
@@ -325,13 +369,8 @@ func latePushDecidesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string,
 	}
 }
 
-// The review App pushes the tester's red tests twice onto the implementer's red code, and the
-// daemon's read rebuilds both pushes from the branch's activity and applies the head it read, so
-// the head is judged by its chain of pushes. The push webhooks arriving late decide nothing - the
-// push the chain began from, whose move the record made before the read, and a copy of each push
-// the read rebuilt: the judgement, the pushes waiting for a link, the phase and the outbox stand,
-// and the record keeps each as its move's push or a repeat of it.
 func TestALatePushAfterTheReadRebuiltItsChainDecidesNothing(t *testing.T) {
+	t.Parallel()
 	const implementer = "legion-implementer[bot]"
 	pr := redRecord(record.PullRequestOpen, "code", lateApplied.Add(-2*time.Hour))
 	pr.Moves = []record.Move{{Before: "base", SHA: "code"}}

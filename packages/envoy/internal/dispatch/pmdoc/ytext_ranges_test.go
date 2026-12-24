@@ -8,12 +8,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// frozenYTextRanges and frozenYFragmentShapeChildren are yTextRanges and yFragmentShapeChildren as
-// they stood before yTextRanges located its texts in the traversal that finds them (commit
-// 59f6647d), copied verbatim but for their names and for walking with referenceWalk (walk_test.go): the
-// oracle the one-pass version must agree with, entry for entry and refusal for refusal.
-// yFragmentLocations shares walk's position rules (isOpaqueNodeType, opaqueNodeSize,
-// boundaryTokens), so an oracle reading the production walk would move with a change to them.
 func frozenYTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	var texts []yTextNode
 	children, err := frozenYFragmentShapeChildren(frag, "", 1, &texts)
@@ -64,10 +58,8 @@ func frozenYTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	return ranges, nil
 }
 
-// The hand-built tree reaches shapes no parse makes, which a fragment a peer wrote can read as and
-// walkTestTrees does not build: an element named doc below the document, which adds no positions
-// of its own, beside leaves and a text holding children and an empty text.
 func TestWalkMatchesTheReferenceWalkOnHandBuiltShapes(t *testing.T) {
+	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	node := func(nodeType string, children ...*Node) *Node { return &Node{Type: nodeType, Children: children} }
 	tree := node("doc",
@@ -86,10 +78,6 @@ func TestWalkMatchesTheReferenceWalkOnHandBuiltShapes(t *testing.T) {
 	}
 }
 
-// yFragmentShapeChildren is the shape of frag's children, which stand depth levels below the
-// document, and appends each Yjs text among them to texts with the textblock holding it. It
-// refuses a node past MaxTreeDepth as Read does: an element, or a text holding anything, which Read
-// makes a text node of.
 func frozenYFragmentShapeChildren(frag *crdt.YXmlFragment, textblock string, depth int, texts *[]yTextNode) ([]*Node, error) {
 	var children []*Node
 	for _, child := range frag.Children() {
@@ -133,8 +121,6 @@ func frozenYFragmentShapeChildren(frag *crdt.YXmlFragment, textblock string, dep
 	return children, nil
 }
 
-// firstDifferentYTextRange is the index of the first entry got and want disagree on - its Yjs
-// text, its textblock or its range - or -1 when they agree on every entry and on their count.
 func firstDifferentYTextRange(got, want []yTextRange) int {
 	for index := range min(len(got), len(want)) {
 		if got[index].text != want[index].text || got[index].textblock != want[index].textblock || got[index].Range != want[index].Range {
@@ -147,9 +133,6 @@ func firstDifferentYTextRange(got, want []yTextRange) int {
 	return -1
 }
 
-// assertYTextRangesMatchFrozen checks yTextRanges(frag) against the frozen walk and returns its
-// result. Its failures carry error strings, textblock names and ranges, none of which holds the
-// document's text.
 func assertYTextRangesMatchFrozen(t testing.TB, name string, frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	t.Helper()
 	got, gotErr := yTextRanges(frag)
@@ -169,8 +152,6 @@ func assertYTextRangesMatchFrozen(t testing.TB, name string, frag *crdt.YXmlFrag
 	return got, gotErr
 }
 
-// writeTree writes tree into a new Y document's prosemirror fragment with Update, in one
-// transaction.
 func writeTree(t testing.TB, tree *Node, options ...crdt.DocOption) (*crdt.Doc, *crdt.YXmlFragment) {
 	t.Helper()
 	doc := crdt.New(options...)
@@ -182,6 +163,7 @@ func writeTree(t testing.TB, tree *Node, options ...crdt.DocOption) (*crdt.Doc, 
 }
 
 func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
+	t.Parallel()
 	type document struct {
 		name     string
 		markdown string
@@ -195,50 +177,49 @@ func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
 		documents = append(documents, document{name: size.name, markdown: realSizeMarkdown(size.bytes, size.seed), realSize: true})
 	}
 	for _, document := range documents {
-		for _, marked := range []bool{false, true} {
-			name := document.name
-			if marked {
-				name += " marked"
-			}
-			tree, err := Parse(document.markdown)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if marked {
-				placeAnchorMarks(tree, 47, 47)
-			}
-			_, frag := writeTree(t, tree)
-			ranges, err := assertYTextRangesMatchFrozen(t, name, frag)
-			if err != nil {
-				t.Fatalf("%s: a document Update wrote is refused: %v", name, err)
-			}
-			if !document.realSize || !marked {
-				continue
-			}
-			// A marked text is several delta operations, the case where a Yjs text spans several
-			// located runs.
-			formatted := false
-			for _, current := range ranges {
-				delta, err := yTextDeltaInTransaction(current.text)
+		t.Run(document.name, func(t *testing.T) {
+			t.Parallel()
+			for _, marked := range []bool{false, true} {
+				name := document.name
+				if marked {
+					name += " marked"
+				}
+				tree, err := Parse(document.markdown)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("%s: %v", name, err)
 				}
-				if len(delta) >= 2 {
-					formatted = true
-					break
+				if marked {
+					placeAnchorMarks(tree, 47, 47)
+				}
+				_, frag := writeTree(t, tree)
+				ranges, err := assertYTextRangesMatchFrozen(t, name, frag)
+				if err != nil {
+					t.Fatalf("%s: a document Update wrote is refused: %v", name, err)
+				}
+				if !document.realSize || !marked {
+					continue
+				}
+				formatted := false
+				for _, current := range ranges {
+					delta, err := yTextDeltaInTransaction(current.text)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(delta) >= 2 {
+						formatted = true
+						break
+					}
+				}
+				if !formatted {
+					t.Fatalf("%s: no Yjs text holds two delta operations", name)
 				}
 			}
-			if !formatted {
-				t.Fatalf("%s: no Yjs text holds two delta operations", name)
-			}
-		}
+		})
 	}
 }
 
-// Each fragment here is one a peer's update can leave behind but Update never writes: the
-// one-pass walk must refuse it with the frozen walk's error, met in the same order, or read it the
-// same way.
 func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
+	t.Parallel()
 	element := func(txn *crdt.Transaction, parent *crdt.YXmlFragment, name string) *crdt.YXmlElement {
 		child := crdt.NewYXmlElement(name)
 		parent.InsertElement(txn, len(parent.Children()), child)
@@ -256,16 +237,12 @@ func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
 		child := text(txn, parent, "ab")
 		child.InsertEmbed(txn, 1, map[string]any{"src": "x.png"}, nil)
 	}
-	// chain appends elements nested levels deep under parent, which stands at level depth, and
-	// returns the innermost, at level depth+levels.
 	chain := func(txn *crdt.Transaction, parent *crdt.YXmlFragment, levels int) *crdt.YXmlFragment {
 		for range levels {
 			parent = &element(txn, parent, "blockquote").YXmlFragment
 		}
 		return parent
 	}
-	// misaligned is a paragraph whose rule holds text: the text has no located run, a refusal
-	// only aligning texts with runs meets, after the traversal.
 	misaligned := func(txn *crdt.Transaction, frag *crdt.YXmlFragment) {
 		paragraph := element(txn, frag, "paragraph")
 		text(txn, &paragraph.YXmlFragment, "a")
@@ -372,8 +349,6 @@ func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
 		})
 	}
 
-	// A Yjs child that is neither text nor element: an element in no document lists the children
-	// inserted into it as they were given, so a bare fragment among them reaches the walk.
 	t.Run("an unexpected Yjs child", func(t *testing.T) {
 		outer := crdt.NewYXmlElement("blockquote")
 		inner := crdt.NewYXmlElement("paragraph")
@@ -386,6 +361,7 @@ func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
 }
 
 func TestYTextRangesMatchesFrozenOnAnchorCorpus(t *testing.T) {
+	t.Parallel()
 	for _, document := range anchorCorpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
 			checked := 0

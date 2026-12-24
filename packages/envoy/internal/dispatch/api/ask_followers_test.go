@@ -2,15 +2,20 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func followerSessions(followers []model.AskFollower) []string {
@@ -58,6 +63,7 @@ func replyToAskAs(t *testing.T, handler http.Handler, issueKey, askID, sessionID
 }
 
 func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Followers", "A spec")
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
@@ -90,8 +96,6 @@ func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 	}
 }
 
-// askSessionsOf is the ask_sessions a comment event's payload carries, and whether it carries the
-// field at all.
 func askSessionsOf(t *testing.T, payload map[string]any) ([]string, bool) {
 	t.Helper()
 	value, present := payload["ask_sessions"]
@@ -113,24 +117,46 @@ func askSessionsOf(t *testing.T, payload map[string]any) ([]string, bool) {
 	return sessions, true
 }
 
-// A comment.created in an ask's thread names the sessions that own the ask once the comment is in
-// (ask_sessions): the ask's author when a session wrote it, then its followers in the order they
-// joined, each once, a session that replies among them. An author that left its ask still owns it,
-// since it wrote it. An ask a person wrote that no session follows names [], and a comment outside
-// an ask's thread carries no ask_sessions at all.
+func askSessionsInBothLogs(t *testing.T, handler http.Handler, issueKey string) ([]string, bool) {
+	t.Helper()
+	v1, v1Present := askSessionsOf(t, latestCommentCreatedPayload(t, handler, issueKey))
+	log := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/events?sort=-seq", nil, "alice")
+	if log.Code != http.StatusOK {
+		t.Fatalf("read /api/v2 events: status=%d body=%s", log.Code, log.Body.String())
+	}
+	for _, event := range decodeBody[page[struct {
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}]](t, log).Items {
+		if event.Type != "comment.created" {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode /api/v2 comment.created payload: %v", err)
+		}
+		if v2, v2Present := askSessionsOf(t, payload); v2Present != v1Present || !slices.Equal(v2, v1) {
+			t.Fatalf("/api/v2's log ask_sessions = %v (present %v), want /api/v1's %v (present %v)", v2, v2Present, v1, v1Present)
+		}
+		return v1, v1Present
+	}
+	t.Fatalf("no comment.created event in /api/v2's log of %s", issueKey)
+	return nil, false
+}
+
 func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask sessions", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
-	// s3 follows before s2 replies, so the list is in the order the sessions joined, not by id.
 	if followed := followerRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/followers/s3", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s3"},
 	}); followed.Code != http.StatusNoContent {
 		t.Fatalf("s3 following: status=%d body=%s", followed.Code, followed.Body.String())
 	}
 	replyToAskAs(t, handler, issue.Key, askID, "s2", "I would hold.")
-	if got, present := askSessionsOf(t, latestCommentCreatedPayload(t, handler, issue.Key)); !present || strings.Join(got, ",") != "s1,s3,s2" {
+	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
 		t.Fatalf("s2's reply ask_sessions = %v (present %v), want [s1 s3 s2]: the asker, then each follower once, the replier among them", got, present)
 	}
 
@@ -144,8 +170,16 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	}, "alice"); replied.Code != http.StatusCreated {
 		t.Fatalf("alice's reply: status=%d body=%s", replied.Code, replied.Body.String())
 	}
-	if got, present := askSessionsOf(t, latestCommentCreatedPayload(t, handler, issue.Key)); !present || strings.Join(got, ",") != "s1,s3,s2" {
+	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
 		t.Fatalf("alice's reply after s1 left ask_sessions = %v (present %v), want [s1 s3 s2]: s1 wrote the ask", got, present)
+	}
+	if replied := keyedRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Hold for a week.", "ask_id": askID,
+	}, "alice", "ask-sessions-v2-reply"); replied.Code != http.StatusCreated {
+		t.Fatalf("alice's /api/v2 reply: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
+		t.Fatalf("alice's /api/v2 reply ask_sessions = %v (present %v), want [s1 s3 s2]", got, present)
 	}
 
 	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -162,7 +196,7 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	}, "bob"); replied.Code != http.StatusCreated {
 		t.Fatalf("bob's reply: status=%d body=%s", replied.Code, replied.Body.String())
 	}
-	if got, present := askSessionsOf(t, latestCommentCreatedPayload(t, handler, issue.Key)); !present || len(got) != 0 {
+	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || len(got) != 0 {
 		t.Fatalf("a reply on a person's ask no session follows: ask_sessions = %v (present %v), want []", got, present)
 	}
 
@@ -171,35 +205,17 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	}, "alice"); root.Code != http.StatusCreated {
 		t.Fatalf("alice's comment: status=%d body=%s", root.Code, root.Body.String())
 	}
-	if got, present := askSessionsOf(t, latestCommentCreatedPayload(t, handler, issue.Key)); present {
+	if got, present := askSessionsInBothLogs(t, handler, issue.Key); present {
 		t.Fatalf("a comment outside an ask's thread carries ask_sessions %v, want none", got)
 	}
 }
 
-func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Approval followers", "A spec")
-	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s-architect"},
-	})
-	if response.Code != http.StatusCreated {
-		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
-	}
-	askID := decodeBody[struct {
-		Ask struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}](t, response).Ask.ID
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-architect" {
-		t.Fatalf("approval ask followers = %v, want [s-architect]", got)
-	}
-}
-
 func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Approval hand-back followers", "A spec")
@@ -259,10 +275,11 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 }
 
 func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
+	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Ask block followers", "Context\n")
@@ -277,24 +294,21 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
+	askID := testwait.UntilPolling(t, 10*time.Millisecond, "the typed ask block to settle into the inbox", func() (string, bool) {
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
 			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 		}
 		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-			if ask.BlockID == nil || *ask.BlockID != "block-ask" {
-				continue
+			if ask.BlockID != nil && *ask.BlockID == "block-ask" {
+				return ask.ID, true
 			}
-			if got := readAskFollowers(t, handler, ask.ID); strings.Join(got, ",") != "s-writer" {
-				t.Fatalf("ask block followers = %v, want [s-writer]", got)
-			}
-			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		return "", false
+	})
+	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-writer" {
+		t.Fatalf("ask block followers = %v, want [s-writer]", got)
 	}
-	t.Fatal("typed ask block did not settle into the inbox")
 }
 
 func followerRequest(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
@@ -310,6 +324,7 @@ func followerRequest(t *testing.T, handler http.Handler, method, target string, 
 }
 
 func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Self follow", "A spec")
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
@@ -326,9 +341,6 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 		t.Fatalf("bearer without a body: status=%d body=%s", noBody.Code, noBody.Body.String())
 	}
 
-	// The id the route records is the one bearerSessionActor answers, as sent, so an id with
-	// space around it names a writer that is not the path's session and is refused: nothing
-	// decides "this is my own session" from a trimmed copy of a value it then stores untrimmed.
 	padded := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": " s1"},
 	})
@@ -399,6 +411,7 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 }
 
 func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Human follow", "A spec")
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
@@ -461,5 +474,67 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	handler.ServeHTTP(badID, badAsk)
 	if badID.Code != http.StatusBadRequest || !strings.Contains(badID.Body.String(), `"code":"ASK_ID_INPUT"`) {
 		t.Fatalf("followers of a malformed ask id: status=%d body=%s", badID.Code, badID.Body.String())
+	}
+}
+
+func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "FOLV", "Followed", "# Spec\n\nA passage.")
+	askID := openAskAs(t, handler, issue.Key, "session-asker", "Which way?")
+	target := "/api/v2/asks/" + askID + "/followers/session-follower"
+	alter := func(t *testing.T, statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	alter(t, `alter table ask_followers rename column since to since_unread`)
+	failed := keyedRequest(t, handler, http.MethodPut, target, nil, "alice", "follow-read-back-1")
+	alter(t, `alter table ask_followers rename column since_unread to since`)
+	if failed.Code != http.StatusInternalServerError {
+		t.Fatalf("a follow whose answer could not be read answered %d %s, want 500", failed.Code, failed.Body.String())
+	}
+	if followers := readAskFollowers(t, handler, askID); slices.Contains(followers, "session-follower") {
+		t.Fatalf("a follow that answered 500 left the followers %v, want it rolled back", followers)
+	}
+	retried := keyedRequest(t, handler, http.MethodPut, target, nil, "alice", "follow-read-back-1")
+	if retried.Code != http.StatusOK || replayed(retried) {
+		t.Fatalf("the retry under the failed follow's key answered %d %s (replayed %v), want a follow of its own",
+			retried.Code, retried.Body.String(), replayed(retried))
+	}
+	answered := decodeBody[model.AskFollower](t, retried)
+	fresh := sessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID+"/followers", nil)
+	if fresh.Code != http.StatusOK {
+		t.Fatalf("read the followers: %d %s", fresh.Code, fresh.Body.String())
+	}
+	for _, follower := range decodeBody[askFollowersRead](t, fresh).Followers {
+		if follower.SessionID == "session-follower" {
+			if !follower.Since.Equal(answered.Since) {
+				t.Fatalf("the follow answered since %v, and a fresh read holds %v", answered.Since, follower.Since)
+			}
+			return
+		}
+	}
+	t.Fatalf("the follow answered %+v, and a fresh read of the followers holds no such follower", answered)
+}
+
+func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Approval followers", "A spec")
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s-architect"},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
+	}
+	askID := decodeBody[struct {
+		Ask struct {
+			ID string `json:"id"`
+		} `json:"ask"`
+	}](t, response).Ask.ID
+	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-architect" {
+		t.Fatalf("approval ask followers = %v, want [s-architect]", got)
 	}
 }

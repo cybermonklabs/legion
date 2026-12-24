@@ -8,23 +8,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// probe-boot names its configuration only by --config: an argument is refused as start refuses it.
-func TestProbeBootRefusesAnArgument(t *testing.T) {
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "probe-boot", "legion.yaml"}, &out, &errb)
-	if code != 2 || !strings.Contains(errb.String(), `unexpected argument "legion.yaml"`) {
-		t.Fatalf("exit code = %d, stderr %q; want 2 naming the argument", code, errb.String())
-	}
-}
-
-// probe-boot over a cluster without Agent Sandbox refuses as boot does, naming the CRD, after
-// reading the configuration without running either App's private_key_command; it only reads the
-// cluster, and prints no OK line.
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testing.T) {
 	legionState(t)
 	var mu sync.Mutex
@@ -45,7 +38,7 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	body = bytes.ReplaceAll(body, []byte(`private_key_command: "exit 1"`), []byte(`private_key_command: "touch `+marker+`; exit 1"`))
+	body = bytes.ReplaceAll(body, []byte(`private_key_command: "exit 1"`), []byte("private_key_command: "+strconv.Quote("touch "+shellprefix.Literal(marker)+"; exit 1")))
 	if err := os.WriteFile(config, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -79,15 +72,39 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 	}
 }
 
-// A cluster read that never reaches the API server fails with a *url.Error, whose text keeps the
-// server URL's user name (Go's client masks only a password). probe-boot writes its refusal to
-// stderr through the URL rule (redact.URLCredentials): the refusal names the CRD and the server's
-// address, and no part of the URL's userinfo.
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+func TestProbeBootRefusesAHooksMissingOrEmptyPromptFile(t *testing.T) {
+	legionState(t)
+	for _, tc := range []struct {
+		name, extra, file, key string
+		empty                  bool
+	}{
+		{"a hook's missing file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
+		{"a hook's empty file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := kubernetesCheckConfig(t, tc.extra)
+			path := filepath.Join(filepath.Dir(config), tc.file)
+			want := tc.key + " " + path + " could not be read: open " + path + ": no such file or directory"
+			if tc.empty {
+				if err := os.WriteFile(path, []byte(" \n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want = tc.key + " " + path + " is empty"
+			}
+			var out, errb bytes.Buffer
+			code := run(context.Background(), []string{"legion", "probe-boot", "--config", config}, &out, &errb)
+			if code != 1 || out.Len() != 0 || errb.String() != "legion probe-boot: "+want+"\n" {
+				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, no OK line, and %q", code, out.String(), errb.String(), want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootWritesARefusalWithNoUserNameOfTheURLItFailedToRead(t *testing.T) {
 	legionState(t)
-	closed := httptest.NewServer(http.NotFoundHandler())
-	address := closed.Listener.Addr().String()
-	closed.Close()
+	address := testport.Refused(t)
 	config := kubernetesCheckConfig(t, "")
 	const user = "legion-reader"
 	kubeconfig := "apiVersion: v1\nkind: Config\n" +

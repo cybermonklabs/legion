@@ -1,74 +1,158 @@
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import {
+  mentionDrawn,
+  type ReferenceReading,
+  referenceReading,
+  type WordsFormatting,
+  type WordsPiece,
+  wordsAreAddress,
+  wordsFormatting,
+} from "@legion/contracts/dispatch-mentions";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
-import { borderDefault } from "../../theme/classes";
-import { useReferencePath, useReferenceTarget } from "./reference-target";
+import { dispatchOrigins, hereHref } from "../../api/origins";
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { borderDefault } from "../../theme/shell-classes";
+import { isDocumentBlock } from "./block-reference";
+import type { TextExtent } from "./code-ranges";
+import { issueReferenceName } from "./issue-reference-name";
+import { isPartyRoute } from "./party-references";
+import { showReferenceEllipsis } from "./reference-punctuation";
+import { ReferenceReadsHeld } from "./reference-reads-held";
+import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
-  buildReferencePath,
   type DispatchReferenceRoute,
+  issueOfRoute,
   nodeRouteFromHref,
+  referenceHref,
   referenceRouteFromHref,
+  shortForm,
 } from "./routes";
-import { readTextReferences, type TextReferenceFacts } from "./text-references";
+import {
+  SEARCH_HIGHLIGHT_ATTRIBUTE,
+  SEARCH_HIGHLIGHT_SELECTOR,
+  SearchHighlightClassName,
+} from "./search-highlight";
+import { readTextReferences, type TextReference, type TextReferenceFacts } from "./text-references";
 
-export interface ReferenceAnchor {
-  /** The element the `RefLink` portal renders into: the `<a>` itself, or whatever a surface put
-   *  in its place (`MarkdownPreview` keeps no link inside the link it sits in). */
-  readonly anchor: HTMLElement;
-  readonly key: string;
-  readonly route: DispatchReferenceRoute;
-  /** The words the anchor showed before they were cleared for the portal: a bare reference's
-   *  `dispatch://…`, or the text a Markdown link gave it. */
-  readonly text: string;
+export interface WordStretch {
+  readonly start: number;
+  readonly end: number;
 }
 
-/** The 40 px square a picture shows as beside its title, wherever a line holds it: the Artifacts
- *  tab's thumbnail. `not-prose` keeps Markdown's figure margins off it. */
+const NO_STRETCHES: readonly WordStretch[] = [];
+
+export const WordedLinksMarked = createContext(true);
+
+export interface ReferenceAnchor {
+  readonly anchor: HTMLElement;
+  readonly host: HTMLElement;
+  readonly key: string;
+  readonly route: DispatchReferenceRoute;
+  readonly text: string;
+  readonly reads: ReferenceReading;
+  readonly address: boolean;
+  readonly marked: readonly WordStretch[];
+  readonly wordsKept: boolean;
+}
+
 export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
 
-/** What a rendered body's text may be linked to: what is already known about the body
- * (`TextReferenceFacts`, the issue keys that exist, its document's question map and the items
- * its id prefixes resolved to) and the references its own source cites. A candidate the rendered
- * text holds but the source does not - the `#q2` of an escaped `\#q2`, whose backslash markdown
- * drops, or the `&#35;q2` a numeric reference writes - names nothing, so the set is what the
- * link pass is held to. */
 export interface ReferenceLinking {
   readonly facts: TextReferenceFacts;
   readonly cited: ReadonlySet<string>;
 }
 
-/** Portal content for an inline reference anchor: the resolved title once
- * `useReferenceTarget` has it, the words the author wrote until then (and for a target that is
- * missing or unreadable, which never resolves), and beside it the picture's thumbnail when the
- * reference names an image artifact. It shows no document text, so it reads none. A thumbnail
- * the browser cannot draw (a pinned version the server does not serve) is dropped, leaving the
- * title alone, so a stale or hand-written reference never shows a broken-image glyph. When the
- * element it renders into is a link, its href follows `useReferencePath`, which a pinned block of
- * a spec resolves only once its issue's summary is read. */
 export function RefLink({
+  address,
   anchor,
+  marked = NO_STRETCHES,
+  reads,
   route,
   text,
+  wordsKept = false,
 }: {
+  address: boolean;
   anchor?: HTMLElement;
+  marked?: readonly WordStretch[];
+  reads: ReferenceReading;
   route: DispatchReferenceRoute;
-  /** The words the anchor showed before they were cleared for this portal: the reference as the
-   *  author wrote it, or a Markdown link's own text. */
   text: string;
+  wordsKept?: boolean;
 }): ReactNode {
-  const { picture, title } = useReferenceTarget(route, { text: false });
-  const path = useReferencePath(route);
+  const held = useContext(ReferenceReadsHeld);
+  const target = useReferenceTarget(route, { text: false });
+  const { known, missing, picture, status, title } = target;
+  const documentBlock = isDocumentBlock(route);
+  const label = useReferenceLabel(
+    reads === "words" && !documentBlock ? undefined : route,
+    target,
+    address
+  );
+  const href = useReferenceHref(route);
   useLayoutEffect(() => {
-    if (anchor instanceof HTMLAnchorElement) {
-      anchor.setAttribute("href", path);
+    if (anchor instanceof HTMLAnchorElement && href !== undefined && !missing) {
+      anchor.setAttribute("href", href);
     }
-  }, [anchor, path]);
-  // The address that failed, not a flag: a plain reference names the latest version, so a version
-  // uploaded since gets its own load instead of inheriting the last one's failure.
+  }, [anchor, href, missing]);
+  useLayoutEffect(() => {
+    if (anchor === undefined || !missing) {
+      return;
+    }
+    return unlinkMissingReference(anchor);
+  }, [anchor, missing]);
+  const wordedMarked = useContext(WordedLinksMarked);
+  const issueKey = issueOfRoute(route);
+  const issue: IssueMark | undefined =
+    issueKey === undefined ||
+    missing ||
+    title === undefined ||
+    status === undefined ||
+    (reads === "words" && !wordedMarked)
+      ? undefined
+      : {
+          key: issueKey,
+          label: reads === "words" ? undefined : issueReferenceName(issueKey, status, title),
+          status,
+        };
+  const drawnText =
+    reads === "words" || missing
+      ? text
+      : reads === "mention"
+        ? mentionDrawn({ known, title: label.text }, shortForm(route))
+        : issueKey !== undefined
+          ? (issue?.key ?? text)
+          : (label.text ?? text);
+  const endsInEllipsis = (drawnText ?? text).endsWith("…");
+  useLayoutEffect(() => {
+    if (anchor === undefined || !endsInEllipsis) return;
+    return () => showReferenceEllipsis(anchor, false);
+  }, [anchor, endsInEllipsis]);
+  useLayoutEffect(() => {
+    if (anchor !== undefined && endsInEllipsis) showReferenceEllipsis(anchor, true);
+  });
   const [failedPicture, setFailedPicture] = useState<string>();
+  const named =
+    reads === "words" || missing
+      ? undefined
+      : reads === "mention"
+        ? drawnText
+        : issueKey !== undefined
+          ? issue?.key
+          : label.text === undefined
+            ? undefined
+            : drawnName(label.text, label.deleted);
+  const issueLabel = issue?.label;
+  useLayoutEffect(() => {
+    if (anchor === undefined || issueLabel === undefined) {
+      return;
+    }
+    anchor.setAttribute("aria-label", issueLabel);
+    return () => anchor.removeAttribute("aria-label");
+  }, [anchor, issueLabel]);
   return (
     <>
-      {picture === undefined || picture === failedPicture ? null : (
+      {held || picture === undefined || picture === failedPicture ? null : (
         <>
           <img
             alt=""
@@ -79,74 +163,282 @@ export function RefLink({
           />{" "}
         </>
       )}
-      {/* An issue reads as its key then its title, as the project's issues table writes a key
-          beside one (`project/IssuesTable.tsx`), so the link's accessible name is `CORE-12 Fix the
-          thing`. Until the title resolves, and for an issue the reader cannot read, the words
-          the author wrote stand. */}
-      {title === undefined ? (
-        text
-      ) : route.kind === "issue" ? (
+      {reads === "words" &&
+      documentBlock &&
+      !missing &&
+      label.deleted &&
+      label.text !== undefined ? (
         <>
-          <span className="font-semibold whitespace-nowrap">{route.key}</span> {title}
+          {drawnName(label.text, true)}
+          {" · "}
         </>
-      ) : (
-        title
-      )}
+      ) : null}
+      <IssueMarked issue={issue}>
+        {wordsKept ? null : named === undefined ? (
+          markedWords(text, marked)
+        ) : marked.length > 0 ? (
+          <SearchMark>{named}</SearchMark>
+        ) : (
+          named
+        )}
+      </IssueMarked>
     </>
   );
 }
 
-const excludedRefAncestorTags: Record<string, true> = { A: true, CODE: true, PRE: true };
-
-function isInsideExcludedAncestor(node: Node, root: Node): boolean {
-  for (
-    let current = node.parentNode;
-    current !== null && current !== root;
-    current = current.parentNode
-  ) {
-    if (current instanceof HTMLElement && excludedRefAncestorTags[current.tagName] === true) {
-      return true;
-    }
-  }
-  return false;
+interface IssueMark {
+  readonly key: string;
+  readonly label: string | undefined;
+  readonly status: string;
 }
 
-/**
- * Wraps every reference root's text writes into a real `<a>`, so `collectReferenceAnchors` can
- * then resolve it like any other link: a `dispatch://` reference or a dashboard address, an
- * issue key on its own, and a `#` and a question block's id. The one reader decides
- * (`text-references.ts`), and only where it says the reference resolved: an unknown key, an
- * unknown question and a prefix no item was found for stay the words the author wrote, with no
- * link to click and no hover trigger. The anchor's href is the reference as resolved, so a
- * prefix links to the whole id it names.
- *
- * Text already inside a link, inline code span, or code block is left alone (its ancestor
- * already parsed as a distinct node, so there is no need to re-tokenize raw Markdown to find
- * code/link boundaries by hand): the server indexes a key, a `#id` and a reference in code, and
- * no renderer links one there. A bare `http(s)://` dashboard URL needs no pass of its own in
- * practice - remark-gfm autolinks it into a real link mark during Markdown parsing - but is read
- * here too wherever it reaches the page as text.
- *
- * What a body's rendered text holds is not always what its source held: Markdown drops the
- * backslash of an escaped `\#q2` and resolves the `&#35;` that writes a `#`. So a candidate
- * links only while the body's own source cites it (`ReferenceLinking.cited`), which is what the
- * server indexed for the same body.
- */
-export function linkifyDispatchRefs(root: HTMLElement, { cited, facts }: ReferenceLinking): void {
+function IssueMarked({
+  children,
+  issue,
+}: {
+  children: ReactNode;
+  issue: IssueMark | undefined;
+}): ReactNode {
+  if (issue === undefined) {
+    return children;
+  }
+  const mark = <StatusGlyph status={issue.status} />;
+  return issue.label === undefined ? (
+    <>
+      {mark} {children}
+    </>
+  ) : (
+    <span className="whitespace-nowrap">
+      {mark} {children}
+    </span>
+  );
+}
+
+function drawnName(label: string, deleted: boolean): ReactNode {
+  return deleted ? (
+    <span className="italic" data-post-deleted="">
+      {label}
+    </span>
+  ) : (
+    label
+  );
+}
+
+function SearchMark({ children }: { children: ReactNode }): ReactNode {
+  const className = useContext(SearchHighlightClassName);
+  return (
+    <mark
+      {...{ [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" }}
+      className={className === "" ? undefined : className}
+    >
+      {children}
+    </mark>
+  );
+}
+
+function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
+  if (marked.length === 0) {
+    return text;
+  }
+  const drawn: ReactNode[] = [];
+  let from = 0;
+  for (const { end, start } of marked) {
+    if (from < start) {
+      drawn.push(text.slice(from, start));
+    }
+    drawn.push(<SearchMark key={start}>{text.slice(start, end)}</SearchMark>);
+    from = end;
+  }
+  if (from < text.length) {
+    drawn.push(text.slice(from));
+  }
+  return drawn;
+}
+
+const LINK_ATTRIBUTES = ["href", "data-dispatch-ref", "data-dispatch-href", "data-markdown-link"];
+
+function unlinkMissingReference(anchor: HTMLElement): () => void {
+  const saved = LINK_ATTRIBUTES.flatMap((name) => {
+    const value = anchor.getAttribute(name);
+    return value === null ? [] : [[name, value] as const];
+  });
+  const reference =
+    anchor.getAttribute("data-dispatch-ref") ?? anchor.getAttribute("data-dispatch-href") ?? "";
+  for (const name of LINK_ATTRIBUTES) {
+    anchor.removeAttribute(name);
+  }
+  anchor.setAttribute("data-dispatch-missing", reference);
+  return () => {
+    anchor.removeAttribute("data-dispatch-missing");
+    for (const [name, value] of saved) {
+      anchor.setAttribute(name, value);
+    }
+  };
+}
+
+const excludedRefAncestorTags: Record<string, true> = { A: true, CODE: true, PRE: true };
+
+function linkPassReads(node: Node, root: Node): boolean {
+  for (let current: Node | null = node; current !== null && current !== root; ) {
+    if (current instanceof HTMLElement && excludedRefAncestorTags[current.tagName] === true) {
+      return false;
+    }
+    current = current.parentNode;
+  }
+  return true;
+}
+
+function namedWithoutPage(route: DispatchReferenceRoute): boolean {
+  return route.kind === "person";
+}
+
+function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
+  return (
+    reference.reference !== undefined &&
+    cited.has(reference.reference) &&
+    (reference.route === undefined ||
+      referenceHref(reference.route) !== undefined ||
+      namedWithoutPage(reference.route))
+  );
+}
+
+interface RunPiece {
+  readonly node: ChildNode;
+  readonly text: string;
+  readonly marked: boolean;
+}
+
+function runPiece(node: ChildNode): RunPiece | undefined {
+  if (node instanceof Text) {
+    return { marked: false, node, text: node.data };
+  }
+  if (
+    node instanceof HTMLElement &&
+    node.matches(SEARCH_HIGHLIGHT_SELECTOR) &&
+    Array.from(node.childNodes).every((child) => child instanceof Text)
+  ) {
+    return { marked: true, node, text: node.textContent ?? "" };
+  }
+  return undefined;
+}
+
+function referenceLink(reference: TextReference, ...words: Node[]): HTMLAnchorElement {
+  const anchor = document.createElement("a");
+  anchor.setAttribute("href", reference.reference ?? "");
+  anchor.setAttribute("data-dispatch-bare", reference.form);
+  anchor.append(...words);
+  return anchor;
+}
+
+function linkMarkedReferences(root: HTMLElement, linking: ReferenceLinking): void {
+  if (root.querySelector(SEARCH_HIGHLIGHT_SELECTOR) === null) {
+    return;
+  }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const containers: HTMLElement[] = [root];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node instanceof HTMLElement && linkPassReads(node, root)) {
+      containers.push(node);
+    }
+  }
+  for (const container of containers) {
+    let run: RunPiece[] = [];
+    for (const child of Array.from(container.childNodes)) {
+      const piece = runPiece(child);
+      if (piece === undefined) {
+        linkRunReferences(container, run, child, linking);
+        run = [];
+      } else {
+        run.push(piece);
+      }
+    }
+    linkRunReferences(container, run, null, linking);
+  }
+}
+
+function linkRunReferences(
+  container: HTMLElement,
+  run: readonly RunPiece[],
+  next: ChildNode | null,
+  { cited, facts }: ReferenceLinking
+): void {
+  if (!run.some((piece) => piece.marked)) {
+    return;
+  }
+  let length = 0;
+  const placed = run.map((piece) => {
+    const start = length;
+    length += piece.text.length;
+    return { end: length, piece, start };
+  });
+  const text = run.map((piece) => piece.text).join("");
+  const linked = readTextReferences(text, facts).references.filter(
+    (reference) =>
+      linksReference(reference, cited) &&
+      placed.some(
+        ({ end, piece, start }) => piece.marked && start < reference.end && reference.start < end
+      )
+  );
+  if (linked.length === 0) {
+    return;
+  }
+  const piecesOf = (from: number, to: number): Node[] =>
+    placed.flatMap(({ end, piece, start }) => {
+      const cutStart = Math.max(from, start);
+      const cutEnd = Math.min(to, end);
+      if (cutStart >= cutEnd) {
+        return [];
+      }
+      if (cutStart === start && cutEnd === end) {
+        return [piece.node];
+      }
+      const words = document.createTextNode(piece.text.slice(cutStart - start, cutEnd - start));
+      if (!piece.marked) {
+        return [words];
+      }
+      const mark = piece.node.cloneNode(false);
+      mark.appendChild(words);
+      return [mark];
+    });
+  const fragment = document.createDocumentFragment();
+  let from = 0;
+  for (const reference of linked) {
+    fragment.append(
+      ...piecesOf(from, reference.start),
+      referenceLink(reference, ...piecesOf(reference.start, reference.end))
+    );
+    from = reference.end;
+  }
+  fragment.append(...piecesOf(from, text.length));
+  for (const { node } of run) {
+    if (node.parentNode === container) {
+      node.remove();
+    }
+  }
+  container.insertBefore(fragment, next);
+}
+
+export function linkifyDispatchRefs(
+  root: HTMLElement,
+  linking: ReferenceLinking,
+  extent: TextExtent = {}
+): void {
+  const { cited, facts } = linking;
   if (cited.size === 0) {
     return;
   }
+  linkMarkedReferences(root, linking);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const candidates: Text[] = [];
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (node instanceof Text && !isInsideExcludedAncestor(node, root)) {
+    if (node instanceof Text && linkPassReads(node, root)) {
       candidates.push(node);
     }
   }
   for (const textNode of candidates) {
     const value = textNode.data;
-    const found = readTextReferences(value, facts).references.filter(
-      (reference) => reference.reference !== undefined && cited.has(reference.reference)
+    const found = readTextReferences(value, facts, extent).references.filter((reference) =>
+      linksReference(reference, cited)
     );
     if (found.length === 0) {
       continue;
@@ -155,10 +447,7 @@ export function linkifyDispatchRefs(root: HTMLElement, { cited, facts }: Referen
     let lastIndex = 0;
     for (const reference of found) {
       fragment.appendChild(document.createTextNode(value.slice(lastIndex, reference.start)));
-      const anchor = document.createElement("a");
-      anchor.setAttribute("href", reference.reference ?? "");
-      anchor.textContent = reference.text;
-      fragment.appendChild(anchor);
+      fragment.appendChild(referenceLink(reference, document.createTextNode(reference.text)));
       lastIndex = reference.end;
     }
     fragment.appendChild(document.createTextNode(value.slice(lastIndex)));
@@ -166,74 +455,169 @@ export function linkifyDispatchRefs(root: HTMLElement, { cited, facts }: Referen
   }
 }
 
-/**
- * Whether an anchor's target is a URL its author left as text: what GFM autolinks, a bare
- * `https://…` (a bare `www.…`, whose target gains `http://`) or one in angle brackets
- * (`<dispatch://…>` too), and the anchor `linkifyDispatchRefs` wraps around a bare
- * `dispatch://…`, all show their target as their words. A Markdown link whose words are its own
- * target (`[dispatch://X](dispatch://X)`, the form a document stores an autolink in) reads the
- * same, and is the same text to the server. `target` is the anchor's own target: Proof's
- * serializer moves a `dispatch://` target into `data-dispatch-href` and empties `href`.
- */
-function isTextUrl(target: string, text: string): boolean {
-  return target === text || target === `http://${text}`;
+const WORD_FORMATTING = "em, strong, del";
+const WORD_FORMATTING_OR_CODE = `${WORD_FORMATTING}, code`;
+
+function addressOf(anchor: Element): string | null {
+  return anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href");
 }
 
-/**
- * Finds every already-rendered `<a>` in root whose href is a dispatch:// reference or a
- * same-origin dashboard path — a link `linkifyDispatchRefs` just inserted, an ordinary Markdown
- * link a user wrote by hand, or a bare `http(s)://` URL remark-gfm autolinked — rewrites its href
- * to the SPA route via `buildReferencePath`, and clears its text so the caller can
- * portal a `RefLink` in to render the resolved title. A URL its author left as text
- * (`isTextUrl`) is read as the server's `text.Extract` reads text (`referenceRouteFromHref`): one
- * whose block is past the bounds the index keys names its document, as the server cites it; an
- * `http(s)://` one past them stays the link it is; and a `dispatch://` one that names nothing
- * becomes its words as plain text, as a bare one already renders, with no link to click and no
- * hover trigger. A link its author wrote names its target explicitly, and drawing or opening it
- * is a read, so its href is read as the server reads a request (`nodeRouteFromHref`), whatever the
- * length of its names. An external link, or an author's href that fails to parse as a reference,
- * is left untouched, and so is a picture's link (`data-dispatch-picture`, the engine's
- * `pictureSerializer`), whose content is a `DispatchPicture` rather than a title.
- *
- * `@legion/proof-editor`'s Markdown link serializer sanitizes a `dispatch://` href to `""`
- * (Milkdown's link sanitizer only allows http/https/mailto/tel/ftp — a document strangers can
- * edit should never render an attacker-chosen non-http scheme as a clickable href), but tags the
- * anchor with `data-dispatch-href` carrying the original target. `linkifyDispatchRefs`'s own
- * freshly-wrapped anchors, and a same-origin dashboard URL a remark-gfm autolinked, still carry
- * their real value in `href` — `data-dispatch-href` takes priority when present.
- */
-export function collectReferenceAnchors(
-  root: HTMLElement,
-  appOrigin: string = window.location.origin
-): ReferenceAnchor[] {
+function adjoinsItsLink(
+  anchor: HTMLAnchorElement,
+  side: "nextSibling" | "previousSibling"
+): boolean {
+  let node: Node = anchor;
+  while (node[side] === null && node.parentElement?.matches(WORD_FORMATTING_OR_CODE) === true) {
+    node = node.parentElement;
+  }
+  let beside = node[side];
+  if (beside instanceof HTMLBRElement) {
+    beside = beside[side];
+  }
+  while (beside instanceof HTMLElement && beside.matches(WORD_FORMATTING_OR_CODE)) {
+    beside = side === "nextSibling" ? beside.firstChild : beside.lastChild;
+  }
+  return beside instanceof HTMLAnchorElement && addressOf(beside) === addressOf(anchor);
+}
+
+function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFormatting {
+  if (adjoinsItsLink(anchor, "previousSibling") || adjoinsItsLink(anchor, "nextSibling")) {
+    return "mixed";
+  }
+  const pieces: WordsPiece[] = [];
+  const walker = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node.textContent === "") {
+      continue;
+    }
+    const formatting: string[] = [];
+    let code = false;
+    for (
+      let holder = node.parentElement;
+      holder !== null && holder !== root;
+      holder = holder.parentElement
+    ) {
+      if (holder.tagName === "CODE") {
+        code = true;
+      } else if (holder.matches(WORD_FORMATTING)) {
+        formatting.push(holder.tagName);
+      }
+    }
+    pieces.push({ code, formatting: [...new Set(formatting)].sort().join(" ") });
+  }
+  return wordsFormatting(pieces);
+}
+
+function portalHost(
+  link: HTMLElement,
+  keepWords: boolean
+): { host: HTMLElement; wordsKept: boolean } {
+  let reached = link;
+  while (reached.childNodes.length === 1) {
+    const only = reached.firstChild;
+    if (!(only instanceof HTMLElement && only.matches(WORD_FORMATTING_OR_CODE))) {
+      break;
+    }
+    reached = only;
+  }
+  const mixed = reached.querySelector(WORD_FORMATTING_OR_CODE) !== null;
+  if (!keepWords && !mixed) {
+    reached.replaceChildren();
+    return { host: reached, wordsKept: false };
+  }
+  const opening = document.createElement("span");
+  (mixed ? link : reached).prepend(opening);
+  return { host: opening, wordsKept: true };
+}
+
+export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
+  const appOrigins = dispatchOrigins();
   const targets: ReferenceAnchor[] = [];
-  let index = 0;
-  for (const anchor of root.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")) {
-    const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href");
+  const anchors = Array.from(
+    root.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")
+  );
+  const formatting = anchors.map((anchor) => anchorFormatting(anchor, root));
+  for (const [position, anchor] of anchors.entries()) {
+    const href = addressOf(anchor);
     if (href === null) {
       continue;
     }
     const text = anchor.textContent ?? "";
-    const textUrl = isTextUrl(href, text);
+    const bare = anchor.getAttribute("data-dispatch-bare");
+    const textUrl = wordsAreAddress(text, href);
     const route = textUrl
-      ? referenceRouteFromHref(href, appOrigin)
-      : nodeRouteFromHref(href, appOrigin);
+      ? referenceRouteFromHref(href, appOrigins)
+      : nodeRouteFromHref(href, appOrigins);
     if (route === undefined) {
-      // A `dispatch://` URL left as text that cites nothing - past the bounds the index keys -
-      // is the text it is, as a bare one past them already renders (`linkifyDispatchRefs`):
-      // Proof's serializer left it `href=""` and `data-dispatch-href`, which would click to the
-      // current page and open a hover card for a reference the server never recorded.
-      if (textUrl && href.startsWith("dispatch://")) {
-        anchor.replaceWith(document.createTextNode(text));
+      if (href.startsWith("dispatch://")) {
+        anchor.replaceWith(...anchor.childNodes);
+        continue;
+      }
+      const shown = anchor.getAttribute("href") ?? "";
+      const here = hereHref(shown);
+      if (here !== shown) {
+        anchor.setAttribute("href", here);
       }
       continue;
     }
-    anchor.setAttribute("href", buildReferencePath(route));
+    const reads = referenceReading({
+      address: href,
+      party: isPartyRoute(route),
+      words: bare === null ? text : undefined,
+      wordsFormatting: formatting[position],
+    });
     const reference = buildDispatchReference(route);
-    anchor.setAttribute("data-dispatch-ref", reference);
-    anchor.replaceChildren();
-    targets.push({ anchor, key: `${reference}:${index}`, route, text });
-    index += 1;
+    const marked = markedStretches(anchor);
+    const path = referenceHref(route);
+    if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
+      anchor.replaceWith(...anchor.childNodes);
+      continue;
+    }
+    let link: HTMLElement = anchor;
+    if (path === undefined) {
+      link = document.createElement("span");
+      link.append(...anchor.childNodes);
+      anchor.replaceWith(link);
+    } else {
+      anchor.setAttribute("href", path);
+      anchor.setAttribute("data-dispatch-ref", reference);
+    }
+    const { host, wordsKept } = portalHost(link, reads === "words");
+    targets.push({
+      address: bare === null || bare === "address",
+      anchor: link,
+      host,
+      key: `${reference}:${targets.length}`,
+      marked,
+      reads,
+      route,
+      text,
+      wordsKept,
+    });
   }
   return targets;
+}
+
+function markedStretches(anchor: HTMLElement): readonly WordStretch[] {
+  if (anchor.querySelector(SEARCH_HIGHLIGHT_SELECTOR) === null) {
+    return NO_STRETCHES;
+  }
+  const stretches: { start: number; end: number }[] = [];
+  const walker = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
+  let offset = 0;
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const start = offset;
+    offset += node.textContent?.length ?? 0;
+    const mark = node.parentElement?.closest(SEARCH_HIGHLIGHT_SELECTOR);
+    if (offset === start || mark === null || mark === undefined) {
+      continue;
+    }
+    const last = stretches.at(-1);
+    if (last !== undefined && last.end === start) {
+      last.end = offset;
+    } else {
+      stretches.push({ end: offset, start });
+    }
+  }
+  return stretches;
 }

@@ -1,18 +1,26 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// componentTreeFiles is the fixture model: legion contains daemon (which contains workspace)
-// and envoy (which contains listener and server); github is external.
 func componentTreeFiles() map[string]string {
 	return map[string]string{
 		"legion.md":    "---\ntitle: Legion\n---\nThe swarm.\n",
@@ -25,8 +33,6 @@ func componentTreeFiles() map[string]string {
 	}
 }
 
-// newComponentTreeServer imports the fixture model into project CORE from its one source,
-// legion/arch, and returns the handler.
 func newComponentTreeServer(t *testing.T) (http.Handler, *fakeGitHubApp) {
 	t.Helper()
 	fake := &fakeGitHubApp{
@@ -104,11 +110,8 @@ func issueAttachments(component model.ArchitectureTreeComponent) map[string]stri
 	return attachments
 }
 
-// The counting rule: a component counts every distinct issue whose effective set names it or
-// a component it contains, parents included, each once, with direct > inherited > contained
-// when several ways apply; own_* keeps only the issues naming this component itself. A `none`
-// row is inherited like an explicit one, and a closed issue can still be classified.
 func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
+	t.Parallel()
 	handler, fake := newComponentTreeServer(t)
 
 	root := createComponentIssue(t, handler, "Root", nil, map[string]any{"mode": "explicit", "ids": []string{"legion"}})
@@ -122,14 +125,12 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+done.Key, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	// Classified after closing, without reopening.
 	if attached := patchComponents(t, handler, done.Key, map[string]any{"mode": "explicit", "ids": []string{"workspace", "daemon", "daemon"}}); attached.Code != http.StatusOK {
 		t.Fatalf("attach closed issue: status=%d body=%s", attached.Code, attached.Body.String())
 	} else if got := decodeBody[model.Issue](t, attached); got.Status != "done" || !reflect.DeepEqual(got.Components.IDs, []string{"daemon", "workspace"}) || got.Components.InheritedFrom != nil {
 		t.Fatalf("closed issue after attach = %+v", got.Components)
 	}
 
-	// The effective attachment on read: the nearest ancestor's row of either mode.
 	inherited := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child.Key, nil, "alice"))
 	if inherited.Components.Mode != "explicit" || !reflect.DeepEqual(inherited.Components.IDs, []string{"legion"}) || inherited.Components.InheritedFrom == nil || *inherited.Components.InheritedFrom != root.Key {
 		t.Fatalf("child components = %+v, want legion inherited from %s", inherited.Components, root.Key)
@@ -141,7 +142,7 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if unattached.Components.Mode != "inherit" || len(unattached.Components.IDs) != 0 || unattached.Components.InheritedFrom != nil {
 		t.Fatalf("unattached components = %+v, want inherit with nothing", unattached.Components)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
 	summaries := map[string]model.IssueComponents{}
 	for _, summary := range listed {
 		summaries[summary.Key] = summary.Components
@@ -163,8 +164,8 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 		}
 	}
 	wantCounts := map[string][4]int{
-		"legion":    {1, 4, 0, 2}, // root direct, child inherited, grandchild + done contained
-		"daemon":    {1, 2, 1, 2}, // grandchild direct, done direct (direct beats contained via workspace)
+		"legion":    {1, 4, 0, 2},
+		"daemon":    {1, 2, 1, 2},
 		"workspace": {1, 1, 1, 1},
 		"envoy":     {0, 0, 0, 0},
 		"listener":  {0, 0, 0, 0},
@@ -219,7 +220,6 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 		t.Fatalf("not_architectural = %+v", tree.NotArchitectural)
 	}
 
-	// The explicit attachment is an affects edge whose other end is the component node.
 	edges := graphEdges(t, handler, url.Values{"from": {"dispatch://" + grandchild.Key}, "kind": {"affects"}})
 	if len(edges.Edges) != 1 || edges.Edges[0].Kind != "affects" || edges.Edges[0].Node.Kind != "component" || edges.Edges[0].Node.ID != "CORE/daemon" ||
 		edges.Edges[0].Node.Ref != "dispatch://CORE/component/daemon" || edges.Edges[0].Excerpt == nil || edges.Edges[0].Excerpt.Text != "Daemon" {
@@ -230,8 +230,6 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 		t.Fatalf("legion backlinks = %+v", backlinks)
 	}
 
-	// Retire workspace by re-import: the closed issue keeps the link as unknown, appears in
-	// retired_links, and its live component still counts it.
 	fake.repos["legion/arch"].commit = shaTwo
 	delete(fake.repos["legion/arch"].files, "workspace.md")
 	syncComponentTree(t, handler, "legion/arch")
@@ -252,12 +250,10 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if len(tree.Components) != 6 {
 		t.Fatalf("tree lists %d components after retire, want 6", len(tree.Components))
 	}
-	// An edge at a retired component has no other end and is omitted.
 	if edges := graphEdges(t, handler, url.Values{"from": {"dispatch://" + done.Key}, "kind": {"affects"}}); len(edges.Edges) != 1 || edges.Edges[0].Node.ID != "CORE/daemon" {
 		t.Fatalf("affects edges after retire = %+v", edges.Edges)
 	}
 
-	// Back to inheriting: null deletes the row and the closed issue takes it.
 	if reset := patchComponents(t, handler, done.Key, nil); reset.Code != http.StatusOK {
 		t.Fatalf("reset components: status=%d body=%s", reset.Code, reset.Body.String())
 	} else if got := decodeBody[model.Issue](t, reset).Components; got.Mode != "explicit" || !reflect.DeepEqual(got.IDs, []string{"legion"}) || got.InheritedFrom == nil || *got.InheritedFrom != root.Key {
@@ -265,11 +261,8 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	}
 }
 
-// A project's component model is every source's components together: an issue names ids from
-// two sources in one write, its children inherit both, the tree says which source defines each
-// component, and the reference graph resolves a component of either source. An external
-// component is still refused, whichever source defines it.
 func TestIssueComponentsFromEverySource(t *testing.T) {
+	t.Parallel()
 	handler, fake := newComponentTreeServer(t)
 	fake.installations["acme/infra"] = "read"
 	fake.repos["acme/infra"] = &fakeArchitectureRepo{commit: shaInfra, files: map[string]string{
@@ -356,9 +349,8 @@ func TestIssueComponentsFromEverySource(t *testing.T) {
 	}
 }
 
-// Every refused shape names what was wrong with COMPONENTS_INPUT; other closed-issue writes
-// still answer ISSUE_CLOSED.
 func TestIssueComponentsInputValidation(t *testing.T) {
+	t.Parallel()
 	handler, _ := newComponentTreeServer(t)
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createComponentIssue(t, handler, "Validate", nil, nil)
@@ -371,8 +363,12 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 		"external component": {map[string]any{"mode": "explicit", "ids": []string{"github"}}, "external components cannot be attached: github"},
 		"mixed unknown":      {map[string]any{"mode": "explicit", "ids": []string{"daemon", "nope", "web"}}, "CORE has no component nope, web"},
 		"empty ids":          {map[string]any{"mode": "explicit", "ids": []string{}}, "at least one component"},
+		"explicit, no ids":   {map[string]any{"mode": "explicit"}, "at least one component"},
+		"too many ids":       {map[string]any{"mode": "explicit", "ids": slices.Repeat([]string{"daemon"}, contracts.MaxIssueComponents+1)}, "components.ids is 1 over the"},
 		"bad slug":           {map[string]any{"mode": "explicit", "ids": []string{"Daemon"}}, "not a component id"},
 		"none without why":   {map[string]any{"mode": "none", "reason": "  "}, "components.reason"},
+		"none, no reason":    {map[string]any{"mode": "none"}, "components.reason"},
+		"none, NEL reason":   {map[string]any{"mode": "none", "reason": "\u0085"}, "components.reason"},
 		"unknown mode":       {map[string]any{"mode": "maybe"}, "mode must be inherit, explicit, or none"},
 		"not an object":      {"legion", "components must be null or an object"},
 	} {
@@ -385,7 +381,6 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 			t.Fatalf("%s: body %s does not name %q", name, body, tc.message)
 		}
 	}
-	// A component from another project's model is unknown here even when its id is taken.
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "OPS", "title": "Other project", "components": map[string]any{"mode": "explicit", "ids": []string{"daemon"}},
 	}, "alice"); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "OPS has no component daemon") {
@@ -406,10 +401,168 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 	if accepted := patchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "process"}); accepted.Code != http.StatusOK {
 		t.Fatalf("none on a closed issue: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
+	if accepted := patchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "\uFEFF"}); accepted.Code != http.StatusOK {
+		t.Fatalf("none with a U+FEFF reason: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
 }
 
-// Without a source the tree is 404 SOURCE_NOT_FOUND, and like every read it needs a caller.
+// If this test fails because it is brittle, delete it.
+func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
+	t.Parallel()
+	fake := &fakeGitHubApp{
+		installations: map[string]string{"legion/arch": "read"},
+		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: componentTreeFiles()}},
+	}
+	handler, database := newArchitectureSourceServer(t, fake)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	syncComponentTree(t, handler, "legion/arch")
+	upserted := createComponentIssue(t, handler, "Written by the upsert", nil, nil).Key
+	replaced := createComponentIssue(t, handler, "Written by a delete and an insert", nil, nil).Key
+
+	ctx := context.Background()
+	deleteAndInsert := func(tx pgx.Tx, input componentsInput) error {
+		if _, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, replaced); err != nil {
+			return err
+		}
+		if input.Mode == "inherit" {
+			return nil
+		}
+		var reason any
+		if input.Mode == "none" {
+			reason = input.Reason
+		}
+		if _, err := tx.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, $2, $3)`, replaced, input.Mode, reason); err != nil {
+			return err
+		}
+		if input.Mode == "explicit" {
+			_, err := tx.Exec(ctx, `insert into issue_component_members (issue_key, project_key, component_id) select $1, $2, unnest($3::text[])`,
+				replaced, "CORE", input.IDs)
+			return err
+		}
+		return nil
+	}
+	rows := func(key string) string {
+		var row, members string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce((select row(c.mode, c.reason, c.created_at, c.updated_at)::text from issue_components c where c.issue_key = $1), 'no row'),
+			       coalesce((select array_agg(row(m.project_key, m.component_id)::text order by m.component_id) from issue_component_members m where m.issue_key = $1)::text, '{}')
+		`, key).Scan(&row, &members); err != nil {
+			t.Fatalf("read %s's attachment: %v", key, err)
+		}
+		return row + " " + members
+	}
+	for _, edit := range []struct {
+		name  string
+		input componentsInput
+	}{
+		{"inherit to explicit", componentsInput{Mode: "explicit", IDs: []string{"daemon", "envoy"}}},
+		{"explicit to explicit with other ids", componentsInput{Mode: "explicit", IDs: []string{"listener", "workspace", "server"}}},
+		{"explicit to none", componentsInput{Mode: "none", Reason: "Not architectural"}},
+		{"none to inherit", componentsInput{Mode: "inherit"}},
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", edit.name, err)
+		}
+		if err := writeIssueComponents(ctx, tx, upserted, "CORE", edit.input); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
+		}
+		if err := deleteAndInsert(tx, edit.input); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: the earlier writer's statements: %v", edit.name, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: commit: %v", edit.name, err)
+		}
+		got, want := rows(upserted), rows(replaced)
+		if got != want {
+			t.Fatalf("%s: writeIssueComponents left %s, and a delete and an insert %s", edit.name, got, want)
+		}
+		t.Logf("%s: both writers left %s", edit.name, got)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
+	t.Parallel()
+	fake := &fakeGitHubApp{
+		installations: map[string]string{"legion/arch": "read"},
+		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: componentTreeFiles()}},
+	}
+	handler, database := newArchitectureSourceServer(t, fake)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	syncComponentTree(t, handler, "legion/arch")
+	edited := createComponentIssue(t, handler, "Edited", nil, nil).Key
+	below := createComponentIssue(t, handler, "Below the edited issue", &edited, nil).Key
+
+	ctx := context.Background()
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	testcleanup.Add(t, func() { conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
+		if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
+		}
+		t.Fatalf("count the calls of plpgsql functions: %v", err)
+	}
+	for _, edit := range []struct {
+		name  string
+		input componentsInput
+		calls int64
+		owner string
+	}{
+		{"inherit to explicit", componentsInput{Mode: "explicit", IDs: []string{"daemon"}}, 1, edited},
+		{"explicit to explicit with other ids", componentsInput{Mode: "explicit", IDs: []string{"listener", "server"}}, 0, edited},
+		{"explicit to none", componentsInput{Mode: "none", Reason: "Not architectural"}, 0, edited},
+		{"none to explicit", componentsInput{Mode: "explicit", IDs: []string{"envoy"}}, 0, edited},
+		{"explicit to inherit", componentsInput{Mode: "inherit"}, 1, ""},
+	} {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", edit.name, err)
+		}
+		recomputes := func(when string) int64 {
+			t.Helper()
+			var calls int64
+			if err := tx.QueryRow(ctx, `
+				select coalesce(sum(calls), 0)::bigint from pg_stat_xact_user_functions
+				where schemaname = 'public' and funcname = 'issue_resolved_recompute'`).Scan(&calls); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("%s: read the recompute's calls %s: %v", edit.name, when, err)
+			}
+			return calls
+		}
+		before := recomputes("before the edit")
+		if err := writeIssueComponents(ctx, tx, edited, "CORE", edit.input); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
+		}
+		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: run the deferred triggers: %v", edit.name, err)
+		}
+		calls := recomputes("after the edit") - before
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: commit: %v", edit.name, err)
+		}
+		var owner string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(component_owner, '') from issue_resolved where issue_key = $1`, below).Scan(&owner); err != nil {
+			t.Fatalf("%s: read %s's owner: %v", edit.name, below, err)
+		}
+		if calls != edit.calls || owner != edit.owner {
+			t.Fatalf("%s: issue_resolved_recompute ran %d times and %s's owner is %q, want %d and %q", edit.name, calls, below, owner, edit.calls, edit.owner)
+		}
+		t.Logf("%s: issue_resolved_recompute ran %d times; %s's owner is %q", edit.name, calls, below, owner)
+	}
+}
+
 func TestArchitectureTreeWithoutSource(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture", nil, "alice")

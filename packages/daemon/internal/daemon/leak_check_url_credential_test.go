@@ -17,32 +17,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// leakCheckRedirectToken is the token the stand-in GitHub's redirect carries in its query, of no
-// real token's shape.
 const leakCheckRedirectToken = "plantedRedirectToken4k"
 
-// GitHub answers the daemon's read of the shared public leak check with a redirect to its download
-// host, whose URL carries a token in its query. Here that host is a port nothing listens on, so
-// the read fails, and Go's client names the URL, query and all, in its error. The daemon's own
-// reader (leakCheckSource) refuses with a cause sentence, the start is refused with it as the
-// Sandbox runtime refuses one (runtime.LeakCheckRefusal, launchers.serveLeakCheck), and the
-// claim's launch budget runs out on it. The token is in none of: the stored claim (its
-// leak_check_cause, last_start_failure and failure among its columns), the claim's view as the
-// state serves it (api.ClaimViewOf), and the lines the daemon's logger wrote through a JSON handler
-// built as `legion start` builds it (redact.HandlerOptions).
 func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	github := provisioningStandIn(t, provisioningInstallation{id: "78", owner: leakCheckSetting.Repository.Owner(), granted: leakCheckGrant,
 		answer: func(w http.ResponseWriter, permissions map[string]string) {
 			mintedToken(w, leakCheckLease, permissions)
 		}})
-	dead := fmt.Sprintf("127.0.0.1:%d", idleRigFreePort(t))
-	download := "http://" + dead + "/" + leakCheckSetting.Repository.String() + "/legacy.tar.gz/refs/tags/" + leakCheckTag
+	var download string
 	repo := githubtest.Server(t, githubtest.Spec{Token: leakCheckLease, Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != leakCheckTarballRoute+leakCheckTag {
 			githubtest.Unexpected(t, w, r)
@@ -50,6 +40,8 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 		}
 		http.Redirect(w, r, download+"?token="+leakCheckRedirectToken, http.StatusFound)
 	}})
+	dead := testport.Refused(t)
+	download = "http://" + dead + "/" + leakCheckSetting.Repository.String() + "/legacy.tar.gz/refs/tags/" + leakCheckTag
 	_, readErr := leakCheckSource(github.tokens, repo, leakCheckSetting).Get(ctx, leakCheckTag)
 	if readErr == nil {
 		t.Fatalf("the read redirected to %s was served, want it refused", dead)
@@ -62,7 +54,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 		runtime.LeakCheckRefusal{Cause: leakguard.Cause(readErr.Error(), nil)})
 
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -74,7 +66,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, redact.HandlerOptions(nil)))
 	rt := fake.NewRuntime()
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), logger)
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), logger)
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: logger,
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -84,7 +76,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 	}
 	t.Cleanup(sup.stop)
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
@@ -116,7 +108,7 @@ func TestALeakCheckRedirectTokenReachesNoClaimStoreStateOrLog(t *testing.T) {
 		t.Errorf("the stored claim holds the planted token: %s", row)
 	}
 
-	claims, err := st.Claims(ctx)
+	claims, err := snapshotClaims(ctx, st, "legion")
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

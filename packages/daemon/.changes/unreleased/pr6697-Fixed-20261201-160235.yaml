@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The worker image's `/usr/bin/tar` is GNU tar built from Ubuntu's fixed tar source with gnulib's `openat2`, so it refuses the write through a link an earlier archive left (CVE-2025-45582), which Debian 13's tar makes, and it extracts nested members where `openat2` answers `ENOSYS`, where Ubuntu's own tar fails.
+    A later install of Debian's `tar` package cannot replace it: its binary then goes to `/usr/libexec/tar.debian`, on no `PATH`.
+    A nightly end-to-end proof, `scripts/e2e/tar-pin.sh`, fails when Ubuntu's security pocket holds a newer tar fix, printing the pin lines to paste, or when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing.
+time: 2026-12-01T16:02:35Z
+custom:
+    Issue: pr6697

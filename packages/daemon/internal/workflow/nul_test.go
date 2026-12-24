@@ -11,24 +11,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A check run's name and a settlement's snapshot are CI's own text, and a push's sender is
-// GitHub's, so any of them can hold a NUL, which PostgreSQL refuses in a text column (SQLSTATE
-// 22021) and, as the JSON escape \u0000, in jsonb (22P05). A settlement or a push the store refused
-// would be delivered again for as long as the daemon runs, and the pull request's record would
-// never move past it. Each applies instead, and the pull request's row holds U+FFFD where each NUL
-// was: in its check runs, its failing checks and its snapshot, and in the push it holds.
 func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	facts := store.NewPool(pool)
+	facts := testpg.ForProject(pool)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	for _, step := range []struct {
@@ -40,7 +35,7 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 			Failing: []string{"unit\x00tests"}}},
 		{"push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "au\x00thor"}},
 	} {
-		result, err := intake.ApplyFact(ctx, facts, "github", step.id, step.fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(facts), "github", step.id, step.fact, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Errorf("apply the %s fact = %+v, %v; want it applied", step.id, result.Refusal, err)
 		}
@@ -85,12 +80,8 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 	}
 }
 
-// A person's note on a decline is their own text, and the words beside it are Dispatch's, so
-// either can hold a NUL, which PostgreSQL refuses in a text column (SQLSTATE 22021). A decline the
-// store refused would be delivered again for as long as the daemon runs, and the root whose
-// architect asked would never hear it. The decline applies instead, and the ask's mirror row holds
-// U+FFFD where each NUL was, in the note and in the words.
 func TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	seedIssue(t, pool, askRoot())
@@ -101,7 +92,7 @@ func TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters(t *testing
 	decline := declineOf("ask-q", 8, "The vendor owns that date;\x00 I do not.")
 	decline.Decline.Words = "The person chose not to answer this question.\x00 Decide the next step without an answer."
 
-	result, err := intake.ApplyFact(ctx, store.NewPool(pool), "api", "declined", decline, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "declined", decline, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the decline = %+v, %v; want it applied", result.Refusal, err)
 	}

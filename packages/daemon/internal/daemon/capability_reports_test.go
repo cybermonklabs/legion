@@ -22,11 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// reportingClaim is a claim of this project in state, on a tmux pane at incarnation "4242:1".
 func reportingClaim(token claim.Token, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	return supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209", Role: role, Generation: 2,
@@ -38,8 +37,6 @@ func reportingClaim(token claim.Token, role claim.Role, state supervise.ClaimSta
 	}
 }
 
-// sessionReport is a session's report of every live row from c's process at incarnation, every
-// check passing but github's.
 func sessionReport(c supervise.Claim, incarnation string) capabilities.Report {
 	locator := *c.Locator
 	locator.Incarnation = incarnation
@@ -58,11 +55,16 @@ func sessionReport(c supervise.Claim, incarnation string) capabilities.Report {
 	}
 }
 
-// supervisorOf is a supervisor over machines for claims, as restore would build them, with nothing
-// fed to them: deployment reads each machine's published claim.
 func supervisorOf(t *testing.T, claims ...supervise.Claim) *supervisor {
 	t.Helper()
+	return supervisorOn(t, supervise.Deps{}, claims...)
+}
+
+func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *supervisor {
+	t.Helper()
 	deps := supervise.Deps{
+		Clock:          on.Clock,
+		Runtime:        on.Runtime,
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
@@ -81,7 +83,6 @@ func supervisorOf(t *testing.T, claims ...supervise.Claim) *supervisor {
 	return sup
 }
 
-// capabilityState is the deployment report's row for name.
 func capabilityState(t *testing.T, d capabilities.Deployment, name capabilities.Name) capabilities.State {
 	t.Helper()
 	for _, state := range d.Report() {
@@ -93,20 +94,14 @@ func capabilityState(t *testing.T, d capabilities.Deployment, name capabilities.
 	return capabilities.State{}
 }
 
-// A session is live in the deployment when its claim is ready, working or idle with a process and
-// its report is that process's: the report fills Sessions, in claim token order, and the rows it
-// proved read present. A report from another incarnation — the claim relaunched since, and the new
-// process not yet reported — a report of a suspended claim, and a claim with no process contribute
-// nothing: the row stays unchecked, as a session that no longer runs proves nothing of the one that
-// does.
 func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
+	t.Parallel()
 	ready := reportingClaim("legion-LEGION-209-implementer", claim.RoleImplementer, supervise.StateReady)
 	working := reportingClaim("legion-LEGION-209-architect", claim.RoleArchitect, supervise.StateWorking)
 	idle := reportingClaim("legion-LEGION-209-tester", claim.RoleTester, supervise.StateIdle)
 	relaunched := reportingClaim("legion-LEGION-209-planner", claim.RolePlanner, supervise.StateReady)
 	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateSuspended)
 	processless := reportingClaim("legion-LEGION-209-merger", claim.RoleMerger, supervise.StateReady)
-	// The ready of a claim whose machine held no process reported a locator naming the claim alone.
 	bare := sessionReport(processless, "")
 	bare.Locator = runtime.Locator{Claim: processless.Token}
 	processless.Locator = nil
@@ -180,16 +175,14 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	}
 }
 
-// A supervision with no supervisor yet — `legion config check`'s, and a bare test's —
-// reports the deployment from what it has.
 func TestDeploymentWithoutASupervisorRendersNoSession(t *testing.T) {
+	t.Parallel()
 	s := &supervision{cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}}, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)}
 	if d := s.deployment(); d.Sessions != nil {
 		t.Fatalf("deployment sessions = %+v, want none", d.Sessions)
 	}
 }
 
-// fakeReportStore is the store's keeping of capability reports, with its refusal scripted.
 type fakeReportStore struct {
 	put []capabilities.Report
 	err error
@@ -200,12 +193,8 @@ func (s *fakeReportStore) PutCapabilityReport(_ context.Context, report capabili
 	return s.err
 }
 
-// A session's report is kept as its claim's latest, persisted, and logged at the ready: one line
-// naming the session, its process, how long the measuring took and every row as JSON, then one
-// warning per failing row naming the capability — so the log says what this session lacks before
-// the tick's report does. A store that refuses the write is logged at error and the report kept all
-// the same: the daemon runs the session and reports what it lacks.
 func TestCapabilityReportedKeepsPersistsAndLogsTheReport(t *testing.T) {
+	t.Parallel()
 	c := reportingClaim("legion-LEGION-209-implementer", claim.RoleImplementer, supervise.StateReady)
 	report := sessionReport(c, "4242:1")
 	for _, tc := range []struct {
@@ -288,8 +277,8 @@ func TestCapabilityReportedKeepsPersistsAndLogsTheReport(t *testing.T) {
 	}
 }
 
-// The store is shared across projects: boot keeps the reports of this project's claims alone.
 func TestReportsOfClaimsKeepsThisProjectsAlone(t *testing.T) {
+	t.Parallel()
 	own := reportingClaim("legion-LEGION-209-implementer", claim.RoleImplementer, supervise.StateReady)
 	other := reportingClaim("widgets-WIDGETS-7-implementer", claim.RoleImplementer, supervise.StateReady)
 	other.Project = "widgets"
@@ -302,9 +291,6 @@ func TestReportsOfClaimsKeepsThisProjectsAlone(t *testing.T) {
 	}
 }
 
-// redactionBranch is one entry of packages/contracts/fixtures/capability-redaction.json's
-// branches: upstream text one of a session's checks quotes on a row, the credential in it, and that
-// text redacted.
 type redactionBranch struct {
 	Row        string `json:"row"`
 	Upstream   string `json:"upstream"`
@@ -312,7 +298,6 @@ type redactionBranch struct {
 	Redacted   string `json:"redacted"`
 }
 
-// redactionBranches is the shared fixture's branches.
 func redactionBranches(t *testing.T) []redactionBranch {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "capability-redaction.json"))
@@ -328,12 +313,9 @@ func redactionBranches(t *testing.T) []redactionBranch {
 	return fixture.Branches
 }
 
-// wantStateRedacted reads GET /legion/v1/state and requires that no branch's credential is anywhere
-// in its body, and that both the issue's architect view and the deployment's live rows show each
-// branch's row open on its redacted text.
 func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redactionBranch) {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -361,11 +343,8 @@ func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redacti
 	}
 }
 
-// GET /legion/v1/state answers anyone who reaches the daemon's port, a worker pod included, so a
-// session's report reaches it redacted whatever the session sent: here a ready carries each
-// upstream text a check quotes as it came, credential and all, as a plugin from before its own
-// redaction, or a pod the daemon cannot trust, would send it.
 func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
+	t.Parallel()
 	branches := redactionBranches(t)
 	rows := make([]claim.CapabilityRow, 0, len(branches))
 	for _, branch := range branches {
@@ -385,10 +364,8 @@ func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	wantStateRedacted(t, d, spawn.Issue, branches)
 }
 
-// A daemon cleans the reports it boots on as it cleans a ready's, so a report the store kept raw —
-// by a daemon from before redaction (legion-v11.5.0 and v11.5.1), or before a shape it now redacts
-// — is shown redacted once a daemon re-adopts the session that reported it.
 func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
+	t.Parallel()
 	branches := redactionBranches(t)
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
@@ -409,7 +386,7 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 	for _, branch := range branches {
 		raw.Rows = append(raw.Rows, capabilities.Row{Name: capabilities.Name(branch.Row), Detail: branch.Upstream})
 	}
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -426,9 +403,8 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 	wantStateRedacted(t, restarted, spawn.Issue, branches)
 }
 
-// The task agents the registration answers are sorted, and none when the prompts dispatch none
-// (the API's register writes an empty list for a nil slice).
 func TestPromptAgentsAreSorted(t *testing.T) {
+	t.Parallel()
 	names := promptrefs.New()
 	names.Text("roles/core/architect.md", []byte(`task(agent="plan-gap-analyst") then task(agent="deep-worker")`))
 	names.Text("roles/core/reviewer.md", []byte(`task(agent="oracle") and skill://legion-worker`))

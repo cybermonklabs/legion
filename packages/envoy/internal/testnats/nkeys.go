@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -6,8 +8,6 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// User is a fresh nkey user's seed and public key, the public key being what StartNkeyAuthorized
-// and StartNkeyGranted take.
 func User(t testing.TB) (seed, public string) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
@@ -22,4 +22,15 @@ func User(t testing.TB) (seed, public string) {
 		t.Fatalf("user public key: %v", err)
 	}
 	return string(raw), public
+}
+
+const seedVariable = "NATS_NKEY_SEED"
+
+func SeedOnly(seed string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		if name == seedVariable && seed != "" {
+			return seed, true
+		}
+		return "", false
+	}
 }

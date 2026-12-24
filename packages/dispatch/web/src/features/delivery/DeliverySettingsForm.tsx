@@ -1,3 +1,4 @@
+import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
@@ -5,36 +6,30 @@ import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import { isLiveQuery } from "../../api/query-refresh";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldField, heldOrDisabled } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { borderDefault, textMutedOnCanvas } from "../../theme/classes";
-import {
-  ownerRepoPattern,
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsSubmitButton,
-} from "../settings/classes";
+import { compareTimestamps } from "../../lib/timestamps";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { borderDefault } from "../../theme/shell-classes";
+import { useTextareaHistory } from "../conversation/textarea-history";
+import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { DELIVERY_TIMELINE_NOT_LOADED } from "./delivery-words";
 
-/** The characters that separate the entries of a list field, as a character class's body: line
- *  breaks, and commas or spaces too, since neither a GitHub login nor an `owner/repo` can hold
- *  one. */
 const SEPARATOR_CHARACTERS = String.raw`\s,`;
 
-/** A run of separators between two entries. */
 const LIST_SEPARATOR = new RegExp(`[${SEPARATOR_CHARACTERS}]+`);
 
-/** Any one character of a list entry: anything but a separator. */
 const LIST_ENTRY_CHARACTER = new RegExp(`[^${SEPARATOR_CHARACTERS}]`);
 
-/** The entries a list field's text holds. */
 function listEntries(text: string): string[] {
   return text.split(LIST_SEPARATOR).filter(Boolean);
 }
 
-/** A job-name list's entries: one per line, each trimmed. A job name holds spaces and slashes
- *  (`production / production-apply`), so only a line break separates two. */
 function lineEntries(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -42,25 +37,19 @@ function lineEntries(text: string): string[] {
     .filter(Boolean);
 }
 
-/** A required field's text as the draft keeps it: text holding nothing but whitespace is empty,
- *  so the browser's `required` check refuses it before the server's 400 would. */
 function textOrEmpty(text: string): string {
   return text.trim() === "" ? "" : text;
 }
 
-/** A required list field's text as the draft keeps it: text holding no entry, only separators, is
- *  empty, as `textOrEmpty` keeps a field of only whitespace. */
 function listOrEmpty(text: string): string {
   return LIST_ENTRY_CHARACTER.test(text) ? text : "";
 }
 
-/** An optional field's text as the request sends it: trimmed, or `null` when it holds nothing. */
 function textOrNull(text: string): string | null {
   const trimmed = text.trim();
   return trimmed === "" ? null : trimmed;
 }
 
-/** The fields as typed: the lists are the textareas' text, split only when saved. */
 interface Draft {
   deploy_repo: string;
   deploy_workflow_path: string;
@@ -74,7 +63,60 @@ interface Draft {
   excluded_repos: string;
 }
 
-/** The three optional job names the Pipeline page follows, in the order the form lists them. */
+function recordDraft(record: DeliverySettings | null): Draft {
+  return {
+    deploy_repo: record?.deploy_repo ?? "",
+    deploy_workflow_path: record?.deploy_workflow_path ?? "",
+    excluded_repos: record?.excluded_repos?.join("\n") ?? "",
+    population_authors: record?.population_authors?.join("\n") ?? "",
+    pr_checks_workflow_path: record?.pr_checks_workflow_path ?? "",
+    production_job_names: record?.production_job_names?.join("\n") ?? "",
+    production_apply_step_name: record?.production_apply_step_name ?? "",
+    pr_checks_rollup_job_name: record?.pr_checks_rollup_job_name ?? "",
+    staging_apply_job_name: record?.staging_apply_job_name ?? "",
+    staging_e2e_job_name: record?.staging_e2e_job_name ?? "",
+  };
+}
+
+function laterRecord(
+  held: DeliverySettings | null | undefined,
+  other: DeliverySettings | null | undefined
+): DeliverySettings | null {
+  if (other == null) return held ?? null;
+  if (held == null) return other;
+  return compareTimestamps(other.updated_at, held.updated_at) >= 0 ? other : held;
+}
+
+function changedFields(next: Draft, stored: Draft): Partial<Draft> {
+  const changed: Partial<Draft> = {};
+  for (const field of Object.keys(next) as (keyof Draft)[]) {
+    if (next[field] !== stored[field]) changed[field] = next[field];
+  }
+  return changed;
+}
+
+function stillSent(sent: Partial<Draft>, edited: Partial<Draft>): Partial<Draft> {
+  const kept: Partial<Draft> = {};
+  for (const field of Object.keys(sent) as (keyof Draft)[]) {
+    if (edited[field] === sent[field]) kept[field] = sent[field];
+  }
+  return kept;
+}
+
+interface Changes {
+  readonly edited: Partial<Draft>;
+  readonly sent: { readonly fields: Partial<Draft>; readonly save: object } | null;
+}
+
+const NO_CHANGES: Changes = { edited: {}, sent: null };
+
+function retired(changes: Changes, save: object): Changes {
+  if (changes.sent?.save !== save) return changes;
+  const edited = { ...changes.edited };
+  for (const field of Object.keys(changes.sent.fields) as (keyof Draft)[]) delete edited[field];
+  return { edited, sent: null };
+}
+
 const PIPELINE_JOB_FIELDS = [
   {
     key: "staging_e2e_job_name",
@@ -94,27 +136,11 @@ const PIPELINE_JOB_FIELDS = [
 ] as const;
 
 interface DeliverySettingsFormProps {
-  /** The record when the caller already holds the answer, and the form then reads nothing: the
-   *  Delivery page passes `null`, since the timeline's `DELIVERY_NOT_CONFIGURED` already says no
-   *  record is stored. Left out, the form reads `GET /api/v1/settings/delivery`. */
   readonly initial?: DeliverySettings | null;
 }
 
-/**
- * The delivery timeline's configuration record as a form: the deploy repository, its deploy and
- * pull-request-check workflow paths, the deploy workflow's production jobs (one per line) and
- * optional apply step, the three optional job names the Pipeline page follows (the staging
- * end-to-end gate, the staging deploy and the PR-checks roll-up), and the population's authors and
- * excluded repositories. The two population lists take one entry per line (a comma or a space also
- * separates entries); production job names split on newlines alone because they can contain spaces.
- * The fields start from the stored record (`initial`, or the record the form reads), and empty, with
- * placeholders saying what each holds, when there is none. A required field holding only whitespace
- * (a list, only separators) is empty, so the browser refuses it before any request; an optional job
- * name left empty saves `null`. Save replaces the whole record; the server first checks that the
- * GitHub App can read the deploy repository, and a refusal shows under the form as the server wrote
- * it. A save refreshes the record and every delivery read, so the Delivery page, which renders this
- * form in place of a timeline it cannot read yet, shows the timeline once the save succeeds.
- */
+const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
+
 export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): ReactNode {
   const settings = useQuery({ ...deliverySettingsQuery(), enabled: initial === undefined });
   let record = initial;
@@ -126,7 +152,7 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
       return (
         <div className="mt-6">
           <QueryError
-            message="Couldn't load the delivery settings."
+            message={DELIVERY_SETTINGS_NOT_LOADED}
             onRetry={() => void settings.refetch()}
             retrying={settings.isFetching}
           />
@@ -135,48 +161,85 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
     }
     record = settings.data;
   }
-  // Keyed by the record's write time, so a save (anyone's) starts the fields over from the record
-  // as the server stored it, and so does a caller handing over another record.
-  return <DeliverySettingsFields key={record?.updated_at ?? "unset"} record={record} />;
+  return <DeliverySettingsFields record={record} replacedByCaller={initial !== undefined} />;
 }
 
-function DeliverySettingsFields({ record }: { record: DeliverySettings | null }): ReactNode {
+function DeliverySettingsFields({
+  record,
+  replacedByCaller,
+}: {
+  record: DeliverySettings | null;
+  replacedByCaller: boolean;
+}): ReactNode {
   const queryClient = useQueryClient();
   const id = useId();
   const submitGuard = useSubmitGuard();
-  const [draft, setDraft] = useState<Draft>(() => ({
-    deploy_repo: record?.deploy_repo ?? "",
-    deploy_workflow_path: record?.deploy_workflow_path ?? "",
-    excluded_repos: record?.excluded_repos?.join("\n") ?? "",
-    population_authors: record?.population_authors?.join("\n") ?? "",
-    pr_checks_workflow_path: record?.pr_checks_workflow_path ?? "",
-    production_job_names: record?.production_job_names?.join("\n") ?? "",
-    production_apply_step_name: record?.production_apply_step_name ?? "",
-    pr_checks_rollup_job_name: record?.pr_checks_rollup_job_name ?? "",
-    staging_apply_job_name: record?.staging_apply_job_name ?? "",
-    staging_e2e_job_name: record?.staging_e2e_job_name ?? "",
-  }));
-  // The form shows its own refusal, under the fields it was refused over.
+  const cached = useQuery({ ...deliverySettingsQuery(), enabled: false }).data;
+  const written = laterRecord(record, cached);
+  const stored = recordDraft(written);
+  const [changes, setChanges] = useState<Changes>(NO_CHANGES);
+  const { edited, sent } = changes;
+  const kept = changedFields({ ...stored, ...edited }, stored);
+  if (Object.keys(kept).length !== Object.keys(edited).length) {
+    setChanges({ edited: kept, sent: sent && { ...sent, fields: stillSent(sent.fields, kept) } });
+  }
+  const draft: Draft = { ...stored, ...edited };
+  const setDraft = (next: Draft) => {
+    const changed = changedFields(next, stored);
+    setChanges({
+      edited: changed,
+      sent: sent && { ...sent, fields: stillSent(sent.fields, changed) },
+    });
+  };
+  const writeJobs = (text: string) =>
+    setDraft({ ...draft, production_job_names: textOrEmpty(text) });
+  const writeAuthors = (text: string) =>
+    setDraft({ ...draft, population_authors: listOrEmpty(text) });
+  const writeExcluded = (text: string) => setDraft({ ...draft, excluded_repos: text });
+  const jobsBox = useTextareaHistory({
+    normalize: textOrEmpty,
+    value: draft.production_job_names,
+    write: writeJobs,
+  });
+  const authorsBox = useTextareaHistory({
+    normalize: listOrEmpty,
+    value: draft.population_authors,
+    write: writeAuthors,
+  });
+  const excludedBox = useTextareaHistory({ value: draft.excluded_repos, write: writeExcluded });
+  const version = record?.updated_at ?? null;
+  const [pressedOver, setPressedOver] = useState(version);
+  const [drawing, holdUntilDrawn, undrawn] = useHoldUntilDrawn(version);
   const save = useKeyedWrite({
     method: "PUT",
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",
     onSettled: () => submitGuard.release(),
-    onSuccess: () => {
+    onMutate: pressOfWrite,
+    onSuccess: (saved, input, press: WritePress) => {
+      if (saved !== null) {
+        queryClient.setQueryData(deliverySettingsQuery().queryKey, (current) =>
+          laterRecord(current, saved)
+        );
+        setChanges((current) => retired(current, input));
+      }
+      if (replacedByCaller) holdUntilDrawn(press);
       void queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
-      // A live view learns of the save from Dispatch, as a delta, or as the snapshot a page that
-      // had none (DELIVERY_NOT_CONFIGURED) is answered once a configuration exists.
       void queryClient.invalidateQueries({
         queryKey: ["delivery"],
         predicate: (query) => !isLiveQuery(query),
       });
     },
   });
+  const held = save.isPending || drawing;
+  const refused = useRefusalOfSubject(save, () => pressedOver === version);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    submitGuard.guard(() =>
-      save.mutate({
+    if (held) return;
+    submitGuard.guard(() => {
+      setPressedOver(version);
+      const input: DeliverySettingsInput = {
         deploy_repo: draft.deploy_repo,
         deploy_workflow_path: draft.deploy_workflow_path.trim(),
         excluded_repos: listEntries(draft.excluded_repos),
@@ -187,29 +250,39 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
         pr_checks_rollup_job_name: textOrNull(draft.pr_checks_rollup_job_name),
         staging_apply_job_name: textOrNull(draft.staging_apply_job_name),
         staging_e2e_job_name: textOrNull(draft.staging_e2e_job_name),
-      })
-    );
+      };
+      setChanges({ edited, sent: { fields: edited, save: input } });
+      save.mutate(input, {
+        onError: () =>
+          setChanges((current) =>
+            current.sent?.save === input ? { ...current, sent: null } : current
+          ),
+      });
+    });
   };
 
   return (
     <>
       <form className={`mt-6 grid gap-4 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
-        <fieldset className="grid min-w-0 gap-4 sm:grid-cols-2" disabled={save.isPending}>
+        <fieldset className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
           <label className={settingsFieldLabel} htmlFor={`${id}-deploy-repo`}>
             Deploy repository
             <input
+              {...heldField(held)}
               className={settingsMonoInput}
               id={`${id}-deploy-repo`}
               onChange={(event) => setDraft({ ...draft, deploy_repo: event.target.value })}
-              pattern={ownerRepoPattern}
+              pattern={GITHUB_REPOSITORY_NAME_PATTERN}
               placeholder="owner/repo"
               required
+              title={draft.deploy_repo === "" ? undefined : draft.deploy_repo}
               value={draft.deploy_repo}
             />
           </label>
           <label className={settingsFieldLabel} htmlFor={`${id}-deploy-workflow`}>
             Deploy workflow
             <input
+              {...heldField(held)}
               className={settingsMonoInput}
               id={`${id}-deploy-workflow`}
               onChange={(event) =>
@@ -217,20 +290,22 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
               }
               placeholder=".github/workflows/<deploy>.yml"
               required
+              title={draft.deploy_workflow_path === "" ? undefined : draft.deploy_workflow_path}
               value={draft.deploy_workflow_path}
             />
           </label>
           <div className="grid gap-1">
             <label className={settingsFieldLabel} htmlFor={`${id}-production-jobs`}>
               Production jobs
+              {}
               <textarea
+                {...heldField(held)}
                 aria-describedby={`${id}-production-jobs-hint`}
                 className={settingsMonoInput}
                 id={`${id}-production-jobs`}
-                onChange={(event) =>
-                  setDraft({ ...draft, production_job_names: textOrEmpty(event.target.value) })
-                }
+                onChange={(event) => writeJobs(event.target.value)}
                 placeholder="One job name per line, as a deploy run lists it"
+                ref={jobsBox}
                 required
                 rows={2}
                 value={draft.production_job_names}
@@ -246,6 +321,7 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
             <label className={settingsFieldLabel} htmlFor={`${id}-production-apply-step`}>
               Production apply step
               <input
+                {...heldField(held)}
                 aria-describedby={`${id}-production-apply-step-hint`}
                 className={settingsMonoInput}
                 id={`${id}-production-apply-step`}
@@ -253,6 +329,11 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
                   setDraft({ ...draft, production_apply_step_name: event.target.value })
                 }
                 placeholder="The step whose success means the job applied (optional)"
+                title={
+                  draft.production_apply_step_name === ""
+                    ? undefined
+                    : draft.production_apply_step_name
+                }
                 value={draft.production_apply_step_name}
               />
             </label>
@@ -265,22 +346,25 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
             <label className={settingsFieldLabel} htmlFor={`${id}-${key}`} key={key}>
               {label}
               <input
+                {...heldField(held)}
                 aria-describedby={`${id}-pipeline-jobs-hint`}
                 className={settingsMonoInput}
                 id={`${id}-${key}`}
                 onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
                 placeholder={placeholder}
+                title={draft[key] === "" ? undefined : draft[key]}
                 value={draft[key]}
               />
             </label>
           ))}
           <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-pipeline-jobs-hint`}>
-            Leave empty if the pipeline has no such step; the Pipeline page omits that card. With no
-            roll-up job the failing-jobs table leaves nothing out.
+            Leave empty if the pipeline has no such step. With no roll-up job the failing-jobs count
+            leaves nothing out.
           </p>
           <label className={settingsFieldLabel} htmlFor={`${id}-pr-checks-workflow`}>
             PR checks workflow
             <input
+              {...heldField(held)}
               className={settingsMonoInput}
               id={`${id}-pr-checks-workflow`}
               onChange={(event) =>
@@ -288,20 +372,24 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
               }
               placeholder=".github/workflows/<checks>.yml"
               required
+              title={
+                draft.pr_checks_workflow_path === "" ? undefined : draft.pr_checks_workflow_path
+              }
               value={draft.pr_checks_workflow_path}
             />
           </label>
           <div className="grid gap-1">
             <label className={settingsFieldLabel} htmlFor={`${id}-population-authors`}>
               Population authors
+              {}
               <textarea
+                {...heldField(held)}
                 aria-describedby={`${id}-population-authors-hint`}
                 className={settingsMonoInput}
                 id={`${id}-population-authors`}
-                onChange={(event) =>
-                  setDraft({ ...draft, population_authors: listOrEmpty(event.target.value) })
-                }
+                onChange={(event) => writeAuthors(event.target.value)}
                 placeholder="One GitHub login per line"
+                ref={authorsBox}
                 required
                 rows={4}
                 value={draft.population_authors}
@@ -314,12 +402,15 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
           <div className="grid gap-1">
             <label className={settingsFieldLabel} htmlFor={`${id}-excluded-repos`}>
               Excluded repositories
+              {}
               <textarea
+                {...heldField(held)}
                 aria-describedby={`${id}-excluded-repos-hint`}
                 className={settingsMonoInput}
                 id={`${id}-excluded-repos`}
-                onChange={(event) => setDraft({ ...draft, excluded_repos: event.target.value })}
+                onChange={(event) => writeExcluded(event.target.value)}
                 placeholder="One owner/repo per line"
+                ref={excludedBox}
                 rows={4}
                 value={draft.excluded_repos}
               />
@@ -331,17 +422,16 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
           </div>
         </fieldset>
         <button
+          {...heldOrDisabled(held, false)}
           className={`justify-self-start ${settingsSubmitButton}`}
-          disabled={save.isPending}
           type="submit"
         >
           Save delivery settings
         </button>
       </form>
-      {save.isError ? (
+      {refused ? (
         <div className="mt-4">
-          {/* A save the reader stopped may have been made, and the form's button is a press of
-              its own: it sends what the fields hold then. */}
+          {}
           <QueryError
             message={
               save.error instanceof SendStoppedError
@@ -352,7 +442,12 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
             }
           />
         </div>
-      ) : null}
+      ) : undrawn === undefined ? null : (
+        <div className="mt-4">
+          {}
+          <QueryError message={`${DELIVERY_TIMELINE_NOT_LOADED} ${undrawn}.`} />
+        </div>
+      )}
     </>
   );
 }

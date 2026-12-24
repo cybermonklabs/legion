@@ -3,6 +3,7 @@ package gcp
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net"
 	"net/url"
@@ -10,513 +11,283 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
-// dispatchType is the component's token. pulumi-go-provider derives the same one from the Dispatch
-// type's package and name, and serves it under that token; NewDispatch registers with the constant
-// so it also runs outside the plugin, where no call carries a token.
 const dispatchType = "envoy-infra:gcp:Dispatch"
 
 const (
 	defaultDispatchDatabaseVersion = "POSTGRES_18"
-	// defaultDispatchDatabaseTier is the Cloud SQL tier when databaseTier is unset: 4 vCPU and
-	// 15 GB. During a roll, every app pod that holds connections (the replicas, the surge pod and
-	// pods still terminating, for up to their grace period) times dispatchConnectionsPerPod must
-	// fit in the instance's max_connections less PostgreSQL's 3 superuser-reserved slots, so a
-	// consumer sets databaseTier for its replica count.
-	defaultDispatchDatabaseTier = "db-custom-4-15360"
-	defaultDispatchNamespace    = "dispatch"
-	defaultDispatchReplicas     = 1
+	defaultDispatchDatabaseTier    = "db-custom-4-15360"
+	defaultDispatchNamespace       = "dispatch"
+	defaultDispatchDatabase        = "dispatch"
+	defaultDispatchReplicas        = 1
 
-	// defaultDispatchFrontDoorReplicas and defaultDispatchListenerReplicas are the front door's
-	// and the listener's pod counts when frontDoorReplicas and listenerReplicas are unset. The
-	// front door runs two by default, since with one pod every node drain, upgrade or scale-down
-	// that moves it takes Dispatch off the tailnet until its replacement is ready.
 	defaultDispatchFrontDoorReplicas = 2
 	defaultDispatchListenerReplicas  = 1
 
-	// minDispatchReplicas is the fewest pods a workload of this component may run, and the count
-	// at which its Deployment is recreated rather than rolled: a roll runs the outgoing build and
-	// the incoming one together, which is safe only once the outgoing build follows the rules for
-	// two builds running side by side and keeps its assets in the shared store. An operator who
-	// runs a workload above this count runs such builds. It is what an unset replicas happens to
-	// default to, not the same rule.
 	minDispatchReplicas = 1
 
-	// dispatchStrategyRecreate stops every running pod before starting the new one;
-	// dispatchStrategyRollingUpdate starts new pods beside the old ones. dispatchStrategyFor picks
-	// between them.
 	dispatchStrategyRecreate      = "Recreate"
 	dispatchStrategyRollingUpdate = "RollingUpdate"
 
-	// dispatchAvailabilityZonal and dispatchAvailabilityRegional are the two Cloud SQL
-	// availability types databaseAvailabilityType takes: one zone, the default, or a standby in a
-	// second zone that Cloud SQL fails over to.
 	dispatchAvailabilityZonal    = "ZONAL"
 	dispatchAvailabilityRegional = "REGIONAL"
 
-	// defaultAzureFederationAudience is the audience of the keyless form's projected token when
-	// azureFederationAudience is unset: the one Entra's federated credentials expect by default.
 	defaultAzureFederationAudience = "api://AzureADTokenExchange"
 
-	// dispatchAnswererAzure and dispatchAnswererEndpoint are the two places Dispatch generates
-	// text, the values DISPATCH_ANSWERER takes: a chat deployment of an Azure AI Foundry resource
-	// (azureChatEndpoint), or any OpenAI-shaped chat completions service (chatEndpoint). With
-	// neither endpoint the component renders no DISPATCH_ANSWERER and Dispatch configures no model.
 	dispatchAnswererAzure    = "azure"
 	dispatchAnswererEndpoint = "endpoint"
 
-	// defaultDispatchAppCPU and defaultDispatchAppMemory size the app's envoy-dispatch container
-	// when appCpu and appMemory are unset.
 	defaultDispatchAppCPU    = "1"
 	defaultDispatchAppMemory = "4Gi"
 
-	// defaultDispatchProxyCPU and defaultDispatchProxyMemory size the app pod's cloud-sql-proxy
-	// sidecar when proxyCpu and proxyMemory are unset; Autopilot counts it in the pod's request
-	// beside envoy-dispatch. Every database call of the pod passes through the proxy's TLS: up
-	// to dispatchConnectionsPerPod connections at once. The proxy's own
-	// Kubernetes sidecar example requests 1 CPU, since its CPU use scales linearly with the IO
-	// between the database and the application, and 2Gi, since its memory scales linearly with
-	// the active connections
-	// (https://github.com/GoogleCloudPlatform/cloud-sql-proxy/blob/v2.26.3/examples/k8s-sidecar/README.md,
-	// "Run the Cloud SQL Auth Proxy as a sidecar"). One server pod's pools are that example's
-	// load, so these are its values. With the app's defaults the pod requests 2 CPU and 6Gi,
-	// inside Autopilot's bounds below.
 	defaultDispatchProxyCPU    = "1"
 	defaultDispatchProxyMemory = "2Gi"
 
-	// autopilotDefaultEphemeralStorage is the ephemeral storage Autopilot gives a container that
-	// names none, which each of the app pod's two containers does while appEphemeralStorage or
-	// proxyEphemeralStorage is unset
-	// (https://cloud.google.com/kubernetes-engine/docs/concepts/autopilot-resource-requests).
 	autopilotDefaultEphemeralStorage = "1Gi"
+
+	defaultDispatchPreStopSeconds = 5
+	defaultDispatchGraceSeconds   = defaultDispatchPreStopSeconds + dispatchStopGraceSeconds
+
+	defaultDispatchMigrateDeadlineSeconds = 1800
+	dispatchMigrateDeadlineFloorSeconds   = 120
+
+	dispatchStopGraceSeconds = 30
 )
 
-// dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
-// store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
-// counted pools and its permanent listeners. The listener's and the front door's pods open none.
-// TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
-// does not.
-const dispatchConnectionsPerPod = 113
+const dispatchConnectionsPerPod = 130
 
-// Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
-// with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
-// which a pod no budget covers carries (https://cloud.google.com/kubernetes-engine/docs/concepts/autopilot-resource-requests):
-// below the floor or outside the memory-per-CPU ratio Autopilot raises the pod's request, so the
-// container would not run at the size the component renders; above the ceiling it rejects the pod.
 var (
-	autopilotPodMinCPU    = big.NewRat(1, 2)
-	autopilotPodMaxCPU    = big.NewRat(30, 1)
-	autopilotPodMinMemory = new(big.Rat).SetInt64(512 << 20)
-	autopilotPodMaxMemory = new(big.Rat).SetInt64(110 << 30)
-	autopilotMinGiBPerCPU = big.NewRat(1, 1)
-	autopilotMaxGiBPerCPU = big.NewRat(13, 2)
-	// The pod's ephemeral storage, the sum over its containers, must be from 10Mi to 10Gi in the
-	// general-purpose class: Autopilot raises a pod below the floor and rejects one above the
-	// ceiling.
+	autopilotPodMinCPU              = big.NewRat(1, 2)
+	autopilotPodMaxCPU              = big.NewRat(30, 1)
+	autopilotPodMinMemory           = new(big.Rat).SetInt64(512 << 20)
+	autopilotPodMaxMemory           = new(big.Rat).SetInt64(110 << 30)
+	autopilotMinGiBPerCPU           = big.NewRat(1, 1)
+	autopilotMaxGiBPerCPU           = big.NewRat(13, 2)
 	autopilotPodMinEphemeralStorage = new(big.Rat).SetInt64(10 << 20)
 	autopilotPodMaxEphemeralStorage = new(big.Rat).SetInt64(10 << 30)
 )
 
+const computeAPIPrefix = "https://www.googleapis.com/compute/v1/"
+
 var (
-	tailnetDNSNameRule = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$`)
-	signInDomainRule   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-	namespaceRule      = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	secretKeyRule      = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
-	// quantityRule is a Kubernetes resource quantity (k8s.io/apimachinery's resource.Quantity):
-	// a signed decimal, then a binary suffix, a decimal suffix or a decimal exponent.
-	quantityRule = regexp.MustCompile(`^([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E|[eE][+-]?[0-9]+)?$`)
-	// clusterLocationRule is a Google Cloud region (us-central1) or zone (us-central1-a), where a
-	// cluster runs.
-	clusterLocationRule = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+(?:-[a-z])?$`)
-	// connectionNameRule is a Cloud SQL instance's connection name, <project>:<region>:<instance>,
-	// the form the instance's connectionName takes: a project id (a lowercase letter, then 4 to 28
-	// lowercase letters, digits or hyphens, and a lowercase letter or digit), which a domain-scoped
-	// project prefixes with its domain (example.com:example-project, so the whole name then has
-	// four parts); a region (us-central1); and the instance's name (a lowercase letter, then at most
-	// 97 lowercase letters, digits or hyphens, ending in a letter or digit).
-	connectionNameRule = regexp.MustCompile(`^(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+:)?[a-z][-a-z0-9]{4,28}[a-z0-9]:[a-z]+-[a-z]+[0-9]+:[a-z](?:[-a-z0-9]{0,96}[a-z0-9])?$`)
+	tailnetDNSNameRule     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$`)
+	namespaceRule          = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	quantityRule           = regexp.MustCompile(`^([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E|[eE][+-]?[0-9]+)?$`)
+	clusterLocationRule    = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+(?:-[a-z])?$`)
+	connectionNameRule     = regexp.MustCompile(`^(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+:)?[a-z][-a-z0-9]{4,28}[a-z0-9]:[a-z]+-[a-z]+[0-9]+:[a-z](?:[-a-z0-9]{0,96}[a-z0-9])?$`)
+	postgresIdentifierRule = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	existingNetworkRule    = regexp.MustCompile(`^(?:(?:` + regexp.QuoteMeta(computeAPIPrefix) + `)?(projects/(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+:)?[a-z][-a-z0-9]{4,28}[a-z0-9]/global/networks/[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)|([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?))$`)
 )
+
+var secretKeyChars = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
+
+const secretKeyRule = `a Secret's key: letters, digits, "-", "_" and ".", at most 253 characters, and neither "." nor ".." nor ` +
+	`one that begins with ".."`
+
+func isSecretKey(key string) bool {
+	return len(key) <= 253 && secretKeyChars.MatchString(key) && key != "." && key != ".." && !strings.HasPrefix(key, "..")
+}
 
 // DispatchArgs are the inputs of an envoy-infra:gcp:Dispatch. Every field of a plain Go type is a
 // value the consumer's program knows when it runs; the pulumi.*Input fields may come from another
 // resource or stack.
 type DispatchArgs struct {
-	Region   string `pulumi:"region"`
-	Hostname string `pulumi:"hostname"`
-	// Every input from tailnetDnsName through signInDomain configures Dispatch itself, and is
-	// optional in the schema while the resolver is what requires it: a generated Go SDK emits a
-	// nil check in its constructor for every required input whose type can be nil, so a
-	// cluster-only consumer, which sets none of these, could not call the component at all while
-	// they stayed required. With clusterOnly off, four of the twelve — the digest-pinned images
-	// envoyImage and cloudSqlProxyImage, natsUrl and natsSeedSecret — every deployment sets, and
-	// newDispatchSettings refuses each one missing by name, in the wording it always used. The
-	// other eight are two groups, each set whole or left wholly unset: the tailnet group
-	// (dispatchTailnetInputs), which builds the front door and serves Dispatch at its tailnet
-	// name, and the sign-in group (dispatchSignInInputs), which runs people's browser sign-in.
-	// Both unset, with publicOrigin unset too, is the sandbox, which the resolver accepts; the
-	// tailnet group set with the sign-in group unset is a tailnet Dispatch that runs no browser
-	// sign-in, which it accepts too. A sign-in input sent with the tailnet group and publicOrigin
-	// unset is refused for being sent at all (refuseDispatchSandbox). Otherwise a group set in
-	// part is refused by the per-input refusal it always gave, trailing one clause naming every
-	// input of that group still unset (dispatchGroupClause). With clusterOnly on the resolver
-	// refuses each of the twelve that is set.
-	TailnetDnsName string             `pulumi:"tailnetDnsName,optional"`
-	Tags           []string           `pulumi:"tags,optional"`
-	TailnetAuthKey pulumi.StringInput `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	Region          string               `pulumi:"region"`
+	Hostname        string               `pulumi:"hostname"`
+	TailnetDnsName  string               `pulumi:"tailnetDnsName,optional"`
+	Tags            []string             `pulumi:"tags,optional"`
+	TailnetAuthKey  pulumi.StringInput   `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 
-	EnvoyImage         string `pulumi:"envoyImage,optional"`
-	TailscaleImage     string `pulumi:"tailscaleImage,optional"`
-	CloudSqlProxyImage string `pulumi:"cloudSqlProxyImage,optional"`
-	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
-	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
-	// image carries. An input of its own, so a release of the app's image never rolls the front door.
-	FrontDoorToolsImage string `pulumi:"frontDoorToolsImage,optional"`
+	EnvoyImage                         string            `pulumi:"envoyImage,optional"`
+	TailscaleImage                     string            `pulumi:"tailscaleImage,optional"`
+	CloudSqlProxyImage                 string            `pulumi:"cloudSqlProxyImage,optional"`
+	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
+	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
+	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
+	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
+	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
+	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
+	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
+	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
+	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
+	NatsAudience   string             `pulumi:"natsAudience,optional"`
 
-	SignInClientId     string             `pulumi:"signInClientId,optional"`
-	SignInClientSecret pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
-	SignInDomain       string             `pulumi:"signInDomain,optional"`
-	// OutsideOrigin is a second origin Dispatch is reached at, by people from outside the
-	// company: an https origin weborigin.Parse takes, whose host is not that of Dispatch's own
-	// origin, the front door's or publicOrigin. It renders DISPATCH_OUTSIDE_ORIGIN and nothing
-	// else: whatever serves that origin and forwards it to the app is the deployment's, and the
-	// app's NetworkPolicy admits an in-cluster one only through allowedNamespaces. It needs the
-	// tailnet inputs or publicOrigin: without either the component builds the sandbox, whose own
-	// origin is an in-cluster http:// address where browser sign-in is refused. With the sign-in
-	// inputs set its host must also be one weborigin.GoogleRedirectHost takes, since the Google
-	// client then lists its callback. Unset renders nothing.
-	OutsideOrigin string `pulumi:"outsideOrigin,optional"`
-	// SignInOutside renders DISPATCH_SIGNIN_OUTSIDE=1, which lets a verified Google account outside
-	// signInDomain sign in as a restricted member while some project's owner or access list names
-	// its email directly. It needs the sign-in inputs and is no member of their group, so a
-	// deployment that sets them leaves it unset and renders what it always rendered.
-	SignInOutside bool `pulumi:"signInOutside,optional"`
-	// PublicOrigin is the https origin Dispatch is served at when it has no front door: the
-	// address a reader is sent back to, DISPATCH_SERVER_URL and the url output, served by an
-	// entrance the deployment builds itself, such as a load balancer, which forwards to the app's
-	// Service <hostname> on 8766. The app's pods (labelled app=<hostname>) admit that entrance by
-	// loadBalancerSourceRanges, which the component renders into the app's own NetworkPolicy, or by
-	// a NetworkPolicy of the deployment's own, since policies add up. It is an origin
-	// weborigin.Parse takes, https, and with the sign-in inputs set its host is one
-	// weborigin.GoogleRedirectHost takes, since the Google client then lists
-	// <publicOrigin>/auth/callback. It is refused beside the tailnet inputs, whose front door's
-	// name is the origin of a Dispatch on the tailnet; a second origin beside that one is
-	// outsideOrigin. With it the sign-in inputs, signInOutside and outsideOrigin are taken
-	// without the tailnet inputs, natsInCluster is required, as it is in the sandbox, and
-	// allowedNamespaces is not, since the entrance admits its own traffic. Unset, Dispatch is
-	// reached as it always was: at the front door's name or, in the sandbox, inside its cluster.
-	PublicOrigin string `pulumi:"publicOrigin,optional"`
-	// IapAudience turns on the IAP door: a browser reaches Dispatch through Identity-Aware Proxy
-	// on the deployment's load balancer, and Dispatch names its person from the signed header IAP
-	// adds to each request it lets through (DISPATCH_IDENTITY=iap), which Dispatch verifies
-	// itself, holding the token's aud claim to this value (DISPATCH_IAP_AUDIENCE). It is the
-	// audience Google documents for a load balancer's backend service,
-	// /projects/<project number>/global/backendServices/<backend service id>
-	// (https://cloud.google.com/iap/docs/signed-headers-howto), and may be another resource's
-	// output, such as one built from the backend service's own id. It needs publicOrigin, the
-	// origin that load balancer serves, and signInDomain, the Workspace domain whose accounts may
-	// use Dispatch, rendered as DISPATCH_SIGNIN_DOMAIN, which Dispatch holds the signed header's hd
-	// claim to; it is refused beside signInClientId, signInClientSecret, signInOutside and
-	// outsideOrigin: IAP signs a person in, and a browser reaches Dispatch through it alone.
-	// Unset renders none of the three variables, and Dispatch keeps its default identity.
-	IapAudience pulumi.StringInput `pulumi:"iapAudience,optional"`
-	// LoadBalancerSourceRanges are the CIDRs the deployment's load balancer reaches the app's pods
-	// from, such as Google's health-check and proxy ranges, which the component renders as ipBlock
-	// peers on 8766 in the app's own NetworkPolicy, beside allowedNamespaces' peers, so one policy
-	// selects the Dispatch pods. Each is a CIDR net.ParseCIDR takes, written as its network
-	// (10.0.0.0/8, not 10.1.2.3/8), with a prefix longer than /0: 0.0.0.0/0 or ::/0 would admit
-	// every address to 8766, past the load balancer and IAP alike. It needs publicOrigin, the
-	// origin that load balancer serves. Unset renders no such peer.
-	LoadBalancerSourceRanges []string `pulumi:"loadBalancerSourceRanges,optional"`
-	// NetworkEndpointGroupName names the standalone network endpoint group GKE makes for the app's
-	// Service on 8766, which the deployment's load balancer takes as its backend: the Service gets
-	// the annotation cloud.google.com/neg: {"exposed_ports":{"8766":{"name":"<name>"}},"zones":["*"]}
-	// (https://cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg). "zones":["*"] has GKE
-	// pre-provision the group in every zone of the cluster's region, empty until a pod runs there,
-	// so the load balancer's backend can name it in each zone; that needs GKE 1.36.2-gke.3104000 or
-	// later, a Preview feature. It is a Compute Engine resource name, a lowercase letter, then up to
-	// 62 lowercase letters, digits or hyphens, not ending in a hyphen. It needs publicOrigin. Unset
-	// renders no annotation.
-	NetworkEndpointGroupName string `pulumi:"networkEndpointGroupName,optional"`
+	SignInClientId            string             `pulumi:"signInClientId,optional"`
+	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
+	SignInDomain              string             `pulumi:"signInDomain,optional"`
+	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
+	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
+	SignInOutside             *bool              `pulumi:"signInOutside,optional"`
+	SignInPasskey             *bool              `pulumi:"signInPasskey,optional"`
+	MigrateStep               bool               `pulumi:"migrateStep,optional"`
+	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
+	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
+	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	NativeRemovalStep         bool               `pulumi:"nativeRemovalStep,optional"`
+	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
+	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
+	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
+	ConversationFrameOrigins  []string           `pulumi:"conversationFrameOrigins,optional"`
+	TrustedProxyRanges        []string           `pulumi:"trustedProxyRanges,optional"`
+	IapAudience               pulumi.StringInput `pulumi:"iapAudience,optional"`
+	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
+	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
-	// AgentSecretsUrl and agentSecretsAudience turn on Dispatch's secrets-broker relay together:
-	// DISPATCH_AGENT_SECRETS_URL (an absolute http(s) URL with no path; a trailing slash is
-	// trimmed, as Dispatch trims it) and the audience of the projected ServiceAccount token the
-	// app presents to the broker on every call, read at call time from the file
-	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names. AgentSecretsAudience is the broker's
-	// BROKER_K8S_OIDC_AUDIENCE: the kubelet mints the token for it and refreshes it in place, so
-	// no token is an input, a stored secret or part of the component's state. Set both or neither.
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
-	// OidcAudience turns on Dispatch's own service-account verifier, the one the secrets
-	// broker's judge reads Dispatch with: DISPATCH_OIDC_AUDIENCE is the audience a projected
-	// ServiceAccount token must carry, and DISPATCH_OIDC_ISSUER the issuer that signed it,
-	// which defaults to the cluster Dispatch runs in, the component's own or the one
-	// existingCluster names (the serviceAccountIssuer output), and which oidcIssuer replaces
-	// for a token another cluster mints. Dispatch reads the two as a pair
-	// (oidc.ConfigFromEnv refuses half of one), so the component renders both or neither, and
-	// an oidcIssuer with no oidcAudience is refused.
-	//
-	// Turning this on opens Dispatch to every workload that can get a token for that audience
-	// under that issuer: such a caller reaches every one of Dispatch's authAny routes, the
-	// writes among them (an issue's create and status, a message), as a service actor, and a
-	// service actor holds no scope and no subject list, so Dispatch admits whatever subject
-	// the token names (serviceTokenActor, internal/dispatch/api/server.go). Only the
-	// audience bounds it. Pick one no other workload of the cluster asks the kubelet for, and
-	// leave it unset where no caller needs it.
+	BrokerUrl         string `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 
-	// AppClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey turn on Dispatch's
-	// GitHub App together: DISPATCH_APP_CLIENT_ID and DISPATCH_APP_ID as plain values, and
-	// DISPATCH_APP_PEM_B64 read from the key AppPrivateKeySecretKey of the Kubernetes Secret
-	// AppPrivateKeySecretName in the component's namespace. That Secret is created at run time
-	// (GKE SecretSync), never by this component, and the key never enters it or its state. Set
-	// all four or none.
-	AppClientId             string `pulumi:"appClientId,optional"`
-	AppId                   string `pulumi:"appId,optional"`
-	AppPrivateKeySecretName string `pulumi:"appPrivateKeySecretName,optional"`
-	AppPrivateKeySecretKey  string `pulumi:"appPrivateKeySecretKey,optional"`
+	SessionMoveConsumers []string `pulumi:"sessionMoveConsumers,optional"`
 
-	DatabaseVersion    *string `pulumi:"databaseVersion,optional"`
-	DatabaseTier       *string `pulumi:"databaseTier,optional"`
-	DeletionProtection *bool   `pulumi:"deletionProtection,optional"`
-	// DatabaseAvailabilityType is the availability type of the Cloud SQL instance the component
-	// makes: ZONAL, one zone and the default, or REGIONAL, a standby in a second zone that Cloud
-	// SQL fails over to. Switching changes the instance in place, restarting it once.
-	DatabaseAvailabilityType *string `pulumi:"databaseAvailabilityType,optional"`
-	// DatabaseWaitsFor is a value of the resource whose update must come before the update of the
-	// Cloud SQL instance the component makes, so that a step of the consumer's own — deleting the
-	// old tailnet device before the front door comes back, for instance — runs before the instance
-	// restarts. The component never reads the value, and it reaches no resource: only the
-	// resources the value came from are used, which is what pulumi.DependsOnInputs reads off it.
-	// Unset, the instance's ordering is what it is today.
-	DatabaseWaitsFor pulumi.StringInput `pulumi:"databaseWaitsFor,optional"`
-	Namespace        *string            `pulumi:"namespace,optional"`
-	// ExistingNamespace: use the namespace as it exists in the cluster rather than creating it
-	// (another program owns the namespace).
-	ExistingNamespace *bool `pulumi:"existingNamespace,optional"`
-	// ExistingCluster names a GKE cluster the component does not make: the component runs
-	// Dispatch in that cluster and registers no Cluster of its own. The cluster must run on the
-	// component's own network, Network <hostname>-network, which the component registers whether
-	// or not it makes a cluster: the Cloud SQL proxy reaches the instance's private address on that
-	// network. It is a plain object, not a Pulumi Input, because the component looks the cluster up
-	// through the gcp provider before it registers anything and builds its Kubernetes provider's
-	// kubeconfig from what the lookup reports: an Input would make the kubeconfig unknown whenever
-	// the cluster's name is, and pulumi-kubernetes replaces its provider, and so every Kubernetes
-	// child, whenever the kubeconfig is unknown. The lookup refuses a cluster Dispatch cannot run
-	// in (lookupDispatchCluster). Unset, the component makes the Autopilot cluster <hostname>.
-	ExistingCluster *DispatchClusterArgs `pulumi:"existingCluster,optional"`
-	// ExistingDatabaseInstance is the connection name, <project>:<region>:<instance>, of a Cloud
-	// SQL instance the component does not make: the form of the databaseInstance output, so a
-	// consumer can pass its own replica's connectionName. With it the component registers no
-	// DatabaseInstance, Database or User, and the app pod's cloud-sql-proxy sidecar connects to
-	// that instance. It keeps every RandomPassword, under the names and with the arguments it
-	// always had, so the contract is that the instance holds database dispatch and login dispatch,
-	// whose password is the component's generated one: a promoted replica of the component's own
-	// instance does. It is a Pulumi Input because a consumer takes it from another resource or
-	// stack, and it is checked for a seed and for its shape once it resolves
-	// (dispatchDatabaseConnectionName). databaseVersion, databaseTier, databaseAvailabilityType and
-	// databaseWaitsFor configure the instance the component makes, and are refused beside it.
-	// Unset, the component makes the Cloud SQL instance <hostname>.
-	ExistingDatabaseInstance pulumi.StringInput `pulumi:"existingDatabaseInstance,optional"`
-	// RegionalNetwork is the regional part of the component's network: Subnetwork, Router and
-	// RouterNat <hostname> in region, the subnetwork the component's own cluster takes its
-	// addresses from and the router and Cloud NAT its private nodes reach the internet through.
-	// True when unset. False registers none of the three, while the Network, its GlobalAddress and
-	// its private services Connection stay exactly as they are, so the Cloud SQL instance keeps its
-	// private address. It is the step that empties the region once nothing uses the subnetwork, and
-	// so is allowed only beside existingCluster: the component's own cluster runs on that
-	// subnetwork, and false without existingCluster is refused rather than leaving it none.
-	RegionalNetwork *bool `pulumi:"regionalNetwork,optional"`
+	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
-	// ClusterOnly builds the cluster alone: the VPC, its subnetwork, the router, Cloud NAT and an
-	// Autopilot cluster of the component's own, and nothing else. No Cloud SQL instance, database
-	// or user, no generated password, no Secret Manager grant, no Kubernetes provider and no
-	// Kubernetes object is registered, and the component requires no random provider. Every input
-	// that configures Dispatch rather than the cluster is refused by name, existingCluster and
-	// existingDatabaseInstance among them, since this mode always makes its own cluster and uses
-	// no database. So only region, hostname, deletionProtection and regionalNetwork come with it:
-	// regionalNetwork shapes the network half both modes build, and since this mode always makes
-	// its own cluster on that subnetwork, true (or unset) changes nothing and false is refused.
-	// clusterName, kubeconfig and serviceAccountIssuer carry the cluster's own values and url,
-	// databaseInstance, principal, agentToken and serviceAccountSubject are "". A stack already
-	// running Dispatch cannot turn it on: such a stack sets the inputs this mode refuses, so the
-	// update is refused before anything is deleted.
+	AppClientId                   string   `pulumi:"appClientId,optional"`
+	AppId                         string   `pulumi:"appId,optional"`
+	AppPrivateKeySecretName       string   `pulumi:"appPrivateKeySecretName,optional"`
+	AppPrivateKeySecretKey        string   `pulumi:"appPrivateKeySecretKey,optional"`
+	GitHubLinkClientSecretName    string   `pulumi:"githubLinkClientSecretName,optional"`
+	GitHubLinkClientSecretKey     string   `pulumi:"githubLinkClientSecretKey,optional"`
+	VerdictAppId                  *string  `pulumi:"verdictAppId,optional"`
+	MergeGroupCancels             []string `pulumi:"mergeGroupCancels,optional"`
+	CancelAppClientId             string   `pulumi:"cancelAppClientId,optional"`
+	CancelAppId                   string   `pulumi:"cancelAppId,optional"`
+	CancelAppPrivateKeySecretName string   `pulumi:"cancelAppPrivateKeySecretName,optional"`
+	CancelAppPrivateKeySecretKey  string   `pulumi:"cancelAppPrivateKeySecretKey,optional"`
+
+	DatabaseVersion                      *string              `pulumi:"databaseVersion,optional"`
+	DatabaseTier                         *string              `pulumi:"databaseTier,optional"`
+	DeletionProtection                   *bool                `pulumi:"deletionProtection,optional"`
+	DatabaseAvailabilityType             *string              `pulumi:"databaseAvailabilityType,optional"`
+	DatabaseWaitsFor                     pulumi.StringInput   `pulumi:"databaseWaitsFor,optional"`
+	DatabaseName                         *string              `pulumi:"databaseName,optional"`
+	DatabaseUser                         *string              `pulumi:"databaseUser,optional"`
+	DatabasePassword                     pulumi.StringInput   `pulumi:"databasePassword,optional" provider:"secret"`
+	Namespace                            *string              `pulumi:"namespace,optional"`
+	ExistingNamespace                    *bool                `pulumi:"existingNamespace,optional"`
+	ExistingCluster                      *DispatchClusterArgs `pulumi:"existingCluster,optional"`
+	ExistingDatabaseInstance             pulumi.StringInput   `pulumi:"existingDatabaseInstance,optional"`
+	ExistingNetwork                      *string              `pulumi:"existingNetwork,optional"`
+	RegionalNetwork                      *bool                `pulumi:"regionalNetwork,optional"`
+	RbacSecurityGroup                    *string              `pulumi:"rbacSecurityGroup,optional"`
+	CallerOwnsNetworkAdmissionAndSeedIam bool                 `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
+	NatsSeedGrantsByUid                  *bool                `pulumi:"natsSeedGrantsByUid,optional"`
+
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
 
-	// Replicas is the app Deployment's replica count, 1 by default. Above 1 the Deployment rolls
-	// its pods instead of being recreated.
-	Replicas *int `pulumi:"replicas,optional"`
-	// FrontDoorReplicas is the front door's (<hostname>-tailnet) replica count, 2 by default, and
-	// ListenerReplicas the listener's (<hostname>-listener), 1 by default; each at least 1. Each
-	// Deployment is recreated at one replica and rolls above one, by its own count.
-	FrontDoorReplicas *int `pulumi:"frontDoorReplicas,optional"`
-	ListenerReplicas  *int `pulumi:"listenerReplicas,optional"`
+	Replicas                      *int `pulumi:"replicas,optional"`
+	FrontDoorReplicas             *int `pulumi:"frontDoorReplicas,optional"`
+	ListenerReplicas              *int `pulumi:"listenerReplicas,optional"`
+	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
+	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
+	MigrateDeadlineSeconds        *int `pulumi:"migrateDeadlineSeconds,optional"`
 
-	// NatsInCluster: the app and the listener dial natsUrl directly, at an address their own
-	// cluster resolves, rather than through the front door's SOCKS5 proxy. Neither NATS client
-	// carries ENVOY_NATS_SOCKS5_PROXY then, and the component renders no SOCKS5 proxy on the front
-	// door's pods, no port-1055 Service and no ingress rule admitting the two workloads to it.
-	// Unset, the SOCKS5 path renders as it does today, for a deployment whose NATS hub is outside
-	// this cluster.
-	NatsInCluster *bool `pulumi:"natsInCluster,optional"`
-	// NatsReplicas is the number of copies JetStream keeps of every stream and bucket, from 1 to
-	// bus.MaxReplicas: ENVOY_NATS_REPLICAS on the app's and the listener's containers, which every
-	// Envoy program of a deployment carries alike. It is not replicas, the app Deployment's pod
-	// count above: more than one copy needs a clustered NATS, which no pod count gives. Unset
-	// renders nothing and both binaries keep one copy (bus.ParseNATSReplicas).
-	NatsReplicas *int `pulumi:"natsReplicas,optional"`
-	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the same two
-	// containers. A deployed limit is never lowered, so programs carrying different limits leave
-	// the largest. Unset renders nothing and both binaries set no limit, so a deployed stream keeps
-	// the one it has (bus.ParseStreamMaxBytes).
-	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
-	// SenderMessagesPerMinute and SenderMessageBurst limit the messages each agent session sends
-	// through the listener: ENVOY_SENDER_MESSAGES_PER_MINUTE, from 1 to 60000, and
-	// ENVOY_SENDER_MESSAGE_BURST, at least 1 and only with a rate, on the listener's container
-	// alone, since the app reads neither. Each of the listenerReplicas pods keeps its own count.
-	// Unset renders nothing: no limit, and a rate with no burst takes the rate as its burst.
-	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
-	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
+	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
+	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes          *int   `pulumi:"streamMaxBytes,optional"`
+	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
+	ConsumerNames           string `pulumi:"consumerNames,optional"`
+	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
 
-	// SigningKeyGenerations is the ordered key set the server holds, the shape
-	// auth.ParseSigningKeys reads DISPATCH_SIGNING_KEY into: the first entry signs every new
-	// cookie and seals every new refresh token, and every entry verifies a cookie and opens a
-	// seal. Each entry is a generation, which names one generated key: generation 0 is
-	// <hostname>-signing-key, the key a running deployment already holds, and generation n above
-	// 0 is <hostname>-signing-key-<n>. Unset is [0], the single key this component has always
-	// registered. Only the generations the list names are registered, so one it drops is
-	// destroyed and that key cannot come back. A rotation is three applies, nobody signed out:
-	// [0] to [0, 1] adds the new key, which every process then verifies; [0, 1] to [1, 0] makes
-	// it the key every new cookie and seal is made with; and [1, 0] to [1] drops the old key once
-	// nothing made under it is left.
 	SigningKeyGenerations []int `pulumi:"signingKeyGenerations,optional"`
 
-	// AppCpu and appMemory size the app Deployment's envoy-dispatch container, as Kubernetes
-	// quantities set as both its request and its limit: 1 CPU and 4Gi by default. The pod's
-	// cloud-sql-proxy sidecar is sized by proxyCpu and proxyMemory, and the front door and the
-	// listener are unchanged.
-	AppCpu    *string `pulumi:"appCpu,optional"`
-	AppMemory *string `pulumi:"appMemory,optional"`
-	// ProxyCpu and proxyMemory size the app pod's cloud-sql-proxy sidecar, through whose TLS every
-	// database call of the pod passes, as Kubernetes quantities set as both its request and its
-	// limit: 1 CPU and 2Gi by default, sized for one server pod's connection pools. Autopilot's
-	// bounds apply to the pod's total, envoy-dispatch's and the proxy's together.
-	ProxyCpu    *string `pulumi:"proxyCpu,optional"`
-	ProxyMemory *string `pulumi:"proxyMemory,optional"`
-	// AppEphemeralStorage and proxyEphemeralStorage are the ephemeral-storage request and limit,
-	// as Kubernetes quantities, of envoy-dispatch and of the cloud-sql-proxy sidecar: the disk a
-	// container's writable layer, temporary files and logs may use before the kubelet evicts the
-	// pod. Each unset renders nothing, and Autopilot gives that container its default 1Gi.
-	// Autopilot's bounds apply to the pod's total, the two containers' together.
+	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
+
+	AppCpu                *string `pulumi:"appCpu,optional"`
+	AppMemory             *string `pulumi:"appMemory,optional"`
+	ProxyCpu              *string `pulumi:"proxyCpu,optional"`
+	ProxyMemory           *string `pulumi:"proxyMemory,optional"`
 	AppEphemeralStorage   *string `pulumi:"appEphemeralStorage,optional"`
 	ProxyEphemeralStorage *string `pulumi:"proxyEphemeralStorage,optional"`
 
-	// PprofPort turns on envoy-dispatch's Go profiler: DISPATCH_PPROF_PORT on its container alone,
-	// so it serves net/http/pprof on 127.0.0.1 at this port, reachable through kubectl
-	// port-forward and from nowhere outside the pod. Unset, nothing is rendered and no profiler
-	// listens.
 	PprofPort *int `pulumi:"pprofPort,optional"`
 
-	// PriorityClassName is the priorityClassName of every pod of the three Deployments (the app,
-	// the front door and the listener), the name of a PriorityClass that already exists in the
-	// cluster, which this component reads once but never creates: a missing class fails the
-	// preview or update before any Deployment changes, since Kubernetes refuses every pod naming
-	// one. Unset, the pods name none and run at the cluster's default priority.
+	ApiV1End string `pulumi:"apiV1End,optional"`
+
+	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
+
 	PriorityClassName *string `pulumi:"priorityClassName,optional"`
 
-	// AppPdbMinAvailable turns on a PodDisruptionBudget, <hostname>, over the app's pods: its
-	// minAvailable, from 1 to replicas. FrontDoorPdbMinAvailable turns on <hostname>-tailnet over
-	// the front door's pods, from 1 to frontDoorReplicas, and ListenerPdbMinAvailable
-	// <hostname>-listener over the listener's, from 1 to listenerReplicas. Unset, the component
-	// creates no budget for that Deployment, and its pods carry the cluster autoscaler's
-	// safe-to-evict "false" annotation instead.
 	AppPdbMinAvailable       *int `pulumi:"appPdbMinAvailable,optional"`
 	FrontDoorPdbMinAvailable *int `pulumi:"frontDoorPdbMinAvailable,optional"`
 	ListenerPdbMinAvailable  *int `pulumi:"listenerPdbMinAvailable,optional"`
 
-	// AllowedNamespaces names the Kubernetes namespaces, in the Dispatch pod's own cluster, whose
-	// pods the app's NetworkPolicy admits on port 8766. Unset or empty admits no in-cluster
-	// namespace: only the component's own tailnet front door, which Tailscale Serve on 443 proxies
-	// through, reaches the app.
 	AllowedNamespaces []string `pulumi:"allowedNamespaces,optional"`
 
-	// AzureEmbedEndpoint turns on meaning search through Azure AI Foundry: DISPATCH_EMBEDDER=azure
-	// and DISPATCH_AZURE_EMBED_ENDPOINT, the base URL the embeddings route is appended to (such as
-	// https://<resource>.services.ai.azure.com/models), which may be an Azure resource's output.
-	// AzureEmbedTokensPerMinute, the deployment's quota, comes with it, and AzureEmbedDeployment
-	// (DISPATCH_AZURE_EMBED_DEPLOYMENT, Dispatch's default when unset) may. Every other azureEmbed
-	// input needs the endpoint.
 	AzureEmbedEndpoint        pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
 	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
 	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
 
-	// AzureChatEndpoint turns on the model Dispatch generates text with, a chat deployment of an
-	// Azure AI Foundry resource: DISPATCH_ANSWERER=azure and DISPATCH_AZURE_CHAT_ENDPOINT, the
-	// base URL /chat/completions is appended to, which may be an Azure resource's output.
-	// AzureChatDeployment (DISPATCH_AZURE_CHAT_DEPLOYMENT, the deployment's name, which each
-	// request sends as its model) and AzureChatTokensPerMinute (the deployment's quota, a positive
-	// integer, which paces the answerer's calls) come with it; AzureChatApiVersion (the api-version
-	// query value each request carries; unset, a request sends none) and AzureChatScope (the token
-	// scope the federated sign-in asks for; unset, Dispatch's own default) may. The chat form takes
-	// no API key: it signs in with the shared keyless credential below, so AzureTenantId and
-	// AzureClientId come with it. Every other azureChat input needs the endpoint.
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
 	AzureChatApiVersion      *string            `pulumi:"azureChatApiVersion,optional"`
 	AzureChatScope           *string            `pulumi:"azureChatScope,optional"`
 	AzureChatTokensPerMinute *int               `pulumi:"azureChatTokensPerMinute,optional"`
 
-	// ChatEndpoint is the answerer's other form, any OpenAI-shaped chat completions service:
-	// DISPATCH_ANSWERER=endpoint and DISPATCH_CHAT_ENDPOINT, the base URL /chat/completions is
-	// appended to. ChatModel (DISPATCH_CHAT_MODEL, the model each request names) and
-	// ChatTokenSecret come with it, and the form is refused together with AzureChatEndpoint: one
-	// deployment names one answerer. ChatTokenSecret is the Secret Manager secret's resource path
-	// (projects/<project>/secrets/<id>) whose value is the bearer token every call to that endpoint
-	// presents, the one secret of this group: it is mounted through the Secret Manager CSI driver
-	// as the file DISPATCH_CHAT_TOKEN_FILE names, which Dispatch re-reads on every call, so the
-	// token never enters the component or its state. Every other chat input needs the endpoint.
 	ChatEndpoint    pulumi.StringInput `pulumi:"chatEndpoint,optional"`
 	ChatModel       *string            `pulumi:"chatModel,optional"`
 	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
-	// The embedder's endpoint takes exactly one credential. AzureEmbedKeySecret is the key form:
-	// the Secret Manager secret's resource path (projects/<project>/secrets/<id>) holding the
-	// deployment's API key, mounted through the Secret Manager CSI driver as the file
-	// DISPATCH_AZURE_EMBED_KEY_FILE names, so the key never enters the component or its state.
-	// AzureTenantId and AzureClientId are the keyless form, set together (a managed identity's
-	// outputs), and they are shared: whichever of the embedder and the answerer is on Azure reads
-	// them, so either endpoint accepts them and a deployment that embeds on Bedrock and answers on
-	// Azure sets them for the answerer. The pod's projected service-account token, for audience
-	// AzureFederationAudience (api://AzureADTokenExchange when unset), is the assertion Dispatch
-	// exchanges with Entra, through the federated credential the identity holds for this
-	// component's serviceAccountIssuer and serviceAccountSubject.
+	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
+
 	AzureEmbedKeySecret     pulumi.StringInput `pulumi:"azureEmbedKeySecret,optional"`
 	AzureTenantId           pulumi.StringInput `pulumi:"azureTenantId,optional"`
 	AzureClientId           pulumi.StringInput `pulumi:"azureClientId,optional"`
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
 }
 
+// Annotate supplies descriptions for the inline inputs; infer does not read field comments.
+func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.SharedAgentToken,
+		"Whether to give Dispatch a shared agent token. "+
+			"When true (the default when unset), the component generates the RandomPassword "+
+			"<hostname>-agent-token, puts it in the Secret <hostname>-dispatch as "+
+			"DISPATCH_AGENT_TOKEN for the app's envoy-dispatch container to read, and exports it "+
+			"as the agentToken output. "+
+			"When false, it generates no such password, sets DISPATCH_AGENT_TOKEN in no Secret "+
+			"and no container, and exports agentToken as the empty string, so Dispatch accepts "+
+			"no shared agent token and every caller presents a credential of its own. "+
+			"An envoyImage whose envoy-dispatch still requires DISPATCH_AGENT_TOKEN (one built "+
+			"before the Dispatch release that makes the setting optional) refuses to start with "+
+			"false. "+
+			"clusterOnly refuses this input.")
+	an.Describe(&a.SessionMoveConsumers,
+		"Service accounts allowed to consume and assign session moves. "+
+			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
+			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
+}
+
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
 // getCluster takes it: the cluster's name and its location.
 type DispatchClusterArgs struct {
-	// Name is the cluster's name: a lowercase letter, then lowercase letters, digits and hyphens,
-	// ending in a letter or digit, at most 40 characters.
-	Name string `pulumi:"name"`
-	// Location is the region (us-central1) or the zone (us-central1-a) the cluster runs in.
+	Name     string `pulumi:"name"`
 	Location string `pulumi:"location"`
 }
 
@@ -524,10 +295,56 @@ type DispatchClusterArgs struct {
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
-// dispatchSeededInput names the first plain string input that holds an nkey seed. No component
-// input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the
-// pod configuration, so a seed would be disclosed or used as the wrong credential. An int input,
-// such as replicas, cannot carry an nkey seed, so it takes no row here.
+// DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
+type DispatchLegionStateTokenArgs struct {
+	Project  string             `pulumi:"project"`
+	StateURL string             `pulumi:"stateUrl"`
+	Secret   pulumi.StringInput `pulumi:"secret" provider:"secret"`
+}
+
+// Annotate names the type gcp:DispatchLegionStateToken in the schema, for the reason
+// NATSUserArgs's gives.
+func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchLegionStateToken")
+}
+
+func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
+	keys = make([]string, 0, len(tokens))
+	bindings := make([]statetoken.Binding, 0, len(tokens))
+	for i, token := range tokens {
+		if !dispatchProjectKey.MatchString(token.Project) {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
+		}
+		if slices.Contains(keys, token.Project) {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
+		}
+		stateURL, refusal := statetoken.StateURL(token.StateURL)
+		if refusal != "" {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s).stateUrl %s: it is the daemon URL that project's Legion setting names, the only URL Dispatch presents the token to", i, token.Project, refusal)
+		}
+		if token.Secret == nil {
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
+		}
+		keys = append(keys, token.Project)
+		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
+	}
+	return keys, statetoken.Format(bindings), nil
+}
+
+var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+func dispatchOutageIssueProjects(projects []string) ([]string, error) {
+	for i, project := range projects {
+		if !dispatchProjectKey.MatchString(project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects[%d] %q is no Dispatch project key: %s", i, project, contracts.ProjectKeyRule)
+		}
+		if slices.Contains(projects[:i], project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects names %s twice", project)
+		}
+	}
+	return slices.Clone(projects), nil
+}
+
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for _, value := range []struct {
 		input string
@@ -540,28 +357,100 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"tailscaleImage", args.TailscaleImage},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
+		{"mergeWindowImage", args.MergeWindowImage},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
+		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
-		{"outsideOrigin", args.OutsideOrigin},
 		{"publicOrigin", args.PublicOrigin},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
+		{"brokerUrl", args.BrokerUrl},
+		{"brokerProxyUrl", args.BrokerProxyUrl},
+		{"brokerCaConfigMap", args.BrokerCaConfigMap},
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
+		{"projectOwnerFallback", args.ProjectOwnerFallback},
 		{"appClientId", args.AppClientId},
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
+		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName},
+		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
+		{"cancelAppClientId", args.CancelAppClientId},
+		{"cancelAppId", args.CancelAppId},
+		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
+		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
+		{"apiV1End", args.ApiV1End},
+		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
+		}
+	}
+	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
+		if bus.HoldsSeed(f.value) {
+			return f.path, true
 		}
 	}
 	for i, tag := range args.Tags {
 		if bus.HoldsSeed(tag) {
 			return fmt.Sprintf("tags[%d]", i), true
 		}
+	}
+	for i, repo := range args.MergeWindowRepos {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
+		}
+	}
+	for _, entry := range args.SessionMoveConsumers {
+		if bus.HoldsSeed(entry) {
+			return "sessionMoveConsumers", true
+		}
+	}
+	for repo := range args.MergeWindowQueueCaps {
+		if bus.HoldsSeed(repo) {
+			return "mergeWindowQueueCaps", true
+		}
+	}
+	for repo, mode := range args.MergeBotModes {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(mode) {
+			return "mergeBotModes", true
+		}
+	}
+	for repo := range args.MergeBotGroupSizes {
+		if bus.HoldsSeed(repo) {
+			return "mergeBotGroupSizes", true
+		}
+	}
+	for i, repo := range args.MergeBotStacks {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeBotStacks[%d]", i), true
+		}
+	}
+	for i, repo := range args.MergeWindowCIGateRepos {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeWindowCIGateRepos[%d]", i), true
+		}
+	}
+	for i, entry := range args.MergeGroupCancels {
+		if bus.HoldsSeed(entry) {
+			return fmt.Sprintf("mergeGroupCancels[%d]", i), true
+		}
+	}
+	for i, domain := range args.SignInWorkspaceDomains {
+		if bus.HoldsSeed(domain) {
+			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
+		}
+	}
+	for i, key := range args.ParentStatusRuleProjects {
+		if bus.HoldsSeed(key) {
+			return fmt.Sprintf("parentStatusRuleProjects[%d]", i), true
+		}
+	}
+	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
+		return "verdictAppId", true
 	}
 	if args.DatabaseVersion != nil && bus.HoldsSeed(*args.DatabaseVersion) {
 		return "databaseVersion", true
@@ -571,6 +460,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	}
 	if args.DatabaseAvailabilityType != nil && bus.HoldsSeed(*args.DatabaseAvailabilityType) {
 		return "databaseAvailabilityType", true
+	}
+	if args.RbacSecurityGroup != nil && bus.HoldsSeed(*args.RbacSecurityGroup) {
+		return "rbacSecurityGroup", true
 	}
 	if args.AppCpu != nil && bus.HoldsSeed(*args.AppCpu) {
 		return "appCpu", true
@@ -606,6 +498,31 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("loadBalancerSourceRanges[%d]", i), true
 		}
 	}
+	for i, origin := range args.ServedOrigins {
+		if bus.HoldsSeed(origin) {
+			return fmt.Sprintf("servedOrigins[%d]", i), true
+		}
+	}
+	for i, origin := range args.FormerOrigins {
+		if bus.HoldsSeed(origin) {
+			return fmt.Sprintf("formerOrigins[%d]", i), true
+		}
+	}
+	for i, origin := range args.ConversationFrameOrigins {
+		if bus.HoldsSeed(origin) {
+			return fmt.Sprintf("conversationFrameOrigins[%d]", i), true
+		}
+	}
+	for i, cidr := range args.TrustedProxyRanges {
+		if bus.HoldsSeed(cidr) {
+			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
+		}
+	}
+	for i, project := range args.IssueCreateOutageProjects {
+		if bus.HoldsSeed(project) {
+			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
+		}
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -626,6 +543,18 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	for _, value := range []struct {
+		input string
+		value *string
+	}{
+		{"databaseName", args.DatabaseName},
+		{"databaseUser", args.DatabaseUser},
+		{"existingNetwork", args.ExistingNetwork},
+	} {
+		if value.value != nil && bus.HoldsSeed(*value.value) {
+			return value.input, true
+		}
+	}
 	return "", false
 }
 
@@ -635,87 +564,81 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 // tailnet, at a public origin the deployment's own entrance serves, or inside its cluster alone.
 type Dispatch struct {
 	pulumi.ResourceState
-	Url              pulumi.StringOutput `pulumi:"url"`
-	ClusterName      pulumi.StringOutput `pulumi:"clusterName"`
-	DatabaseInstance pulumi.StringOutput `pulumi:"databaseInstance"`
-	Kubeconfig       pulumi.StringOutput `pulumi:"kubeconfig"`
-	Principal        pulumi.StringOutput `pulumi:"principal"`
-	AgentToken       pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
-	// ServiceAccountIssuer and ServiceAccountSubject are the issuer and subject of the app's
-	// service-account tokens: the cluster's OIDC issuer, and those pods' Kubernetes service
-	// account. A federated credential trusting the pair (an Azure identity's, for the keyless form)
-	// admits exactly those pods; the listener's and the front door's pods run as accounts of their
-	// own.
-	ServiceAccountIssuer  pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
-	ServiceAccountSubject pulumi.StringOutput `pulumi:"serviceAccountSubject"`
+	Url                       pulumi.StringOutput `pulumi:"url"`
+	ClusterName               pulumi.StringOutput `pulumi:"clusterName"`
+	DatabaseInstance          pulumi.StringOutput `pulumi:"databaseInstance"`
+	Kubeconfig                pulumi.StringOutput `pulumi:"kubeconfig"`
+	Principal                 pulumi.StringOutput `pulumi:"principal"`
+	AgentToken                pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	ServiceAccountIssuer      pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
+	ServiceAccountSubject     pulumi.StringOutput `pulumi:"serviceAccountSubject"`
+	ServiceAccountUid         pulumi.StringOutput `pulumi:"serviceAccountUid"`
+	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
 }
 
-// dispatchSettings are the plain inputs, validated, with the defaults applied, so they are known at
-// preview. images.tools is frontDoorToolsImage. With clusterOnly set only hostname, region,
-// deletionProtection and regionalNetwork are resolved, regionalNetwork because it shapes the
-// network half both modes build: no other field is read by the cluster and the network the mode
-// builds.
-// natsReplicas, streamMaxBytes, senderMessagesPerMinute and senderMessageBurst are 0 when their
-// inputs are unset, where the component renders none of those settings, and signingKeyGenerations
-// is the generations the component registers a signing key for, in the order the server holds
-// them, [0] when its input is unset. frontDoor and signInOn are the two groups of inputs a
-// consumer sets together or not at all: frontDoor is set when any tailnet input is, where the
-// component builds the front door and Dispatch is reached at its tailnet name, and signInOn when
-// any sign-in input is, where the app runs browser sign-in. publicOrigin is the origin Dispatch
-// is served at without a front door, "" when its input is unset, and iap is iapAudience set,
-// where a browser's person is the one IAP's signed header names; the Input itself is rendered
-// from args, since it may be another resource's output.
-// With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
-// cluster alone, by readers the app's NetworkPolicy admits, and tailnetDNSName, tags, the
-// tailscale and tools images, outsideOrigin, signIn and signInOutside are empty, since nothing
-// reads them. signInOutside is set only with signInOn, and outsideOrigin is "" when its input is
-// unset, where the component renders no second origin.
-// oidcIssuer is "" when its input is unset and oidcAudience is set, where the issuer rendered is
-// the cluster's own, which only the cluster half knows (dispatchCluster.issuer) and so is no
-// field here. existingCluster is the input of that name, its name and location checked
-// (resolveDispatchExistingCluster), which NewDispatch looks the cluster up by and runs Dispatch
-// in, and nil without that input, where the component makes a cluster of its own.
-// existingDatabaseInstance is true while the input of that name is set, where the component makes
-// no Cloud SQL instance, database or user and the proxy connects to the instance it names; the
-// connection name itself is a Pulumi Input, judged once it resolves, and so no field here.
-// regionalNetwork is true unless the input of that name is false, which both resolvers allow only
-// beside existingCluster, where the network half registers no Subnetwork, Router or RouterNat.
 type dispatchSettings struct {
 	clusterOnly                                 bool
 	frontDoor, signInOn                         bool
 	hostname, tailnetDNSName, region, namespace string
-	outsideOrigin, publicOrigin                 string
+	publicOrigin                                string
+	servedOrigins, formerOrigins                []string
+	trustedProxyRanges                          []string
+	conversationFrameOrigins                    []string
 	iap                                         bool
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
 	signIn                                      struct{ clientID, domain string }
-	signInOutside                               bool
+	signInWorkspaceDomains                      []string
+	migrateStep                                 bool
+	migrateDeadlineSeconds                      int
+	migrateJobConnections                       int
+	parentStatusRuleProjects                    []string
+	issueCreateScope                            bool
+	issueCreateOutageProjects                   []string
+	nativeRemovalStep                           bool
+	legionStateTokens                           []string
+	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	broker                                      dispatchBroker
+	natsAudience                                string
 	oidcAudience, oidcIssuer                    string
-	appClientID, appID                          string
+	sessionMoveConsumers                        string
+	projectOwnerFallback                        string
+	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
+	githubLinkClientSecretName                  string
+	githubLinkClientSecretKey                   string
+	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
 	senderMessagesPerMinute, senderMessageBurst int
+	consumerNames                               string
+	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
+	sharedAgentToken                            bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
+	apiV1End                                    string
+	preStopSeconds, graceSeconds                int
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
+	eventStore                                  bool
 	answerer                                    dispatchAnswerer
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
+	databaseName, databaseUser                  string
+	existingNetwork                             string
 	regionalNetwork                             bool
+	rbacSecurityGroup                           string
+	callerOwnsNetworkAdmissionAndSeedIam        bool
+	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
 
-// socks5Proxy is the address of the front door's SOCKS5 proxy, the one the app and the listener
-// dial the NATS hub through, and "" with natsInCluster, where no proxy runs and the two dial
-// natsUrl themselves. One derivation, so the mode and the address can never disagree.
 func (s dispatchSettings) socks5Proxy() string {
 	if s.natsInCluster {
 		return ""
@@ -723,37 +646,24 @@ func (s dispatchSettings) socks5Proxy() string {
 	return clusterLocal(s.hostname+"-tailnet", s.namespace) + ":" + strconv.Itoa(dispatchSOCKS5Port)
 }
 
-// clusterURL is the app's own Service inside the cluster, the address a caller already in the
-// cluster reaches Dispatch at: http because that Service terminates no TLS, on the 8766 it
-// publishes. It is what a sandbox tells a reader it is at (serverURL) and what the front door's
-// serve configuration forwards a tailnet request to, so both come from here and can never
-// disagree.
 func (s dispatchSettings) clusterURL() string {
 	return "http://" + clusterLocal(s.hostname, s.namespace) + ":8766"
 }
 
-// serverURL is the address Dispatch tells a reader it is at, the url output and the app's
-// DISPATCH_SERVER_URL: the tailnet name the front door hosts, publicOrigin where the deployment's
-// own entrance serves Dispatch, or, in the sandbox, the app's own Service inside the cluster,
-// which is all there is to reach. It carries no trailing slash, it is http in the sandbox because
-// that Service terminates no TLS, and its port is the 8766 that Service publishes. One
-// derivation, so the output and the variable can never disagree.
+func dispatchFrontDoorOrigin(hostname, tailnetDNSName string) string {
+	return "https://" + core.TailnetHostName(hostname, tailnetDNSName)
+}
+
 func (s dispatchSettings) serverURL() string {
 	switch {
-	case s.frontDoor:
-		return "https://" + core.TailnetHostName(s.hostname, s.tailnetDNSName)
 	case s.publicOrigin != "":
 		return s.publicOrigin
+	case s.frontDoor:
+		return dispatchFrontDoorOrigin(s.hostname, s.tailnetDNSName)
 	}
 	return s.clusterURL()
 }
 
-// dispatchAzure is the Azure embedder's plain configuration together with the Azure sign-in the
-// embedder and the answerer share, the zero value when no input of either is set. embedder is
-// azureEmbedEndpoint set, which turns meaning search onto Azure and takes exactly one of key
-// (azureEmbedKeySecret) and keyless (azureTenantId with azureClientId); keyless is that shared
-// sign-in, which the azure answerer takes too, and audience is the token audience it asks for. So
-// keyless with embedder unset is a deployment that embeds on Bedrock and answers on Azure.
 type dispatchAzure struct {
 	embedder        bool
 	key, keyless    bool
@@ -761,12 +671,6 @@ type dispatchAzure struct {
 	audience        string
 }
 
-// newDispatchAzure validates the Azure embedder's inputs and the shared sign-in's: the embed
-// endpoint turns the embedder on and needs the quota and exactly one credential form, and no other
-// azureEmbed input is taken without it. The shared sign-in is taken with either endpoint, since
-// whichever of the embedder and the answerer is on Azure reads it, and refused with neither, where
-// nothing would sign in. The Inputs are judged by being set alone, so a value unknown at preview
-// passes as it will at update.
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
@@ -780,19 +684,19 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 		}
 	}
 	if args.AzureTenantId != nil && args.AzureClientId == nil {
-		return dispatchAzure{}, errors.New("azureClientId is required when azureTenantId is set: the keyless form takes both")
+		return dispatchAzure{}, core.InputErrorf("azureClientId", "azureClientId is required when azureTenantId is set: the keyless form takes both")
 	}
 	if args.AzureClientId != nil && args.AzureTenantId == nil {
-		return dispatchAzure{}, errors.New("azureTenantId is required when azureClientId is set: the keyless form takes both")
+		return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureTenantId is required when azureClientId is set: the keyless form takes both")
 	}
 	if args.AzureFederationAudience != nil && !keyless {
-		return dispatchAzure{}, errors.New("azureFederationAudience is set without azureTenantId and azureClientId: it is the keyless form's token audience")
+		return dispatchAzure{}, core.InputErrorf("azureFederationAudience", "azureFederationAudience is set without azureTenantId and azureClientId: it is the keyless form's token audience")
 	}
 	if keyless {
 		azure.audience = defaultAzureFederationAudience
 		if args.AzureFederationAudience != nil {
 			if *args.AzureFederationAudience == "" {
-				return dispatchAzure{}, errors.New("azureFederationAudience is empty; leave it unset for " + defaultAzureFederationAudience)
+				return dispatchAzure{}, core.InputErrorf("azureFederationAudience", "azureFederationAudience is empty; leave it unset for %s", defaultAzureFederationAudience)
 			}
 			azure.audience = *args.AzureFederationAudience
 		}
@@ -808,28 +712,22 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 		return azure, nil
 	}
 	if args.AzureEmbedTokensPerMinute == nil {
-		return dispatchAzure{}, errors.New("azureEmbedTokensPerMinute is required when azureEmbedEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its embedding by")
+		return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute is required when azureEmbedEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its embedding by")
 	}
 	if *args.AzureEmbedTokensPerMinute <= 0 {
-		return dispatchAzure{}, fmt.Errorf("azureEmbedTokensPerMinute %d must be a positive integer", *args.AzureEmbedTokensPerMinute)
+		return dispatchAzure{}, core.InputErrorf("azureEmbedTokensPerMinute", "azureEmbedTokensPerMinute %d must be a positive integer", *args.AzureEmbedTokensPerMinute)
 	}
 	if args.AzureEmbedKeySecret != nil && keyless {
-		return dispatchAzure{}, errors.New("azureEmbedKeySecret is set with azureTenantId or azureClientId: the key and keyless credential forms are exclusive, so set exactly one")
+		return dispatchAzure{}, core.InputErrorf("azureEmbedKeySecret", "azureEmbedKeySecret is set with azureTenantId or azureClientId: the key and keyless credential forms are exclusive, so set exactly one")
 	}
 	if args.AzureEmbedKeySecret == nil && !keyless {
-		return dispatchAzure{}, errors.New("azureEmbedEndpoint needs one credential: azureEmbedKeySecret, or azureTenantId with azureClientId")
+		return dispatchAzure{}, core.InputErrorf("azureEmbedEndpoint", "azureEmbedEndpoint needs one credential: azureEmbedKeySecret, or azureTenantId with azureClientId")
 	}
 	azure.key = !keyless
 	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
 	return azure, nil
 }
 
-// dispatchAnswerer is where Dispatch's server generates text, as newDispatchAnswerer checked it:
-// place is "" (no model configured and no DISPATCH_ANSWERER rendered), dispatchAnswererAzure or
-// dispatchAnswererEndpoint. tokensPerMinute, apiVersion and scope belong to the azure place alone,
-// each of the last two "" when its input is unset, where the component renders no such variable
-// and Dispatch takes its own default; model is the endpoint place's chatModel, since the azure
-// place's deployment name is an Input the rendering reads itself.
 type dispatchAnswerer struct {
 	place           string
 	tokensPerMinute int
@@ -838,12 +736,6 @@ type dispatchAnswerer struct {
 	model           string
 }
 
-// newDispatchAnswerer validates the answerer's inputs: azureChatEndpoint turns the Azure chat
-// deployment on and chatEndpoint the OpenAI-shaped service, each needing the inputs of its own
-// form and refusing every input of a form its endpoint does not turn on, and the two are refused
-// together, since one deployment names one answerer. keyless is whether the shared Azure sign-in
-// is set (newDispatchAzure), which the azure place needs: its form takes no API key. The Inputs
-// are judged by being set alone, as the embedder's are.
 func newDispatchAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, error) {
 	if args.AzureChatEndpoint == nil {
 		if err := refuseDispatchInputsWithout("azureChatEndpoint", "every azureChat input configures the Azure answerer, which the endpoint turns on", []dispatchInput{
@@ -864,7 +756,7 @@ func newDispatchAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, er
 		}
 	}
 	if args.AzureChatEndpoint != nil && args.ChatEndpoint != nil {
-		return dispatchAnswerer{}, errors.New("chatEndpoint is set with azureChatEndpoint: one deployment names one answerer, so set exactly one")
+		return dispatchAnswerer{}, core.InputErrorf("chatEndpoint", "chatEndpoint is set with azureChatEndpoint: one deployment names one answerer, so set exactly one")
 	}
 	switch {
 	case args.AzureChatEndpoint != nil:
@@ -875,78 +767,60 @@ func newDispatchAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, er
 	return dispatchAnswerer{}, nil
 }
 
-// newDispatchAzureAnswerer is newDispatchAnswerer for azureChatEndpoint: the quota and the
-// deployment come with the endpoint, the api-version and the scope may, and the sign-in is the
-// shared keyless credential, since the Azure chat form takes no API key.
 func newDispatchAzureAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, error) {
 	answerer := dispatchAnswerer{place: dispatchAnswererAzure}
 	if args.AzureChatTokensPerMinute == nil {
-		return dispatchAnswerer{}, errors.New("azureChatTokensPerMinute is required when azureChatEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its answers by")
+		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute is required when azureChatEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its answers by")
 	}
 	if *args.AzureChatTokensPerMinute <= 0 {
-		return dispatchAnswerer{}, fmt.Errorf("azureChatTokensPerMinute %d must be a positive integer", *args.AzureChatTokensPerMinute)
+		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute %d must be a positive integer", *args.AzureChatTokensPerMinute)
 	}
 	answerer.tokensPerMinute = *args.AzureChatTokensPerMinute
 	if args.AzureChatDeployment == nil {
-		return dispatchAnswerer{}, errors.New("azureChatDeployment is required when azureChatEndpoint is set: the chat deployment's name, which each request sends as its model")
+		return dispatchAnswerer{}, core.InputErrorf("azureChatDeployment", "azureChatDeployment is required when azureChatEndpoint is set: the chat deployment's name, which each request sends as its model")
 	}
 	if !keyless {
-		return dispatchAnswerer{}, errors.New("azureChatEndpoint needs the keyless Azure sign-in: azureTenantId with azureClientId, since the Azure chat form takes no API key")
+		return dispatchAnswerer{}, core.InputErrorf("azureChatEndpoint", "azureChatEndpoint needs the keyless Azure sign-in: azureTenantId with azureClientId, since the Azure chat form takes no API key")
 	}
 	if args.AzureChatApiVersion != nil {
 		if *args.AzureChatApiVersion == "" {
-			return dispatchAnswerer{}, errors.New("azureChatApiVersion is empty; leave it unset for a request that sends no api-version")
+			return dispatchAnswerer{}, core.InputErrorf("azureChatApiVersion", "azureChatApiVersion is empty; leave it unset for a request that sends no api-version")
 		}
 		answerer.apiVersion = *args.AzureChatApiVersion
 	}
 	if args.AzureChatScope != nil {
 		if *args.AzureChatScope == "" {
-			return dispatchAnswerer{}, errors.New("azureChatScope is empty; leave it unset for the scope Dispatch asks for by default")
+			return dispatchAnswerer{}, core.InputErrorf("azureChatScope", "azureChatScope is empty; leave it unset for the scope Dispatch asks for by default")
 		}
 		answerer.scope = *args.AzureChatScope
 	}
 	return answerer, nil
 }
 
-// newDispatchEndpointAnswerer is newDispatchAnswerer for chatEndpoint: the bearer token's secret
-// and the model come with the endpoint, and the token is the one secret of the group, read from
-// Secret Manager at run time rather than carried as a value.
 func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 	answerer := dispatchAnswerer{place: dispatchAnswererEndpoint}
 	if args.ChatTokenSecret == nil {
-		return dispatchAnswerer{}, errors.New("chatTokenSecret is required when chatEndpoint is set: the Secret Manager secret whose value is the bearer token every call presents")
+		return dispatchAnswerer{}, core.InputErrorf("chatTokenSecret", "chatTokenSecret is required when chatEndpoint is set: the Secret Manager secret whose value is the bearer token every call presents")
 	}
 	if args.ChatModel == nil {
-		return dispatchAnswerer{}, errors.New("chatModel is required when chatEndpoint is set: the model each request names")
+		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is required when chatEndpoint is set: the model each request names")
 	}
 	if *args.ChatModel == "" {
-		return dispatchAnswerer{}, errors.New("chatModel is empty; it is the model each request names")
+		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is empty; it is the model each request names")
 	}
 	answerer.model = *args.ChatModel
 	return answerer, nil
 }
 
-// dispatchRollingUpdate bounds a rolling update: how many of the wanted pods may be missing at
-// once, and how many may run above that count.
 type dispatchRollingUpdate struct {
 	maxUnavailable, maxSurge int
 }
 
-// dispatchStrategy is one Deployment's update strategy. rollingUpdate is set only when
-// strategyType is dispatchStrategyRollingUpdate; a Recreate Deployment carries no such block.
 type dispatchStrategy struct {
 	strategyType  string
 	rollingUpdate *dispatchRollingUpdate
 }
 
-// dispatchStrategyFor turns a workload's replica count into its Deployment's update strategy; each
-// of the three Deployments takes it from its own count. At minDispatchReplicas the Deployment is
-// recreated, stopping the old pod before starting the new one: a roll would run the outgoing and
-// the incoming builds together, which is safe only once the outgoing build follows the rules for
-// two builds running side by side and keeps its assets in the shared store, and a one-pod release
-// cannot know that of the build it replaces. Above that count the operator runs such builds and
-// wants no gap in service, so the Deployment rolls: one new pod comes up before any old one goes
-// down.
 func dispatchStrategyFor(replicas int) dispatchStrategy {
 	if replicas <= minDispatchReplicas {
 		return dispatchStrategy{strategyType: dispatchStrategyRecreate}
@@ -957,36 +831,31 @@ func dispatchStrategyFor(replicas int) dispatchStrategy {
 	}
 }
 
-// dispatchInput is one input of a refusal table: the input's schema name, and whether the
-// consumer set it. A plain string is set when it is not empty, a slice when it has an element,
-// and a pointer or a pulumi.*Input when it is not nil, as newDispatchAzure judges its pointers
-// and Inputs, so a value unknown at preview is set as it will be at update.
 type dispatchInput struct {
 	input string
 	set   bool
 }
 
-// dispatchTailnetInputs is the tailnet group: every input that exists only because Dispatch has a
-// front door on a tailnet, from the name it is served at to the images its pods run. A consumer
-// sets all five, for a Dispatch readers reach over the tailnet, or none, for the sandbox, where no
-// front door is built and the app is reached inside its cluster alone. Each row's set-predicate is
-// written here and nowhere else, dispatchClusterOnlyRefusals taking the group from here, so the
-// resolver's mode, the refusals of a half-set group and clusterOnly's can never read an input two
-// ways. The rows are in the order a refusal names them in (dispatchGroupClause).
-func dispatchTailnetInputs(args *DispatchArgs) []dispatchInput {
-	return []dispatchInput{
-		{"tailnetDnsName", args.TailnetDnsName != ""},
-		{"tags", len(args.Tags) > 0},
-		{"tailnetAuthKey", args.TailnetAuthKey != nil},
-		{"tailscaleImage", args.TailscaleImage != ""},
-		{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput {
+	inputs := make([]dispatchInput, 0, 6)
+	inputs = append(inputs,
+		dispatchInput{"tailnetDnsName", args.TailnetDnsName != ""},
+		dispatchInput{"tags", len(args.Tags) > 0},
+	)
+	if clusterOnly {
+		inputs = append(inputs,
+			dispatchInput{"tailnetAuthKey", args.TailnetAuthKey != nil},
+			dispatchInput{"tailnetIdentity", args.TailnetIdentity != nil},
+		)
+	} else {
+		inputs = append(inputs, dispatchInput{"tailnetAuthKey or tailnetIdentity", args.TailnetAuthKey != nil || args.TailnetIdentity != nil})
 	}
+	return append(inputs,
+		dispatchInput{"tailscaleImage", args.TailscaleImage != ""},
+		dispatchInput{"frontDoorToolsImage", args.FrontDoorToolsImage != ""},
+	)
 }
 
-// dispatchSignInInputs is the sign-in group: the Google client Dispatch hands a browser to, and
-// the domain whose accounts it admits. All three or none, as the tailnet group; with none the app
-// runs no browser sign-in at all, which is what the sandbox is for. Written here alone, as the
-// tailnet group is.
 func dispatchSignInInputs(args *DispatchArgs) []dispatchInput {
 	return []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
@@ -995,10 +864,6 @@ func dispatchSignInInputs(args *DispatchArgs) []dispatchInput {
 	}
 }
 
-// dispatchDatabaseInputs are the four inputs that configure the Cloud SQL instance the component
-// makes, in the order a refusal judges them in: newDispatchExistingDatabaseInstance refuses each
-// beside existingDatabaseInstance, which replaces that instance, and dispatchClusterOnlyRefusals
-// takes them from here. Written here alone, as the two groups are.
 func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 	return []dispatchInput{
 		{"databaseVersion", args.DatabaseVersion != nil},
@@ -1008,53 +873,80 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 	}
 }
 
-// dispatchClusterOnlyRefusals is every pulumi-tagged input of DispatchArgs that configures
-// Dispatch rather than the cluster, which clusterOnly refuses by name. Only the five inputs both
-// modes use are absent: clusterOnly itself, region and hostname, which name every cloud resource,
-// deletionProtection, which guards the cluster this mode makes as it guards whatever else the
-// component makes (dispatchDeletionProtection), and regionalNetwork, which shapes the network half
-// both modes build; newDispatchClusterOnlySettings refuses it false by a rule of its own, since
-// true is the only value that leaves the cluster this mode makes a subnetwork. existingCluster and
-// existingDatabaseInstance are among the refused: one names the cluster Dispatch runs in and the
-// other the database instance it uses, and clusterOnly runs no Dispatch, always makes its own
-// cluster and uses no database. The eight inputs of the two groups and the four database inputs
-// come from their own definitions (dispatchTailnetInputs, dispatchSignInInputs and
-// dispatchDatabaseInputs), so an input any of them gains is refused here without being written
-// down a second time.
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
-	return slices.Concat(dispatchTailnetInputs(args), dispatchSignInInputs(args), []dispatchInput{
-		{"outsideOrigin", args.OutsideOrigin != ""},
-		{"signInOutside", args.SignInOutside},
+	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
+		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
+		{"migrateStep", args.MigrateStep},
+		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
+		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
+		{"issueCreateScope", args.IssueCreateScope},
+		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"nativeRemovalStep", args.NativeRemovalStep},
+		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
+		{"servedOrigins", len(args.ServedOrigins) > 0},
+		{"formerOrigins", len(args.FormerOrigins) > 0},
+		{"conversationFrameOrigins", len(args.ConversationFrameOrigins) > 0},
+		{"trustedProxyRanges", len(args.TrustedProxyRanges) > 0},
 		{"iapAudience", args.IapAudience != nil},
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
+		{"mergeWindowImage", args.MergeWindowImage != ""},
+		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
+		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
+		{"mergeBotModes", len(args.MergeBotModes) > 0},
+		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
+		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
+		{"natsAudience", args.NatsAudience != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"brokerUrl", args.BrokerUrl != ""},
+		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
+		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
+		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
+		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
 		{"appClientId", args.AppClientId != ""},
 		{"appId", args.AppId != ""},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName != ""},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey != ""},
+		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName != ""},
+		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey != ""},
+		{"verdictAppId", args.VerdictAppId != nil},
+		{"mergeGroupCancels", len(args.MergeGroupCancels) > 0},
+		{"cancelAppClientId", args.CancelAppClientId != ""},
+		{"cancelAppId", args.CancelAppId != ""},
+		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName != ""},
+		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey != ""},
+		{"eventStore", args.EventStore != nil},
 	}, dispatchDatabaseInputs(args), []dispatchInput{
+		{"databaseName", args.DatabaseName != nil},
+		{"databaseUser", args.DatabaseUser != nil},
+		{"databasePassword", args.DatabasePassword != nil},
 		{"namespace", args.Namespace != nil},
 		{"existingNamespace", args.ExistingNamespace != nil},
 		{"existingCluster", args.ExistingCluster != nil},
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
+		{"existingNetwork", args.ExistingNetwork != nil},
 		{"replicas", args.Replicas != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
+		{"preStopSeconds", args.PreStopSeconds != nil},
+		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
+		{"sharedAgentToken", args.SharedAgentToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
 		{"proxyCpu", args.ProxyCpu != nil},
@@ -1062,6 +954,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appEphemeralStorage", args.AppEphemeralStorage != nil},
 		{"proxyEphemeralStorage", args.ProxyEphemeralStorage != nil},
 		{"pprofPort", args.PprofPort != nil},
+		{"apiV1End", args.ApiV1End != ""},
 		{"priorityClassName", args.PriorityClassName != nil},
 		{"appPdbMinAvailable", args.AppPdbMinAvailable != nil},
 		{"frontDoorPdbMinAvailable", args.FrontDoorPdbMinAvailable != nil},
@@ -1082,23 +975,17 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"chatEndpoint", args.ChatEndpoint != nil},
 		{"chatModel", args.ChatModel != nil},
 		{"chatTokenSecret", args.ChatTokenSecret != nil},
+		{"consumerNames", args.ConsumerNames != ""},
+		{"replaceUnderHold", args.ReplaceUnderHold},
+		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
+		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
 	})
 }
 
-// dispatchGroupSet reports whether the consumer set any input of group, which is what turns the
-// feature the group configures on: one input is enough, so a consumer who meant to set the group
-// and missed an input is refused by that group's own checks rather than silently given the mode
-// it did not ask for.
 func dispatchGroupSet(group []dispatchInput) bool {
 	return slices.ContainsFunc(group, func(in dispatchInput) bool { return in.set })
 }
 
-// dispatchGroupClause is the clause every refusal of one of feature's own inputs trails while the
-// group is set in part: the rule the consumer broke, then unset, every input of the group left
-// unset, comma-joined and in the group's order. One run then names the whole shortfall whatever
-// the refusal was about, the value an input carries or an input missing: the checks stop at the
-// first input that is wrong, and a consumer told about that one alone would correct it and be
-// refused again for the next. A whole group is missing nothing to name, so its clause is "".
 func dispatchGroupClause(feature string, group []dispatchInput) string {
 	unset := make([]string, 0, len(group))
 	for _, in := range group {
@@ -1112,37 +999,25 @@ func dispatchGroupClause(feature string, group []dispatchInput) string {
 	return fmt.Sprintf(" (the %s inputs are set together or not at all; unset: %s)", feature, strings.Join(unset, ", "))
 }
 
-// refuseDispatchInputsWithout is the refusal a group of inputs an endpoint turns on shares: with
-// that endpoint unset, the first input of the group the consumer did set is named, together with
-// reason, which says what the endpoint the group needs is for. The first and not all of them,
-// because a consumer who set a whole group has one thing to do about it - set the endpoint - and
-// the group's own order is the order the table is written in. Nothing set is no refusal.
 func refuseDispatchInputsWithout(endpoint, reason string, inputs []dispatchInput) error {
 	for _, in := range inputs {
 		if in.set {
-			return fmt.Errorf("%s is required when %s is set: %s", endpoint, in.input, reason)
+			return core.InputErrorf(in.input, "%s is required when %s is set: %s", endpoint, in.input, reason)
 		}
 	}
 	return nil
 }
 
-// refuseDispatchTailnetGroup judges the tailnet group alone: the tailnet name Dispatch is served
-// at, the tags its front-door nodes carry, the two images those pods run, held to the digest rule
-// the app's own images are held to, and the key the nodes join the tailnet with. It runs only
-// while that group is set, so the sandbox, which sets none of it, reaches none of these checks,
-// and every refusal trails clause, which names every tailnet input still unset
-// (dispatchGroupClause): a group set in part is refused for the first input that is wrong and
-// told the whole shortfall at once.
 func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 	if !tailnetDNSNameRule.MatchString(args.TailnetDnsName) {
-		return fmt.Errorf("tailnetDnsName %q must match %s%s", args.TailnetDnsName, tailnetDNSNameRule, clause)
+		return core.InputErrorf("tailnetDnsName", "tailnetDnsName %q must match %s%s", args.TailnetDnsName, tailnetDNSNameRule, clause)
 	}
 	if len(args.Tags) == 0 {
-		return fmt.Errorf("tags: at least one tag is required%s", clause)
+		return core.InputErrorf("tags", "tags: at least one tag is required%s", clause)
 	}
 	for i, tag := range args.Tags {
 		if !tagRule.MatchString(tag) {
-			return fmt.Errorf("tags[%d] %q must match %s%s", i, tag, tagRule, clause)
+			return core.InputErrorf("tags", "tags[%d] %q must match %s%s", i, tag, tagRule, clause)
 		}
 	}
 	for _, image := range []struct{ field, ref string }{
@@ -1150,248 +1025,367 @@ func refuseDispatchTailnetGroup(args *DispatchArgs, clause string) error {
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 	} {
 		if !imageRule.MatchString(image.ref) {
-			return fmt.Errorf("%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>%s", image.field, image.ref, clause)
+			return core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>%s", image.field, image.ref, clause)
 		}
 	}
-	if args.TailnetAuthKey == nil {
-		return fmt.Errorf("tailnetAuthKey is required%s", clause)
+	switch {
+	case args.TailnetAuthKey == nil && args.TailnetIdentity == nil:
+		return core.InputErrorf("tailnetAuthKey", "one of tailnetAuthKey or tailnetIdentity is required%s", clause)
+	case args.TailnetAuthKey != nil && args.TailnetIdentity != nil:
+		return core.InputErrorf("tailnetIdentity", "tailnetAuthKey and tailnetIdentity cannot both be set%s", clause)
 	}
-	return nil
+	return checkTailnetIdentity(args.TailnetIdentity)
 }
 
 const dispatchSandboxSignInRefusal = "%s configures browser sign-in, which needs an https origin, the tailnet inputs' or publicOrigin: without either Dispatch is reached at an in-cluster http:// address, which no OAuth provider takes as a redirect origin, so no browser could sign in; unset %s, or set the tailnet inputs or publicOrigin"
 
-// refuseDispatchSandbox judges what the sandbox cannot make good, and requires the two inputs the
-// mode needs. It runs only while the tailnet group is wholly unset and publicOrigin is unset,
-// which is what asks for the mode: no front door is built and no origin is served, so a sign-in
-// input, signInOutside among them, would ask an OAuth provider to redirect to an in-cluster
-// http:// address, outsideOrigin would add an origin for outside sign-in to a Dispatch where
-// browser sign-in is refused, and the app's own policy is its only ingress; what any Dispatch
-// without a front door cannot make good is refuseDispatchWithoutFrontDoor's. Each is refused by
-// its own name rather than accepted and quietly dropped. The sign-in inputs are refused here,
-// before the sign-in group's own checks, so one sent to a sandbox is refused for being sent at
-// all and not for the rest of its group being missing.
 func refuseDispatchSandbox(args *DispatchArgs, signInGroup []dispatchInput) error {
 	for _, in := range signInGroup {
 		if in.set {
-			return fmt.Errorf(dispatchSandboxSignInRefusal, in.input, "the sign-in inputs")
+			return core.InputErrorf(in.input, dispatchSandboxSignInRefusal, in.input, "the sign-in inputs")
 		}
 	}
-	if args.SignInOutside {
-		return fmt.Errorf(dispatchSandboxSignInRefusal, "signInOutside", "signInOutside")
-	}
-	if args.OutsideOrigin != "" {
-		return errors.New("outsideOrigin needs the tailnet inputs or publicOrigin: without either the component builds the sandbox, whose own origin is an in-cluster http:// address where browser sign-in is refused, and outside sign-in is what a second origin is for; unset outsideOrigin, or set the tailnet inputs or publicOrigin")
+	if len(args.SignInWorkspaceDomains) > 0 {
+		return core.InputErrorf("signInWorkspaceDomains", dispatchSandboxSignInRefusal, "signInWorkspaceDomains", "signInWorkspaceDomains")
 	}
 	if err := refuseDispatchWithoutFrontDoor(args); err != nil {
 		return err
 	}
 	if len(args.AllowedNamespaces) == 0 {
-		return errors.New("allowedNamespaces must name at least one namespace without the tailnet inputs or publicOrigin: with no entrance its rules are the app's only ingress, and a NetworkPolicy with no rule admits nobody, so nothing could reach Dispatch at all")
+		return core.InputErrorf("allowedNamespaces", "allowedNamespaces must name at least one namespace without the tailnet inputs or publicOrigin: with no entrance its rules are the app's only ingress, and a NetworkPolicy with no rule admits nobody, so nothing could reach Dispatch at all")
 	}
 	return nil
 }
 
-// refuseDispatchWithoutFrontDoor judges what a Dispatch without the tailnet inputs cannot make
-// good, in the sandbox and at publicOrigin alike: the pods reach a NATS hub only inside their own
-// cluster, since no front door runs the SOCKS5 proxy a tailnet hub is reached through, and
-// frontDoorReplicas and frontDoorPdbMinAvailable size and protect a Deployment that does not
-// exist. Each is refused by its own name rather than accepted and quietly dropped.
 func refuseDispatchWithoutFrontDoor(args *DispatchArgs) error {
 	if args.NatsInCluster == nil || !*args.NatsInCluster {
-		return errors.New("natsInCluster is required without the tailnet inputs: the pods reach a tailnet NATS hub only through the front door's SOCKS5 proxy, and no front door is built, so the hub must run in the cluster")
+		return core.InputErrorf("natsInCluster", "natsInCluster is required without the tailnet inputs: the pods reach a tailnet NATS hub only through the front door's SOCKS5 proxy, and no front door is built, so the hub must run in the cluster")
 	}
 	if args.FrontDoorReplicas != nil {
-		return errors.New("frontDoorReplicas sizes a front door, which is not built without the tailnet inputs: unset it, or set the tailnet inputs")
+		return core.InputErrorf("frontDoorReplicas", "frontDoorReplicas sizes a front door, which is not built without the tailnet inputs: unset it, or set the tailnet inputs")
 	}
 	if args.FrontDoorPdbMinAvailable != nil {
-		return errors.New("frontDoorPdbMinAvailable covers a front door, which is not built without the tailnet inputs: unset it, or set the tailnet inputs")
+		return core.InputErrorf("frontDoorPdbMinAvailable", "frontDoorPdbMinAvailable covers a front door, which is not built without the tailnet inputs: unset it, or set the tailnet inputs")
 	}
 	return nil
 }
 
-// refuseDispatchPublicOrigin judges publicOrigin where the tailnet group is unset, the one place
-// it may be set, and returns it as a URL holding its scheme and host alone, whose String is the
-// origin with a trailing slash trimmed, as Dispatch trims one. It must be a web origin
-// weborigin.Parse takes, whose refusals it prefixes with the input's name, and https, since
-// Dispatch's session cookie, browser sign-in and IAP all need TLS there, as they do at the front
-// door's name; with the sign-in inputs set its host must be one weborigin.GoogleRedirectHost
-// takes, since the Google client must then list <publicOrigin>/auth/callback, and that function's
-// refusals it prefixes with "publicOrigin's ".
 func refuseDispatchPublicOrigin(args *DispatchArgs, signInOn bool) (*url.URL, error) {
 	origin, err := weborigin.Parse(args.PublicOrigin)
 	if err != nil {
-		return nil, fmt.Errorf("publicOrigin: %w", err)
+		return nil, core.InputErrorf("publicOrigin", "publicOrigin: %w", err)
 	}
 	if origin.Scheme != "https" {
-		return nil, errors.New("publicOrigin must be an https origin: Dispatch's session cookie, browser sign-in and IAP need TLS at it, as they do at the front door's name")
+		return nil, core.InputErrorf("publicOrigin", "publicOrigin must be an https origin: Dispatch's session cookie, browser sign-in and IAP need TLS at it, as they do at the front door's name")
 	}
 	if signInOn {
 		if err := weborigin.GoogleRedirectHost(origin.Hostname()); err != nil {
-			return nil, fmt.Errorf("publicOrigin's %w", err)
+			return nil, core.InputErrorf("publicOrigin", "publicOrigin's %w", err)
 		}
 	}
 	return origin, nil
 }
 
-// refuseDispatchIAP judges what the IAP door, which iapAudience turns on, needs beside it. It needs
-// publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch there, and
-// no request through the tailnet front door or into the sandbox carries IAP's signed header. It
-// needs signInDomain, the Workspace domain whose accounts may use Dispatch, which Dispatch holds
-// the signed header's hd claim to by the membership rule its own sign-in uses, and which it
-// refuses to boot without under IAP. And it refuses the Google client (signInClientId,
-// signInClientSecret), signInOutside and outsideOrigin: IAP signs a person in and a browser
-// reaches Dispatch through it alone, so Dispatch runs no sign-in of its own and serves no second
-// origin for outside sign-in. Each is refused by its own name, before the sign-in group's own
-// checks, which the IAP door does not run, so a client input sent beside IAP is refused for being
-// sent at all. The audience's own value may be another resource's output, so it is judged once
-// it resolves (dispatchIAPAudience).
+type dispatchAddress struct {
+	owner  string
+	origin *url.URL
+}
+
+func refuseDispatchSharedHost(input, name string, origin *url.URL, taken []dispatchAddress, why string) error {
+	for _, other := range taken {
+		if weborigin.SameHostName(origin, other.origin) {
+			return core.InputErrorf(input, "%s's host %s is %s: %s", name, origin.Hostname(), other.owner, why)
+		}
+	}
+	return nil
+}
+
+const dispatchOwnHost = "each address of Dispatch's needs a host of its own"
+
+func newDispatchOriginList(input string, entries []string, googleSignIn bool, taken []dispatchAddress) ([]string, []dispatchAddress, error) {
+	var origins []string
+	for i, entry := range entries {
+		name := fmt.Sprintf("%s[%d]", input, i)
+		origin, err := weborigin.Parse(entry)
+		if err != nil {
+			return nil, nil, core.InputErrorf(input, "%s: %w", name, err)
+		}
+		if googleSignIn {
+			if origin.Scheme != "https" {
+				return nil, nil, core.InputErrorf(input, "%s must be an https origin with browser sign-in on: Dispatch's session cookie and the Google sign-in need TLS at each address it serves, as they do at publicOrigin", name)
+			}
+			if err := weborigin.GoogleRedirectHost(origin.Hostname()); err != nil {
+				return nil, nil, core.InputErrorf(input, "%s's %w", name, err)
+			}
+		}
+		if err := refuseDispatchSharedHost(input, name, origin, taken, dispatchOwnHost); err != nil {
+			return nil, nil, err
+		}
+		taken = append(taken, dispatchAddress{owner: name + "'s", origin: origin})
+		origins = append(origins, origin.String())
+	}
+	return origins, taken, nil
+}
+
+func newDispatchFrameOrigins(entries []string, taken []dispatchAddress) ([]string, error) {
+	const input = "conversationFrameOrigins"
+	var origins []string
+	for i, entry := range entries {
+		name := fmt.Sprintf("%s[%d]", input, i)
+		origin, err := weborigin.Parse(entry)
+		if err != nil {
+			return nil, core.InputErrorf(input, "%s: %w", name, err)
+		}
+		if origin.Scheme != "https" {
+			return nil, core.InputErrorf(input, "%s must be an https origin: a page served over plain HTTP may frame no page of Dispatch's", name)
+		}
+		if err := refuseDispatchSharedHost(input, name, origin, taken, "the input names other sites, and a page of Dispatch's own needs no setting to frame one"); err != nil {
+			return nil, err
+		}
+		origins = append(origins, origin.String())
+	}
+	return origins, nil
+}
+
+func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
+	for i, cidr := range args.TrustedProxyRanges {
+		prefix, err := netaddr.TrustedRange(cidr)
+		switch {
+		case errors.Is(err, netaddr.ErrRangeNotCIDR):
+			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q must be a CIDR, such as 130.211.0.0/22", i, cidr)
+		case errors.Is(err, netaddr.ErrRangeMapped):
+			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q is an IPv4-mapped IPv6 prefix, which no peer's address is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 prefix, such as 130.211.0.0/22", i, cidr)
+		case errors.Is(err, netaddr.ErrRangeNotNetwork):
+			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q must be written as the network it names, %s", i, cidr, prefix.Masked())
+		case errors.Is(err, netaddr.ErrRangeEveryPeer):
+			return core.InputErrorf("trustedProxyRanges", "trustedProxyRanges[%d] %q trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges, such as 130.211.0.0/22", i, cidr)
+		}
+	}
+	return nil
+}
+
+func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
+	for i, key := range args.ParentStatusRuleProjects {
+		if !dispatchProjectKey.MatchString(key) {
+			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
+		}
+	}
+	return nil
+}
+
 func refuseDispatchIAP(args *DispatchArgs) error {
 	if args.PublicOrigin == "" {
-		return errors.New("iapAudience needs publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch at that origin, and no request through the tailnet front door or into the sandbox carries IAP's signed header; set publicOrigin, or unset iapAudience")
+		return core.InputErrorf("iapAudience", "iapAudience needs publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch at that origin, and no request through the tailnet front door or into the sandbox carries IAP's signed header; set publicOrigin, or unset iapAudience")
 	}
 	const signIn = "%s configures Google sign-in, which iapAudience replaces: IAP signs a person in and Dispatch names them from IAP's signed header, so it runs no sign-in of its own; unset %s, or unset iapAudience"
 	for _, in := range []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
 		{"signInClientSecret", args.SignInClientSecret != nil},
-		{"signInOutside", args.SignInOutside},
 	} {
 		if in.set {
-			return fmt.Errorf(signIn, in.input, in.input)
+			return core.InputErrorf(in.input, signIn, in.input, in.input)
 		}
 	}
-	if args.OutsideOrigin != "" {
-		return errors.New("outsideOrigin is refused beside iapAudience: a browser reaches Dispatch through IAP alone, at publicOrigin, and a second origin is for outside sign-in, which the IAP door does not run; unset outsideOrigin, or unset iapAudience")
+	if len(args.SignInWorkspaceDomains) > 0 {
+		return core.InputErrorf("signInWorkspaceDomains", signIn, "signInWorkspaceDomains", "signInWorkspaceDomains")
 	}
-	if !signInDomainRule.MatchString(args.SignInDomain) {
-		return fmt.Errorf("signInDomain %q must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, which Dispatch holds IAP's signed header's hd claim to and refuses to boot without", args.SignInDomain)
+	if !dispatchDomainName(args.SignInDomain) {
+		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, which Dispatch holds IAP's signed header's hd claim to and refuses to boot without", args.SignInDomain)
 	}
 	return nil
 }
 
-// refuseDispatchSignInGroup judges the sign-in group alone: the Google client Dispatch hands a
-// browser to, the domain whose accounts it admits and that client's secret. It runs only while
-// that group is set, so a deployment that runs no browser sign-in reaches none of these checks,
-// and every refusal trails clause, which names every sign-in input still unset, as the tailnet
-// group's refusals do.
 func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 	if args.SignInClientId == "" {
-		return fmt.Errorf("signInClientId is required%s", clause)
+		return core.InputErrorf("signInClientId", "signInClientId is required%s", clause)
 	}
-	if !signInDomainRule.MatchString(args.SignInDomain) {
-		return fmt.Errorf("signInDomain %q must be a lowercase DNS name%s", args.SignInDomain, clause)
+	if strings.TrimSpace(args.SignInClientId) == "" {
+		return core.InputErrorf("signInClientId", "signInClientId is blank, which no Google client ID is: Dispatch trims it and refuses to boot without one%s", clause)
+	}
+	if !dispatchDomainName(args.SignInDomain) {
+		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name%s", args.SignInDomain, clause)
 	}
 	if args.SignInClientSecret == nil {
-		return fmt.Errorf("signInClientSecret is required%s", clause)
+		return core.InputErrorf("signInClientSecret", "signInClientSecret is required%s", clause)
 	}
 	return nil
 }
 
-// refuseDispatchOutsideOrigin judges outsideOrigin where Dispatch serves an origin of its own, the
-// front door's or publicOrigin, the only places it may be set, and returns it with a trailing
-// slash trimmed, as Dispatch trims one: "" when it is unset. ownHost is that origin's host and
-// owner names it in a refusal ("the front door's", "publicOrigin's"). It must be a web origin
-// weborigin.Parse takes, whose refusals it prefixes with the input's name; the component adds that
-// the origin is https, as Dispatch's own is, that its host is not ownHost, whose origin Dispatch
-// already is, and, with the sign-in inputs set, that its host is one weborigin.GoogleRedirectHost
-// takes, since the Google client must then list <outsideOrigin>/auth/callback; that function's
-// refusals it prefixes with "outsideOrigin's ".
-func refuseDispatchOutsideOrigin(args *DispatchArgs, ownHost, owner string, signInOn bool) (string, error) {
-	if args.OutsideOrigin == "" {
-		return "", nil
-	}
-	origin, err := weborigin.Parse(args.OutsideOrigin)
-	if err != nil {
-		return "", fmt.Errorf("outsideOrigin: %w", err)
-	}
-	if origin.Scheme != "https" {
-		return "", fmt.Errorf("outsideOrigin must be an https origin: browser sign-in at it needs TLS, as %s does", owner)
-	}
-	host := origin.Hostname()
-	if host == ownHost {
-		return "", fmt.Errorf("outsideOrigin's host %s is %s: a second origin needs a host of its own", host, owner)
-	}
-	if !signInOn {
-		return origin.String(), nil
-	}
-	if err := weborigin.GoogleRedirectHost(host); err != nil {
-		return "", fmt.Errorf("outsideOrigin's %w", err)
-	}
-	return origin.String(), nil
+var dispatchDomainShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+const maxDispatchDomainLength = 253
+
+func dispatchDomainShaped(domain string) bool {
+	return len(domain) <= maxDispatchDomainLength && dispatchDomainShape.MatchString(domain)
 }
 
-// negNameRule is a Compute Engine resource name, which a network endpoint group's is: a lowercase
-// letter, then up to 62 lowercase letters, digits or hyphens, the last not a hyphen
-// (https://cloud.google.com/compute/docs/naming-resources).
+func dispatchDomainName(domain string) bool {
+	return dispatchDomainShaped(strings.TrimSpace(domain))
+}
+
+func workspaceDomainRule(entry string) bool {
+	entry = strings.TrimSpace(entry)
+	ascii, err := idna.Lookup.ToASCII(entry)
+	return err == nil && entry == strings.ToLower(entry) && dispatchDomainName(ascii)
+}
+
+func refuseDispatchWorkspaceDomains(domains []string) error {
+	for i, domain := range domains {
+		entry := fmt.Sprintf("signInWorkspaceDomains[%d]", i)
+		if domain == "" {
+			return core.InputErrorf("signInWorkspaceDomains", "%s is empty: each entry is a domain the Workspace owns", entry)
+		}
+		if !workspaceDomainRule(domain) {
+			return core.InputErrorf("signInWorkspaceDomains", "%s %q must be a lowercase domain name that IDNA lookup takes, such as example.net or bücher.example, of two labels or more, each of at most 63 characters, and at most 253 characters in all, as Dispatch requires of each DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry", entry, domain)
+		}
+	}
+	return nil
+}
+
 var negNameRule = regexp.MustCompile(`^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
 
-// refuseDispatchEntrance judges what the deployment's own entrance, a load balancer serving
-// publicOrigin, hands the component: loadBalancerSourceRanges, the CIDRs it reaches the app's pods
-// from, and networkEndpointGroupName, the endpoint group it takes as its backend. Each needs
-// publicOrigin: a Dispatch on the tailnet is reached through its front door and one in the sandbox
-// inside its cluster, and neither has a load balancer to admit or to name a group for. Each range
-// must be a CIDR written as its network, which net.ParseCIDR takes and which is the network it
-// names, so the rule admits what it says, and with a prefix longer than /0: 0.0.0.0/0 or ::/0
-// would admit every address to 8766, past the load balancer, and IAP with it. The name must be
-// negNameRule's.
-func refuseDispatchEntrance(args *DispatchArgs) error {
+func refuseDispatchAccessValues(args *DispatchArgs) error {
+	if fallback := args.ProjectOwnerFallback; fallback != "" && principal.CheckPersonLogin(fallback) != nil {
+		return core.InputErrorf("projectOwnerFallback", "projectOwnerFallback must be a lowercase email, the one a full member signed in with")
+	}
+	return nil
+}
+
+func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	for _, in := range []dispatchInput{
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
 	} {
-		if in.set && args.PublicOrigin == "" {
-			return fmt.Errorf("%s needs publicOrigin: it describes the deployment's own load balancer, which serves Dispatch at that origin, and a Dispatch reached through the tailnet front door or inside its cluster has none; set publicOrigin, or unset %s", in.input, in.input)
+		if !in.set {
+			continue
+		}
+		if args.PublicOrigin == "" {
+			return core.InputErrorf(in.input, "%s needs publicOrigin: it describes the deployment's own load balancer, which serves Dispatch at that origin, and a Dispatch reached through the tailnet front door or inside its cluster has none; set publicOrigin, or unset %s", in.input, in.input)
+		}
+		if frontDoor {
+			return core.InputErrorf(in.input, "%s is refused beside the tailnet inputs: beside the front door, the load balancer serving publicOrigin, the backend it takes and the policy admitting it are the deployment's own, and the component renders no part of them; unset %s, or unset the tailnet inputs", in.input, in.input)
 		}
 	}
 	for i, cidr := range args.LoadBalancerSourceRanges {
 		_, network, err := net.ParseCIDR(cidr)
 		if err != nil {
-			return fmt.Errorf("loadBalancerSourceRanges[%d] %q must be a CIDR, such as 130.211.0.0/22", i, cidr)
+			return core.InputErrorf("loadBalancerSourceRanges", "loadBalancerSourceRanges[%d] %q must be a CIDR, such as 130.211.0.0/22", i, cidr)
 		}
 		if network.String() != cidr {
-			return fmt.Errorf("loadBalancerSourceRanges[%d] %q must be written as the network it names, %s", i, cidr, network)
+			return core.InputErrorf("loadBalancerSourceRanges", "loadBalancerSourceRanges[%d] %q must be written as the network it names, %s", i, cidr, network)
 		}
 		if ones, _ := network.Mask.Size(); ones == 0 {
-			return fmt.Errorf("loadBalancerSourceRanges[%d] %q admits every address to 8766, past the load balancer and IAP alike: name the load balancer's own ranges, such as 130.211.0.0/22", i, cidr)
+			return core.InputErrorf("loadBalancerSourceRanges", "loadBalancerSourceRanges[%d] %q admits every address to 8766, past the load balancer and IAP alike: name the load balancer's own ranges, such as 130.211.0.0/22", i, cidr)
 		}
 	}
 	if name := args.NetworkEndpointGroupName; name != "" && !negNameRule.MatchString(name) {
-		return fmt.Errorf("networkEndpointGroupName %q must match %s, a Compute Engine resource name", name, negNameRule)
+		return core.InputErrorf("networkEndpointGroupName", "networkEndpointGroupName %q must match %s, a Compute Engine resource name", name, negNameRule)
 	}
 	return nil
 }
 
-// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, and one
-// weborigin.ReservedLabel refuses, since the front door puts <hostname>.<tailnetDnsName> on its
-// certificate (dispatch_frontdoor.go, its certificate field). Both resolvers run it, in every mode:
-// a stack in the cluster-only mode or the sandbox, which builds no front door, keeps a hostname a
-// front door can later serve, and its hostname, which names every cloud resource, is held to the
-// rule the full resolver holds it to, with the same refusals.
 func refuseDispatchHostname(hostname string) error {
 	if !hostnameRule.MatchString(hostname) {
-		return fmt.Errorf("hostname %q must match %s", hostname, hostnameRule)
+		return core.InputErrorf("hostname", "hostname %q must match %s", hostname, hostnameRule)
 	}
 	if err := weborigin.ReservedLabel(hostname); err != nil {
-		return fmt.Errorf("hostname: %w", err)
+		return core.InputErrorf("hostname", "hostname: %w", err)
+	}
+	if hostname == dispatchMergeBotRunnerAccount {
+		return core.InputErrorf("hostname", "hostname %q is the merge bot runner's ServiceAccount, which the component renders in Dispatch's namespace beside the app's own ServiceAccount <hostname>: choose another hostname", hostname)
 	}
 	return nil
 }
 
-// refuseDispatchRegion refuses an unset region, which both modes need: it is the location of the
-// cluster and of every resource around it.
 func refuseDispatchRegion(region string) error {
 	if region == "" {
-		return errors.New("region is required")
+		return core.InputErrorf("region", "region is required")
 	}
 	return nil
 }
 
-// resolveDispatchExistingCluster resolves existingCluster: nil when it is unset, where the
-// component makes a cluster of its own, and otherwise the input itself, once its name and location
-// have the shape GKE gives them, each refused as a core.InputError naming its path when it does
-// not, so the lookup never asks for a cluster no GKE cluster can be. A GKE cluster's name is a
-// DNS-1035 label (dns1035LabelRule) of at most 40 characters. dispatchSeededInput has refused a
-// seed in either already, so each refusal may quote its value.
+func oidcIssuerRefusal(value string) error {
+	issuers, err := oidc.ParseNamedIssuers("oidcIssuer", value)
+	if err != nil {
+		return core.InputErrorf("oidcIssuer", "%v: oidcIssuer is one https issuer URL, such as "+
+			"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>, or comma-separated "+
+			"<name>=<such a URL> entries, one for each cluster Dispatch trusts", err)
+	}
+	for i, issuer := range issuers {
+		switch {
+		case issuerURL(issuer.URL):
+		case issuer.Name == "":
+			return core.InputErrorf("oidcIssuer", "oidcIssuer %q must be an https URL with a host and no user, query or fragment, such as "+
+				"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", value)
+		default:
+			return core.InputErrorf("oidcIssuer", "oidcIssuer entry %d, %s, must be an https URL with a host and no user, query or fragment, such as "+
+				"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", i+1, issuer.Name)
+		}
+	}
+	return nil
+}
+
+func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
+	if len(args.SessionMoveConsumers) == 0 {
+		return nil
+	}
+	const input = "sessionMoveConsumers"
+	if strings.TrimSpace(args.OidcAudience) == "" {
+		return core.InputErrorf(input, "sessionMoveConsumers requires oidcAudience")
+	}
+	issuers, err := oidc.ParseNamedIssuers("oidcIssuer", args.OidcIssuer)
+	if err != nil || len(issuers) == 0 || issuers[0].Name == "" {
+		return core.InputErrorf(input, "sessionMoveConsumers requires named oidcIssuer entries")
+	}
+	seen := make(map[string]struct{}, len(args.SessionMoveConsumers))
+	for i, entry := range args.SessionMoveConsumers {
+		subject, issuer, named := strings.Cut(entry, "=")
+		account, prefixed := strings.CutPrefix(subject, "system:serviceaccount:")
+		namespace, name, separated := strings.Cut(account, ":")
+		if !named || issuer == "" || !prefixed || !separated || !dnsLabel(namespace) || !dnsSubdomain(name) {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] must be system:serviceaccount:<namespace>:<name>=<issuer name>", i)
+		}
+		if !slices.ContainsFunc(issuers, func(held oidc.NamedIssuer) bool { return held.Name == issuer }) {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] refers to an issuer name not listed in oidcIssuer", i)
+		}
+		if _, duplicate := seen[entry]; duplicate {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] repeats a service account and issuer", i)
+		}
+		seen[entry] = struct{}{}
+	}
+	return nil
+}
+
+func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
+	if s.natsAudience == "" {
+		return nil
+	}
+	azureInput := "azureFederationAudience"
+	if args.AzureFederationAudience == nil {
+		azureInput += " (unset, so " + defaultAzureFederationAudience + ")"
+	}
+	listenerURL := dispatchListenerURL(s)
+	type sharedAudience struct{ input, audience string }
+	others := []sharedAudience{
+		{"agentSecretsAudience", s.agentSecretsAudience},
+		{"the listener's own audience, " + listenerURL, listenerURL},
+		{"oidcAudience", s.oidcAudience},
+	}
+	issuers, _ := oidc.ParseNamedIssuers("oidcIssuer", s.oidcIssuer)
+	for _, issuer := range issuers {
+		others = append(others, sharedAudience{"oidcIssuer, whose URL a cluster's API server takes as an audience", issuer.URL})
+	}
+	others = append(others, sharedAudience{azureInput, s.azure.audience})
+	for _, other := range others {
+		if other.audience == s.natsAudience {
+			return core.InputErrorf("natsAudience", "natsAudience is also %s: a token minted for that audience would be a bearer the NATS auth service admits, "+
+				"and the NATS token, which crosses every CONNECT, would be spendable wherever that audience is taken, "+
+				"so give natsAudience an audience of its own", other.input)
+		}
+	}
+	return nil
+}
+
 func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, error) {
 	cluster := args.ExistingCluster
 	if cluster == nil {
@@ -1408,16 +1402,32 @@ func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, e
 	return cluster, nil
 }
 
-// newDispatchExistingDatabaseInstance resolves existingDatabaseInstance: false when it is unset,
-// where the component makes a Cloud SQL instance of its own, and otherwise true, with each of the
-// four inputs that configure that instance (dispatchDatabaseInputs) refused when it is set, in that
-// order, as a core.InputError naming it. The instance existingDatabaseInstance names replaces the
-// component's own, so each of the four would configure nothing, and is refused rather than
-// dropped. The check runs before the resolver judges the four's own values, so one sent beside it
-// is refused for being sent at all, an empty databaseTier as much as a valid one. The connection
-// name is a Pulumi Input, judged once it resolves (dispatchDatabaseConnectionName).
+const rbacSecurityGroupPrefix = "gke-security-groups@"
+
+func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
+	if args.RbacSecurityGroup == nil {
+		return "", nil
+	}
+	if args.ExistingCluster != nil {
+		return "", core.InputErrorf("rbacSecurityGroup",
+			"rbacSecurityGroup configures the cluster the component makes, which existingCluster replaces with a cluster the component does not make: set the security group in the program that makes that cluster, or unset rbacSecurityGroup")
+	}
+	group := *args.RbacSecurityGroup
+	domain, ok := strings.CutPrefix(group, rbacSecurityGroupPrefix)
+	if !ok || !dispatchDomainShaped(domain) {
+		return "", core.InputErrorf("rbacSecurityGroup",
+			"rbacSecurityGroup %q must be gke-security-groups@ followed by a lowercase domain name of two labels or more, such as gke-security-groups@example.com: GKE takes only the group named gke-security-groups", group)
+	}
+	return group, nil
+}
+
 func newDispatchExistingDatabaseInstance(args *DispatchArgs) (bool, error) {
 	if args.ExistingDatabaseInstance == nil {
+		for _, in := range dispatchOwnInstanceRefusals(args) {
+			if in.set {
+				return false, core.InputErrorf(in.input, "%s: set existingDatabaseInstance, or unset %s", in.why, in.input)
+			}
+		}
 		return false, nil
 	}
 	for _, in := range dispatchDatabaseInputs(args) {
@@ -1429,11 +1439,61 @@ func newDispatchExistingDatabaseInstance(args *DispatchArgs) (bool, error) {
 	return true, nil
 }
 
-// dispatchDeletionProtection resolves deletionProtection, true when the consumer sets nothing. It
-// guards what the component makes: its own cluster, its own Cloud SQL instance and the database
-// dispatch on it, and the Tailscale Service. A cluster existingCluster names and an instance
-// existingDatabaseInstance names are not the component's, and it guards neither. clusterOnly makes
-// its own cluster too, so both resolvers default it the same way.
+type dispatchOwnInstanceRefusal struct {
+	input string
+	set   bool
+	why   string
+}
+
+func dispatchOwnInstanceRefusals(args *DispatchArgs) []dispatchOwnInstanceRefusal {
+	return []dispatchOwnInstanceRefusal{
+		{"databaseName", args.DatabaseName != nil,
+			"databaseName names the database on the instance existingDatabaseInstance names; the instance the component makes holds Dispatch's tables in the database dispatch, which another name would replace with an empty database"},
+		{"databaseUser", args.DatabaseUser != nil,
+			"databaseUser names the login on the instance existingDatabaseInstance names; the instance the component makes holds the login dispatch, which owns Dispatch's tables and which another name would replace with a login that owns none"},
+		{"databasePassword", args.DatabasePassword != nil,
+			"databasePassword is the password of the login on the instance existingDatabaseInstance names, and the login on the instance the component makes holds the component's generated password"},
+	}
+}
+
+func dispatchDatabaseIdentifier(input string, value *string) (string, error) {
+	if value == nil {
+		return defaultDispatchDatabase, nil
+	}
+	if !postgresIdentifierRule.MatchString(*value) {
+		return "", core.InputErrorf(input,
+			"%s %q must be a Postgres identifier: a lowercase letter, then lowercase letters, digits and underscores, at most 63 characters", input, *value)
+	}
+	return *value, nil
+}
+
+func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
+	if args.ExistingNetwork == nil {
+		return "", nil
+	}
+	switch {
+	case args.ExistingCluster == nil:
+		return "", core.InputErrorf("existingNetwork",
+			"existingNetwork is the network the cluster existingCluster names runs on, and the component's own cluster runs on the network the component makes: set existingCluster, or unset existingNetwork")
+	case args.ExistingDatabaseInstance == nil:
+		return "", core.InputErrorf("existingNetwork",
+			"existingNetwork leaves the component's own Cloud SQL instance no private services Connection of the component's to take its private address through: set existingDatabaseInstance, or unset existingNetwork")
+	case args.RegionalNetwork != nil:
+		return "", core.InputErrorf("regionalNetwork",
+			"regionalNetwork shapes the network the component makes, which existingNetwork replaces with a network the component does not make: unset regionalNetwork, or unset existingNetwork")
+	}
+	match := existingNetworkRule.FindStringSubmatch(*args.ExistingNetwork)
+	if match == nil {
+		return "", core.InputErrorf("existingNetwork",
+			"existingNetwork %q must be a VPC network's name, or its self link, projects/<project>/global/networks/<name>, which %s may start: a name is a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 63 characters",
+			*args.ExistingNetwork, computeAPIPrefix)
+	}
+	if match[1] != "" {
+		return match[1], nil
+	}
+	return match[2], nil
+}
+
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true
@@ -1441,20 +1501,10 @@ func dispatchDeletionProtection(value *bool) bool {
 	return *value
 }
 
-// dispatchRegionalNetwork resolves regionalNetwork, true when the consumer sets nothing. It shapes
-// the network half both modes build, so both resolvers default it the same way; each refuses false
-// in its own words, since only the full resolver can be given the existingCluster false needs.
 func dispatchRegionalNetwork(value *bool) bool {
 	return value == nil || *value
 }
 
-// newDispatchClusterOnlySettings resolves the inputs clusterOnly leaves live, hostname, region,
-// deletionProtection and regionalNetwork, each as the full resolver resolves it, and refuses every
-// input that configures Dispatch, which this mode does not build. regionalNetwork is live because
-// it shapes the network half both modes build, but this mode always makes its own cluster on the
-// subnetwork false would drop, and refuses existingCluster, so true (or unset) changes nothing and
-// false is refused, as a core.InputError naming it. It validates nothing else and applies no other
-// default: no other value reaches a resource here.
 func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err
@@ -1473,17 +1523,30 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 	}
 	for _, in := range dispatchClusterOnlyRefusals(args) {
 		if in.set {
-			return dispatchSettings{}, fmt.Errorf("%s configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly", in.input)
+			return dispatchSettings{}, core.InputErrorf(in.input, "%s configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly", in.input)
 		}
 	}
+	rbacSecurityGroup, err := resolveDispatchRbacSecurityGroup(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	s.rbacSecurityGroup = rbacSecurityGroup
 	return s, nil
 }
 
-// newDispatchSettings validates the component's plain inputs and renders the values known before
-// any cloud resource is registered. Every refusal names the input that needs correction.
 func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
+	for _, in := range []dispatchInput{
+		{"signInOutside", args.SignInOutside != nil},
+		{"signInPasskey", args.SignInPasskey != nil},
+		{"outsideOrigin", args.OutsideOrigin != nil},
+	} {
+		if in.set {
+			return dispatchSettings{}, core.InputErrorf(in.input, "%s was removed: the Dispatch server never read the setting", in.input)
+		}
+	}
 	if input, ok := dispatchSeededInput(args); ok {
-		return dispatchSettings{}, core.SeedRefusal(input)
+		name, _, _ := strings.Cut(input, "[")
+		return dispatchSettings{}, core.InputErrorf(name, "%w", core.SeedRefusal(input))
 	}
 	if args.ClusterOnly != nil && *args.ClusterOnly {
 		return newDispatchClusterOnlySettings(args)
@@ -1491,13 +1554,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err
 	}
-	// Each group is judged by its own function while it is set; what a Dispatch serving
-	// publicOrigin cannot make good by a third while the tailnet group is unset and publicOrigin
-	// is set, and what the sandbox cannot by a fourth while both are unset. The IAP door is judged
-	// first, so a sign-in input sent beside it is refused for being sent at all; it takes
-	// signInDomain alone of the sign-in group and runs no Google sign-in, so the group is off
-	// beside it.
-	tailnetGroup, signInGroup := dispatchTailnetInputs(args), dispatchSignInInputs(args)
+	tailnetGroup, signInGroup := dispatchTailnetInputs(args, false), dispatchSignInInputs(args)
 	frontDoor, signInOn := dispatchGroupSet(tailnetGroup), dispatchGroupSet(signInGroup)
 	if args.IapAudience != nil {
 		if err := refuseDispatchIAP(args); err != nil {
@@ -1505,21 +1562,33 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		signInOn = false
 	}
-	if err := refuseDispatchEntrance(args); err != nil {
+	if err := refuseDispatchEntrance(args, frontDoor); err != nil {
 		return dispatchSettings{}, err
 	}
-	var outsideOrigin, publicOrigin string
+	var publicOrigin string
+	var servedOrigins []string
+	var taken []dispatchAddress
 	switch {
 	case frontDoor:
 		if err := refuseDispatchTailnetGroup(args, dispatchGroupClause("tailnet", tailnetGroup)); err != nil {
 			return dispatchSettings{}, err
 		}
+		frontDoorHost := core.TailnetHostName(args.Hostname, args.TailnetDnsName)
+		taken = []dispatchAddress{{owner: "the front door's", origin: &url.URL{Scheme: "https", Host: frontDoorHost}}}
 		if args.PublicOrigin != "" {
-			return dispatchSettings{}, errors.New("publicOrigin is refused beside the tailnet inputs: the front door serves Dispatch at <hostname>.<tailnetDnsName>, which is then its origin, and a second origin beside that one is outsideOrigin; unset publicOrigin, or unset the tailnet inputs")
-		}
-		var err error
-		if outsideOrigin, err = refuseDispatchOutsideOrigin(args, core.TailnetHostName(args.Hostname, args.TailnetDnsName), "the front door's", signInOn); err != nil {
-			return dispatchSettings{}, err
+			if args.IapAudience != nil {
+				return dispatchSettings{}, core.InputErrorf("publicOrigin", "publicOrigin is refused beside the tailnet inputs and iapAudience: behind the IAP door a browser reaches Dispatch through IAP alone, at publicOrigin, and the front door would serve it at <hostname>.<tailnetDnsName> too, where no request carries IAP's signed header; unset publicOrigin and iapAudience, or unset the tailnet inputs")
+			}
+			origin, err := refuseDispatchPublicOrigin(args, signInOn)
+			if err != nil {
+				return dispatchSettings{}, err
+			}
+			if err := refuseDispatchSharedHost("publicOrigin", "publicOrigin", origin, taken, dispatchOwnHost); err != nil {
+				return dispatchSettings{}, err
+			}
+			publicOrigin = origin.String()
+			servedOrigins = []string{dispatchFrontDoorOrigin(args.Hostname, args.TailnetDnsName)}
+			taken = append(taken, dispatchAddress{owner: "publicOrigin's", origin: origin})
 		}
 	case args.PublicOrigin != "":
 		origin, err := refuseDispatchPublicOrigin(args, signInOn)
@@ -1530,32 +1599,78 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, err
 		}
 		publicOrigin = origin.String()
-		if outsideOrigin, err = refuseDispatchOutsideOrigin(args, origin.Hostname(), "publicOrigin's", signInOn); err != nil {
-			return dispatchSettings{}, err
-		}
+		taken = []dispatchAddress{{owner: "publicOrigin's", origin: origin}}
 	default:
 		if err := refuseDispatchSandbox(args, signInGroup); err != nil {
 			return dispatchSettings{}, err
 		}
+		namespace := defaultDispatchNamespace
+		if args.Namespace != nil {
+			namespace = *args.Namespace
+		}
+		taken = []dispatchAddress{{owner: "the app's own Service's", origin: &url.URL{Scheme: "http", Host: clusterLocal(args.Hostname, namespace)}}}
+	}
+	listed, taken, err := newDispatchOriginList("servedOrigins", args.ServedOrigins, signInOn, taken)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	servedOrigins = append(servedOrigins, listed...)
+	formerOrigins, taken, err := newDispatchOriginList("formerOrigins", args.FormerOrigins, false, taken)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	conversationFrameOrigins, err := newDispatchFrameOrigins(args.ConversationFrameOrigins, taken)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	if signInOn {
 		if err := refuseDispatchSignInGroup(args, dispatchGroupClause("sign-in", signInGroup)); err != nil {
 			return dispatchSettings{}, err
 		}
-	} else if args.SignInOutside {
-		return dispatchSettings{}, fmt.Errorf("signInOutside needs browser sign-in: it lets Google accounts outside signInDomain sign in beside the domain's own people%s",
+		if err := refuseDispatchWorkspaceDomains(args.SignInWorkspaceDomains); err != nil {
+			return dispatchSettings{}, err
+		}
+	} else if len(args.SignInWorkspaceDomains) > 0 {
+		return dispatchSettings{}, core.InputErrorf("signInWorkspaceDomains", "signInWorkspaceDomains needs browser sign-in: it names the other domains of the Google Workspace that signInDomain names, which Dispatch reads only with Google sign-in; set the sign-in inputs, or unset signInWorkspaceDomains%s",
 			dispatchGroupClause("sign-in", signInGroup))
 	}
-	// The app's two images, which the app's pod runs in either mode: they belong to no group, so
-	// every consumer sets both and neither refusal trails a clause. The front door's two are the
-	// tailnet group's, held to this same digest rule by that group's own function.
+	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	for _, image := range []struct{ field, ref string }{
 		{"envoyImage", args.EnvoyImage},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 	} {
 		if !imageRule.MatchString(image.ref) {
-			return dispatchSettings{}, fmt.Errorf("%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.field, image.ref)
+			return dispatchSettings{}, core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.field, image.ref)
 		}
+	}
+	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
+		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
+	}
+	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
+		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
+	}
+	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotModes(args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
@@ -1564,57 +1679,70 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
-	// The component's own cluster runs on the regional subnetwork, so regionalNetwork false is
-	// taken only beside a cluster the component does not make, and refused rather than dropped
-	// without one.
+	existingNetwork, err := resolveDispatchExistingNetwork(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	regionalNetwork := dispatchRegionalNetwork(args.RegionalNetwork)
 	if !regionalNetwork && existingCluster == nil {
 		return dispatchSettings{}, core.InputErrorf("regionalNetwork",
 			"regionalNetwork false leaves the component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork")
 	}
+	rbacSecurityGroup, err := resolveDispatchRbacSecurityGroup(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	existingDatabaseInstance, err := newDispatchExistingDatabaseInstance(args)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
-	if args.NatsUrl == nil {
-		return dispatchSettings{}, errors.New("natsUrl is required")
+	databaseName, err := dispatchDatabaseIdentifier("databaseName", args.DatabaseName)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
-	if args.NatsSeedSecret == nil {
-		return dispatchSettings{}, errors.New("natsSeedSecret is required")
+	databaseUser, err := dispatchDatabaseIdentifier("databaseUser", args.DatabaseUser)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
+	if args.NatsUrl == nil {
+		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
+	}
+	if err := refuseDispatchNATSCredential(args); err != nil {
+		return dispatchSettings{}, err
 	}
 	if args.AgentSecretsAudience != "" && args.AgentSecretsUrl == "" {
-		return dispatchSettings{}, errors.New("agentSecretsUrl is required when agentSecretsAudience is set")
+		return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl is required when agentSecretsAudience is set")
 	}
 	agentSecretsURL := strings.TrimSuffix(args.AgentSecretsUrl, "/")
 	if args.AgentSecretsUrl != "" {
 		if args.AgentSecretsAudience == "" {
-			return dispatchSettings{}, errors.New("agentSecretsAudience is required when agentSecretsUrl is set")
+			return dispatchSettings{}, core.InputErrorf("agentSecretsAudience", "agentSecretsAudience is required when agentSecretsUrl is set")
 		}
-		// The shape Dispatch itself requires of DISPATCH_AGENT_SECRETS_URL, checked here so a bad
-		// URL fails the resolver rather than the pod's boot. It is rendered as a plain environment
-		// variable, so a user, a password, a query or a fragment, any of which could carry a
-		// credential, is refused too, and no refusal quotes it.
 		parsed, err := url.Parse(agentSecretsURL)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
-			return dispatchSettings{}, errors.New("agentSecretsUrl must be an absolute http(s) URL with no path, as Dispatch requires of DISPATCH_AGENT_SECRETS_URL (not echoed)")
+			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an absolute http(s) URL with no path, as Dispatch requires of DISPATCH_AGENT_SECRETS_URL (not echoed)")
 		}
 		if urlCarriesExtras(agentSecretsURL, parsed) {
-			return dispatchSettings{}, errors.New("agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
+			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
 		}
 	}
-	// The service-account verifier is one required input and one override, not a group: the
-	// audience turns it on and the issuer defaults to the cluster's own, so an issuer sent
-	// without an audience would configure nothing and is refused rather than dropped. Dispatch
-	// itself refuses half the pair (oidc.ConfigFromEnv), which is why the component renders
-	// DISPATCH_OIDC_ISSUER and DISPATCH_OIDC_AUDIENCE together or not at all.
-	if args.OidcIssuer != "" && args.OidcAudience == "" {
-		return dispatchSettings{}, errors.New("oidcAudience is required when oidcIssuer is set")
+	broker, err := resolveDispatchBroker(args)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
-	// The issuer is the URL Dispatch discovers keys from and compares every token's iss to, so it is
-	// held to the shape the hub listener's is: an empty query or fragment, which url.Parse reads as
-	// none, is not the issuer a token names.
-	if args.OidcIssuer != "" && !issuerURL(args.OidcIssuer) {
-		return dispatchSettings{}, fmt.Errorf("oidcIssuer %q must be an https URL with a host and no user, query or fragment, such as https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", args.OidcIssuer)
+	if err := refuseDispatchSessionMoveConsumers(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if args.OidcIssuer != "" && args.OidcAudience == "" {
+		return dispatchSettings{}, core.InputErrorf("oidcAudience", "oidcAudience is required when oidcIssuer is set")
+	}
+	if args.OidcIssuer != "" {
+		if err := oidcIssuerRefusal(args.OidcIssuer); err != nil {
+			return dispatchSettings{}, err
+		}
+	}
+	if err := refuseDispatchAccessValues(args); err != nil {
+		return dispatchSettings{}, err
 	}
 	var appSet, appMissing []string
 	for _, in := range []struct{ input, value string }{
@@ -1630,26 +1758,58 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	if len(appSet) > 0 && len(appMissing) > 0 {
-		return dispatchSettings{}, fmt.Errorf("%s required when %s is set: appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey are set together or not at all",
+		return dispatchSettings{}, core.InputErrorf(appMissing[0], "%s required when %s is set: appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey are set together or not at all",
 			strings.Join(appMissing, ", "), appSet[0])
 	}
 	if len(appSet) > 0 {
-		if id, err := strconv.ParseUint(args.AppId, 10, 64); err != nil || id == 0 {
-			return dispatchSettings{}, errors.New("appId must be the GitHub App's numeric ID: digits only, not 0 (not echoed)")
+		if id, err := strconv.ParseUint(args.AppId, 10, 64); err != nil || id == 0 || id > math.MaxInt64 {
+			return dispatchSettings{}, core.InputErrorf("appId", "appId must be the GitHub App's numeric ID: digits only, from 1 to 9223372036854775807 (not echoed)")
 		}
 		if !dnsSubdomain(args.AppPrivateKeySecretName) {
-			return dispatchSettings{}, fmt.Errorf("appPrivateKeySecretName %q must be a DNS subdomain", args.AppPrivateKeySecretName)
+			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretName", "appPrivateKeySecretName %q must be a DNS subdomain", args.AppPrivateKeySecretName)
 		}
-		if !secretKeyRule.MatchString(args.AppPrivateKeySecretKey) {
-			return dispatchSettings{}, fmt.Errorf("appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
+		if !isSecretKey(args.AppPrivateKeySecretKey) {
+			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretKey", "appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
 		}
+	}
+	if args.GitHubLinkClientSecretName != "" || args.GitHubLinkClientSecretKey != "" {
+		if args.GitHubLinkClientSecretName == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName required when githubLinkClientSecretKey is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
+		}
+		if args.GitHubLinkClientSecretKey == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey required when githubLinkClientSecretName is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
+		}
+		if args.AppClientId == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
+		}
+		if !dnsSubdomain(args.GitHubLinkClientSecretName) {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName %q must be a DNS subdomain", args.GitHubLinkClientSecretName)
+		}
+		if !isSecretKey(args.GitHubLinkClientSecretKey) {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey %q must match %s", args.GitHubLinkClientSecretKey, secretKeyRule)
+		}
+	}
+	if args.VerdictAppId != nil {
+		switch {
+		case len(appSet) == 0:
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
+		case strings.TrimSpace(*args.VerdictAppId) == "":
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
+		case !contracts.IsGithubAppID(*args.VerdictAppId):
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
+		}
+	}
+	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	azure, err := newDispatchAzure(args)
 	if err != nil {
 		return dispatchSettings{}, err
 	}
-	// The answerer is resolved after the embedder, since the Azure chat form signs in with the
-	// credential newDispatchAzure judged: the two features share it.
+	if err := refuseDispatchEventStore(args.EventStore); err != nil {
+		return dispatchSettings{}, err
+	}
 	answerer, err := newDispatchAnswerer(args, azure.keyless)
 	if err != nil {
 		return dispatchSettings{}, err
@@ -1668,36 +1828,85 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		existingCluster: existingCluster,
 	}
 	s.existingDatabaseInstance = existingDatabaseInstance
+	s.databaseName, s.databaseUser = databaseName, databaseUser
+	s.existingNetwork = existingNetwork
 	s.regionalNetwork = regionalNetwork
+	s.rbacSecurityGroup = rbacSecurityGroup
 	s.images.envoy = args.EnvoyImage
 	s.images.tailscale = args.TailscaleImage
 	s.images.proxy = args.CloudSqlProxyImage
 	s.images.tools = args.FrontDoorToolsImage
 	s.signIn.clientID = args.SignInClientId
-	s.signIn.domain = args.SignInDomain
-	s.signInOutside = args.SignInOutside
-	s.outsideOrigin = outsideOrigin
+	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
+	s.migrateStep = args.MigrateStep
+	if s.migrateStep {
+		s.migrateJobConnections = dispatchConnectionsPerPod
+	}
+	if s.migrateDeadlineSeconds, err = newDispatchMigrateDeadline(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
+	s.issueCreateScope = args.IssueCreateScope
+	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
+		return dispatchSettings{}, err
+	}
+	s.nativeRemovalStep = args.NativeRemovalStep
+	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
+		return dispatchSettings{}, err
+	}
+	if len(args.SignInWorkspaceDomains) > 0 {
+		s.signInWorkspaceDomains = make([]string, len(args.SignInWorkspaceDomains))
+		for i, domain := range args.SignInWorkspaceDomains {
+			s.signInWorkspaceDomains[i] = strings.TrimSpace(domain)
+		}
+	}
 	s.publicOrigin = publicOrigin
+	s.servedOrigins = servedOrigins
+	s.formerOrigins = formerOrigins
+	s.trustedProxyRanges = slices.Clone(args.TrustedProxyRanges)
+	s.conversationFrameOrigins = conversationFrameOrigins
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.broker = broker
+	s.natsAudience = args.NatsAudience
+	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
+	s.sessionMoveConsumers = strings.Join(args.SessionMoveConsumers, " ")
+	s.projectOwnerFallback = args.ProjectOwnerFallback
 	s.appClientID = args.AppClientId
 	s.appID = args.AppId
 	s.appKeySecretName = args.AppPrivateKeySecretName
 	s.appKeySecretKey = args.AppPrivateKeySecretKey
+	s.githubLinkClientSecretName = args.GitHubLinkClientSecretName
+	s.githubLinkClientSecretKey = args.GitHubLinkClientSecretKey
+	if args.VerdictAppId != nil {
+		s.verdictAppID = *args.VerdictAppId
+	}
+	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
+	s.eventStore = args.EventStore != nil
 	s.answerer = answerer
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {
-			return dispatchSettings{}, errors.New("databaseVersion is empty; leave it unset for " + defaultDispatchDatabaseVersion)
+			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)
+		}
+		majorText, postgres := strings.CutPrefix(*args.DatabaseVersion, "POSTGRES_")
+		major, err := strconv.ParseUint(majorText, 10, 64)
+		if !postgres || err != nil || major < 17 || majorText[0] == '0' {
+			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q cannot take cloudsql.enable_pg_textsearch, which the component sets on its instance. "+
+				"Dispatch's migrations need this flag, which Cloud SQL offers on POSTGRES_17 and later. "+
+				"Set POSTGRES_17 or later (a major-version upgrade of an existing instance), or leave it unset for %s",
+				*args.DatabaseVersion, defaultDispatchDatabaseVersion)
 		}
 		s.databaseVersion = *args.DatabaseVersion
 	}
 	if args.DatabaseTier != nil {
 		if *args.DatabaseTier == "" {
-			return dispatchSettings{}, errors.New("databaseTier is empty; leave it unset for " + defaultDispatchDatabaseTier)
+			return dispatchSettings{}, core.InputErrorf("databaseTier", "databaseTier is empty; leave it unset for %s", defaultDispatchDatabaseTier)
 		}
 		s.databaseTier = *args.DatabaseTier
 	}
@@ -1707,7 +1916,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		case dispatchAvailabilityZonal, dispatchAvailabilityRegional:
 			s.databaseAvailabilityType = availability
 		default:
-			return dispatchSettings{}, fmt.Errorf("databaseAvailabilityType %q must be %s or %s; leave it unset for %s",
+			return dispatchSettings{}, core.InputErrorf("databaseAvailabilityType", "databaseAvailabilityType %q must be %s or %s; leave it unset for %s",
 				availability, dispatchAvailabilityZonal, dispatchAvailabilityRegional, dispatchAvailabilityZonal)
 		}
 	}
@@ -1722,9 +1931,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.natsInCluster = args.NatsInCluster != nil && *args.NatsInCluster
-	// The two deployment settings both NATS clients carry, each unset (0) rendering nothing: the
-	// binaries then keep one copy and set no byte limit (bus.ParseNATSReplicas,
-	// bus.ParseStreamMaxBytes).
 	if args.NatsReplicas != nil {
 		replicas := *args.NatsReplicas
 		switch {
@@ -1741,19 +1947,27 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		s.streamMaxBytes = *args.StreamMaxBytes
 	}
-	// The listener's sender limit, which the app does not read. It is checked here, before anything
-	// registers: dispatchListenerEnv runs only once natsUrl resolves, and reports every refusal of
-	// core's as natsUrl's.
 	if s.senderMessagesPerMinute, s.senderMessageBurst, err = core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := core.CheckConsumerNames("consumerNames", args.ConsumerNames); err != nil {
+		return dispatchSettings{}, err
+	}
+	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
 	if s.signingKeyGenerations, err = newDispatchSigningKeyGenerations(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if s.apiV1End, err = newDispatchAPIV1End(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {
@@ -1762,25 +1976,94 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.existingNamespace = args.ExistingNamespace != nil && *args.ExistingNamespace
 	if args.Namespace != nil {
 		if !dnsLabel(*args.Namespace) {
-			return dispatchSettings{}, fmt.Errorf("namespace %q must be a DNS label", *args.Namespace)
+			return dispatchSettings{}, core.InputErrorf("namespace", "namespace %q must be a DNS label", *args.Namespace)
 		}
 		s.namespace = *args.Namespace
 	}
 	for i, namespace := range args.AllowedNamespaces {
 		if !dnsLabel(namespace) {
-			return dispatchSettings{}, fmt.Errorf("allowedNamespaces[%d] %q must be a DNS label", i, namespace)
+			return dispatchSettings{}, core.InputErrorf("allowedNamespaces", "allowedNamespaces[%d] %q must be a DNS label", i, namespace)
 		}
+	}
+	if err := refuseSharedAudiences(args, s); err != nil {
+		return dispatchSettings{}, err
 	}
 	return s, nil
 }
 
-// dnsLabel reports whether value is a DNS-1123 label: namespaceRule's shape, at most 63 characters.
+type dispatchMergeGroupCancel struct {
+	workflows                   []string
+	appClientID, appID          string
+	keySecretName, keySecretKey string
+}
+
+var dispatchWorkflowFileRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
+
+const dispatchWorkflowFileText = `a file name ending in .yaml or .yml, of letters, digits, "_", "." and "-", starting with neither "." nor "-", with at most 251 characters before that ending`
+
+func resolveDispatchMergeGroupCancel(args *DispatchArgs) (dispatchMergeGroupCancel, error) {
+	for i, given := range args.MergeGroupCancels {
+		entry := strings.TrimSpace(given)
+		if entry == "" {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] is blank: give <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml, or leave the entry out", i)
+		}
+		if strings.Count(entry, "/") != 2 {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q must be <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml", i, given)
+		}
+		cut := strings.LastIndexByte(entry, '/')
+		repo, workflow := entry[:cut], entry[cut+1:]
+		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: repository %q %v", i, given, repo, err)
+		}
+		if !dispatchWorkflowFileRule.MatchString(workflow) {
+			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: workflow %q must be %s", i, given, workflow, dispatchWorkflowFileText)
+		}
+	}
+	const cancelApp = "cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and cancelAppPrivateKeySecretKey"
+	var set, missing []string
+	for _, in := range []struct{ input, value string }{
+		{"cancelAppClientId", args.CancelAppClientId},
+		{"cancelAppId", args.CancelAppId},
+		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
+		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
+	} {
+		if strings.TrimSpace(in.value) != "" {
+			set = append(set, in.input)
+		} else {
+			missing = append(missing, in.input)
+		}
+	}
+	switch {
+	case len(set) == 0 && len(args.MergeGroupCancels) > 0:
+		return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels needs the cancel App, a GitHub App of its own whose key alone cancels the runs it names: set %s, or leave mergeGroupCancels out", cancelApp)
+	case len(set) == 0:
+		return dispatchMergeGroupCancel{}, nil
+	case len(missing) > 0:
+		return dispatchMergeGroupCancel{}, core.InputErrorf(missing[0], "%s required when %s is set: %s are set together or not at all",
+			strings.Join(missing, ", "), set[0], cancelApp)
+	}
+	if id, err := strconv.ParseInt(strings.TrimSpace(args.CancelAppId), 10, 64); err != nil || id <= 0 {
+		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppId", "cancelAppId must be the cancel GitHub App's numeric ID: a decimal number from 1 to 9223372036854775807, as Dispatch reads DISPATCH_CANCEL_APP_ID (not echoed)")
+	}
+	if !dnsSubdomain(args.CancelAppPrivateKeySecretName) {
+		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppPrivateKeySecretName", "cancelAppPrivateKeySecretName %q must be a DNS subdomain", args.CancelAppPrivateKeySecretName)
+	}
+	if !isSecretKey(args.CancelAppPrivateKeySecretKey) {
+		return dispatchMergeGroupCancel{}, core.InputErrorf("cancelAppPrivateKeySecretKey", "cancelAppPrivateKeySecretKey %q must match %s", args.CancelAppPrivateKeySecretKey, secretKeyRule)
+	}
+	return dispatchMergeGroupCancel{
+		workflows:     slices.Clone(args.MergeGroupCancels),
+		appClientID:   args.CancelAppClientId,
+		appID:         args.CancelAppId,
+		keySecretName: args.CancelAppPrivateKeySecretName,
+		keySecretKey:  args.CancelAppPrivateKeySecretKey,
+	}, nil
+}
+
 func dnsLabel(value string) bool {
 	return len(value) <= 63 && namespaceRule.MatchString(value)
 }
 
-// dnsSubdomain reports whether value is a DNS-1123 subdomain, the shape of a Kubernetes Secret's
-// name: dot-separated DNS labels, at most 253 characters.
 func dnsSubdomain(value string) bool {
 	if value == "" || len(value) > 253 {
 		return false
@@ -1793,12 +2076,6 @@ func dnsSubdomain(value string) bool {
 	return true
 }
 
-// podPriorityClass resolves input, the name of a PriorityClass every pod of a component names, ""
-// when unset: gcp:Dispatch's and gcp:ClusteredNatsHub's priorityClassName. It refuses a name that
-// is empty or not a DNS subdomain, and one with the system- prefix, which Kubernetes reserves for
-// its own system-cluster-critical and system-node-critical classes: those outrank every workload
-// so the cluster's own components are scheduled first, and an application pod holding one could
-// preempt them. Each refusal is a core.InputError naming input.
 func podPriorityClass(input string, name *string) (string, error) {
 	if name == nil {
 		return "", nil
@@ -1814,11 +2091,6 @@ func podPriorityClass(input string, name *string) (string, error) {
 	return *name, nil
 }
 
-// newDispatchPprofPort resolves pprofPort, the port envoy-dispatch's profiler binds on the pod's
-// loopback: 0, rendering nothing, when it is unset. It refuses a value outside 1-65535, which
-// Dispatch would refuse at startup, and the two ports the app pod already binds on its loopback,
-// envoy-dispatch's own 8766 and the cloud-sql-proxy sidecar's 5432, where the bind would fail and
-// the pod would never start.
 func newDispatchPprofPort(args *DispatchArgs) (int, error) {
 	if args.PprofPort == nil {
 		return 0, nil
@@ -1826,39 +2098,63 @@ func newDispatchPprofPort(args *DispatchArgs) (int, error) {
 	port := *args.PprofPort
 	switch {
 	case port < 1 || port > 65535:
-		return 0, fmt.Errorf("pprofPort %d must be a port number 1-65535; leave it unset for no profiler", port)
+		return 0, core.InputErrorf("pprofPort", "pprofPort %d must be a port number 1-65535; leave it unset for no profiler", port)
 	case port == 8766:
-		return 0, fmt.Errorf("pprofPort %d is envoy-dispatch's own port; choose another, such as 6060", port)
+		return 0, core.InputErrorf("pprofPort", "pprofPort %d is envoy-dispatch's own port; choose another, such as 6060", port)
 	case port == 5432:
-		return 0, fmt.Errorf("pprofPort %d is the cloud-sql-proxy sidecar's port in the same pod; choose another, such as 6060", port)
+		return 0, core.InputErrorf("pprofPort", "pprofPort %d is the cloud-sql-proxy sidecar's port in the same pod; choose another, such as 6060", port)
 	}
 	return port, nil
 }
 
-// newDispatchSigningKeyGenerations resolves signingKeyGenerations, the generations the component
-// registers a signing key for and the order the server holds them in: [0] when the input is unset
-// or empty, which is the single key this component has always registered, since generation 0
-// keeps the name <hostname>-signing-key and is never replaced. A generation above 0 is a key of
-// its own, <hostname>-signing-key-<n>, and only the generations the list names are registered, so
-// one the list drops is destroyed and that key cannot come back.
-//
-// Two refusals, both before any resource is registered. A negative generation names no resource.
-// A repeated generation would render the same key twice, which parseSettingEntries refuses at the
-// server's boot, so it is refused here rather than shipped as a Secret no pod can start on.
-//
-// The resolver sees one state and never the one before it, so the rest is what an operator keeps
-// and the component cannot refuse:
-//   - [0] to [1] with no add step. Every process refuses to start beside a live one whose key set
-//     does not share its current key both ways (processes.keySetsShared), and at one replica,
-//     whose Deployment strategy is Recreate, the running pod is gone before the new one starts,
-//     so that apply signs everyone out rather than being refused.
-//   - [0, 1] to [1], the same skip from the other end: the old key is dropped in the very apply
-//     that promotes the new one.
-//   - dropping the old generation sooner than 30 days after the promote, a session cookie's life
-//     (auth's sessionMaxAgeSeconds): every cookie and every refresh token still under that key
-//     dies with it.
-//   - a rollback to a generation the list already dropped, whose key the random provider
-//     destroyed and which no later apply brings back.
+func newDispatchAPIV1End(args *DispatchArgs) (string, error) {
+	if args.ApiV1End == "" {
+		return "", nil
+	}
+	if _, err := time.Parse(time.RFC3339, args.ApiV1End); err != nil {
+		return "", core.InputErrorf("apiV1End", "apiV1End %q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", args.ApiV1End)
+	}
+	return args.ApiV1End, nil
+}
+
+func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
+	preStop, grace = defaultDispatchPreStopSeconds, defaultDispatchGraceSeconds
+	if args.PreStopSeconds != nil {
+		preStop = *args.PreStopSeconds
+		switch {
+		case preStop < 1:
+			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there finds the server gone; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
+		case preStop > math.MaxInt-dispatchStopGraceSeconds:
+			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d overflows a count of seconds once the %d seconds envoy-dispatch's shutdown takes are added to it, so no grace period could hold it; leave it unset for %d", preStop, dispatchStopGraceSeconds, defaultDispatchPreStopSeconds)
+		}
+	}
+	if args.TerminationGracePeriodSeconds != nil {
+		grace = *args.TerminationGracePeriodSeconds
+	}
+	if least := preStop + dispatchStopGraceSeconds; grace < least {
+		return 0, 0, core.InputErrorf("terminationGracePeriodSeconds", "terminationGracePeriodSeconds %d is under %d, preStopSeconds %d plus the %d seconds envoy-dispatch's shutdown takes: the kubelet spends the wait and then the shutdown inside the one grace period, so it would kill the server mid-shutdown with a write still waiting on a lock; set terminationGracePeriodSeconds to at least %d, or leave both unset for %d and %d",
+			grace, least, preStop, dispatchStopGraceSeconds, least, defaultDispatchPreStopSeconds, defaultDispatchGraceSeconds)
+	}
+	return preStop, grace, nil
+}
+
+func newDispatchMigrateDeadline(args *DispatchArgs) (int, error) {
+	if args.MigrateDeadlineSeconds == nil {
+		return defaultDispatchMigrateDeadlineSeconds, nil
+	}
+	seconds := *args.MigrateDeadlineSeconds
+	if !args.MigrateStep {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds is set without migrateStep: it bounds the migrate Job, which only migrateStep renders, so it would change nothing; set migrateStep or leave it unset")
+	}
+	if seconds < dispatchMigrateDeadlineFloorSeconds {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds %d is below %d: the migrate Job's deadline counts its pod's start, the wait for a node, the image pull and the proxy sidecar's start, so a shorter one can end the Job before envoy-dispatch migrate runs; leave it unset for %d", seconds, dispatchMigrateDeadlineFloorSeconds, defaultDispatchMigrateDeadlineSeconds)
+	}
+	if ceiling := math.MaxInt64 / int64(time.Second); int64(seconds) > ceiling {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds %d is above %d, the longest wait Pulumi's engine reads as a duration, so the apply would refuse the Job's wait; leave it unset for %d", seconds, ceiling, defaultDispatchMigrateDeadlineSeconds)
+	}
+	return seconds, nil
+}
+
 func newDispatchSigningKeyGenerations(args *DispatchArgs) ([]int, error) {
 	if len(args.SigningKeyGenerations) == 0 {
 		return []int{0}, nil
@@ -1874,31 +2170,22 @@ func newDispatchSigningKeyGenerations(args *DispatchArgs) ([]int, error) {
 	return args.SigningKeyGenerations, nil
 }
 
-// dispatchReplicas resolves one Deployment's replica count, input, to fallback when it is unset,
-// refusing a count below minDispatchReplicas, which leaves the workload with no pod.
 func dispatchReplicas(input string, value *int, fallback int) (int, error) {
 	if value == nil {
 		return fallback, nil
 	}
 	if *value < minDispatchReplicas {
-		return 0, fmt.Errorf("%s %d must be at least %d", input, *value, minDispatchReplicas)
+		return 0, core.InputErrorf(input, "%s %d must be at least %d", input, *value, minDispatchReplicas)
 	}
 	return *value, nil
 }
 
-// dispatchDisruption is the pods' resolved disruption protection: the one priority class every
-// pod of the three Deployments names, and each Deployment's PodDisruptionBudget minAvailable. ""
-// and 0, rendering nothing, are unset.
 type dispatchDisruption struct {
 	priorityClass                                string
 	appPDBMinAvailable, frontDoorPDBMinAvailable int
 	listenerPDBMinAvailable                      int
 }
 
-// newDispatchDisruption resolves priorityClassName, by podPriorityClass's rule, and the three
-// budgets, appPdbMinAvailable, frontDoorPdbMinAvailable and listenerPdbMinAvailable, each refusal
-// naming its own input. It refuses a budget below 1, which protects no pod, and above its
-// Deployment's replica count, which no number of ready pods can meet.
 func newDispatchDisruption(args *DispatchArgs, replicas, frontDoorReplicas, listenerReplicas int) (dispatchDisruption, error) {
 	var d dispatchDisruption
 	var err error
@@ -1919,7 +2206,7 @@ func newDispatchDisruption(args *DispatchArgs, replicas, frontDoorReplicas, list
 			continue
 		}
 		if *budget.value < 1 || *budget.value > budget.replicas {
-			return dispatchDisruption{}, fmt.Errorf("%s %d must be from 1 to %s (%d); leave it unset for no PodDisruptionBudget",
+			return dispatchDisruption{}, core.InputErrorf(budget.input, "%s %d must be from 1 to %s (%d); leave it unset for no PodDisruptionBudget",
 				budget.input, *budget.value, budget.replicasInput, budget.replicas)
 		}
 		*budget.into = *budget.value
@@ -1927,20 +2214,11 @@ func newDispatchDisruption(args *DispatchArgs, replicas, frontDoorReplicas, list
 	return d, nil
 }
 
-// dispatchAppResources is the app pod's resolved container sizes: envoy-dispatch's request and
-// limit, appCPU and appMemory, and the cloud-sql-proxy sidecar's, proxyCPU and proxyMemory; and
-// each container's ephemeral storage, "" (rendering nothing) when its input is unset.
 type dispatchAppResources struct {
 	appCPU, appMemory, proxyCPU, proxyMemory   string
 	appEphemeralStorage, proxyEphemeralStorage string
 }
 
-// newDispatchAppResources resolves appCpu and appMemory, the envoy-dispatch container's request
-// and limit, and proxyCpu and proxyMemory, the cloud-sql-proxy sidecar's, and refuses a size at
-// which Autopilot would not run the app pod as rendered: the two containers' total below
-// autopilotPodMinCPU or autopilotPodMinMemory or outside the memory-per-CPU ratio (Autopilot
-// raises it), or above autopilotPodMaxCPU or autopilotPodMaxMemory (Autopilot rejects it). Each
-// refusal names the inputs whose sum it judges.
 func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
 	cpu, appCPU, err := appQuantity("appCpu", args.AppCpu, defaultDispatchAppCPU, "1, 1500m or 2")
 	if err != nil {
@@ -1960,26 +2238,32 @@ func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
 	}
 	podCPU := new(big.Rat).Add(appCPU, proxyCPUValue)
 	podMemory := new(big.Rat).Add(appMemory, proxyMemoryValue)
+	cpuInput := podSizeInput("appCpu", "proxyCpu", args.AppCpu != nil, args.ProxyCpu != nil)
+	memoryInput := podSizeInput("appMemory", "proxyMemory", args.AppMemory != nil, args.ProxyMemory != nil)
 	if podCPU.Cmp(autopilotPodMinCPU) < 0 {
-		return dispatchAppResources{}, fmt.Errorf("appCpu %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
 			cpu, proxyCPU, milliCPU(autopilotPodMinCPU))
 	}
 	if podCPU.Cmp(autopilotPodMaxCPU) > 0 {
-		return dispatchAppResources{}, fmt.Errorf("appCpu %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
 			cpu, proxyCPU, autopilotPodMaxCPU.RatString())
 	}
 	if podMemory.Cmp(autopilotPodMinMemory) < 0 {
-		return dispatchAppResources{}, fmt.Errorf("appMemory %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
 			memory, proxyMemory, mebibytes(autopilotPodMinMemory))
 	}
 	if podMemory.Cmp(autopilotPodMaxMemory) > 0 {
-		return dispatchAppResources{}, fmt.Errorf("appMemory %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
 			memory, proxyMemory)
 	}
 	gibPerCPU := new(big.Rat).Quo(podMemory, podCPU)
 	gibPerCPU.Quo(gibPerCPU, new(big.Rat).SetInt64(1<<30))
 	if gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0 || gibPerCPU.Cmp(autopilotMaxGiBPerCPU) > 0 {
-		return dispatchAppResources{}, fmt.Errorf("appCpu %q, appMemory %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
+		smaller := cpuInput
+		if gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0 {
+			smaller = memoryInput
+		}
+		return dispatchAppResources{}, core.InputErrorf(smaller, "appCpu %q, appMemory %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
 			cpu, memory, proxyCPU, proxyMemory)
 	}
 	appEphemeral, proxyEphemeral, err := newDispatchEphemeralStorage(args)
@@ -1990,11 +2274,13 @@ func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
 		appEphemeralStorage: appEphemeral, proxyEphemeralStorage: proxyEphemeral}, nil
 }
 
-// newDispatchEphemeralStorage resolves appEphemeralStorage and proxyEphemeralStorage, each "" when
-// unset, and refuses a pair at which Autopilot would not run the app pod as rendered: their sum,
-// an unset container counted at the autopilotDefaultEphemeralStorage Autopilot gives it, below
-// autopilotPodMinEphemeralStorage (Autopilot raises it) or above autopilotPodMaxEphemeralStorage
-// (Autopilot rejects it). The refusal names both inputs, an unset one as Autopilot's default.
+func podSizeInput(app, proxy string, appSet, proxySet bool) string {
+	if proxySet && !appSet {
+		return proxy
+	}
+	return app
+}
+
 func newDispatchEphemeralStorage(args *DispatchArgs) (app, proxy string, err error) {
 	resolve := func(input string, value *string) (rendered, named string, quantity *big.Rat, err error) {
 		if value == nil {
@@ -2013,37 +2299,34 @@ func newDispatchEphemeralStorage(args *DispatchArgs) (app, proxy string, err err
 		return "", "", err
 	}
 	pod := new(big.Rat).Add(appValue, proxyValue)
+	input := podSizeInput("appEphemeralStorage", "proxyEphemeralStorage", args.AppEphemeralStorage != nil, args.ProxyEphemeralStorage != nil)
 	if pod.Cmp(autopilotPodMinEphemeralStorage) < 0 {
-		return "", "", fmt.Errorf("%s and %s must make at least %s together: below it Autopilot raises the app pod's ephemeral storage, and each container's logs count against its own",
+		return "", "", core.InputErrorf(input, "%s and %s must make at least %s together: below it Autopilot raises the app pod's ephemeral storage, and each container's logs count against its own",
 			appNamed, proxyNamed, mebibytes(autopilotPodMinEphemeralStorage))
 	}
 	if pod.Cmp(autopilotPodMaxEphemeralStorage) > 0 {
-		return "", "", fmt.Errorf("%s and %s must make at most 10Gi together: Autopilot rejects an app pod with more ephemeral storage; a larger working set belongs in a generic ephemeral volume",
+		return "", "", core.InputErrorf(input, "%s and %s must make at most 10Gi together: Autopilot rejects an app pod with more ephemeral storage; a larger working set belongs in a generic ephemeral volume",
 			appNamed, proxyNamed)
 	}
 	return app, proxy, nil
 }
 
-// appQuantity resolves one container size input of the app pod: fallback when it is unset, and
-// its exact value, or a refusal naming input. It refuses an empty value, which is no quantity,
-// and one of 0 or less, which sizes no container: the pod's floor is judged on the two
-// containers' sum, so a negative size beside a large one would otherwise pass it.
 func appQuantity(input string, value *string, fallback, examples string) (string, *big.Rat, error) {
 	resolved := fallback
 	if value != nil {
 		if *value == "" {
-			return "", nil, errors.New(input + " is empty; leave it unset for " + fallback)
+			return "", nil, core.InputErrorf(input, "%s is empty; leave it unset for %s", input, fallback)
 		}
 		resolved = *value
 	}
 	quantity, err := quantityValue(resolved)
 	switch {
 	case errors.Is(err, errQuantityExponent):
-		return "", nil, fmt.Errorf("%s %q has a decimal exponent outside e%d to e%d, the range of the suffixes n to E; write it with a suffix, such as %s", input, resolved, minQuantityExponent, maxQuantityExponent, examples)
+		return "", nil, core.InputErrorf(input, "%s %q has a decimal exponent outside e%d to e%d, the range of the suffixes n to E; write it with a suffix, such as %s", input, resolved, minQuantityExponent, maxQuantityExponent, examples)
 	case err != nil:
-		return "", nil, fmt.Errorf("%s %q is not a Kubernetes quantity, such as %s", input, resolved, examples)
+		return "", nil, core.InputErrorf(input, "%s %q is not a Kubernetes quantity, such as %s", input, resolved, examples)
 	case quantity.Sign() <= 0:
-		return "", nil, fmt.Errorf("%s %q must be more than 0, such as %s", input, resolved, examples)
+		return "", nil, core.InputErrorf(input, "%s %q must be more than 0, such as %s", input, resolved, examples)
 	}
 	return resolved, quantity, nil
 }
@@ -2056,18 +2339,11 @@ var (
 	errQuantityExponent = errors.New("decimal exponent out of range")
 )
 
-// minQuantityExponent and maxQuantityExponent bound a quantity's decimal exponent (the e<n> form)
-// to the range its suffixes cover, n to E. Every value inside it is computed exactly, whatever
-// its mantissa; one outside it is refused rather than computed, since 10^n costs time without
-// bound, and no size this component takes needs one.
 const (
 	minQuantityExponent = -9
 	maxQuantityExponent = 18
 )
 
-// quantityValue is the exact value of a Kubernetes quantity (CPU in cores, memory in bytes):
-// errNotQuantity when value is not one, errQuantityExponent when its decimal exponent is outside
-// minQuantityExponent to maxQuantityExponent.
 func quantityValue(value string) (*big.Rat, error) {
 	match := quantityRule.FindStringSubmatch(value)
 	if match == nil {
@@ -2083,8 +2359,6 @@ func quantityValue(value string) (*big.Rat, error) {
 	}
 	exponent, ok := quantityDecimalSuffixes[suffix]
 	if !ok {
-		// A decimal exponent, whose digits quantityRule guarantees; Atoi fails only past int's
-		// range, which is outside the bounds too.
 		var err error
 		exponent, err = strconv.Atoi(suffix[1:])
 		if err != nil || exponent < minQuantityExponent || exponent > maxQuantityExponent {
@@ -2105,12 +2379,10 @@ func abs(n int) int {
 	return n
 }
 
-// milliCPU writes a whole number of millicores as a quantity, such as 300m.
 func milliCPU(cores *big.Rat) string {
 	return new(big.Rat).Mul(cores, big.NewRat(1000, 1)).FloatString(0) + "m"
 }
 
-// mebibytes writes a whole number of mebibytes as a quantity, such as 256Mi.
 func mebibytes(bytes *big.Rat) string {
 	return new(big.Rat).Quo(bytes, new(big.Rat).SetInt64(1<<20)).FloatString(0) + "Mi"
 }
@@ -2121,10 +2393,26 @@ func mebibytes(bytes *big.Rat) string {
 // which the component registers nothing for, or else the component's own; and the Cloud SQL
 // instance is the one existingDatabaseInstance names, for which the component registers no
 // DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
-// component registers its network (newDispatchNetwork).
+// component registers its network, unless existingNetwork names the network both run on, for which
+// it registers nothing (newDispatchNetwork).
+//
+// An apply that creates or updates the app's Deployment waits for its rollout up to that
+// Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
+// cloud-sql-proxy startup, envoy-dispatch's startup bound (1,800 seconds, or 60 with migrateStep)
+// and a 600-second margin, 2,735 seconds with the default grace period, 995 with migrateStep, and
+// longer with a longer grace period. With migrateStep the app's Deployment depends on the migrate
+// Job, so the apply first waits for the Job, up to its own Create and Update timeouts, which equal
+// its activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits
+// add up: 2,795 seconds with the default grace period and deadline. With replaceUnderHold true,
+// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
+// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
+// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
+// which run no migration; it does not grow with the replica count. A consumer's job deadline must
+// budget for these waits plus its Preview, its other work and the reserves it keeps after the
+// apply. Nothing bounds the rest of an apply, so a job with a finite deadline can still stop
+// Pulumi in the middle of another operation and leave the stack's lock held. A delete of the app's
+// Deployment, and every other Deployment, keeps the provider's default timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
-	// The name is quoted in every refusal below and the component registers under it, so a seed
-	// there is refused first, as NewNatsHub refuses one in its own name.
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", dispatchType, core.SeedRefusal("the component's name"))
 	}
@@ -2135,36 +2423,23 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	if err := providers.Require(ctx.Context(), dispatchType, "gcp", opts...); err != nil {
 		return nil, err
 	}
-	// clusterOnly registers no RandomPassword, so it requires no random provider: a cluster-only
-	// program would otherwise have to declare one it never uses.
 	if !s.clusterOnly {
 		if err := providers.Require(ctx.Context(), dispatchType, "random", opts...); err != nil {
 			return nil, err
 		}
 	}
-	// Only the front door declares Dispatch's Tailscale Service, so a consumer that builds none —
-	// the sandbox, and clusterOnly, which leave the mode off — declares no tailscale provider.
 	if s.frontDoor {
 		if err := providers.Require(ctx.Context(), dispatchType, "tailscale", opts...); err != nil {
 			return nil, err
 		}
 	}
-	// The gcp provider among opts, which the first providers check found there, read once: the
-	// lookup of the cluster existingCluster names and the network half's project lookup both go
-	// through it.
 	gcpProvider, err := providerFor(ctx.Context(), "gcp", opts...)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", dispatchType, name, err)
 	}
-	// The cluster half is decided once, from existingCluster alone: the component's own cluster
-	// (newDispatchCluster), or else the cluster existingCluster names (newDispatchExistingCluster).
-	// That cluster is looked up here, after the providers checks and before anything registers, so
-	// a cluster Dispatch cannot run in is refused with nothing registered, and its half builds the
-	// kubeconfig from the lookup's plain values. Either half runs after the network half, whose
-	// network both read.
 	newCluster := newDispatchCluster
 	if s.existingCluster != nil {
-		existing, err := lookupDispatchCluster(ctx, s.existingCluster, gcpProvider)
+		existing, err := lookupDispatchCluster(ctx, s, gcpProvider)
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", dispatchType, name, err)
 		}
@@ -2185,34 +2460,30 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	if err != nil {
 		return nil, err
 	}
-	// The three outputs the cluster alone decides, which both modes carry.
 	comp.ClusterName = cloud.name
 	comp.Kubeconfig = cloud.kubeconfig
 	comp.ServiceAccountIssuer = cloud.issuer
 	if s.clusterOnly {
-		// The five outputs Dispatch would decide are an explicit empty string: an output field
-		// left unset awaits as unknown, which is one value in preview and another in update,
-		// while "" is the same in both and is what a consumer already reads as "not applied".
 		empty := pulumi.String("").ToStringOutput()
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
-		comp.AgentToken, comp.ServiceAccountSubject = empty, empty
+		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
+		comp.ListenerServiceAccountUid = empty
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
 	if err != nil {
 		return nil, err
 	}
-	if err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database); err != nil {
+	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
+	if err != nil {
 		return nil, err
 	}
 	comp.DatabaseInstance = database.connectionName
 	comp.Principal = database.principal
-	comp.AgentToken = database.agentToken.Result
+	comp.ServiceAccountUid = uids.app
+	comp.ListenerServiceAccountUid = uids.listener
+	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
-	// The app's pods run as ServiceAccount <hostname> in the component's namespace, the account
-	// newDispatchKubernetes registers, and Kubernetes names a token's subject after it. The
-	// listener's pods run as <hostname>-listener and the front door's as <hostname>-tailnet, which
-	// this subject never names.
 	comp.ServiceAccountSubject = pulumi.String(dispatchServiceAccountSubject(s)).ToStringOutput()
 	return comp, nil
 }

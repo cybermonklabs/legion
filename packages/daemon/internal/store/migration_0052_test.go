@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// The daemon mirrors what Dispatch says about every issue of its project, because the transaction
-// that decides whether to admit a root or start a child performs no I/O. 0052 gives that mirror
-// its table: a row per key, the keys it is blocked by as an array, the Dispatch sequence it was
-// observed at, and an index on the project each consumer reads whole, in the key order it reads
-// it in.
 func TestTheDispatchMirrorArrivesWith0052(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 51)
@@ -28,9 +24,6 @@ func TestTheDispatchMirrorArrivesWith0052(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	// The index carries the key as well as the project, because every read of the mirror is
-	// `where project = $1 order by key`: the ordering comes off the index rather than a sort of
-	// the project's rows.
 	var indexdef string
 	if err := store.Pool().QueryRow(ctx, `select indexdef from pg_indexes
 		where tablename = 'dispatch_issues' and indexname = 'dispatch_issues_project'`).Scan(&indexdef); err != nil {
@@ -44,8 +37,6 @@ func TestTheDispatchMirrorArrivesWith0052(t *testing.T) {
 		values ('LEGION-900', 'LEGION', 'todo', array['LEGION-901', 'LEGION-902'], 7)`); err != nil {
 		t.Fatalf("insert a mirrored issue: %v", err)
 	}
-	// An issue waiting on nothing takes the default, so a row written without blockers reads back
-	// as an empty list rather than null.
 	if _, err := store.Pool().Exec(ctx, `insert into dispatch_issues (key, project, status, dispatch_seq)
 		values ('LEGION-901', 'LEGION', 'done', 3)`); err != nil {
 		t.Fatalf("insert a mirrored issue with no blockers: %v", err)

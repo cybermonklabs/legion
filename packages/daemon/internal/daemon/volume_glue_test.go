@@ -17,28 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon's own glue between an issue pod's launcher and the issue's architect: a sweep the
-// launcher reports reaches volumeTrimReports.report, which turns it into the fact the workflow
-// tells the architect through. The sandbox runtime's cases stop at the seam this glue fills and
-// the workflow's start at the fact it applies, so this is the one case that drives the part in
-// between, through the guarded pool and the workflow engine. The boot binds three handlers
-// (workflow.go: blockers' mirror, the engine and admission; daemon.go, plan.volumeReports.bind).
-// The engine is the one that turns this fact into the notice; admission runs its promote pass on
-// it, as on any fact it has no case of its own for, and the mirror does not act on it. So the
-// case binds the engine alone, and it holds the notice, not admission's pass.
-//
-// It holds the two things the glue alone decides. That a report is applied at all, with what the
-// launcher measured carried into the notice the architect reads. And that the event id is the
-// daemon's own receipt rather than the report's contents: the launcher sends one report per
-// sweep with nothing in the frame that numbers it, and a second sweep of a volume that is full
-// and not changing reports the same numbers, which an id built from those numbers would have
-// ApplyFact drop as already applied (volumeTrimReports.report).
 func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	raw := testpg.ClonePool(t, "legion_volume_glue_test")
-	st, err := store.Open(ctx, raw.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, raw.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -51,14 +37,14 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	clock := func() time.Time { return now }
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), workflowtest.Core)
 	tx, err := raw.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
-	if err := records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
+	if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
 		GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
-		Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}); err != nil {
+		Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing); err != nil {
 		t.Fatalf("seed the issue: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -66,7 +52,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	}
 
 	reports := &volumeTrimReports{}
-	reports.bind(store.NewPool(raw), []intake.Handler{engine})
+	reports.bind(testpg.ForProject(raw).(*store.Pool), []intake.Handler{engine})
 	sweep := shimwire.LauncherVolumeReport{Trimmer: "trim-1", Episode: 1, RaisedBy: shimwire.VolumeEpisodeFirst,
 		UsedBytes: 46_000_000_000, FreeBytes: 3_000_000_000, FreedBytes: 0,
 		StopReason: "no entry is eligible",
@@ -109,15 +95,11 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 			t.Errorf("the notice the architect reads does not carry %q of what the launcher reported: %q", want, first[0].Reason)
 		}
 	}
-	// The size's refused read crosses the glue with it, so the notice never tells a size the
-	// launcher could read only in part as the directory's whole (volumeSizes).
 	if volume := first[0].Volume; volume == nil || len(volume.Sizes) != 1 ||
 		volume.Sizes[0] != (record.VolumeSize{Path: "/legion/scratch/tmp", Bytes: 21_000_000_000, Refused: "/legion/scratch/tmp/locked", Refusals: 1}) {
 		t.Errorf("the notice carries sizes %+v, want the launcher's own size with its refused read", volume)
 	}
 
-	// The same volume an hour and more later, still full and not changing: the same numbers,
-	// which is the pod this whole notice exists for.
 	now = now.Add(2 * time.Hour)
 	if err := reports.report(ctx, "LEGION-208", "pod-uid-1", sweep); err != nil {
 		t.Fatalf("the glue refused the second sweep's report: %v", err)

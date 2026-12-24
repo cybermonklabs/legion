@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// movedControllerReservation is the controller pod's reservation with another CPU request, the
-// kind's own and nothing the daemon derives (movedReservation is the issue pod's).
 func movedControllerReservation(o *Options) {
 	resources := reservations()
 	resources.Controller.Requests[corev1.ResourceCPU] = resource.MustParse("5")
@@ -25,45 +24,87 @@ func movedControllerReservation(o *Options) {
 	o.Resources = resources
 }
 
-// A pod no round covers (roundCovers) is replaced by its next launch for every kind of drift, as
-// every launch did before the round existed. Every facet of the pod itself but the account reaches
-// that launch as a moved address (movedInPod,
-// TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry); the kinds of drift that do
-// not are the account, which the launch reads itself (accountDrift,
-// TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers), and the shape its
-// template was built from — the image, the kind's own reservation, an operator volume or mount,
-// and the disk size, each key of podShapeRecord — which
-// the launch reads through the same one computation the round's reasons are named from
-// (shapeDrift). Nothing else would: PodDrift answers nothing for such a pod, so no round is ever
-// opened over it, and a launch that kept it would leave the project controller running for ever in
-// a pod the deployment has moved away from, on the image, reservation, volumes, mounts and disk it
-// was created with.
-//
-// A launch that installs a stale-plugin pair into such a pod keeps it, as it always did
-// (spec.Plugins, LEGION-164): the install, not a fresh pod on the configured image, is what brings
-// that agent onto the current plugin. And a daemon restarted on the configuration its pod was
-// built from replaces nothing — the failure that would matter most here, since it would rebuild
-// the controller's pod at every launch of it.
+func microVMChanged(edit func(*MicroVM)) func(*Options) {
+	return func(o *Options) {
+		sandboxBlock(SandboxMicroVM)(o)
+		edit(o.Sandbox.MicroVM)
+	}
+}
+
 func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
+	t.Parallel()
 	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	for name, tc := range map[string]struct {
-		now      func(*Options)
+		was, now func(*Options)
 		plugins  *runtime.PluginInstall
 		replaced bool
+		key      podShapeKey
 	}{
-		"the same configuration":                           {func(*Options) {}, nil, false},
-		"another image":                                    {func(o *Options) { o.Image = nextImage }, nil, true},
-		"another reservation":                              {movedControllerReservation, nil, true},
-		"an operator volume added":                         {withOperatorVolume, nil, true},
-		"an operator mount added":                          {withOperatorMount, nil, true},
-		"another disk size":                                {func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, nil, true},
-		"an installing launch into a pod on another image": {func(o *Options) { o.Image = nextImage }, plugins, false},
-		"another leak check manifest digest": {func(o *Options) {
-			o.LeakCheckSetting = leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
-		}, nil, true},
+		"the same configuration":   {now: func(*Options) {}, key: controllerInGVisor},
+		"another image":            {now: func(o *Options) { o.Image = nextImage }, replaced: true, key: controllerInGVisor},
+		"another reservation":      {now: movedControllerReservation, replaced: true, key: controllerInGVisor},
+		"an operator volume added": {now: withOperatorVolume, replaced: true, key: controllerInGVisor},
+		"an operator mount added":  {now: withOperatorMount, replaced: true, key: controllerInGVisor},
+		"another disk size": {
+			now: func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, replaced: true, key: controllerInGVisor,
+		},
+		"another leak check manifest digest": {
+			now: func(o *Options) {
+				o.LeakCheckSetting = leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
+			},
+			replaced: true, key: controllerInGVisor,
+		},
+		"an installing launch into a pod on another image": {
+			now: func(o *Options) { o.Image = nextImage }, plugins: plugins, replaced: true, key: controllerInGVisor,
+		},
+		"an installing launch into a pod whose reservation alone moved": {
+			now: movedControllerReservation, plugins: plugins, key: controllerInGVisor,
+		},
+		"the project moved from gvisor to microvm": {now: sandboxBlock(SandboxMicroVM), replaced: true, key: controllerInMicroVM},
+		"the project moved from microvm back to gvisor": {
+			was: sandboxBlock(SandboxMicroVM), now: sandboxBlock(SandboxGVisor), replaced: true, key: controllerInGVisor,
+		},
+		"a microvm block added to a gvisor project": {now: sandboxBlock(SandboxGVisor), key: controllerInGVisor},
+		"a canary list added to a gvisor project": {
+			was: sandboxBlock(SandboxGVisor), now: sandboxBlock(SandboxGVisor, testTree), key: controllerInGVisor,
+		},
+		"microvm.storage_class changed on a microvm project": {
+			was: sandboxBlock(SandboxMicroVM), now: microVMChanged(func(m *MicroVM) { m.StorageClass = "example-microvm-ssd" }),
+			key: controllerInMicroVM,
+		},
+		"microvm.runtime_class changed on a microvm project": {
+			was: sandboxBlock(SandboxMicroVM), now: microVMChanged(func(m *MicroVM) { m.RuntimeClass = "legion-microvm-roomy" }),
+			replaced: true, key: controllerInMicroVM,
+		},
+		"microvm.default_memory changed on a microvm project": {
+			was: sandboxBlock(SandboxMicroVM), now: microVMChanged(func(m *MicroVM) { m.DefaultMemory = 512 }),
+			replaced: true, key: controllerInMicroVM,
+		},
+		"microvm.metadata changed on a microvm project": {
+			was: sandboxBlock(SandboxMicroVM),
+			now: microVMChanged(func(m *MicroVM) {
+				m.Metadata = &MetadataEndpoint{WorkloadPool: "other-project.svc.id.goog", IdentityProvider: testIdentityProvider}
+			}),
+			replaced: true, key: controllerInMicroVM,
+		},
+		"an installing launch after the move to microvm on the same image": {
+			now: sandboxBlock(SandboxMicroVM), plugins: plugins, key: controllerInMicroVM,
+		},
+		"an installing launch after the move to microvm on another image": {
+			now: func(o *Options) {
+				sandboxBlock(SandboxMicroVM)(o)
+				o.Image = nextImage
+			},
+			plugins: plugins, replaced: true, key: controllerInMicroVM,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newRig(t, nil)
+			t.Parallel()
+			var options []rigOption
+			if tc.was != nil {
+				options = append(options, withOptions(tc.was))
+			}
+			g := newRig(t, nil, options...)
 			spec := controllerSpec(t)
 			loc := g.spawn(spec)
 			r2 := secondRuntime(t, g, tc.now)()
@@ -72,13 +113,17 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			if drifted := driftOf(t, g.ctx, r2, loc); len(drifted) > 0 {
+			if drifted := driftOf(t, g, r2, loc); len(drifted) > 0 {
 				t.Fatalf("PodDrift = %q of a pod no round covers, want nothing: its launch is what replaces it", drifted)
 			}
 			shape := func() string {
 				return g.sandbox(loc.Sandbox.Name).Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
 			}
 			built := shape()
+			want := r2.podShapes[tc.key]
+			if want == "" {
+				t.Fatalf("the restarted runtime builds no shape for the controller's pod in %s, so no launch could tell it moved", tc.key.sandbox)
+			}
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-controller-g2", controllerSession, tc.plugins
 			next, err := r2.Resume(g.ctx, &loc, spec)
 			if err != nil {
@@ -88,84 +133,161 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				t.Fatalf("Resume replaced the controller's pod: %t, want %t (pod %s, then %s)",
 					replaced, tc.replaced, loc.Sandbox.PodUID, next.Sandbox.PodUID)
 			}
-			switch want := r2.podShapes[controllerInGVisor]; {
+			switch {
 			case tc.replaced && shape() != want:
 				t.Errorf("the controller's new pod is built from %s, want the configuration as it now reads, %s", shape(), want)
 			case !tc.replaced && shape() != built:
 				t.Errorf("the kept pod's template records %s, want the shape that pod was built from, %s", shape(), built)
 			}
+			if tc.replaced {
+				if named := g.sandbox(loc.Sandbox.Name).Annotations[displacedAnnotation]; named != loc.Sandbox.PodUID {
+					t.Errorf("the Sandbox names %q as the pod the daemon replaced, want the controller's old pod %s", named, loc.Sandbox.PodUID)
+				}
+				pod := g.pod(loc.Sandbox.Name)
+				if pod == nil {
+					t.Fatalf("the Sandbox holds no pod, want the new pod %s the controller was resumed in", next.Sandbox.PodUID)
+				}
+				if string(pod.UID) != next.Sandbox.PodUID {
+					t.Fatalf("the Sandbox holds pod %s, want the new pod %s the controller was resumed in, the old %s gone",
+						pod.UID, next.Sandbox.PodUID, loc.Sandbox.PodUID)
+				}
+				if other, drifted := imageDrift(pod, r2.image); drifted {
+					t.Errorf("the controller's new pod has a container on image %s, want every container on the configured %s", other, r2.image)
+				}
+				runtimeClass := gvisor
+				if tc.key.sandbox == SandboxMicroVM {
+					runtimeClass = r2.sandboxConfig.MicroVM.RuntimeClass
+				}
+				if got := pod.Spec.RuntimeClassName; got == nil || *got != runtimeClass {
+					t.Errorf("the controller's new pod runs under the RuntimeClass %s, want %s", runtimeClassText(got), runtimeClass)
+				}
+			}
+			if tc.plugins != nil {
+				start := lastStart(t, g, controllerToken)
+				if start.Generation != spec.Generation {
+					t.Fatalf("the controller's last start is generation %d, want this launch's %d", start.Generation, spec.Generation)
+				}
+				i := slices.Index(start.Argv, "--")
+				if i < 0 || i+1 >= len(start.Argv) {
+					t.Fatalf("the installing launch's argv %q names no command after --", start.Argv)
+				}
+				switch wrapped := start.Argv[i+1] == "/bin/sh"; {
+				case tc.replaced && wrapped:
+					t.Errorf("the controller's pod replaced for its image was started through the install wrapper, want the plain agent: argv %q", start.Argv)
+				case !tc.replaced && !wrapped:
+					t.Errorf("the controller's kept pod was started plain, want the install wrapper: argv %q", start.Argv)
+				}
+			}
 		})
 	}
 }
 
-// The same five keys over a pod a round does cover: an issue pod whose shape has moved is kept by
-// every launch into it, whatever moved, and the round PodDrift names the reasons of is what
-// replaces it. This is the direction that must never break — replacing an issue pod where it
-// stands ends every role's turn in it and deletes the disk they work on, with everything unpushed
-// (INFRA-484) — and the four keys beside the image reach a launch through nothing but shapeDrift,
-// which a pod a round covers is never read by (relaunch, roundCovers).
 func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
-	for name, now := range map[string]func(*Options){
-		"another image":            func(o *Options) { o.Image = nextImage },
-		"another reservation":      movedReservation,
-		"an operator volume added": withOperatorVolume,
-		"an operator mount added":  withOperatorMount,
-		"another disk size":        func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") },
+	t.Parallel()
+	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
+	for name, tc := range map[string]struct {
+		now     func(*Options)
+		plugins *runtime.PluginInstall
+	}{
+		"another image":                                    {func(o *Options) { o.Image = nextImage }, nil},
+		"another reservation":                              {movedReservation, nil},
+		"an operator volume added":                         {withOperatorVolume, nil},
+		"an operator mount added":                          {withOperatorMount, nil},
+		"another disk size":                                {func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, nil},
+		"an installing launch into a pod on another image": {func(o *Options) { o.Image = nextImage }, plugins},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
 			spec := workerSpec(t)
 			loc := g.spawn(spec)
-			r2 := secondRuntime(t, g, now)()
+			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
 				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			if drifted := driftOf(t, g.ctx, r2, loc); len(drifted) == 0 {
+			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 				t.Fatalf("PodDrift of the issue pod is empty, so this case proves nothing: its round is what replaces it")
 			}
-			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-tester-g2", resumeSession, tc.plugins
 			next, err := r2.Resume(g.ctx, &loc, spec)
 			if err != nil {
 				t.Fatalf("Resume the tester: %v", err)
 			}
 			if next.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Errorf("Resume replaced the issue pod %s with %s, want it kept for its update round",
+				t.Errorf("Resume replaced the issue pod %s with %s, want it kept: drift of its shape drains",
 					loc.Sandbox.PodUID, next.Sandbox.PodUID)
+			}
+			if tc.plugins != nil {
+				start := lastStart(t, g, workerToken)
+				if start.Generation != spec.Generation {
+					t.Fatalf("the tester's last start is generation %d, want this launch's %d", start.Generation, spec.Generation)
+				}
+				if i := slices.Index(start.Argv, "--"); i < 0 || i+1 >= len(start.Argv) || start.Argv[i+1] != "/bin/sh" {
+					t.Errorf("the installing launch into the kept issue pod started %q, want the install wrapper", start.Argv)
+				}
 			}
 		})
 	}
 }
 
-// A launch into a live drifted pod keeps the pod (relaunch) and starts the role in it. Two of the
-// drift facets that reach a round are configuration the role's own start command is built from,
-// not only configuration the pod carries: the secrets broker's enrollment, which puts the shim's
-// three agent-secrets flags in the start (launcher.go, launcherCommand), and a named role's
-// overlay, which puts the file in the generation's PI_CONFIG_FILES (roleOperatorEnv). A pod
-// created before either moved carries neither the token volume and key directory those flags name
-// nor the mount that overlay file is under, so the role is started against a pod it is not in:
-// `legion worker-shim` stats --agent-secrets-key-dir and --pod-token-file and exits 1 when either
-// is absent (shim.ReadAgentSecretsFlags), and Oh My Pi refuses to start on a PI_CONFIG_FILES entry
-// that is not there.
-//
-// That process never registers, so its claim never answers the round it was started for, and a
-// round waits for every claim of its pod with a session (daemon's blockingClaims). The round that
-// would have replaced the pod is therefore blocked by the pod it is replacing — a resume or a
-// relaunch starts a claim into that pod while the round is open — and only an operator drain ends
-// it, which is the outage this issue exists to end.
-//
-// The launch must therefore not start a role against configuration its pod cannot carry: either it
-// starts the role as the pod it is in was built (no new flag, no new overlay), or it does not
-// start that role in that pod at all.
+func TestPodImageDriftReadsTheImageAPodWasBuiltFrom(t *testing.T) {
+	t.Parallel()
+	shapeOn := func(image, cpu string) string {
+		t.Helper()
+		encoded, err := json.Marshal(podShapeRecord{
+			Image:     image,
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)}},
+			Disk:      "20Gi",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	want := shapeOn(testImage, "1")
+	recorded := func(held string) *sandbox {
+		return &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{
+			Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: held}},
+		}}}
+	}
+	unrecorded := func(image string) *sandbox {
+		return &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: initContainer, Image: testImage}},
+			Containers:     []corev1.Container{{Name: runtime.IssuePodContainer, Image: image}},
+		}}}}
+	}
+	for name, tc := range map[string]struct {
+		s     *sandbox
+		image bool
+		shape bool
+	}{
+		"the shape a pod is built from now":                  {recorded(want), false, false},
+		"a recorded shape on another image":                  {recorded(shapeOn(nextImage, "1")), true, true},
+		"a recorded shape whose reservation alone moved":     {recorded(shapeOn(testImage, "5")), false, true},
+		"no recorded shape and a template on another image":  {unrecorded(nextImage), true, true},
+		"no recorded shape and a template on the same image": {unrecorded(testImage), false, false},
+		"a recorded shape this daemon cannot read":           {recorded("{not json"), false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := podImageDrift(tc.s, want); got != tc.image {
+				t.Errorf("podImageDrift = %t, want %t", got, tc.image)
+			}
+			if got := len(podShapeDrift(tc.s, want)) > 0; got != tc.shape {
+				t.Errorf("podShapeDrift names a drift: %t, want %t, so the case is not the one its name says", got, tc.shape)
+			}
+		})
+	}
+}
+
 func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
+	t.Parallel()
 	const overlay = "/etc/legion-operator-roles/fallback.yml"
 	roles := corev1.Volume{Name: "operator-roles", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
 	}}}
 	for name, tc := range map[string]struct {
-		now func(*Options)
-		// check reports what the start names that the pod the role runs in cannot carry.
+		now   func(*Options)
 		check func(t *testing.T, start map[string]string, argv []string, pod *corev1.Pod)
 	}{
 		"the secrets broker's enrollment": {
@@ -180,9 +302,9 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 				held := func(name string) bool {
 					return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 				}
-				if !held(agentSecretsTokenVolume) || !held(roleVolume(agentSecretsKeyVolume, claim.RoleTester)) {
+				if !held(agentSecretsTokenVolume) || !held(roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester)) {
 					t.Errorf("the start names the shim's agent-secrets flags %q, which stat their paths, while the pod it runs in carries neither %s nor %s",
-						argv[slices.Index(argv, "--agent-secrets-key-dir"):slices.Index(argv, "--agent-secrets-bin")+2], agentSecretsTokenVolume, roleVolume(agentSecretsKeyVolume, claim.RoleTester))
+						argv[slices.Index(argv, "--agent-secrets-key-dir"):slices.Index(argv, "--agent-secrets-bin")+2], agentSecretsTokenVolume, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester))
 				}
 			},
 		},
@@ -214,7 +336,7 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			if drifted := driftOf(t, g.ctx, r2, loc); len(drifted) == 0 {
+			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 				t.Fatalf("the pod has drifted from nothing, so this case proves nothing")
 			}
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
@@ -231,106 +353,63 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 	}
 }
 
-// The project controller's pod runs in gVisor whatever the sandbox block says, so the shape it is
-// built from and compared with is the one a deployment naming no block gives it, byte for byte,
-// under every block. No round covers that pod, so its shape is what tells its next launch to
-// replace it (relaunch, shapeDrift): a sandbox change that moved it would rebuild the controller's
-// pod for nothing at its next launch, so a launch after the project moves to microvm keeps it.
-func TestTheControllerPodsShapeDoesNotMoveWithTheSandbox(t *testing.T) {
-	plain, err := configure(testOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := plain.podShapes[controllerInGVisor]
-	for name, block := range map[string]func(*Options){
-		"gvisor beside a microvm block":   sandboxBlock(SandboxGVisor),
-		"gvisor with a canary":            sandboxBlock(SandboxGVisor, testTree),
-		"a microVM project":               sandboxBlock(SandboxMicroVM),
-		"a microVM project with a canary": sandboxBlock(SandboxMicroVM, testTree),
+func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *testing.T) {
+	t.Parallel()
+	for name, options := range map[string][]rigOption{
+		"under the rig's boot timeout":       nil,
+		"under a boot timeout above an hour": {withOptions(func(o *Options) { o.BootTimeout = 2 * time.Hour })},
 	} {
 		t.Run(name, func(t *testing.T) {
-			opts := testOptions()
-			block(&opts)
-			r, err := configure(opts)
-			if err != nil {
-				t.Fatal(err)
+			spec := workerSpec(t)
+			resumed := func(move func(*Options)) (drifted []string, start shimwire.LauncherStart, bound time.Duration, writes []action, s *sandbox) {
+				t.Helper()
+				g := newRig(t, nil, options...)
+				loc := g.spawn(spec)
+				r2 := restartedOver(t, g, loc, move)
+				drifted = driftOf(t, g, r2, loc)
+				g.clearActions()
+				next := spec
+				next.Generation, next.BootToken, next.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+				kept, err := r2.Resume(g.ctx, &loc, next)
+				if err != nil {
+					t.Fatalf("Resume: %v", err)
+				}
+				if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Fatalf("Resume replaced the tester's pod %s with %s, want it kept", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+				}
+				s = g.sandbox(loc.Sandbox.Name)
+				return drifted, startSent(t, g, 2), r2.startBound(s), g.writes(), s
 			}
-			if got := r.podShapes[controllerInGVisor]; got != want {
-				t.Errorf("the controller's pod is built from\n%s\nwant the shape a deployment naming no sandbox block gives it\n%s", got, want)
+			_, built, builtBound, _, unmoved := resumed(func(*Options) {})
+			drifted, start, movedBound, writes, s := resumed(sandboxBlock(SandboxGVisor, testTree))
+			if want := "sandbox null, now " + testMicroVMSandboxShape; !slices.Equal(drifted, []string{want}) {
+				t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
 			}
-			if got := r.podTemplate(launchOf(t, r, controllerSpec(t))).Metadata.Annotations[podShapeAnnotation]; got != want {
-				t.Errorf("the controller's pod template records\n%s\nwant\n%s", got, want)
+			for _, sent := range []struct {
+				start *shimwire.LauncherStart
+				bound time.Duration
+			}{{&start, movedBound}, {&built, builtBound}} {
+				if sent.start.GitHubCredential == nil {
+					t.Fatal("the start into a kept pod named no credential")
+				}
+				if wait := time.Duration(sent.start.GitHubCredential.WaitMs) * time.Millisecond; wait <= 0 || wait > sent.bound {
+					t.Fatalf("the start's credential wait is %s, want a positive wait within its launch's start bound of %s", wait, sent.bound)
+				}
+				credential := *sent.start.GitHubCredential
+				credential.WaitMs = 0
+				sent.start.GitHubCredential = &credential
+			}
+			if !reflect.DeepEqual(start, built) {
+				t.Errorf("the start into the kept gVisor pod is\n%+v\nwant the one a configuration naming no canary sends\n%+v", start, built)
+			}
+			for _, write := range writes {
+				if write.resource == "sandboxes" && strings.Contains(write.patch, "/spec/podTemplate") {
+					t.Errorf("the launch into the kept pod patched its Sandbox's template: %s", write.patch)
+				}
+			}
+			if !reflect.DeepEqual(s.Spec.PodTemplate, unmoved.Spec.PodTemplate) {
+				t.Errorf("the kept pod's Sandbox records the template\n%+v\nwant the gVisor one it was built from\n%+v", s.Spec.PodTemplate, unmoved.Spec.PodTemplate)
 			}
 		})
-	}
-	t.Run("its launch after the project moves to microvm keeps it", func(t *testing.T) {
-		g := newRig(t, nil)
-		spec := controllerSpec(t)
-		loc := g.spawn(spec)
-		r2 := secondRuntime(t, g, sandboxBlock(SandboxMicroVM))()
-		g.connectRunning(controllerToken, loc.Sandbox.Generation)
-		g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-			state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
-			return connected && state.Child != nil
-		})
-		spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-controller-g2", controllerSession
-		next, err := r2.Resume(g.ctx, &loc, spec)
-		if err != nil {
-			t.Fatalf("Resume the controller: %v", err)
-		}
-		if next.Sandbox.PodUID != loc.Sandbox.PodUID {
-			t.Errorf("Resume replaced the controller's pod %s with %s, want it kept: its sandbox is gVisor under any block",
-				loc.Sandbox.PodUID, next.Sandbox.PodUID)
-		}
-	})
-}
-
-// A covered issue pod built in gVisor is kept by a launch after its issue goes on the canary list
-// (relaunch, roundCovers), and the role that launch starts in it is started as that pod was built:
-// by the very start command a configuration that never named the canary sends into that pod.
-// Nothing the daemon sends a generation is built from the sandbox — the launcher's --microvm and
-// metadata flags and the projected token are the pod's own, fixed when it was created
-// (podKind.launcherContainer, workloadIdentityVolumes), and the metadata endpoint's variables are
-// the launcher's to set — so a start into the kept gVisor pod names nothing of a microVM. Nor does
-// the launch write one onto the pod: it patches no template, so the Sandbox still records the
-// gVisor pod it runs until the update round PodDrift opens over it replaces that pod.
-func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *testing.T) {
-	spec := workerSpec(t)
-	// resumed is a resume of the tester at generation 2 into its issue pod, built under no sandbox
-	// block, by a daemon restarted with move: what PodDrift read of the pod first, the start
-	// command the resume sent, the writes it made, and the Sandbox it left.
-	resumed := func(move func(*Options)) (drifted []string, start shimwire.LauncherStart, writes []action, s *sandbox) {
-		t.Helper()
-		g := newRig(t, nil)
-		loc := g.spawn(spec)
-		r2 := restartedOver(t, g, loc, move)
-		drifted = driftOf(t, g.ctx, r2, loc)
-		g.clearActions()
-		next := spec
-		next.Generation, next.BootToken, next.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-		kept, err := r2.Resume(g.ctx, &loc, next)
-		if err != nil {
-			t.Fatalf("Resume: %v", err)
-		}
-		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
-			t.Fatalf("Resume replaced the tester's pod %s with %s, want it kept for its update round", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
-		}
-		return drifted, startSent(t, g, 2), g.writes(), g.sandbox(loc.Sandbox.Name)
-	}
-	_, built, _, unmoved := resumed(func(*Options) {})
-	drifted, start, writes, s := resumed(sandboxBlock(SandboxGVisor, testTree))
-	if want := "sandbox null, now " + testMicroVMSandboxShape; !slices.Equal(drifted, []string{want}) {
-		t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
-	}
-	if !reflect.DeepEqual(start, built) {
-		t.Errorf("the start into the kept gVisor pod is\n%+v\nwant the one a configuration naming no canary sends\n%+v", start, built)
-	}
-	for _, write := range writes {
-		if write.resource == "sandboxes" && strings.Contains(write.patch, "/spec/podTemplate") {
-			t.Errorf("the launch into the kept pod patched its Sandbox's template: %s", write.patch)
-		}
-	}
-	if !reflect.DeepEqual(s.Spec.PodTemplate, unmoved.Spec.PodTemplate) {
-		t.Errorf("the kept pod's Sandbox records the template\n%+v\nwant the gVisor one it was built from\n%+v", s.Spec.PodTemplate, unmoved.Spec.PodTemplate)
 	}
 }

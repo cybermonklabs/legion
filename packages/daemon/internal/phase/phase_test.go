@@ -5,11 +5,10 @@ import (
 	"testing"
 )
 
-// All is the wire contract's phase list, in the transition table's order.
 func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 	want := []string{
-		"admitted", "awaiting_person", "planning", "implementing", "testing", "reviewing", "accepting", "retro",
-		"merging", "done", "held",
+		"admitted", "awaiting_person", "awaiting_children", "planning", "implementing", "testing", "reviewing",
+		"step", "accepting", "retro", "merging", "verifying", "done", "held",
 	}
 	got := make([]string, len(All))
 	for index, value := range All {
@@ -20,9 +19,6 @@ func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 	}
 }
 
-// BackwardPairs is the whole vocabulary of moves back: the triangle over the seven working
-// phases of Order, 21 pairs. There is no pair beyond them, since no phase of this workflow waits
-// for a merge somebody else makes (dispatch://INFRA-714).
 func TestBackwardPairsHoldsEveryMoveBack(t *testing.T) {
 	pairs := BackwardPairs()
 	if len(pairs) != 21 {
@@ -47,7 +43,6 @@ func TestBackwardPairsHoldsEveryMoveBack(t *testing.T) {
 			t.Fatalf("BackwardPairs misses %q: %q", want, pairs)
 		}
 	}
-	// The answer is a copy, so a caller that trims it leaves the next caller's answer whole.
 	pairs[0] = "rubbish"
 	if BackwardPairs()[0] == "rubbish" {
 		t.Fatal("BackwardPairs returned the stored slice, which a caller can overwrite")
@@ -64,10 +59,9 @@ func TestParsePairReadsOnlyKnownMovesBack(t *testing.T) {
 	}{
 		{name: "a move back", text: "reviewing-implementing", from: Reviewing, to: Implementing, ok: true},
 		{name: "the phase word holding an underscore", text: "awaiting_person-planning"},
-		// A pair of two phases of Order that moves forward is no move back, and the list is what
-		// ParsePair answers against.
-		{name: "a pair outside the list", text: "retro-merging"},
-		{name: "a forward move", text: "planning-implementing"},
+		{name: "a forward pair of Order, which MovePairs holds", text: "retro-merging", from: Retro, to: Merging, ok: true},
+		{name: "another forward pair of Order", text: "planning-implementing", from: Planning, to: Implementing, ok: true},
+		{name: "a phase paired with itself", text: "testing-testing"},
 		{name: "a phase that is no part of the line", text: "held-planning"},
 		{name: "rubbish", text: "not a pair at all"},
 		{name: "nothing", text: ""},
@@ -89,9 +83,67 @@ func TestMovesBackIgnoresPhasesOutsideOrder(t *testing.T) {
 	if MovesBack(Testing, Retro) {
 		t.Fatal("testing -> retro moves forward")
 	}
-	for _, outside := range []Phase{Admitted, AwaitingPerson, Done, Held} {
+	for _, outside := range []Phase{Admitted, AwaitingPerson, AwaitingChildren, Step, Verifying, Done, Held} {
 		if MovesBack(Merging, outside) || MovesBack(outside, Planning) {
-			t.Fatalf("%s stands outside Order, so no move into or out of it moves back", outside)
+			t.Fatalf("%s stands outside Order, so MovesBack answers no move into or out of it", outside)
 		}
+	}
+}
+
+func TestTheStepPhaseEndsWithNoHandoffRecord(t *testing.T) {
+	if word, writer, ok := Handoff(Step); ok {
+		t.Errorf("Handoff(step) = %q, %q, true; want no handoff record", word, writer)
+	}
+}
+
+func TestMovePairsTakeTheStepPairs(t *testing.T) {
+	pairs := MovePairs()
+	if len(pairs) != 57 {
+		t.Fatalf("MovePairs has %d pairs, want 57: %q", len(pairs), pairs)
+	}
+	if !slices.Equal(pairs[:21], BackwardPairs()) {
+		t.Fatalf("MovePairs begins %q, want BackwardPairs %q in their order", pairs[:21], BackwardPairs())
+	}
+	forward := []string{
+		"planning-implementing", "planning-testing", "planning-reviewing", "planning-accepting", "planning-retro", "planning-merging",
+		"implementing-testing", "implementing-reviewing", "implementing-accepting", "implementing-retro", "implementing-merging",
+		"testing-reviewing", "testing-accepting", "testing-retro", "testing-merging",
+		"reviewing-accepting", "reviewing-retro", "reviewing-merging",
+		"accepting-retro", "accepting-merging",
+		"retro-merging",
+	}
+	if !slices.Equal(pairs[21:42], forward) {
+		t.Fatalf("MovePairs goes on %q, want the forward pairs %q", pairs[21:42], forward)
+	}
+	var step []string
+	for _, to := range []string{"planning", "implementing", "testing", "reviewing", "accepting", "retro", "merging"} {
+		step = append(step, "step-"+to)
+	}
+	for _, from := range []string{"planning", "implementing", "testing", "reviewing", "accepting", "retro", "merging"} {
+		step = append(step, from+"-step")
+	}
+	step = append(step, "step-step")
+	if !slices.Equal(pairs[42:], step) {
+		t.Fatalf("MovePairs ends %q, want the pairs of step %q", pairs[42:], step)
+	}
+	for _, tc := range []struct {
+		from, to Phase
+		want     bool
+	}{
+		{Step, Implementing, true}, {Implementing, Step, true}, {Step, Step, true}, {Step, Merging, true}, {Planning, Step, true},
+		{Testing, Reviewing, true}, {Reviewing, Testing, true}, {Implementing, Planning, true}, {Retro, Merging, true},
+		{Testing, Testing, false}, {Held, Planning, false}, {Merging, Done, false}, {Admitted, Planning, false},
+		{Step, Held, false}, {Done, Step, false},
+	} {
+		if got := IsMovePair(tc.from, tc.to); got != tc.want {
+			t.Fatalf("IsMovePair(%s, %s) = %t, want %t", tc.from, tc.to, got, tc.want)
+		}
+	}
+	if from, to, ok := ParsePair("step-step"); !ok || from != Step || to != Step {
+		t.Fatalf("ParsePair(step-step) = %q, %q, %t, want step, step, true", from, to, ok)
+	}
+	pairs[0] = "rubbish"
+	if MovePairs()[0] == "rubbish" {
+		t.Fatal("MovePairs returned the stored slice, which a caller can overwrite")
 	}
 }

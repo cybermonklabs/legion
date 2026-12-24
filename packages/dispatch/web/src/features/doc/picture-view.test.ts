@@ -1,12 +1,15 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { Schema } from "prosemirror-model";
 import { pictureClassName } from "../refs/DispatchPicture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { pictureView } from "./picture-view";
 
-// Milkdown's `image` node: `src`/`alt`/`title` strings and a `toDOM` that writes them onto an
-// `<img>`.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -27,13 +30,10 @@ function picture(src: string, alt = "") {
 }
 
 const noCaret = () => {};
-/** A watcher for tests whose source pins a version or names no artifact: it is never called. */
 const noWatch = () => {
   throw new Error("watchPicture called for a pinned source");
 };
 
-/** A watcher the test drives: `report` sends the latest picture to the view, and `stopped`
- *  counts the view's unsubscribes. */
 function fakeWatch(initial?: string) {
   const fake = {
     asked: [] as string[],
@@ -71,10 +71,6 @@ function linkOf(dom: HTMLElement): HTMLAnchorElement {
   return link;
 }
 
-// The dashboard is served from an origin, where a picture's same-origin bytes route resolves.
-// happy-dom's page starts at `about:blank`, where no relative `src` resolves and every picture
-// errors as its `src` is set, so these tests put the page on one. The test DOM is happy-dom's
-// window (`__tests__/setup.ts` registers it), which TypeScript knows only as the DOM's.
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
 
@@ -85,6 +81,33 @@ beforeEach(() => {
 
 afterEach(() => {
   testWindow.happyDOM.setURL(pageBefore);
+});
+
+test.each([
+  ["shot.png", "shot.png"],
+  ["  ", "picture"],
+  [" shot.png ", "shot.png"],
+])("a pending picture with alt %p shows Uploading <caption>… with no image", (alt, caption) => {
+  const latest = fakeWatch();
+  const view = pictureView(
+    picture("pending-upload:01234567-89ab-4cde-8fab-0123456789ab", alt),
+    document,
+    noCaret,
+    latest.watch
+  );
+  const dom = view.dom as HTMLElement;
+
+  expect(dom.tagName).toBe("SPAN");
+  expect(dom).toHaveAttribute("data-dispatch-pending-picture", "");
+  expect(dom).toHaveAttribute("role", "img");
+  expect(dom).toHaveAttribute("aria-label", `Uploading ${caption}`);
+  expect(dom.textContent).toBe(`Uploading ${caption}…`);
+  expect(dom.querySelector("img")).toBeNull();
+  expect(latest.asked).toEqual([]);
+  expect(view.contentDOM).toBeUndefined();
+  expect(view.update).toBeUndefined();
+  dom.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
 test("an issue's picture at a version draws from the version's bytes route, captioned by its alt", () => {
@@ -158,16 +181,12 @@ test("a version the browser cannot draw becomes a link to the artifact's page", 
   const click = new MouseEvent("mousedown", { bubbles: true, button: 0 });
   link.dispatchEvent(click);
   expect(view.stopEvent?.(click)).toBe(true);
-  // A primary-button press on the link puts the caret beside the picture, so the selection the
-  // editor restores when Firefox focuses it is next to the link; a secondary button does not.
   expect(caretPlaced).toBe(1);
   link.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
   expect(caretPlaced).toBe(1);
 });
 
 test("an error raised as the source is set is not missed", () => {
-  // At `about:blank` a relative `src` fails to parse, and happy-dom raises `error` from the
-  // attribute setter itself - the earliest a browser can.
   testWindow.happyDOM.setURL("about:blank");
 
   const dom = wrapper("dispatch://CORE-1/artifact/notes-md@v1", "notes.md");
@@ -206,17 +225,14 @@ test("a source that pins no version is its link until the latest version is know
   expect(img.getAttribute("src")).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3");
   expect(img.getAttribute("alt")).toBe("shot.png");
   expect(dom.querySelector("a")).toBeNull();
-  // The picture's events are the editor's again, as a pinned picture's are.
   const press = new MouseEvent("mousedown", { bubbles: true, button: 0 });
   img.dispatchEvent(press);
   expect(view.stopEvent?.(press)).toBe(false);
 
-  // A new version uploaded while the document is open replaces the picture.
   latest.report("/api/v1/issues/CORE-1/artifacts/shot-png/versions/4");
   expect(pictureOf(dom).getAttribute("src")).toBe(
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/4"
   );
-  // A target that stops being a picture reads as its link again.
   latest.report(undefined);
   expect(dom.querySelector("img")).toBeNull();
   expect(linkOf(dom).getAttribute("data-dispatch-href")).toBe(
@@ -263,7 +279,6 @@ test("only the picture that opened the full-size layer closes it", () => {
   const second = view("dispatch://CORE-1/artifact/shot-png@v2");
   const click = () => new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
   pictureOf(first.dom as HTMLElement).dispatchEvent(click());
-  // A click that reaches the second picture while the first's layer is open opens nothing.
   pictureOf(second.dom as HTMLElement).dispatchEvent(click());
   expect(document.querySelectorAll('[data-testid="picture-lightbox"]')).toHaveLength(1);
 
@@ -312,10 +327,8 @@ test("a plain click on a picture opens it at full size; a modified click does no
   expect(lightbox?.querySelector("img")?.getAttribute("src")).toBe(
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
   );
-  // A second click that reaches the picture while it is open opens no second layer.
   img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
   expect(document.querySelectorAll('[data-testid="picture-lightbox"]')).toHaveLength(1);
-  // A click anywhere on it closes it, and it leaves the page.
   lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });

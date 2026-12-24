@@ -1,11 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's repository cache checks: the cache the run's first issue pod made at
-// root-ready serves its repository only with its token, a second pod fills its feed from it alone,
-// asking GitHub only for the delta, and an issue whose volume is lost is provisioned again through
-// the cache onto a commit of its pushed branch that neither the default branch nor the cache holds.
-// The rig is live_test.go.
-
 package sandbox
 
 import (
@@ -27,19 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// cacheStreamLine is the fetch container's last line when it filled the feed from the repository
-// cache: the tar's bytes, the cache's address, and the bytes and refs GitHub's delta brought.
-var cacheStreamLine = regexp.MustCompile(`workspace-init fetch: ([0-9,]+) bytes from the repository cache (http://\S+) in \S+, its history verified in \S+; ([0-9,]+) bytes from GitHub for the delta \(([0-9]+) refs?\)`)
+var cacheStreamLine = regexp.MustCompile(`workspace-init: ([0-9,]+) bytes from the repository cache (http://\S+) in \S+, its history verified in \S+; ([0-9,]+) bytes from GitHub for the delta \(([0-9]+) refs?\)`)
 
-// repository-cache: the cache the root's launch made (root-ready) is Ready as the runtime's stores
-// show it, at its Service, which the cluster holds as the controller made it — controlled by the
-// cache's Sandbox, selecting the hash of its name, and headless with no external name, the shape
-// the launch checked before telling
-// the root's pod the cache's address. Asked inside the cache's own pod, its /healthz answers with
-// no token, ready with a fetch no older than its refresh and two minutes, at the head GitHub named
-// for the repository's default branch at that fetch (headAtFetch), and its /tar refuses a request
-// without its token, 401 naming nothing, and answers its own token, which reaches curl on its
-// standard input (`-H @-`) from the file the pod mounts, never in a process's argv.
 func (r *liveRig) checkRepositoryCache() error {
 	name := CacheSandboxName(r.env.project, r.env.repo)
 	status, err := r.awaitCacheReady()
@@ -95,8 +78,6 @@ func (r *liveRig) checkRepositoryCache() error {
 	return nil
 }
 
-// cacheHealth is the cache name's /healthz, asked inside its own pod with no token, decoded, with
-// the body as it answered: an error unless it answered 200 and its JSON.
 func (r *liveRig) cacheHealth(name string) (repocache.Health, string, error) {
 	out, err := r.kubectl("exec", name, "-c", cacheContainer, "--", "sh", "-c", fmt.Sprintf(`curl -s -w ' %%{http_code}' localhost:%d/healthz`, repocache.Port))
 	if err != nil {
@@ -110,10 +91,6 @@ func (r *liveRig) cacheHealth(name string) (repocache.Health, string, error) {
 	return health, body, nil
 }
 
-// cache-second-pod: another issue pod of the run's repository (cache-b), launched while the cache
-// is Ready, fills its feed from the cache's tar and fetches from GitHub only the delta, under 1 MiB.
-// Its clone owns its objects rather than borrowing them from the feed, and git verifies that
-// connectivity after the feed is mounted read-only.
 func (r *liveRig) checkCacheSecondPod() error {
 	if _, err := r.awaitCacheReady(); err != nil {
 		return err
@@ -127,26 +104,17 @@ func (r *liveRig) checkCacheSecondPod() error {
 	}
 	clone := TreeRoot + "/repos/github.com/" + r.env.repo.Owner() + "/" + r.env.repo.Name()
 	if _, err := r.exec(c, "test", "!", "-e", clone+"/.git/objects/info/alternates"); err != nil {
-		return fmt.Errorf("cache-b's clone still borrows objects from the feed: %w", err)
+		return fmt.Errorf("cache-b's clone still has an alternates file: %w", err)
 	}
 	fsck, err := r.exec(c, "git", "--git-dir="+clone+"/.git", "fsck", "--connectivity-only", "--no-progress")
 	if err != nil {
 		return fmt.Errorf("git fsck of cache-b's clone: %w", err)
 	}
-	note("operator", "exec %s -- test ! -e %s/.git/objects/info/alternates; git fsck --connectivity-only: ok %s", SandboxName(c.token), clone, oneLine(fsck))
+	note("operator", "exec %s -- test ! -e %s/.git/objects/info/alternates; git fsck --connectivity-only: ok %s",
+		SandboxName(c.token), clone, oneLine(fsck))
 	return nil
 }
 
-// cache-lost-volume: with the cache warm, the harness pushes cache-b's branch, legion/<issue> for
-// its run's own issue (cacheRunIssue), onto the repository as a commit of its own — a file only
-// that commit adds, on top of the default branch's head — and checks inside the cache's pod that
-// its clone lacks that commit (deleted when the harness ends).
-// cache-b's Sandbox is then deleted while no runtime runs, which takes its pod and, with the pod,
-// the disk its workspace was on — what every stop of an issue now leaves (INFRA-80). Relaunched,
-// the new pod fills its new feed from the cache again, and, while the cache still lacks the
-// commit, GitHub's delta brings it (more than no bytes); the workspace is provisioned on the
-// branch the issue pushed, which is where its work survived: its @- is that commit, and the file
-// that commit added is in it.
 func (r *liveRig) checkCacheLostVolume() error {
 	status, err := r.awaitCacheReady()
 	if err != nil {
@@ -205,6 +173,9 @@ func (r *liveRig) checkCacheLostVolume() error {
 	if err := r.rt.ReconcileOrphans(r.ctx, r.known(c), time.Hour); err != nil {
 		return err
 	}
+	if err := r.rt.SweepRepositoryCaches(r.ctx); err != nil {
+		return err
+	}
 	if _, err := r.awaitCacheReady(); err != nil {
 		return err
 	}
@@ -213,9 +184,6 @@ func (r *liveRig) checkCacheLostVolume() error {
 		return err
 	}
 	c.bootToken, c.gen = r.reg.mint(c.token, true)
-	// A plain Spawn: nothing tells the launch that a disk was lost any more, since every launch of
-	// an issue starts on a disk of its own. workspace-init provisions on the issue's branch
-	// because origin holds one (internal/workspace's Provision), not because this names it.
 	loc, err := r.rt.Spawn(r.ctx, r.spec(c, ""))
 	if err != nil {
 		return err
@@ -230,12 +198,12 @@ func (r *liveRig) checkCacheLostVolume() error {
 	if held, err := r.cacheHolds(status.Sandbox, branchHead); err != nil {
 		return err
 	} else if !held {
-		fetched, err := r.fetchLog(name)
+		initLog, err := r.initLog(name)
 		if err != nil {
 			return err
 		}
-		if match := cacheStreamLine.FindStringSubmatch(fetched); match == nil || printedCount(match[3]) <= 0 {
-			return fmt.Errorf("the cache still lacks %s, yet the recovered pod's fetch brought nothing from GitHub: %s", branchHead, strings.TrimSpace(fetched))
+		if match := cacheStreamLine.FindStringSubmatch(initLog); match == nil || printedCount(match[3]) <= 0 {
+			return fmt.Errorf("the cache still lacks %s, yet the recovered pod's workspace-init brought nothing from GitHub: %s", branchHead, strings.TrimSpace(initLog))
 		}
 	}
 	log, err := r.initLog(name)
@@ -261,9 +229,8 @@ func (r *liveRig) checkCacheLostVolume() error {
 	return nil
 }
 
-// cacheHolds is whether the cache name's clone, asked inside its own pod, holds the object id.
 func (r *liveRig) cacheHolds(name, id string) (bool, error) {
-	clone, err := workspace.FeedRepository(CacheRoot, r.env.repo)
+	clone, err := workspace.CacheRepository(CacheRoot, r.env.repo)
 	if err != nil {
 		return false, err
 	}
@@ -280,10 +247,6 @@ func (r *liveRig) cacheHolds(name, id string) (bool, error) {
 	return false, fmt.Errorf("asking the cache %s whether it holds %s answered %q", name, id, strings.TrimSpace(out))
 }
 
-// pushRunCommit puts branch on the run's repository at a new commit on parent that adds path
-// holding content — built with GitHub's git data API, so nothing reaches the default branch — and
-// deletes it when the run ends, whatever happens in between, while it still names that commit: a
-// branch at another commit is not the run's own, and is left as it is. It returns the commit.
 func (r *liveRig) pushRunCommit(branch, parent, path, content string) (string, error) {
 	github, err := r.github()
 	if err != nil {
@@ -322,8 +285,6 @@ func (r *liveRig) pushRunCommit(branch, parent, path, content string) (string, e
 	return created.SHA, nil
 }
 
-// sweepStaleRunBranches deletes the cache-b branches killed runs left on the run's repository
-// (staleRunBranches), each only while it still names the commit read here, and notes each.
 func (r *liveRig) sweepStaleRunBranches() error {
 	github, err := r.github()
 	if err != nil {
@@ -363,8 +324,6 @@ func (r *liveRig) sweepStaleRunBranches() error {
 	return nil
 }
 
-// deleteBranchAt deletes branch of the run's repository while it names sha: one gone already, or
-// at another commit, is left as it is.
 func (r *liveRig) deleteBranchAt(branch, sha string) error {
 	github, err := r.github()
 	if err != nil {
@@ -391,30 +350,25 @@ func (r *liveRig) deleteBranchAt(branch, sha string) error {
 	return r.deleteBranch(branch)
 }
 
-// assertCacheFed is cache-stream's evidence for c's pod: its workspace-fetch log's last line names
-// the bytes it streamed from its repository's cache at the address the runtime gave it and the
-// GitHub delta, under 1 MiB, and nothing was cloned from GitHub.
 func (r *liveRig) assertCacheFed(c *liveClaim) error {
-	log, err := r.fetchLog(SandboxName(c.token))
+	log, err := r.initLog(SandboxName(c.token))
 	if err != nil {
 		return err
 	}
 	repo := r.claimRepository(c)
 	address := r.rt.cacheURL(CacheSandboxName(r.env.project, repo))
 	match := cacheStreamLine.FindStringSubmatch(log)
-	if match == nil || match[2] != address || strings.Contains(log, "cloned "+repo.String()+" from GitHub") {
-		return fmt.Errorf("%s's workspace-fetch log does not name the stream from the cache at %s alone: %s", c.name, address, strings.TrimSpace(log))
+	if match == nil || match[2] != address {
+		return fmt.Errorf("%s's workspace-init log does not name the stream from the cache at %s: %s", c.name, address, strings.TrimSpace(log))
 	}
 	streamed, delta := printedCount(match[1]), printedCount(match[3])
 	if streamed <= 0 || delta < 0 || delta >= 1<<20 {
-		return fmt.Errorf("%s's feed came %d bytes from the cache and %d from GitHub, want some from the cache and under 1 MiB from GitHub: %s", c.name, streamed, delta, match[0])
+		return fmt.Errorf("%s's clone received %d bytes from the cache and %d from GitHub, want some from the cache and under 1 MiB from GitHub: %s", c.name, streamed, delta, match[0])
 	}
-	note("operator", "%s's workspace-fetch log: %s", c.name, match[0])
+	note("operator", "%s's workspace-init log: %s", c.name, match[0])
 	return nil
 }
 
-// printedCount is a byte count as workspace-init fetch prints it, digits grouped by commas; -1 when
-// it is no such count.
 func printedCount(printed string) int64 {
 	n, err := strconv.ParseInt(strings.ReplaceAll(printed, ",", ""), 10, 64)
 	if err != nil {
@@ -423,8 +377,6 @@ func printedCount(printed string) int64 {
 	return n
 }
 
-// awaitCacheReady waits for the run's repository's cache to be Ready as the runtime's stores show
-// it, which is what an issue pod's launch reads.
 func (r *liveRig) awaitCacheReady() (CacheStatus, error) {
 	var status CacheStatus
 	err := r.poll(liveRunningLimit, "the repository cache of "+r.env.repo.String()+" to be Ready", func() (bool, error) {
@@ -435,18 +387,6 @@ func (r *liveRig) awaitCacheReady() (CacheStatus, error) {
 	return status, err
 }
 
-// fetchLog is the workspace-fetch container's log of the pod name.
-func (r *liveRig) fetchLog(name string) (string, error) {
-	out, err := r.kubectl("logs", name, "-c", fetchContainer)
-	return out, err
-}
-
-// github is the run's repository's REST API under the implement App's write lease on that
-// repository's owner, because the clients it hands out write: pushRunCommit POSTs /git/trees,
-// /git/commits and /git/refs, and the stale-branch sweep and the teardown delete refs. It is
-// deliberately not the harness's provisioning port (implementTokens.Token), whose lease of the
-// same App on the same owner is narrowed to reading, all a pod needs to fetch it; under
-// that token GitHub refuses every one of those writes 403.
 func (r *liveRig) github() (githubrest.Client, error) {
 	lease, err := r.tokens.apps.Token(r.ctx, appauth.Implement, r.env.repo.Owner())
 	if err != nil {
@@ -455,7 +395,6 @@ func (r *liveRig) github() (githubrest.Client, error) {
 	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI("", r.env.repo)}, nil
 }
 
-// githubHead is the commit GitHub names for branch of the run's repository.
 func (r *liveRig) githubHead(branch string) (string, error) {
 	github, err := r.github()
 	if err != nil {
@@ -475,13 +414,6 @@ func (r *liveRig) githubHead(branch string) (string, error) {
 	return ref.Object.SHA, nil
 }
 
-// headAtFetch is nil when health's head is the one GitHub named for branch when the cache last
-// fetched (health.LastFetchAt, which checkRepositoryCache holds to the cache's refresh): branch's
-// head now, or a commit on branch's first-parent line below it whose next commit landed after that
-// fetch, less ten seconds, since GitHub writes a commit a moment before it moves the branch to it.
-// The run's repository is shared with other live runs, which merge into its default branch, so the
-// branch may move between the cache's refresh and this read; the cache takes the move at its next
-// refresh.
 func (r *liveRig) headAtFetch(branch, now string, health repocache.Health) error {
 	if health.Head == now {
 		return nil
@@ -520,7 +452,6 @@ func (r *liveRig) headAtFetch(branch, now string, health repocache.Health) error
 	return fmt.Errorf("the cache serves %s, which is not within 50 commits below %s's head %s on its first-parent line", health.Head, branch, now)
 }
 
-// deleteBranch deletes branch of the run's repository; one already gone is no failure.
 func (r *liveRig) deleteBranch(branch string) error {
 	github, err := r.github()
 	if err != nil {
@@ -547,8 +478,6 @@ func (r *liveRig) deleteBranch(branch string) error {
 	return fmt.Errorf("DELETE refs/heads/%s answered %s: %s", branch, response.Status, strings.TrimSpace(string(body)))
 }
 
-// branchPath is branch as the path of its ref: each character a URL path reads as its own syntax
-// escaped, each `/` kept.
 func branchPath(branch string) string {
 	return strings.ReplaceAll(url.PathEscape(branch), "%2F", "/")
 }

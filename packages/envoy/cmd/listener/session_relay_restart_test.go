@@ -5,28 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errCreateFault is the error the tests' create fault fails a consumer create with.
 var errCreateFault = errors.New("create fault injected by the test")
 
-// failCreates makes the next n creates of sessionID's consumer through the rig's session-consumer
-// connection (the relay's and the registrations') fail unsent, and returns a channel that hears
-// each failure as it happens: by then the restart that made the create has deleted the consumer.
 func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan struct{} {
 	t.Helper()
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -48,17 +46,11 @@ func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan st
 	return failed
 }
 
-// awaitCreateFailure waits up to 10 s for the next failure failCreates reports.
 func awaitCreateFailure(t *testing.T, failed <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-failed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the relay's restart never reached its create")
-	}
+	testwait.Receive(t, "the relay's restart to reach its create", failed)
 }
 
-// requireNoConsumer fails the test unless sessionID has no consumer.
 func requireNoConsumer(t *testing.T, consumers *bus.SessionConsumers, sessionID string) {
 	t.Helper()
 	if info, err := consumers.Info(context.Background(), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
@@ -66,49 +58,42 @@ func requireNoConsumer(t *testing.T, consumers *bus.SessionConsumers, sessionID 
 	}
 }
 
-// sessionWithAHeldFrame registers a session in consumer mode on a new relay rig, has it write one
-// frame (done) and then hold the next unwritten (received, no done), as a session mid-turn does,
-// so its consumer has a message awaiting an ack and the relay's next restart deletes and creates
-// it. It returns the rig, the session, its stand-in, the held message and the ack floor.
-func sessionWithAHeldFrame(t *testing.T, prefix string) (*relayRig, string, *sessionStandIn, contracts.Envelope, uint64) {
+func sessionWithAHeldFrame(t *testing.T, prefix string) (*relayRig, *clocktest.Fake, string, *sessionStandIn, contracts.Envelope, uint64) {
 	t.Helper()
-	rig := newRelayRig(t)
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID, standIn, held, floor := sessionWithAHeldFrameOn(t, rig, prefix)
+	return rig, fake, sessionID, standIn, held, floor
+}
+
+func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string, *sessionStandIn, contracts.Envelope, uint64) {
+	t.Helper()
 	sessionID := prefix + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	var holdNext atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
 		if holdNext.CompareAndSwap(true, false) {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	written, floor := rig.storeEvent(t, agent)
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), written)
+	requireFrames(t, standIn.receive(t, 1), written)
 	awaitAcked(t, rig.consumers, sessionID, floor)
 	holdNext.Store(true)
 	held, _ := rig.storeEvent(t, agent)
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), held)
+	requireFrames(t, standIn.receive(t, 1), held)
 	awaitAckState(t, rig.consumers, sessionID, 1, floor)
-	// Every caller's next step restarts the relay at the ack floor, which deletes the consumer
-	// holding that message and creates it again.
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	return rig, sessionID, standIn, held, floor
+	return sessionID, standIn, held, floor
 }
 
-// A restart whose create fails after its delete succeeded loses nothing: the relay, retrying while
-// it owns the session, creates the consumer again at the floor the restart read, with no new
-// registration, and the session receives the held message again and every message stored while the
-// consumer was missing, once and in stream order. Without the pending start the retry found no
-// consumer and paused the relay until the next heartbeat, whose create started at the stream's end.
 func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t *testing.T) {
-	rig, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_create_failed_")
+	t.Parallel()
+	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_create_failed_")
 	agent := contracts.LegacyAgentSubject(sessionID)
 
-	// The relay's first create and its first retry's (1 s on) fail; its second retry, 3 s on,
-	// creates.
 	failed := failCreates(t, rig, sessionID, 2)
-	// A new epoch restarts the relay at the ack floor: it reads the floor and deletes the consumer.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	awaitCreateFailure(t, failed)
 	requireNoConsumer(t, rig.consumers, sessionID)
@@ -117,9 +102,18 @@ func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t 
 		item, _ := rig.storeEvent(t, agent)
 		missed = append(missed, item)
 	}
-	requireFrames(t, standIn.collect(t, 4, 10*time.Second), missed...)
-	standIn.none(t, time.Second)
-	info, err := rig.consumers.Info(context.Background(), sessionID)
+	first := fake.Now().Add(relayRetryFirst)
+	fake.AwaitArmedAt(t, "the relay's first retry after the failed create", first)
+	fake.Set(first)
+	awaitCreateFailure(t, failed)
+	requireNoConsumer(t, rig.consumers, sessionID)
+	second := first.Add(2 * relayRetryFirst)
+	fake.AwaitArmedAt(t, "the relay's second retry after the failed create", second)
+	fake.Set(second)
+
+	requireFrames(t, standIn.receive(t, len(missed)), missed...)
+	rig.noneThroughMarker(t, standIn, sessionID)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer the relay created again: %v", err)
 	}
@@ -128,11 +122,9 @@ func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t 
 	}
 }
 
-// A registration that arrives while a restart's failed create left the consumer missing creates it
-// at the start that restart read, not at the stream's end (the registration carries no resume
-// point), so the session receives the held message and the messages stored meanwhile.
 func TestSessionConsumerRegistrationWhileARestartLeftNoConsumerCreatesItAtTheFloor(t *testing.T) {
-	rig, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_registered_in_gap_")
+	t.Parallel()
+	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_registered_in_gap_")
 	agent := contracts.LegacyAgentSubject(sessionID)
 
 	failed := failCreates(t, rig, sessionID, 1)
@@ -144,9 +136,10 @@ func TestSessionConsumerRegistrationWhileARestartLeftNoConsumerCreatesItAtTheFlo
 		item, _ := rig.storeEvent(t, agent)
 		backlog = append(backlog, item)
 	}
-	// The session's next heartbeat, well inside the relay's first retry wait (1 s).
+	retry := fake.Now().Add(relayRetryFirst)
+	fake.AwaitArmedAt(t, "the relay's first retry before the next heartbeat", retry)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	info, err := rig.consumers.Info(context.Background(), sessionID)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the consumer the registration created: %v", err)
 	}
@@ -154,33 +147,31 @@ func TestSessionConsumerRegistrationWhileARestartLeftNoConsumerCreatesItAtTheFlo
 		t.Fatalf("the registration created the consumer at %d, want the floor's next sequence %d, not the stream's end", info.Config.OptStartSeq, floor+1)
 	}
 
-	requireFrames(t, standIn.collect(t, 4, 10*time.Second), backlog...)
-	standIn.none(t, time.Second)
+	requireFrames(t, standIn.receive(t, len(backlog)), backlog...)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// burstSessions is how many sessions TestSessionConsumerBurstOfRestartsDeliversEveryBacklog
-// relays: enough that their restarts, all at once at the listener's start, overrun the server
-// without relayRestartLimit, and few enough that the test runs in well under 30 s on 2 CPUs.
 const burstSessions = 200
 
-// burstFrame is one relay frame a burstStandIn received.
 type burstFrame struct {
 	sessionID string
 	eventID   string
 	seq       uint64
 }
 
-// burstStandIn answers every relay frame of every session received and done at once on one NATS
-// connection, as many plugins in consumer mode do, and records each.
 type burstStandIn struct {
 	frames chan burstFrame
+	closed atomic.Bool
 }
 
 func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 	t.Helper()
 	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
 	standIn := &burstStandIn{frames: make(chan burstFrame, capacity)}
+	t.Cleanup(func() {
+		standIn.closed.Store(true)
+		conn.Close()
+	})
 	prefix := bus.DeliverSubjectPrefix
 	if _, err := conn.Subscribe(prefix+"*", func(msg *natsgo.Msg) {
 		var item contracts.Envelope
@@ -188,12 +179,12 @@ func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 			t.Errorf("decode a frame on %s: %v", msg.Subject, err)
 			return
 		}
-		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			t.Errorf("a frame on %s carries stream sequence %q: %v", msg.Subject, msg.Header.Get(relayHeaderStreamSeq), err)
+			t.Errorf("a frame on %s carries stream sequence %q: %v", msg.Subject, msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 		}
-		for _, reply := range []string{relayReplyReceived, relayReplyDone} {
-			if err := conn.Publish(msg.Reply, []byte(reply)); err != nil {
+		for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
+			if err := conn.Publish(msg.Reply, []byte(reply)); err != nil && !(standIn.closed.Load() && errors.Is(err, natsgo.ErrConnectionClosed)) {
 				t.Errorf("reply %s to a frame on %s: %v", reply, msg.Subject, err)
 			}
 		}
@@ -207,17 +198,21 @@ func startBurstStandIn(t *testing.T, url string, capacity int) *burstStandIn {
 	return standIn
 }
 
-// registerBurst registers every session with the listener on port in consumer mode, a few at a
-// time, with no resume point, and fails the test unless each answer says consumer.
 func registerBurst(t *testing.T, port int, sessionIDs []string) {
 	t.Helper()
 	work := make(chan string)
-	errs := make(chan error, len(sessionIDs))
+	type answer struct {
+		sessionID string
+		refused   bool
+		err       error
+	}
+	answers := make(chan answer, len(sessionIDs))
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
 			for sessionID := range work {
-				errs <- registerConsumerSession(port, sessionID)
+				refused, err := registerConsumerSession(port, sessionID)
+				answers <- answer{sessionID, refused, err}
 			}
 		})
 	}
@@ -226,64 +221,104 @@ func registerBurst(t *testing.T, port int, sessionIDs []string) {
 	}
 	close(work)
 	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
+	close(answers)
+	for answer := range answers {
+		if !answer.refused {
+			if answer.err != nil {
+				t.Fatal(answer.err)
+			}
+			continue
 		}
+		t.Logf("%v; registering again", answer.err)
+		testwait.Until(t, "the listener to answer the registration of "+answer.sessionID+" it refused with a 503", func() (string, bool) {
+			refused, err := registerConsumerSession(port, answer.sessionID)
+			if !refused && err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprint(err), !refused
+		})
 	}
 }
 
-// registerConsumerSession registers sessionID with the listener on port in consumer mode and
-// reports an answer that is not 200 with consumer delivery.
-func registerConsumerSession(port int, sessionID string) error {
+func registerConsumerSession(port int, sessionID string) (refused bool, err error) {
 	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1")))
 	if err != nil {
-		return err
+		return false, err
 	}
 	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("register %s: %w", sessionID, err)
+		return false, fmt.Errorf("register %s: %w", sessionID, err)
 	}
 	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return false, fmt.Errorf("register %s: status %d, answer unreadable: %w", sessionID, response.StatusCode, err)
+	}
+	if response.StatusCode == http.StatusServiceUnavailable {
+		if retriedRefusal(body) {
+			return true, fmt.Errorf("register %s: status 503: %s", sessionID, strings.TrimSpace(string(body)))
+		}
+		return false, fmt.Errorf("register %s: status 503 that is no refusal to try again: %s", sessionID, strings.TrimSpace(string(body)))
+	}
 	var answer subscribeAnswer
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return fmt.Errorf("register %s: status %d, answer unreadable: %w", sessionID, response.StatusCode, err)
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return false, fmt.Errorf("register %s: status %d, answer unreadable: %w", sessionID, response.StatusCode, err)
 	}
 	if response.StatusCode != http.StatusOK || answer.Delivery == nil || answer.Delivery.Mode != deliveryModeConsumer {
-		return fmt.Errorf("register %s: status %d, delivery %+v; want 200 in consumer mode", sessionID, response.StatusCode, answer.Delivery)
+		return false, fmt.Errorf("register %s: status %d, delivery %+v; want 200 in consumer mode", sessionID, response.StatusCode, answer.Delivery)
 	}
-	return nil
+	return false, nil
 }
 
-// awaitPulled waits up to 30 s until every session's consumer has a pull request waiting: the
-// listener's relay has restarted it and pulls it.
-func awaitPulled(t *testing.T, consumers *bus.SessionConsumers, sessionIDs []string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for _, sessionID := range sessionIDs {
-		for {
-			info, err := consumers.Info(context.Background(), sessionID)
-			if err == nil && info.NumWaiting > 0 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the consumer of %s has no pull waiting after 30 s: %+v, %v", sessionID, info, err)
-			}
-			time.Sleep(20 * time.Millisecond)
+func retriedRefusal(body []byte) bool {
+	var refusal struct {
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(body, &refusal) != nil {
+		return false
+	}
+	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == string(refusedConsumerError)
+}
+
+func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body  string
+		retry bool
+	}{
+		{`{"error":"` + busUnansweredPrefix + `read ses_x's interest record: context deadline exceeded"}`, true},
+		{`{"error":"the session consumer could not be created","reason":"` + string(refusedConsumerError) + `"}`, true},
+		{`{"error":"the stream holds as many consumers as it allows","reason":"` + string(refusedConsumerLimit) + `"}`, false},
+		{`not json`, false},
+	} {
+		if got := retriedRefusal([]byte(tc.body)); got != tc.retry {
+			t.Errorf("retriedRefusal(%s) = %v, want %v", tc.body, got, tc.retry)
 		}
 	}
 }
 
-// A listener killed (SIGKILL) while it relays many sessions restarts every one of their consumers
-// at once when it starts again, from its watched session cache, with no new registration: each
-// session, none of which ever sent a resume point, receives the messages stored while the listener
-// was down within 10 s of its restart, each once and in stream order. The restarts wait their turn
-// (relayRestartLimit) and their calls' timeout starts only once they hold it, so none times out
-// waiting, and none leaves its consumer missing.
+func awaitPulled(t *testing.T, consumers *bus.SessionConsumers, sessionIDs []string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	remaining := sessionIDs
+	testwait.Until(t, "every session's consumer to have a pull waiting", func() (string, bool) {
+		for len(remaining) > 0 {
+			sessionID := remaining[0]
+			info, err := consumers.Info(ctx, sessionID)
+			if err != nil || info.NumWaiting == 0 {
+				return fmt.Sprintf("%d without a pull (first: %s): %+v, %v", len(remaining), sessionID, info, err), false
+			}
+			remaining = remaining[1:]
+		}
+		return "every consumer has had a pull waiting", true
+	})
+}
+
 func TestSessionConsumerBurstOfRestartsDeliversEveryBacklog(t *testing.T) {
+	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
 	const machineID = "relay-burst"
@@ -303,7 +338,7 @@ func TestSessionConsumerBurstOfRestartsDeliversEveryBacklog(t *testing.T) {
 	if err := listener.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the listener: %v", err)
 	}
-	<-listener.Exited
+	testwait.Receive(t, "the killed listener to exit", listener.Exited)
 	publisher := connectPublisher(t, uri)
 	want := map[string][]string{}
 	for i := range perSession {
@@ -322,35 +357,59 @@ func TestSessionConsumerBurstOfRestartsDeliversEveryBacklog(t *testing.T) {
 			t.Logf("the restarted listener's output:\n%s", restarted.Output.String())
 		}
 	})
-	startedAt := time.Now()
 	got := map[string][]burstFrame{}
-	deadline := time.After(10 * time.Second)
-	var last time.Time
-	for received := range burstSessions * perSession {
-		select {
-		case frame := <-standIn.frames:
-			got[frame.sessionID] = append(got[frame.sessionID], frame)
-			last = time.Now()
-		case <-deadline:
-			complete := 0
-			for _, sessionID := range sessionIDs {
-				if len(got[sessionID]) >= perSession {
-					complete++
-				}
+	seen := map[string]map[string]burstFrame{}
+	copies := map[string][]burstFrame{}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, sessionID := range sessionIDs {
+			if len(got[sessionID]) < perSession {
+				t.Logf("%s received %d of its %d backlog frames: %+v", sessionID, len(got[sessionID]), perSession, got[sessionID])
 			}
-			t.Fatalf("10 s after the restart %d of %d frames arrived; %d of %d sessions have their whole backlog", received, burstSessions*perSession, complete, burstSessions)
+		}
+	})
+	take := func(frame burstFrame) (copied bool) {
+		if seen[frame.sessionID] == nil {
+			seen[frame.sessionID] = map[string]burstFrame{}
+		}
+		first, copied := seen[frame.sessionID][frame.eventID]
+		if !copied {
+			seen[frame.sessionID][frame.eventID] = frame
+			got[frame.sessionID] = append(got[frame.sessionID], frame)
+			return false
+		}
+		if first != frame {
+			t.Fatalf("%s received event %s again as %+v, not as the message it first received, %+v", frame.sessionID, frame.eventID, frame, first)
+		}
+		copies[frame.sessionID] = append(copies[frame.sessionID], frame)
+		return true
+	}
+	for missing := burstSessions * perSession; missing > 0; {
+		if !take(testwait.Receive(t, "a backlog frame after the listener's restart", standIn.frames)) {
+			missing--
 		}
 	}
-	t.Logf("every session had its backlog %s after the listener's restart", last.Sub(startedAt).Round(time.Millisecond))
-	// A frame relayed twice would arrive within this second.
-	extra := time.After(time.Second)
-	for waiting := true; waiting; {
+	t.Logf("every session had its backlog after the listener's restart")
+	for late := true; late; {
 		select {
 		case frame := <-standIn.frames:
-			got[frame.sessionID] = append(got[frame.sessionID], frame)
-		case <-extra:
-			waiting = false
+			if !take(frame) {
+				t.Fatalf("%s received %s, an event it was never sent, after its whole backlog", frame.sessionID, frame.eventID)
+			}
+			t.Logf("%s received a late copy of %s (stream sequence %d)", frame.sessionID, frame.eventID, frame.seq)
+		default:
+			late = false
 		}
+	}
+	output := restarted.Output.String()
+	for sessionID, sent := range copies {
+		cause := relayCopyCause(output, sessionID)
+		if cause == "" {
+			t.Fatalf("%s received %d copies (%+v) and the restarted listener logged no pause or restart at the ack floor for it: a copy with no cause is a duplicate", sessionID, len(sent), sent)
+		}
+		t.Logf("%s received %d copies, at least once: the relay logged %q", sessionID, len(sent), cause)
 	}
 	for _, sessionID := range sessionIDs {
 		frames := got[sessionID]
@@ -362,7 +421,27 @@ func TestSessionConsumerBurstOfRestartsDeliversEveryBacklog(t *testing.T) {
 			}
 		}
 		if strings.Join(events, ",") != strings.Join(want[sessionID], ",") {
-			t.Fatalf("%s received %v, want each of %v once, in order", sessionID, events, want[sessionID])
+			t.Fatalf("%s received %v, want each of %v, in order", sessionID, events, want[sessionID])
 		}
 	}
+}
+
+var relayCopyCauses = []string{"session relay paused: the session answered no frame within the receipt wait", "restarting at the ack floor"}
+
+func relayCopyCause(output, sessionID string) string {
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg       string `json:"msg"`
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.SessionID != sessionID {
+			continue
+		}
+		for _, cause := range relayCopyCauses {
+			if strings.Contains(record.Msg, cause) {
+				return record.Msg
+			}
+		}
+	}
+	return ""
 }

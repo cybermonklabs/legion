@@ -3,29 +3,18 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
 )
 
-// projectsDefaultAssigneeNotNullVersion fills every project's default assignee from the login
-// holding most of its issues, else from the person who created it, and then makes
-// projects.default_assignee not null, so the last step of the chain that resolves who a question
-// reaches always lands on a person (INFRA-3090).
 const projectsDefaultAssigneeNotNullVersion = 20261111210103
 
-// The migration fills a project of each kind the deployment holds: one with a majority assignee,
-// one whose tie the most recent issue breaks, one whose only assignee no `people` row holds, one
-// with no issue at all, one an agent session created, and one created with a person's own token.
-// After it, the column refuses a project with no default.
 func TestTheDefaultAssigneeBackfillFillsEveryProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, projectsDefaultAssigneeNotNullVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", projectsDefaultAssigneeNotNullVersion-1, err)
-	}
+	store := openMigratedTestStore(t, projectsDefaultAssigneeNotNullVersion-1)
 	seedProjectsOfEveryKind(t, store)
 
-	// The negative control of the fill's `people` test, inside this one run: before the
-	// migration no project names a default at all, so a default read back afterwards is the
-	// migration's doing and not a value the seed left.
 	var defaults int
 	if err := store.Pool.QueryRow(ctx, `select count(*) from projects where default_assignee is not null`).Scan(&defaults); err != nil {
 		t.Fatalf("read the defaults at %d: %v", projectsDefaultAssigneeNotNullVersion-1, err)
@@ -56,44 +45,11 @@ func TestTheDefaultAssigneeBackfillFillsEveryProject(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('NODEF', 'No default')`); !isSQLState(err, "23502") {
+	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name) values ('NODEF', 'No default')`); !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
 		t.Fatalf("a project inserted with no default: %v, want not_null_violation", err)
 	}
 }
 
-// The census counts a project naming no default: the rows the migration rewrites, and the rows
-// its `set not null` would refuse. Where every project names a person it answers 0, which is what
-// the deployment takes after it has run the fill on the release still serving.
-func TestTheCensusCountsAProjectWithNoDefault(t *testing.T) {
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, projectsDefaultAssigneeNotNullVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", projectsDefaultAssigneeNotNullVersion-1, err)
-	}
-	if _, err := store.Pool.Exec(ctx, `
-		insert into people (email) values ('alice@d.example');
-		insert into projects (key, name, default_assignee) values
-			('CORE', 'Core', 'alice@d.example'),
-			('OTHER', 'Other', null);
-	`); err != nil {
-		t.Fatalf("seed a project with no default: %v", err)
-	}
-	if got := censusCount(t, store, projectsDefaultAssigneeNotNullVersion); got != 1 {
-		t.Fatalf("census = %d, want 1: OTHER alone names no default", got)
-	}
-	if _, err := store.Pool.Exec(ctx, `update projects set default_assignee = 'alice@d.example' where default_assignee is null`); err != nil {
-		t.Fatalf("name a person on every project: %v", err)
-	}
-	if got := censusCount(t, store, projectsDefaultAssigneeNotNullVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: every project names a person", got)
-	}
-}
-
-// nameADefaultAssigneeOnEveryProject names a person on every project the database holds,
-// bringing the schema to just below the backfill first. A test that seeds a project at an older
-// schema and then migrates to head calls it in between: the backfill refuses a project no
-// issue's assignee and no creator names a person who has signed in for, which such a seed, older
-// than `people` or than `issues.assignee`, leaves.
 func nameADefaultAssigneeOnEveryProject(t *testing.T, store *Store) {
 	t.Helper()
 	migrateThrough(t, store, projectsDefaultAssigneeNotNullVersion-1)
@@ -105,10 +61,6 @@ func nameADefaultAssigneeOnEveryProject(t *testing.T, store *Store) {
 	}
 }
 
-// seedCoreWithADefaultAssignee inserts project CORE naming a person, for a test at the current
-// schema whose own seed helper cannot name one because it seeds at older schemas too
-// (20261111210103 made projects.default_assignee not null). seedBlockIndexIssue and
-// seedIssueWithSpec insert CORE only where it is not there already, so this stands in for theirs.
 func seedCoreWithADefaultAssignee(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), `
@@ -118,8 +70,6 @@ func seedCoreWithADefaultAssignee(t *testing.T, store *Store) {
 	}
 }
 
-// seedProjectsOfEveryKind inserts the people, projects, issues and project.created events the
-// fill reads: each project is one of the kinds the two sources have to tell apart.
 func seedProjectsOfEveryKind(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), `

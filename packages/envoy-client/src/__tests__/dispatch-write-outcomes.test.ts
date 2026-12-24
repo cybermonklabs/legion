@@ -1,27 +1,4 @@
-// packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts
-//
-// Every way a Dispatch write can go, against the rule the client states: once an attempt may have
-// landed, only a 2xx whose body was read whole and that Dispatch's keyed layer answered, or a
-// refusal the keyed layer judged for the write's key (the key echoed back), settles the write;
-// every other end is `DispatchWriteUnsettledError` carrying the key. Before anything may have
-// landed, a write that ends is told the event's own error. A redirect is never followed, and every
-// attempt of the write carries one key.
-//
-// The rule is written here on its own (`oracle`), from what Dispatch and the secrets broker do,
-// not read from the client's table, and the client is driven through its public surface
-// (`DispatchClient.comment`) with a scripted Dispatch, so the same file runs against a client that
-// has no table at all. The oracle says, for each event the client met, whether it must ask again
-// or stop, and how it ends where it stops; so a client that stops while it may still ask, or asks
-// after an event that ends the write, fails as one that ends wrong does. Two passes:
-// - every (state, event) pair: each state reached through each event that reaches it, then every
-//   event kind, then an event whose ending says which state the write was in;
-// - every sequence of events up to the client's limits (its attempts and its time, the
-//   rolling-release schedule, one dead-token re-send), over one event of each kind of step, with
-//   the concrete event of each kind rotated along the path, and every ending after each prefix.
-// A run whose client asks for an attempt past its script is answered 201, and the pass goes on with
-// every event in that place.
-
-import { beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   BrokerRefusedError,
   RegistrationPendingError,
@@ -30,11 +7,16 @@ import {
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
 import {
+  CHECK_STATES_UNSETTLED,
   type CommentWriteResponse,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_REUSED,
+  TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
+import { hang } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import type { RequestCredential } from "../bearer";
 import {
   DispatchClient,
@@ -42,35 +24,28 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
-  forgetKeyedLayerMemory,
+  tokenNotChecked,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 
 const BASE = "http://dispatch.test";
-/** Where every redirect points: another origin. */
 const ELSEWHERE = "http://elsewhere.test/api/v1/issues/DSP-1/comments";
 
 const actor = { kind: "session" as const, id: "session-1" };
 const comment = { body: "Shipped.", actor };
-const posted = {
-  comment: { id: "comment-1", body: "Shipped." },
-} as unknown as CommentWriteResponse;
+const posted = routeAnswer("POST /api/v1/issues/{key}/comments", {}) as CommentWriteResponse;
 
-/**
- * What a step of a write met, by what Dispatch and the broker say it is:
- * - `applied`: a 2xx whose body arrives whole;
- * - `refusal`: a refusal Dispatch or something in its place made, which a repeat does not change;
- * - `committed`: `409 KEY_COMMITTED`, a write Dispatch made whose answer is gone;
- * - `redirect`: a 3xx;
- * - `repeatable`: an answer or failure the keyed protocol says to ask again after under the key
- *   (a 5xx, a 408 or 429, `409 KEY_IN_FLIGHT`, a silence cut, a reset, a refused connection, a 2xx
- *   whose body broke off or is not the JSON it says, a credential whose trade goes on);
- * - `dead-token`: Dispatch's `401 BROKER_TOKEN_NOT_ACTIVE`, made before any handler ran;
- * - `no-route`: an old build's "no route for …", made before any handler ran;
- * - `credential-final`: a credential that cannot present again within the call: for good, or
- *   told only once it has waited out its share of the call's deadline;
- * - `stop-in-flight`: the deadline or the caller's stop while an attempt, its body included, is out;
- * - `stop-wait`: the deadline or the caller's stop between attempts.
- */
+const duplicates = [
+  {
+    href: "/issues/DSP-9",
+    key: "DSP-9",
+    shared_terms: 1,
+    snippet: "<mark>Shipped</mark>.",
+    status: "todo",
+    title: "Shipped.",
+  },
+];
+
 type Role =
   | "applied"
   | "refusal"
@@ -83,7 +58,6 @@ type Role =
   | "stop-in-flight"
   | "stop-wait";
 
-/** How the oracle says a write ends. */
 type Ending =
   | { readonly as: "resolved" }
   | { readonly as: "refusal"; readonly status: number }
@@ -98,43 +72,29 @@ type Ending =
 interface Kind {
   readonly name: string;
   readonly role: Role;
-  /** Where it happens: an attempt's answer or failure, a credential's presentation, or a wait (a
-   *  pause, the rolling-release wait, or the presentation that comes first). */
   readonly at: "attempt" | "credential" | "wait";
-  /** Whether the answer carries the request's key back, as Dispatch's keyed layer answers. */
-  readonly echoed?: boolean;
-  /** Whether it is a 2xx whose body is empty or not JSON-typed: no answer Dispatch writes to a
-   *  keyed write, whatever the process knows of the layer. */
+  readonly keyEcho?: "exact" | "different";
   readonly notJson?: boolean;
-  /** Whether it can come after Dispatch committed the write: a 5xx, `KEY_IN_FLIGHT`, a silence
-   *  cut, a reset after the request went out, a 2xx whose body did not arrive whole. */
   readonly followsCommit?: boolean;
-  /** Whether Dispatch may still be running the write when it comes (a silence cut,
-   *  `KEY_IN_FLIGHT`), which lets the client ask for longer. */
   readonly running?: boolean;
-  /** The status of the answer it is. */
   readonly status?: number;
-  /** How a write that ends after it with nothing landed is told: its own error. */
+  readonly code?: string;
+  readonly writer?: "before-claim" | "keyed-layer" | "handler" | "other";
+  readonly replayed?: boolean;
   readonly own?: Ending;
-  /** What a credential kind's presentation throws. */
   readonly fails?: () => Error;
   readonly respond?: (key: string, init: RequestInit, run: Run) => Response | Promise<Response>;
 }
 
-/** One run of the client: its script and what the scripted Dispatch saw. */
 interface Run {
   readonly script: readonly Kind[];
   cursor: number;
   readonly consumed: Kind[];
-  /** Whether the client asked for an attempt past its script. */
   wantedMore: boolean;
-  /** How many times a redirect was followed. */
   followed: number;
-  /** The Idempotency-Key of each attempt. */
   readonly keys: (string | undefined)[];
   clock: number;
   readonly controller: AbortController;
-  /** A step the script could not place: the harness's own fault, never the client's. */
   misplaced?: string;
 }
 
@@ -149,8 +109,13 @@ function json(body: unknown, status: number, key?: string, headers: Record<strin
   });
 }
 
-const refused = (status: number, code: string, error: string, key?: string) =>
-  json({ code, error }, status, key);
+const refused = (
+  status: number,
+  code: string,
+  error: string,
+  key?: string,
+  headers: Record<string, string> = {}
+) => json({ code, error }, status, key, headers);
 
 function page(status: number, statusText: string): Response {
   return new Response(`<html><body><h1>${status} ${statusText}</h1></body></html>`, {
@@ -160,22 +125,9 @@ function page(status: number, statusText: string): Response {
   });
 }
 
-/** An answer that never comes: the request fails with its signal's reason once that aborts. */
-function hang(signal: AbortSignal | null | undefined): Promise<Response> {
-  const { promise, reject } = Promise.withResolvers<Response>();
-  if (signal?.aborted) reject(signal.reason);
-  else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-  return promise;
-}
-
 const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
 const stopped = () => new DOMException("The operation was aborted.", "AbortError");
 
-/**
- * A 201 that carries the key back and whose body starts and then, as the client reads on, meets
- * `then`: the run's deadline or its caller's stop (the body then fails with the request signal's
- * reason, as fetch fails a body its signal ends), or a broken connection.
- */
 function partBody(
   key: string,
   init: RequestInit,
@@ -206,9 +158,6 @@ function partBody(
   });
 }
 
-/** A 3xx to another origin. Asked not to follow (`redirect: "manual"`), fetch hands it on. Left to
- *  follow, it does what Bun does: a 301, 302 or 303 sends the request again as a GET, a 307 or 308
- *  sends the POST again, and either answers as the other origin does. */
 function redirect(status: number, init: RequestInit, run: Run): Response {
   if (init.redirect === "manual") {
     return new Response("moved", { status, headers: { Location: ELSEWHERE } });
@@ -222,21 +171,19 @@ const KINDS: readonly Kind[] = [
     name: "201",
     role: "applied",
     at: "attempt",
-    echoed: true,
+    keyEcho: "exact",
     respond: (key) => json(posted, 201, key),
   },
   {
     name: "201 un-echoed",
     role: "applied",
     at: "attempt",
-    echoed: false,
     respond: () => json(posted, 201),
   },
   {
     name: "200 portal page",
     role: "applied",
     at: "attempt",
-    echoed: false,
     notJson: true,
     respond: () => page(200, "OK"),
   },
@@ -244,7 +191,6 @@ const KINDS: readonly Kind[] = [
     name: "200 empty",
     role: "applied",
     at: "attempt",
-    echoed: false,
     notJson: true,
     respond: () =>
       new Response("", { status: 200, headers: { "Content-Type": "application/json" } }),
@@ -253,14 +199,14 @@ const KINDS: readonly Kind[] = [
     name: "204",
     role: "applied",
     at: "attempt",
-    echoed: true,
+    keyEcho: "exact",
     respond: (key) => new Response(null, { status: 204, headers: { "Idempotency-Key": key } }),
   },
   {
     name: "205",
     role: "applied",
     at: "attempt",
-    echoed: true,
+    keyEcho: "exact",
     respond: (key) => new Response(null, { status: 205, headers: { "Idempotency-Key": key } }),
   },
   {
@@ -280,7 +226,7 @@ const KINDS: readonly Kind[] = [
     role: "repeatable",
     at: "attempt",
     followsCommit: true,
-    echoed: true,
+    keyEcho: "exact",
     respond: (key, init, run) => partBody(key, init, run, "broken"),
   },
   {
@@ -288,7 +234,7 @@ const KINDS: readonly Kind[] = [
     role: "repeatable",
     at: "attempt",
     followsCommit: true,
-    echoed: true,
+    keyEcho: "exact",
     respond: (key) =>
       new Response(JSON.stringify(posted).slice(0, 11), {
         status: 201,
@@ -296,59 +242,276 @@ const KINDS: readonly Kind[] = [
       }),
   },
   {
-    name: "422 KEY_REUSED",
+    name: "422 KEY_REUSED exact echo",
     role: "refusal",
     at: "attempt",
-    echoed: true,
     status: 422,
+    code: IDEMPOTENCY_KEY_REUSED,
+    writer: "keyed-layer",
+    keyEcho: "exact",
     respond: (key) =>
       refused(422, IDEMPOTENCY_KEY_REUSED, "this key was used for another request", key),
   },
   {
-    name: "400 judged",
+    name: "422 KEY_REUSED with a different key echo",
     role: "refusal",
     at: "attempt",
-    echoed: true,
+    status: 422,
+    code: IDEMPOTENCY_KEY_REUSED,
+    writer: "keyed-layer",
+    keyEcho: "different",
+    respond: (key) =>
+      refused(422, IDEMPOTENCY_KEY_REUSED, "this key was used for another request", `${key}-other`),
+  },
+  {
+    name: "400 KEY_INVALID before claim",
+    role: "refusal",
+    at: "attempt",
     status: 400,
-    respond: (key) => refused(400, "INVALID_REQUEST", "body is required", key),
+    code: "KEY_INVALID",
+    writer: "before-claim",
+    respond: () => refused(400, "KEY_INVALID", "the idempotency key is invalid"),
+  },
+  {
+    name: "400 page",
+    role: "refusal",
+    at: "attempt",
+    status: 400,
+    writer: "other",
+    respond: () => page(400, "Bad Request"),
   },
   {
     name: "409 KEY_COMMITTED",
     role: "committed",
     at: "attempt",
-    echoed: true,
+    status: 409,
+    code: IDEMPOTENCY_KEY_COMMITTED,
+    writer: "keyed-layer",
+    keyEcho: "exact",
     respond: (key) => refused(409, IDEMPOTENCY_KEY_COMMITTED, "this key's write landed", key),
   },
   {
     name: "401 auth",
     role: "refusal",
     at: "attempt",
-    echoed: false,
     status: 401,
+    code: "UNAUTHORIZED",
+    writer: "before-claim",
     respond: () => refused(401, "UNAUTHORIZED", "a token is required"),
   },
   {
-    name: "403 READ_ONLY_TOKEN",
+    name: "413 REQUEST_TOO_LARGE before claim",
     role: "refusal",
     at: "attempt",
-    echoed: false,
+    status: 413,
+    code: "REQUEST_TOO_LARGE",
+    writer: "before-claim",
+    respond: () => refused(413, "REQUEST_TOO_LARGE", "request body exceeds the limit"),
+  },
+  {
+    name: "400 REQUEST_BODY_UNREADABLE before claim",
+    role: "refusal",
+    at: "attempt",
+    status: 400,
+    code: "REQUEST_BODY_UNREADABLE",
+    writer: "before-claim",
+    respond: () => refused(400, "REQUEST_BODY_UNREADABLE", "could not read the request body"),
+  },
+  ...[
+    "APPROVE_ONLY_TOKEN",
+    "OAUTH_SCOPE_REQUIRED",
+    "PROJECT_SCOPE",
+    "PROJECT_SCOPE_DEPLOYMENT",
+    "READ_ONLY_TOKEN",
+    "SESSION_SCOPE",
+    "SIGN_IN_REQUIRED",
+  ].map(
+    (code): Kind => ({
+      name: `403 ${code} before claim`,
+      role: "refusal",
+      at: "attempt",
+      status: 403,
+      code,
+      writer: "before-claim",
+      respond: () => refused(403, code, "the outer layer refused this write"),
+    })
+  ),
+  {
+    name: "403 handler OAUTH_SCOPE_REQUIRED replay",
+    role: "refusal",
+    at: "attempt",
     status: 403,
-    respond: () => refused(403, "READ_ONLY_TOKEN", "this token may only read"),
+    code: "OAUTH_SCOPE_REQUIRED",
+    writer: "handler",
+    replayed: true,
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(403, "OAUTH_SCOPE_REQUIRED", "the handler requires the approve scope", key, {
+        "Idempotency-Replayed": "?1",
+      }),
+  },
+  {
+    name: "403 handler PROJECT_SCOPE replay",
+    role: "refusal",
+    at: "attempt",
+    status: 403,
+    code: "PROJECT_SCOPE",
+    writer: "handler",
+    replayed: true,
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(403, "PROJECT_SCOPE", "the handler refused another project", key, {
+        "Idempotency-Replayed": "?1",
+      }),
+  },
+  {
+    name: "403 replay mark naming no key back",
+    role: "refusal",
+    at: "attempt",
+    status: 403,
+    code: "OAUTH_SCOPE_REQUIRED",
+    writer: "other",
+    replayed: true,
+    respond: () =>
+      refused(403, "OAUTH_SCOPE_REQUIRED", "the handler requires the approve scope", undefined, {
+        "Idempotency-Replayed": "?1",
+      }),
+  },
+  {
+    name: "403 handler PROJECT_SCOPE fresh exact echo",
+    role: "refusal",
+    at: "attempt",
+    status: 403,
+    code: "PROJECT_SCOPE",
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) => refused(403, "PROJECT_SCOPE", "the handler refused another project", key),
+  },
+  {
+    name: "400 handler CAP_EXCEEDED fresh exact echo for the typed-input fallback reply",
+    role: "refusal",
+    at: "attempt",
+    status: 400,
+    code: "CAP_EXCEEDED",
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) => refused(400, "CAP_EXCEEDED", "a block is longer than a comment takes", key),
+  },
+  {
+    name: "503 handler CHECK_STATES_UNSETTLED fresh exact echo",
+    role: "refusal",
+    at: "attempt",
+    status: 503,
+    code: CHECK_STATES_UNSETTLED,
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(503, CHECK_STATES_UNSETTLED, "the check states are not all published yet", key),
+  },
+  {
+    name: "503 handler CHECK_STATES_UNSETTLED replay",
+    role: "refusal",
+    at: "attempt",
+    status: 503,
+    code: CHECK_STATES_UNSETTLED,
+    writer: "handler",
+    replayed: true,
+    keyEcho: "exact",
+    respond: (key) =>
+      refused(503, CHECK_STATES_UNSETTLED, "the check states are not all published yet", key, {
+        "Idempotency-Replayed": "?1",
+      }),
+  },
+  {
+    name: "409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list",
+    role: "refusal",
+    at: "attempt",
+    status: 409,
+    code: "POSSIBLE_DUPLICATE",
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) =>
+      json(
+        {
+          code: "POSSIBLE_DUPLICATE",
+          error: "possible duplicate of DSP-9",
+          candidates: duplicates,
+        },
+        409,
+        key
+      ),
+  },
+  {
+    name: "409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates",
+    role: "refusal",
+    at: "attempt",
+    status: 409,
+    code: "TARGET_AMBIGUOUS",
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) =>
+      json(
+        {
+          code: "TARGET_AMBIGUOUS",
+          error: "the target is ambiguous",
+          candidates: [{ from: 1, to: 2, context: "same" }],
+        },
+        409,
+        key
+      ),
+  },
+  {
+    name: "401 handler fresh exact echo",
+    role: "refusal",
+    at: "attempt",
+    status: 401,
+    code: "UNAUTHORIZED",
+    writer: "handler",
+    keyEcho: "exact",
+    respond: (key) => refused(401, "UNAUTHORIZED", "the session lapsed mid-write", key),
+  },
+  {
+    name: "409 handler TARGET_AMBIGUOUS with a different key echo",
+    role: "refusal",
+    at: "attempt",
+    status: 409,
+    code: "TARGET_AMBIGUOUS",
+    writer: "handler",
+    keyEcho: "different",
+    respond: (key) =>
+      json(
+        {
+          code: "TARGET_AMBIGUOUS",
+          error: "the target is ambiguous",
+          candidates: [{ from: 1, to: 2, context: "same" }],
+        },
+        409,
+        `${key}-other`
+      ),
   },
   {
     name: "403 page",
     role: "refusal",
     at: "attempt",
-    echoed: false,
     status: 403,
+    writer: "other",
     respond: () => page(403, "Forbidden"),
+  },
+  {
+    name: "409 ID_AMBIGUOUS before claim",
+    role: "refusal",
+    at: "attempt",
+    status: 409,
+    code: "ID_AMBIGUOUS",
+    writer: "before-claim",
+    respond: () => refused(409, "ID_AMBIGUOUS", "the path prefix is ambiguous"),
   },
   {
     name: "404 page",
     role: "refusal",
     at: "attempt",
-    echoed: false,
     status: 404,
+    writer: "other",
     respond: () => page(404, "Not Found"),
   },
   ...[301, 302, 303, 307, 308].map(
@@ -371,7 +534,7 @@ const KINDS: readonly Kind[] = [
     name: "503 BROKER_UNAVAILABLE",
     role: "repeatable",
     at: "attempt",
-    followsCommit: true,
+    own: { as: "refusal", status: 503 },
     respond: () =>
       refused(
         503,
@@ -380,10 +543,22 @@ const KINDS: readonly Kind[] = [
       ),
   },
   {
+    name: "503 PROOF_STORE_UNAVAILABLE",
+    role: "repeatable",
+    at: "attempt",
+    own: { as: "refusal", status: 503 },
+    respond: () =>
+      refused(
+        503,
+        "PROOF_STORE_UNAVAILABLE",
+        "Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second"
+      ),
+  },
+  {
     name: "503 echoed",
     role: "repeatable",
     at: "attempt",
-    echoed: true,
+    keyEcho: "exact",
     followsCommit: true,
     respond: (key) => refused(503, "UNAVAILABLE", "the database is restarting", key),
   },
@@ -398,7 +573,8 @@ const KINDS: readonly Kind[] = [
     name: "409 KEY_IN_FLIGHT",
     role: "repeatable",
     at: "attempt",
-    echoed: true,
+    writer: "keyed-layer",
+    keyEcho: "exact",
     followsCommit: true,
     running: true,
     respond: (key) =>
@@ -432,7 +608,7 @@ const KINDS: readonly Kind[] = [
     name: "429 echoed",
     role: "repeatable",
     at: "attempt",
-    echoed: true,
+    keyEcho: "exact",
     own: { as: "refusal", status: 429 },
     respond: (key) => refused(429, "RATE_LIMITED", "too many requests", key),
   },
@@ -440,7 +616,7 @@ const KINDS: readonly Kind[] = [
     name: "408 page",
     role: "repeatable",
     at: "attempt",
-    own: { as: "refusal", status: 408 },
+    followsCommit: true,
     respond: () => page(408, "Request Timeout"),
   },
   {
@@ -528,7 +704,10 @@ const KINDS: readonly Kind[] = [
     name: "trade unanswered",
     role: "credential-final",
     at: "credential",
-    fails: () => new TradeUnansweredError("this machine's pool identity"),
+    fails: () =>
+      new TradeUnansweredError(
+        "the trade of this machine's pool identity has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 1.0 s ago"
+      ),
   },
   { name: "deadline", role: "stop-wait", at: "wait", own: { as: "deadline" } },
   { name: "stop", role: "stop-wait", at: "wait", own: { as: "cancelled" } },
@@ -540,7 +719,6 @@ const kind = (name: string): Kind => {
   return found;
 };
 
-/** Takes the script's next step where it is a wait, ending the run's signal as it says. */
 function waitStep(run: Run): unknown {
   const next = run.script[run.cursor];
   if (next?.at !== "wait") return undefined;
@@ -551,57 +729,75 @@ function waitStep(run: Run): unknown {
   return reason;
 }
 
-/**
- * The client's limits as this harness sets them (`drive`'s `writeRetry`): the clock moves only by
- * its pauses, each of 1; no ask starts past 2 on it (`inFlightWithinMs`), so two pauses in all;
- * on the plain pacing, one pause a round (`pausesMs: [1]`, `withinMs: 1`); while Dispatch may be
- * running the write, a pause as long as the clock allows (`inFlightPauseMs`). A round starts with
- * the write and again after each rolling-release wait, which the client makes three times
- * (`NO_ROUTE_RETRY_DELAYS_MS`). A dead token is presented afresh once a call.
- */
 const LIMITS = { pauses: 2, routeWaits: 3, deadTokens: 1 } as const;
 
-/** What the oracle says follows one event: the client asks again, or it stops and ends so. */
 type Decision = { readonly asks: true } | { readonly asks: false; readonly ending: Ending };
 
 const UNSETTLED: Ending = { as: "unsettled" };
 
-/**
- * The rule, on its own: what follows each of `events`, read from what Dispatch and the secrets
- * broker say each is (`Kind`), and the write's state, the keyed layer it has seen, and the limits
- * it has spent.
- */
+const KEYED_LAYER_OWN_CODES = new Set([
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_REUSED,
+]);
+
+function storedFourXX(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 401 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
+function finalAfterLanding(event: Kind): boolean {
+  if (event.replayed === true) return event.writer === "handler" || event.writer === "keyed-layer";
+  switch (event.writer) {
+    case "keyed-layer":
+      return event.keyEcho === "exact" && event.code === IDEMPOTENCY_KEY_REUSED;
+    case "handler":
+      return (
+        event.keyEcho === "exact" &&
+        (storedFourXX(event.status) ||
+          (event.status === 503 && event.code === CHECK_STATES_UNSETTLED)) &&
+        !KEYED_LAYER_OWN_CODES.has(event.code ?? "")
+      );
+    default:
+      return false;
+  }
+}
+
 function oracle(events: readonly Kind[]): Decision[] {
   let landed = false;
-  // Whether this call has seen the keyed layer: an answer that echoed its key, or a `/healthz`
-  // that said so, which the client asks before a paced resend once an attempt may have landed
-  // (the harness's says yes); a resend before that asks nothing. What the call saw it keeps
-  // (`WriteProgress.sawKeyedLayer`): Dispatch's own refusal with no echo sets aside only what
-  // the process remembers, which the harness starts afresh for each run.
-  let known = false;
+  let lastOwn: Ending | undefined;
   let running = false;
   let pauses = 0;
   let roundPauses = 0;
   let routeWaits = 0;
   let deadTokens = 0;
-  // Whether the last presentation could not present while its trade goes on, and no attempt went
-  // out after it: a wait's stop before a landing then ends with the credential's failure.
   let credentialFailed = false;
   const end = (ending: Ending): Decision => ({ asks: false, ending });
   const endAfter = (own: Ending): Decision => end(landed ? UNSETTLED : own);
   return events.map((event): Decision => {
     const refusal: Ending = { as: "refusal", status: event.status ?? 0 };
-    if (event.at === "attempt") credentialFailed = false;
+    if (event.at === "attempt") {
+      credentialFailed = false;
+      lastOwn =
+        event.role === "dead-token" || event.own?.as === "unreachable"
+          ? undefined
+          : (event.own ?? (event.status === undefined ? undefined : refusal));
+    }
     if (event.at === "credential") credentialFailed = event.role === "repeatable";
     switch (event.role) {
       case "applied":
-        // A 2xx whose body is empty or not JSON is no answer of Dispatch's; nor is one without
-        // the key from a Dispatch known to answer every keyed write with it.
-        if (event.notJson || (!event.echoed && known)) return end(UNSETTLED);
+        if (event.notJson || event.keyEcho !== "exact") return end(UNSETTLED);
+        if (event.name === "204" || event.name === "205") return end({ as: "landed" });
         return end({ as: "resolved" });
       case "refusal":
-        if (event.echoed) return end(refusal);
-        return endAfter(refusal);
+        if (event.status === 401 && event.keyEcho === "exact") return end(UNSETTLED);
+        return finalAfterLanding(event) ? end(refusal) : endAfter(refusal);
       case "committed":
         return end({ as: "landed" });
       case "redirect":
@@ -614,7 +810,13 @@ function oracle(events: readonly Kind[]): Decision[] {
       case "stop-in-flight":
         return end(UNSETTLED);
       case "stop-wait":
-        return endAfter(credentialFailed ? { as: "credential" } : (event.own as Ending));
+        return endAfter(
+          credentialFailed
+            ? { as: "credential" }
+            : event.name === "deadline" && lastOwn !== undefined
+              ? lastOwn
+              : (event.own as Ending)
+        );
       case "dead-token":
         if (deadTokens < LIMITS.deadTokens) {
           deadTokens += 1;
@@ -631,12 +833,10 @@ function oracle(events: readonly Kind[]): Decision[] {
       case "repeatable": {
         if (event.followsCommit) landed = true;
         if (event.running) running = true;
-        if (event.echoed) known = true;
         const allowed = pauses < LIMITS.pauses && (running || roundPauses === 0);
         if (!allowed) return endAfter(event.own ?? UNSETTLED);
         pauses += 1;
         roundPauses += 1;
-        if (landed) known = true;
         return { asks: true };
       }
       default:
@@ -645,9 +845,7 @@ function oracle(events: readonly Kind[]): Decision[] {
   });
 }
 
-/** Drives one write through `script`. */
 async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unknown }> {
-  forgetKeyedLayerMemory();
   const run: Run = {
     script,
     cursor: 0,
@@ -674,9 +872,7 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
     stale: () => {},
     secret: () => "live",
   };
-  const fetchImpl = async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    const url = String(input);
-    if (url.endsWith("/healthz")) return json({ status: "ok", idempotency_keys: true }, 200);
+  const fetchImpl = async (_input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = (init.headers ?? {}) as Record<string, string>;
     const key = headers["Idempotency-Key"];
     run.keys.push(key);
@@ -694,13 +890,13 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
     return await (next.respond as NonNullable<Kind["respond"]>)(key ?? "", init, run);
   };
   const writeRetry: DispatchWriteRetry = {
-    // `LIMITS` reads these: one pause a round on the plain pacing, two in all, the clock moving only
-    // by the pauses.
     pausesMs: [1],
     withinMs: 1,
     silenceMs: 1,
     inFlightPauseMs: 1,
     inFlightWithinMs: 2,
+    runPauseMs: 1,
+    runWithinMs: 0,
     pause: async (ms) => {
       const waited = waitStep(run);
       if (waited !== undefined) throw waited;
@@ -724,7 +920,6 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
   }
 }
 
-/** Why `error` (or a resolved write, where it is undefined) is not `ending`; undefined where it is. */
 function mismatch(
   ending: Ending,
   error: unknown,
@@ -774,12 +969,6 @@ function mismatch(
   }
 }
 
-/**
- * What one run broke of the rule, if anything: a redirect followed; an attempt under another key;
- * an event after one the oracle says ends the write (the client asked again); the client stopping
- * after an event the oracle says it asks again after, while the script had nothing more to give
- * it (it gave up with its limits unspent); or an ending that is not the oracle's.
- */
 async function judge(script: readonly Kind[]): Promise<{ run: Run; findings: string[] }> {
   const { run, error } = await drive(script);
   const path = run.consumed.map((one) => one.name).join(" > ");
@@ -815,8 +1004,6 @@ async function judge(script: readonly Kind[]): Promise<{ run: Run; findings: str
   return { run, findings };
 }
 
-/** The events that reach each state: none, and each that keeps nothing landed, for
- *  `nothing-sent`; each that may land, for `may-have-landed`. */
 const STATE_PREFIXES: readonly (readonly Kind[])[] = [
   [],
   ...KINDS.filter(
@@ -830,10 +1017,7 @@ const STATE_PREFIXES: readonly (readonly Kind[])[] = [
   ]),
 ];
 
-/** Endings that say which state the write was in when they came. */
 const STATE_PROBES: readonly Kind[] = [kind("401 auth"), kind("302 redirect"), kind("deadline")];
-
-beforeEach(forgetKeyedLayerMemory);
 
 test("every (state, event) pair goes as the rule says", async () => {
   const findings = new Set<string>();
@@ -850,9 +1034,122 @@ test("every (state, event) pair goes as the rule says", async () => {
   }
   expect(runs).toBeGreaterThan(1_500);
   expect([...findings].slice(0, 40)).toEqual([]);
-}, 120_000);
+});
 
-/** The events of each kind of step that asks again, rotated along a path so each appears. */
+test.each([kind("503 BROKER_UNAVAILABLE"), kind("503 PROOF_STORE_UNAVAILABLE")])(
+  "a write turned away $name judged no token and stored nothing",
+  async (answer) => {
+    const { run, error } = await drive([answer, kind("deadline")]);
+
+    expect(run.keys).toHaveLength(1);
+    expect({
+      code: (error as DispatchServiceError | undefined)?.code,
+      checked: tokenNotChecked(error),
+      unknown: writeOutcomeUnknown(error),
+    }).toEqual({ code: answer.name.slice("503 ".length), checked: true, unknown: false });
+  }
+);
+
+test("503 CHECK_STATES_UNSETTLED settles as Dispatch refusal without retry", async () => {
+  const fresh = kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo");
+  const replay = kind("503 handler CHECK_STATES_UNSETTLED replay");
+  for (const script of [
+    [fresh],
+    [replay],
+    [kind("502 page"), fresh],
+    [kind("silence"), kind("409 KEY_IN_FLIGHT"), replay],
+  ]) {
+    const path = script.map((one) => one.name).join(" > ");
+    const { run, error } = await drive(script);
+    expect(
+      { attempts: run.keys.length, keys: new Set(run.keys).size, more: run.wantedMore },
+      path
+    ).toEqual({ attempts: script.length, keys: 1, more: false });
+    expect(error, path).toBeInstanceOf(DispatchServiceError);
+    expect(error, path).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error, path).toEqual(
+      expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED, fromDispatch: true })
+    );
+    expect(writeOutcomeUnknown(error), path).toBe(false);
+  }
+});
+
+test.each([
+  kind("403 handler PROJECT_SCOPE fresh exact echo"),
+  kind("400 handler CAP_EXCEEDED fresh exact echo for the typed-input fallback reply"),
+  kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
+  kind("409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates"),
+  kind("422 KEY_REUSED exact echo"),
+])("after a gateway page, $name settles as Dispatch's own refusal", async (answer) => {
+  const { run, error } = await drive([kind("502 page"), answer]);
+
+  expect(run.keys).toHaveLength(2);
+  expect(new Set(run.keys).size).toBe(1);
+  expect(error).toBeInstanceOf(DispatchServiceError);
+  expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+  expect(error).toEqual(
+    expect.objectContaining({ code: answer.code, status: answer.status, fromDispatch: true })
+  );
+});
+
+test("after a gateway page, the callers' stored refusals keep what their callers read", async () => {
+  const duplicate = await drive([
+    kind("502 page"),
+    kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
+  ]);
+  expect((duplicate.error as DispatchServiceError).candidates).toEqual(duplicates);
+  const ambiguous = await drive([
+    kind("502 page"),
+    kind("409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates"),
+  ]);
+  expect((ambiguous.error as DispatchServiceError).candidates).toEqual([
+    { from: 1, to: 2, context: "same" },
+  ]);
+  const reply = await drive([
+    kind("502 page"),
+    kind("400 handler CAP_EXCEEDED fresh exact echo for the typed-input fallback reply"),
+  ]);
+  expect(reply.error).toEqual(
+    expect.objectContaining({
+      fromDispatch: true,
+      message: "a block is longer than a comment takes",
+    })
+  );
+});
+
+const textRefusal = (status: number, code: string): Kind => ({
+  name: `${status} handler ${code} text refusal fresh exact echo`,
+  role: "refusal",
+  at: "attempt",
+  status,
+  code,
+  writer: "handler",
+  keyEcho: "exact",
+  respond: (key) =>
+    refused(status, code, "the text is refused", key, { [TEXT_REFUSAL_HEADER]: "text" }),
+});
+
+test.each([textRefusal(408, "REQUEST_TIMEOUT"), textRefusal(429, "EDIT_QUEUE_FULL")])(
+  "after a gateway page, $name leaves the write unsettled",
+  async (answer) => {
+    const { run, error } = await drive([kind("502 page"), answer]);
+
+    expect(run.keys).toHaveLength(2);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).key).toBe(run.keys[0] as string);
+  }
+);
+
+test("after a gateway page, a 400 text refusal echoing the key settles as Dispatch's refusal", async () => {
+  const { run, error } = await drive([kind("502 page"), textRefusal(400, "INVALID_MARKDOWN")]);
+
+  expect(run.keys).toHaveLength(2);
+  expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+  expect(error).toEqual(
+    expect.objectContaining({ code: "INVALID_MARKDOWN", status: 400, fromDispatch: true })
+  );
+});
+
 const ASKING_AGAIN: readonly (readonly Kind[])[] = [
   KINDS.filter((one) => one.role === "repeatable" && one.followsCommit === true),
   KINDS.filter(
@@ -863,7 +1160,6 @@ const ASKING_AGAIN: readonly (readonly Kind[])[] = [
   [kind("no route")],
 ];
 
-/** One ending of each role, and each 2xx the keyed layer decides. */
 const ENDINGS: readonly Kind[] = [
   kind("201"),
   kind("201 un-echoed"),
@@ -873,7 +1169,10 @@ const ENDINGS: readonly Kind[] = [
   kind("205"),
   kind("201 body outlives deadline"),
   kind("201 body stopped"),
-  kind("422 KEY_REUSED"),
+  kind("422 KEY_REUSED exact echo"),
+  kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
+  kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo"),
+  kind("503 handler CHECK_STATES_UNSETTLED replay"),
   kind("409 KEY_COMMITTED"),
   kind("401 auth"),
   kind("403 page"),
@@ -888,28 +1187,32 @@ const ENDINGS: readonly Kind[] = [
   kind("stop"),
 ];
 
-test("every sequence of events up to the client's limits goes as the rule says", async () => {
-  const findings = new Set<string>();
-  let runs = 0;
-  let longest = 0;
-  const explore = async (prefix: readonly Kind[]): Promise<void> => {
-    const { run, findings: found } = await judge(prefix);
-    runs += 1;
-    longest = Math.max(longest, run.consumed.length);
-    for (const one of found) findings.add(one);
-    if (!run.wantedMore || found.length > 0) return;
-    for (const [index, choices] of ASKING_AGAIN.entries()) {
-      const pick = choices[(prefix.length + index) % choices.length] as Kind;
-      await explore([...prefix, pick]);
-    }
-    for (const ending of ENDINGS) {
-      const { findings: endFound } = await judge([...prefix, ending]);
+test(
+  "every sequence of events up to the client's limits goes as the rule says",
+  async () => {
+    const findings = new Set<string>();
+    let runs = 0;
+    let longest = 0;
+    const explore = async (prefix: readonly Kind[]): Promise<void> => {
+      const { run, findings: found } = await judge(prefix);
       runs += 1;
-      for (const one of endFound) findings.add(one);
-    }
-  };
-  await explore([]);
-  expect(runs).toBeGreaterThan(1_000);
-  expect(longest).toBeGreaterThan(5);
-  expect([...findings].slice(0, 40)).toEqual([]);
-}, 600_000);
+      longest = Math.max(longest, run.consumed.length);
+      for (const one of found) findings.add(one);
+      if (!run.wantedMore || found.length > 0) return;
+      for (const [index, choices] of ASKING_AGAIN.entries()) {
+        const pick = choices[(prefix.length + index) % choices.length] as Kind;
+        await explore([...prefix, pick]);
+      }
+      for (const ending of ENDINGS) {
+        const { findings: endFound } = await judge([...prefix, ending]);
+        runs += 1;
+        for (const one of endFound) findings.add(one);
+      }
+    };
+    await explore([]);
+    expect(runs).toBeGreaterThan(1_000);
+    expect(longest).toBeGreaterThan(5);
+    expect([...findings].slice(0, 40)).toEqual([]);
+  },
+  TEST_LONG_GUARD_MS
+);

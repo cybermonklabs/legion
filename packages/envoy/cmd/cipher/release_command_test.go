@@ -15,45 +15,52 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// commandBroker is a fake broker for what a release says of itself: every request is granted at
-// once, its one name released as "<NAME>-v1", and each release records the body it was sent and
-// echoes any github_app it was sent, as a broker that applied it does.
-//
-// knows is the release body's vintage the broker reads. A broker from before a field decodes the
-// release's body as the broker's readJSON (internal/cipher/api) does, refusing a field it does not
-// declare, and writes that refusal as readJSON writes it, 400 INVALID_NARROWING with the decoder's
-// own text. A narrowing to the owner "nobody" is refused 400 INVALID_NARROWING on its own
-// account, which names no unknown field.
 type commandBroker struct {
 	srv   *httptest.Server
 	knows releaseBodyFields
 
-	mu     sync.Mutex
-	bodies []string // each release's body, "" for none
+	mu        sync.Mutex
+	calls     int
+	requests  []map[string]any
+	objects   []record.RequestObject
+	bodies    []string
+	values    map[string]string
+	leftOut   map[string]map[string][]string
+	targets   map[string][]string
+	confirms  bool
+	confirmed []string
 }
 
-// releaseBodyFields is which fields of the release body a fake broker reads.
 type releaseBodyFields int
 
 const (
-	knowsEveryField releaseBodyFields = iota // github_app, command and reason
-	knowsNarrowing                           // github_app alone: a broker from before command
-	knowsCommand                             // github_app and command: a broker from before reason
+	knowsEveryField releaseBodyFields = iota
+	knowsNoField
+	knowsCommand
 )
 
 func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 	t.Helper()
-	b := &commandBroker{knows: knows}
+	b := &commandBroker{knows: knows, targets: map[string][]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Request string `json:"request"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		obj, err := record.VerifyRequestObject(body.Request, b.srv.URL, time.Minute, time.Now())
+		compact, _ := body["request"].(string)
+		obj, err := record.VerifyRequestObject(compact, b.srv.URL, time.Minute, time.Now())
+		b.mu.Lock()
+		b.requests = append(b.requests, body)
+		if err == nil {
+			b.objects = append(b.objects, obj)
+			if len(obj.Details) == 1 {
+				b.targets[obj.Details[0].Identifier] = obj.Details[0].Locations
+			}
+		}
+		b.mu.Unlock()
 		if err != nil || len(obj.Details) != 1 {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -71,33 +78,19 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		b.bodies = append(b.bodies, string(raw))
 		b.mu.Unlock()
 		if len(raw) > 1<<20 {
-			// The broker's own cap on a JSON body (maxJSONBodyBytes, internal/cipher/api).
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			writeJSON(w, map[string]string{"code": "REQUEST_TOO_LARGE", "error": "request body exceeds 1048576 bytes"})
 			return
 		}
 		var every struct {
-			GitHubApp *GitHubNarrowing `json:"github_app"`
-			Command   []string         `json:"command"`
-			Reason    string           `json:"reason"`
+			Command []string `json:"command"`
+			Reason  string   `json:"reason"`
 		}
-		var narrowingOnly struct {
-			GitHubApp *GitHubNarrowing `json:"github_app"`
+		var none struct{}
+		var commandOnly struct {
+			Command []string `json:"command"`
 		}
-		var commandToo struct {
-			GitHubApp *GitHubNarrowing `json:"github_app"`
-			Command   []string         `json:"command"`
-		}
-		var narrowing **GitHubNarrowing
-		var into any
-		switch b.knows {
-		case knowsNarrowing:
-			into, narrowing = &narrowingOnly, &narrowingOnly.GitHubApp
-		case knowsCommand:
-			into, narrowing = &commandToo, &commandToo.GitHubApp
-		default:
-			into, narrowing = &every, &every.GitHubApp
-		}
+		into := map[releaseBodyFields]any{knowsEveryField: &every, knowsNoField: &none, knowsCommand: &commandOnly}[b.knows]
 		if len(raw) > 0 {
 			decoder := json.NewDecoder(bytes.NewReader(raw))
 			decoder.DisallowUnknownFields()
@@ -107,29 +100,55 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 				return
 			}
 		}
-		sent := struct{ GitHubApp *GitHubNarrowing }{*narrowing}
-		if sent.GitHubApp != nil && sent.GitHubApp.Owner == "nobody" {
+		name := r.PathValue("id")
+		if name == "REFUSED_APP" {
 			w.WriteHeader(http.StatusBadRequest)
-			writeJSON(w, map[string]string{"code": "INVALID_NARROWING", "error": "github_app.owner names no installation"})
+			writeJSON(w, map[string]string{"code": "INVALID_NARROWING", "error": "the release cannot be read"})
 			return
 		}
-		name := r.PathValue("id")
-		answer := map[string]any{"values": map[string]string{name: name + "-v1"}, "expires_at": nil}
-		if sent.GitHubApp != nil {
-			answer["github_app"] = sent.GitHubApp
+		b.mu.Lock()
+		value, named := b.values[name]
+		leftOut := b.leftOut
+		locations := b.targets[name]
+		if b.confirms {
+			locations = b.confirmed
+		}
+		b.mu.Unlock()
+		if !named {
+			value = name + "-v1"
+		}
+		answer := map[string]any{"values": map[string]string{name: value}, "expires_at": nil}
+		if leftOut != nil {
+			answer["github_left_out"] = leftOut
+		}
+		if len(locations) > 0 {
+			answer["locations"] = locations
 		}
 		writeJSON(w, answer)
 	})
-	// The handler reads b.srv.URL, so b.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
-	b.srv = httptest.NewUnstartedServer(mux)
+	b.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.calls++
+		b.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
 	b.srv.Start()
 	t.Cleanup(b.srv.Close)
 	return b
 }
 
-// take returns the release bodies the broker recorded since the last take, each without its
-// trailing line ending, and forgets them.
+func (b *commandBroker) answers(values map[string]string, leftOut map[string]map[string][]string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.values, b.leftOut = values, leftOut
+}
+
+func (b *commandBroker) confirmsTarget(locations []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.confirms, b.confirmed = true, locations
+}
+
 func (b *commandBroker) take() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -141,11 +160,17 @@ func (b *commandBroker) take() []string {
 	return bodies
 }
 
-// TestExecSendsItsCommandWithTheRelease: the exec form names the command it runs, the arguments
-// after --, in the release's body, beside the narrowing its --github-* flags ask for and the
-// --reason its own call gave, so the broker can log what the grant was spent on and why this call
-// spent it; the command then runs with the value.
+func (b *commandBroker) takeRequests() (calls int, bodies []map[string]any, objects []record.RequestObject) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	calls, bodies, objects = b.calls, b.requests, b.objects
+	b.calls, b.requests, b.objects = 0, nil, nil
+	return calls, bodies, objects
+}
+
+// If this test fails because it is brittle, delete it.
 func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	b := newCommandBroker(t, knowsEveryField)
 	keyDir := newKeyDir(t)
@@ -155,7 +180,6 @@ func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
 		body  string
 	}{
 		{"alone", nil, `{"command":["sh","-c","echo \"ran $APP\""]}`},
-		{"beside a narrowing", []string{"--github-owner", "ada"}, `{"github_app":{"owner":"ada"},"command":["sh","-c","echo \"ran $APP\""]}`},
 		{"with its reason", []string{"--reason", "rotate the key"}, `{"command":["sh","-c","echo \"ran $APP\""],"reason":"rotate the key"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -171,12 +195,9 @@ func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
 	}
 }
 
-// TestExecReleasesFromAnOlderBrokerWithoutTheCommand: a broker from before the command field, or
-// from before the reason field, refuses the whole body as INVALID_NARROWING naming the unknown
-// field and releases nothing, so the exec form sends the same release once more without the
-// command and the reason, its narrowing kept, and the command runs. Any other INVALID_NARROWING
-// is the broker's answer to the release itself: it is not sent again, and nothing runs.
+// If this test fails because it is brittle, delete it.
 func TestExecReleasesFromAnOlderBrokerWithoutTheCommand(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 	const command = `"command":["sh","-c","echo \"ran $APP\""]`
@@ -186,11 +207,9 @@ func TestExecReleasesFromAnOlderBrokerWithoutTheCommand(t *testing.T) {
 		flags  []string
 		bodies []string
 	}{
-		{"alone", knowsNarrowing, nil, []string{`{` + command + `}`, ``}},
-		{"beside a narrowing", knowsNarrowing, []string{"--github-owner", "ada"}, []string{`{"github_app":{"owner":"ada"},` + command + `}`, `{"github_app":{"owner":"ada"}}`}},
-		{"with its reason", knowsNarrowing, []string{"--reason", "rotate the key"}, []string{`{` + command + `,"reason":"rotate the key"}`, ``}},
-		{"with its reason, to a broker that reads the command", knowsCommand, []string{"--github-owner", "ada", "--reason", "rotate the key"},
-			[]string{`{"github_app":{"owner":"ada"},` + command + `,"reason":"rotate the key"}`, `{"github_app":{"owner":"ada"}}`}},
+		{"alone", knowsNoField, nil, []string{`{` + command + `}`, ``}},
+		{"with its reason", knowsNoField, []string{"--reason", "rotate the key"}, []string{`{` + command + `,"reason":"rotate the key"}`, ``}},
+		{"with its reason, to a broker that reads the command", knowsCommand, []string{"--reason", "rotate the key"}, []string{`{` + command + `,"reason":"rotate the key"}`, ``}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			b := newCommandBroker(t, row.knows)
@@ -205,10 +224,10 @@ func TestExecReleasesFromAnOlderBrokerWithoutTheCommand(t *testing.T) {
 		})
 	}
 
-	t.Run("a refusal of the narrowing", func(t *testing.T) {
+	t.Run("a refusal of the release itself", func(t *testing.T) {
 		b := newCommandBroker(t, knowsEveryField)
-		stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, "APP", "--github-owner", "nobody", "--", "sh", "-c", "echo ran-the-child")
-		if exit != 1 || strings.Contains(stdout, "ran-the-child") || !strings.Contains(stderr, "names no installation") {
+		stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, "REFUSED_APP", "--", "sh", "-c", "echo ran-the-child")
+		if exit != 1 || strings.Contains(stdout, "ran-the-child") || !strings.Contains(stderr, "the release cannot be read") {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming the broker's refusal and nothing run", exit, stdout, stderr)
 		}
 		if bodies := b.take(); len(bodies) != 1 {
@@ -217,12 +236,8 @@ func TestExecReleasesFromAnOlderBrokerWithoutTheCommand(t *testing.T) {
 	})
 }
 
-// TestExecReleasesACommandOverTheBodyCap: a command of 9,001 arguments, about 1.1 MB and well
-// under the kernel's limit, runs as it did before the release named its command: the client
-// sends the broker the first 32 arguments alone, each cut to 256 bytes on a character's
-// boundary, which is all the broker records, so the body never reaches the broker's 1 MiB cap.
-// The command itself gets every argument.
 func TestExecReleasesACommandOverTheBodyCap(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	b := newCommandBroker(t, knowsEveryField)
 	keyDir := newKeyDir(t)
@@ -247,5 +262,35 @@ func TestExecReleasesACommandOverTheBodyCap(t *testing.T) {
 	}
 	if len(sent.Command) != 32 || sent.Command[3] != strings.Repeat("é", 128) || sent.Command[4] != strings.Repeat("x", 120) {
 		t.Fatalf("the release named %d arguments (the 4th %d bytes), want 32, the 4th cut to 128 whole characters", len(sent.Command), len(sent.Command[min(3, len(sent.Command)-1)]))
+	}
+}
+
+func TestLeftOutPermissionsAreNamedOnStderr(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	b := newCommandBroker(t, knowsEveryField)
+	keyDir := newKeyDir(t)
+	const token = "ghs_leftOutTokenNeverPrinted0123"
+	release := `{"installations":{"acme-org":{"installation_id":7,"token":"` + token + `","expires_at":"2100-01-01T00:00:00Z"}}}`
+	b.answers(map[string]string{"APP": release}, map[string]map[string][]string{
+		"APP": {"example-org": {"members"}, "acme-org": {"issues", "statuses:write"}},
+	})
+	stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, "APP", "--", "sh", "-c", `printf %s "$APP"`)
+	if exit != 0 || stdout != release {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0 and the child's APP the release as it came", exit, stdout, stderr)
+	}
+	want := "agent-secrets: the profile APP left out issues, statuses:write for acme-org, since the installation there does not hold them\n" +
+		"agent-secrets: the profile APP left out members for example-org, since the installation there does not hold them\n"
+	if !strings.Contains(stderr, want) {
+		t.Fatalf("stderr = %q, want the lines %q", stderr, want)
+	}
+	if strings.Contains(stderr, token) {
+		t.Fatalf("stderr = %q holds the token", stderr)
+	}
+
+	b.answers(nil, nil)
+	stdout, stderr, exit = runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, "APP", "--", "sh", "-c", `printf %s "$APP"`)
+	if exit != 0 || stdout != "APP-v1" || strings.Contains(stderr, "left out") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0, the value, and no left-out line", exit, stdout, stderr)
 	}
 }

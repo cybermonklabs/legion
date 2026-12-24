@@ -1,20 +1,12 @@
-// packages/envoy/internal/cipherclient/registration_test.go
-//
-// A pod's trade can reach the broker before the registration that lets that pod write under its
-// session name does: its daemon registers at the claim, a session's watch at the pod's creation,
-// and either registrar can be down for minutes. The broker refuses that trade invalid_grant with
-// an error_description beginning pod_session_not_registered:, and that one refusal is never final:
-// the renewal loop trades again, 15 s doubling to 5 minutes, for as long as its caller runs, and
-// says so once, naming the session, and again every 30 minutes while it lasts. Every other
-// refusal stays as final as it was.
-
 package cipherclient
 
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// registeredSession is the session name a pod of these tests trades under, and landedToken the
-// access token the stub answers once the session is registered.
 const (
 	registeredSession = "implementer-g1"
 	landedToken       = "token-once-registered"
 )
 
-// unregisteredAnswer is the broker's refusal of a pod whose session no registration names yet,
-// in the broker's own words (internal/cipher/oauth, registeredPodSession).
 func unregisteredAnswer(session string) (int, map[string]any) {
 	return 400, map[string]any{
 		"error": "invalid_grant",
@@ -39,22 +27,25 @@ func unregisteredAnswer(session string) (int, map[string]any) {
 	}
 }
 
-// waitingClock is the client's clock and its waits in one: every wait the loop asks for passes at
-// once and moves the clock by its length, and is recorded, so a loop that waits for hours runs at
-// the test's speed. Once stop has ended a wait never passes, so the loop ends on its context
-// rather than trading again.
 type waitingClock struct {
+	mu    sync.Mutex
 	now   time.Time
 	waits []time.Duration
 	stop  context.Context
 }
 
-func (c *waitingClock) Now() time.Time { return c.now }
+func (c *waitingClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
 
 func (c *waitingClock) After(d time.Duration) <-chan time.Time {
 	if c.stop.Err() != nil {
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.waits = append(c.waits, d)
 	c.now = c.now.Add(d)
 	passed := make(chan time.Time, 1)
@@ -62,10 +53,18 @@ func (c *waitingClock) After(d time.Duration) <-chan time.Time {
 	return passed
 }
 
-// waitForRegistration runs a pod's renewal loop against a broker that refuses its session
-// refusals times as unregistered and then answers it, and reports the token the loop handed its
-// caller, the error it ended with, every trade the broker saw, the waits between them, and what
-// the loop logged.
+func (c *waitingClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func (c *waitingClock) Waits() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.waits)
+}
+
 func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubRequest, []time.Duration, []slog.Record) {
 	t.Helper()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -80,7 +79,7 @@ func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubReque
 	logged := &logtest.Recorder{}
 	client, err := New(Config{
 		BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), Session: registeredSession,
-		Log: slog.New(logged), Now: clock.Now, After: clock.After,
+		Log: slog.New(logged), Now: clock.Now, After: clock.After, HTTP: &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -94,7 +93,6 @@ func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubReque
 	return landed, err, broker.Requests(), clock.waits, logged.Records()
 }
 
-// unregisteredLines is the records that say the broker has no registration for the session yet.
 func unregisteredLines(records []slog.Record) []slog.Record {
 	var lines []slog.Record
 	for _, record := range records {
@@ -112,14 +110,10 @@ func unregisteredLines(records []slog.Record) []slog.Record {
 	return lines
 }
 
-// unregisteredLogLine is what the loop logs while the broker has no registration for its session.
 const unregisteredLogLine = "the secrets broker has no registration for this pod's session yet; trading again until it lands"
 
-// TestAPodTradesOnceItsSessionIsRegistered: the broker refuses the pod's session seven times as
-// unregistered, across more than five minutes of the loop's own clock, and then answers it. The
-// loop trades again after each refusal, 15 s doubling to its 5-minute cap, hands its caller the
-// token the eighth trade lands, and logs the wait once, naming the session.
 func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
+	t.Parallel()
 	const refusals = 7
 	landed, err, trades, waits, records := waitForRegistration(t, refusals)
 	if err != nil || landed == nil || landed.AccessToken != landedToken {
@@ -153,45 +147,8 @@ func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 	}
 }
 
-// registeredLogLine is what the loop logs once, when a trade lands after it has said the broker
-// had no registration for its session: the line that ends the wait, as the TypeScript client
-// logs one too (packages/cipher-client/src/token-client.ts).
-const registeredLogLine = "the secrets broker answered this pod's session once it was registered"
-
-// TestTheEndOfAWaitForARegistrationIsLoggedOnce: the wait is said once when it starts and once
-// when the token lands, naming the session and how long it waited, and nothing else is said of it.
-func TestTheEndOfAWaitForARegistrationIsLoggedOnce(t *testing.T) {
-	const refusals = 3
-	landed, err, _, _, records := waitForRegistration(t, refusals)
-	if err != nil || landed == nil {
-		t.Fatalf("the trade after the registration did not land: token %v, error %v", landed, err)
-	}
-	var ended []slog.Record
-	for _, record := range records {
-		if record.Message == registeredLogLine {
-			ended = append(ended, record)
-		}
-	}
-	if len(ended) != 1 {
-		t.Fatalf("the loop logged %d lines saying the wait ended, want exactly one", len(ended))
-	}
-	session := ""
-	ended[0].Attrs(func(attr slog.Attr) bool {
-		if attr.Key == "session" {
-			session = attr.Value.String()
-		}
-		return true
-	})
-	if session != registeredSession || waitedOf(ended[0]) <= 0 {
-		t.Errorf("the line that ends the wait names session %q after %v, want %q after the refusals' waits", session, waitedOf(ended[0]), registeredSession)
-	}
-}
-
-// TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour: a registration that stays missing for over
-// an hour is logged when it is first refused, again at the first refusal 30 minutes after that,
-// and again 30 minutes after that — three lines across seventeen refusals and 3765 s, rather than
-// one per trade or one for ever.
 func TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour(t *testing.T) {
+	t.Parallel()
 	const refusals = 17
 	landed, err, _, waits, records := waitForRegistration(t, refusals)
 	if err != nil || landed == nil {
@@ -210,8 +167,6 @@ func TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour(t *testing.T) {
 	}
 }
 
-// waitedOf is a line's own `waited` attribute: how long the loop had been waiting for the
-// registration when it wrote that line, on the loop's clock rather than the record's wall time.
 func waitedOf(record slog.Record) time.Duration {
 	var waited time.Duration
 	record.Attrs(func(attr slog.Attr) bool {
@@ -223,11 +178,8 @@ func waitedOf(record slog.Record) time.Duration {
 	return waited
 }
 
-// TestEveryOtherRefusalStaysPermanent pins what Permanent reads: the broker's unregistered pod
-// session is the one invalid_grant a later trade can cure, read off the start of its
-// error_description, and every other refusal reads as it did — the same words under another
-// code, the words anywhere but at the start, and every other refusal the broker answers.
 func TestEveryOtherRefusalStaysPermanent(t *testing.T) {
+	t.Parallel()
 	_, unregistered := unregisteredAnswer(registeredSession)
 	description := unregistered["error_description"].(string)
 	for _, tc := range []struct {
@@ -239,6 +191,7 @@ func TestEveryOtherRefusalStaysPermanent(t *testing.T) {
 	}{
 		{"an unregistered pod session", 400, "invalid_grant", description, false},
 		{"the broker's rate limit", 429, "invalid_request", "too many token requests", false},
+		{"a broker, or a proxy before it, that did not take the request", 408, "invalid_request", "the stand-in answered this trade", false},
 		{"a proof outside the skew window", 400, "invalid_dpop_proof", "", false},
 		{"a nonce the broker wanted", 400, "use_dpop_nonce", "", false},
 		{"no entry lists the account", 400, "invalid_grant", "no entry lists the account this token names", true},

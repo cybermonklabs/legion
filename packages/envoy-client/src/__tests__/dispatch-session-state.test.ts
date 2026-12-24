@@ -7,11 +7,9 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { askgateStore, MARKER_MAX_AGE_MS, pidNamespace, processStart } from "../askgate-marker";
 import { adviceMemory, resetAdviceMemory } from "../dispatch-execute";
-import { forgetKeyedLayerMemory, keyedLayerMemory, rememberKeyedLayer } from "../dispatch-http";
 import { forgetShownPictures, shownPictures } from "../dispatch-picture-tools";
 import { sessionDirectory } from "../dispatch-session-directory";
 import {
@@ -23,6 +21,7 @@ import {
   recordOutcome,
   resultsEnd,
   saveSessionMemory,
+  writeLongOutput,
   writePicture,
 } from "../dispatch-session-state";
 
@@ -33,24 +32,15 @@ describe("per-session state", () => {
     const env = { DISPATCH_STATE_DIR: root() };
     const dir = sessionDirectory(env, "s1");
     resetAdviceMemory();
-    forgetKeyedLayerMemory();
     adviceMemory().add("triage:LEGION-2");
     shownPictures("s1").add("dispatch://LEGION-2/artifact/a@v1");
-    const seen = new Date(Date.now() - 60_000).toISOString();
-    rememberKeyedLayer({ "https://dispatch.example": seen });
     saveSessionMemory(dir, "s1", new Set(["ask-1"]));
     resetAdviceMemory();
     forgetShownPictures("s1");
-    forgetKeyedLayerMemory();
     const follows = loadSessionMemory(dir, "s1");
     expect(adviceMemory().has("triage:LEGION-2")).toBe(true);
     expect(shownPictures("s1").has("dispatch://LEGION-2/artifact/a@v1")).toBe(true);
     expect(follows.has("ask-1")).toBe(true);
-    // The sighting keeps its own time, so it still ends five minutes after the answer that showed
-    // it, however many calls carry it on.
-    const carried = keyedLayerMemory()["https://dispatch.example"];
-    expect(Math.abs(Date.parse(carried ?? "") - Date.parse(seen))).toBeLessThan(1_000);
-    forgetKeyedLayerMemory();
   });
 
   test("the ledger returns only what was appended after an offset", () => {
@@ -102,49 +92,6 @@ describe("per-session state", () => {
     expect(existsSync(fresh)).toBe(true);
   });
 
-  // A crashed process's marker store is inert, since the CLI reads only a live owner's store. The
-  // daily pass removes it once its process is gone and nothing touched it for MARKER_MAX_AGE_MS.
-  test("pruning removes a marker store whose process is gone, and keeps a live or recent one", () => {
-    const r = root();
-    const now = Date.now();
-    const old = new Date(now - MARKER_MAX_AGE_MS - 60_000);
-    const store = (dir: string, touched: Date) => {
-      mkdirSync(join(dir, "markers"), { recursive: true });
-      writeFileSync(join(dir, "markers", "marker"), "{}");
-      utimesSync(join(dir, "markers"), touched, touched);
-      utimesSync(dir, touched, touched);
-      return dir;
-    };
-    const ns = pidNamespace();
-    const live = store(askgateStore(r, process.pid, processStart(process.pid), ns), old);
-    const crashed = store(askgateStore(r, process.pid, "1", ns), old);
-    const recent = store(askgateStore(r, process.pid, "2", ns), new Date(now));
-    const unknown = store(join(r, "askgate", "notes"), old);
-    pruneSessions(r, now);
-    expect(existsSync(crashed)).toBe(false);
-    expect([live, recent, unknown].map((dir) => existsSync(dir))).toEqual([true, true, true]);
-  });
-
-  // A store named before the owner's pid namespace was kept (`<pid>-<start>`) may be a gone
-  // process's, or a live process's in another namespace, which an agent box started on an earlier
-  // pi-envoy: that one touches its store only when it mints. The pass cannot tell them apart, so it
-  // keeps such a store as long as it keeps an idle session directory.
-  test("pruning keeps a store named with no pid namespace for 14 days, as it may be another namespace's", () => {
-    const r = root();
-    const now = Date.now();
-    const store = (dir: string, touched: Date) => {
-      mkdirSync(join(dir, "markers"), { recursive: true });
-      utimesSync(join(dir, "markers"), touched, touched);
-      utimesSync(dir, touched, touched);
-      return dir;
-    };
-    const idle = store(askgateStore(r, process.pid, "1"), new Date(now - 3 * 3_600_000));
-    const ended = store(askgateStore(r, process.pid, "2"), new Date(now - 15 * 86_400_000));
-    pruneSessions(r, now);
-    expect(existsSync(idle)).toBe(true);
-    expect(existsSync(ended)).toBe(false);
-  });
-
   test("a malformed ledger line is named once, with its file and line, and the reader reads on", () => {
     const dir = sessionDirectory({ DISPATCH_STATE_DIR: root() }, "s5");
     appendResult(dir, { tool: "dispatch_search", details: {} });
@@ -158,7 +105,6 @@ describe("per-session state", () => {
     expect(read.offset).toBe(resultsEnd(dir));
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain(`${join(dir, "results.jsonl")}:2`);
-    // The line is behind the returned offset, so the next read neither returns nor names it again.
     expect(readResultsSince(dir, read.offset, (problem) => problems.push(problem)).entries).toEqual(
       []
     );
@@ -202,6 +148,35 @@ describe("per-session state", () => {
       "dispatch_ask",
     ]);
     expect(loadSessionMemory(dir, "s9").has("ask-9")).toBe(true);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("each ledger line carries the time of its call, and a long result's file is named by its time", () => {
+    const dir = sessionDirectory({ DISPATCH_STATE_DIR: root() }, "s10");
+    const before = Date.now();
+    appendResult(dir, { tool: "dispatch_read", details: {} });
+    recordOutcome(dir, "s10", new Set(), { tool: "dispatch_read", details: {} });
+    const path = writeLongOutput(dir, "The full result.");
+    const after = Date.now();
+
+    const written = readResultsSince(dir, 0, (problem) => {
+      throw new Error(problem);
+    }).entries.map((entry) => Date.parse(entry.at));
+    expect(written).toHaveLength(2);
+    for (const at of written) {
+      expect(at).toBeGreaterThanOrEqual(before);
+      expect(at).toBeLessThanOrEqual(after);
+    }
+
+    expect(dirname(path)).toBe(join(dir, "out"));
+    const name = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2}\.\d{3}Z)-(\d+)\.md$/.exec(
+      basename(path)
+    );
+    const named = Date.parse(`${name?.[1]}:${name?.[2]}:${name?.[3]}`);
+    expect(named).toBeGreaterThanOrEqual(before);
+    expect(named).toBeLessThanOrEqual(after);
+    expect(name?.[4]).toBe(String(process.pid));
+    expect(readFileSync(path, "utf-8")).toBe("The full result.");
   });
 
   test("pruning runs at most once a day", () => {

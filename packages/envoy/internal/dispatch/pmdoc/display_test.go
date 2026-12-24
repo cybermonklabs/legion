@@ -4,15 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// displayFixture is one document's display read in both modes, as testdata/display.json holds it.
 type displayFixture struct {
 	Name     string          `json:"name"`
 	Markdown string          `json:"markdown"`
@@ -20,12 +17,6 @@ type displayFixture struct {
 	Version  json.RawMessage `json:"version"`
 }
 
-// displayCorpusDocuments are the documents the display read is held to: every one of
-// testdata/corpus-display, which holds the shapes a reader must still be shown and no writer
-// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), and
-// the documents of testdata/corpus this change added. Their fixture is a golden of
-// what Go reads, not of what a browser reads: that the two agree is what the differential's
-// cross-reader gate answers, over the whole corpus (gen/differential.sh).
 func displayCorpusDocuments(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join("testdata", "corpus-display", "*.md"))
@@ -38,16 +29,16 @@ func displayCorpusDocuments(t *testing.T) []string {
 	for _, name := range []string{
 		"list-nested-33-deep", "mention", "reply-quoting-a-block",
 		"typed-block-with-a-server-attribute", "typed-blocks-of-every-type",
+		"byte-order-mark-before-a-checked-task", "byte-order-mark-before-front-matter",
+		"byte-order-mark-before-a-nul-and-crlf-line-endings",
 	} {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
 	}
 	return paths
 }
 
-// TestReadForDisplayMatchesItsFixtures reads each document twice and holds both readings to
-// testdata/display.json. Run it with PMDOC_WRITE_DISPLAY=1 to write that file from what this
-// build reads, and read the diff: every line of it is a change to what a reader is shown.
 func TestReadForDisplayMatchesItsFixtures(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("testdata", "display.json")
 	fixtures := make([]displayFixture, 0, len(displayCorpusDocuments(t)))
 	for _, document := range displayCorpusDocuments(t) {
@@ -103,9 +94,6 @@ func TestReadForDisplayMatchesItsFixtures(t *testing.T) {
 	}
 }
 
-// displayReading is the display read of markdown in mode, encoded as a response carries it
-// (toDisplayJSON): the attributes the browser's schema supplies itself are no part of the
-// golden, and neither is a block id the markdown did not name, since the read mints none.
 func displayReading(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
 	doc := ReadForDisplay(markdown, mode)
@@ -119,8 +107,6 @@ func displayReading(t *testing.T, markdown string, mode DisplayMode) json.RawMes
 	return encoded
 }
 
-// sameDisplayJSON compares two readings by what they hold rather than by their bytes, so the
-// golden's indentation is no part of the comparison.
 func sameDisplayJSON(t *testing.T, got, want json.RawMessage) bool {
 	t.Helper()
 	left, err := FromJSON(got)
@@ -134,9 +120,8 @@ func sameDisplayJSON(t *testing.T, got, want json.RawMessage) bool {
 	return left.EqualWithBlockIDs(right)
 }
 
-// TestReadForDisplayRefusesNothingTheWriterRefuses reads every document no writer stores and
-// answers a tree for each: the display read never refuses (ReadForDisplay).
 func TestReadForDisplayRefusesNothingTheWriterRefuses(t *testing.T) {
+	t.Parallel()
 	paths, err := filepath.Glob(filepath.Join("testdata", "corpus-errors", "*.md"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("testdata/corpus-errors: %d documents, %v", len(paths), err)
@@ -158,10 +143,8 @@ func TestReadForDisplayRefusesNothingTheWriterRefuses(t *testing.T) {
 	}
 }
 
-// TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText reads markdown whose elements pass
-// MaxDocumentElements as one paragraph of literal text per part between blank lines, the answer
-// to a refusal no block can be named for (ReadForDisplay).
 func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) {
+	t.Parallel()
 	markdown := strings.Repeat(")_", MaxDocumentElements) + "\n\nthe second part\n"
 	if _, err := Parse(markdown); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("Parse() = %v, want ErrTooManyElements", err)
@@ -181,11 +164,8 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 	}
 }
 
-// TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers holds the per-block answer: a
-// fenced code block whose language holds a backslash escape, which the browser's parser decodes
-// and goldmark keeps as written so no writer stores it, is shown as its own text, and the blocks
-// around it keep their formatting.
 func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T) {
+	t.Parallel()
 	fence := "```"
 	markdown := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
 	if _, err := Parse(markdown); err == nil {
@@ -212,16 +192,8 @@ func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T
 	}
 }
 
-// TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding holds the unknown-directive rule
-// to the line endings a stored text actually carries. A message is stored as it was sent, and a
-// person or an agent writing through a Windows client sends CRLF, while a lone CR reaches the
-// store the same way (e2e/unknown-directive.stub.e2e.ts). The fence lines of an unknown directive
-// read as paragraph text line by line, so each of its lines is its own paragraph whichever
-// ending the text uses: with LF the read already does this, and the two others must agree with
-// it, since a reader is shown one body and not three readings of it. A line ending left inside
-// a text node is worse than a wrong block: HTML draws neither CR nor CRLF as a break, so the
-// lines run together on the page.
 func TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding(t *testing.T) {
+	t.Parallel()
 	want := []string{":::a", "body words", ":::"}
 	for _, ending := range []struct{ name, between string }{
 		{"a line feed", "\n"},
@@ -254,10 +226,6 @@ func TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding(t *testing.T) {
 	}
 }
 
-// nulCorpusDocuments are the corpus documents written to hold a U+0000: the one main added with
-// #2507, which holds one in each place markdown can carry one, and one per attribute the display
-// read writes a value into, so the differential proves each of those seams on a document of its
-// own rather than on one document that happens to cover them all.
 var nulCorpusDocuments = []string{
 	"nul-characters",
 	"nul-in-a-directive-attribute",
@@ -266,20 +234,8 @@ var nulCorpusDocuments = []string{
 	"nul-in-an-image",
 }
 
-// TestReadForDisplayReplacesANulAsEveryOtherReaderDoes holds the display read to the one rule
-// every other reader of the same text already follows: CommonMark replaces U+0000 with U+FFFD,
-// which is what Parse does and what the browser's own engines do, so a reader is shown the
-// replacement character. The display read kept the NUL, so a text holding one was served to the
-// dashboard as a tree whose text node carried a raw U+0000 where every other reading of the same
-// bytes carries U+FFFD - the disagreement the differential's two cross-reader gates reported on
-// testdata/corpus/nul-characters.md, the document main added with #2507.
-//
-// A text node is not the only place the character reached: the read writes attribute values of
-// its own - a fence's info string, a link's destination, an image's address, alt text and title,
-// a directive's attribute value - on a node and on a mark, and each of those is a seam the one
-// rule must hold at. The walk below reads all three, over every document written to carry a NUL
-// (nulCorpusDocuments).
 func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
+	t.Parallel()
 	for _, name := range nulCorpusDocuments {
 		t.Run(name, func(t *testing.T) {
 			markdown, err := os.ReadFile(filepath.Join("testdata", "corpus", name+".md"))
@@ -315,16 +271,12 @@ func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
 	}
 }
 
-// nulsHeld is every place in doc that holds a U+0000 - a node's text, a node's attribute and a
-// mark's attribute - each named by the node types that reach it and by the value it stands in,
-// so a failure says where the character is rather than how many there are. The attributes of one
-// node are read in name order, so two runs name the same places in the same order.
 func nulsHeld(doc *Node) []string {
 	var held []string
-	attrs := func(path string, values Attrs) {
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			if text, ok := values[name].(string); ok && strings.ContainsRune(text, 0) {
-				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, name, text))
+	attrs := func(path string, values []attrEntry) {
+		for _, attr := range values {
+			if text, ok := attr.value.(string); ok && strings.ContainsRune(text, 0) {
+				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, attr.name, text))
 			}
 		}
 	}
@@ -334,9 +286,9 @@ func nulsHeld(doc *Node) []string {
 		if strings.ContainsRune(node.Text, 0) {
 			held = append(held, fmt.Sprintf("%s text %q", path, node.Text))
 		}
-		attrs(path, node.Attrs)
+		attrs(path, node.Attrs.entries(node.Type, false))
 		for _, mark := range node.Marks {
-			attrs(path+" mark "+mark.Type, mark.Attrs)
+			attrs(path+" mark "+mark.Type, mark.Attrs.entries(mark.Type))
 		}
 		for _, child := range node.Children {
 			walk(child, path)

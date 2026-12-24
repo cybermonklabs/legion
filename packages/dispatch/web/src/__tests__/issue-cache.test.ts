@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { api } from "../api/client";
@@ -6,11 +6,15 @@ import { mergeIssue } from "../api/issue-cache";
 import { issueQuery } from "../api/queries";
 import type { IssueDetails } from "../api/types";
 import { issue as fixture } from "../features/margin/margin-fixture";
+import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 function cachedAfterPatch(before: IssueDetails, patch: Partial<IssueDetails>): IssueDetails {
   const queryClient = new QueryClient();
   queryClient.setQueryData(["issue", before.key], before);
-  // A PATCH answers the `Issue` fields alone; the route's reach is never among them.
   const {
     route_status: _status,
     route_holder: _holder,
@@ -57,10 +61,6 @@ test("a PATCH that leaves the route alone keeps why it is unknown", () => {
   expect(cached.route_status_reason).toBe("refilling");
 });
 
-// W35. A read already out when a write changed the issue - a slow GET started before a PATCH - can
-// be answered after the PATCH's own answer was put in its place. Its issue is the older one (an
-// earlier `updated_at`, read whole: `…00.1Z` is before `…00.123456Z`), so the cache keeps the
-// PATCH's; a read that is not older replaces the cached issue as any read does.
 test("a slow GET answered after a PATCH leaves the PATCH's answer in place", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const read: IssueDetails = { ...fixture, status: "todo", updated_at: "2026-10-01T00:00:00.1Z" };

@@ -1,28 +1,12 @@
-// Package config loads the daemon's `legion.yaml` and its `LEGION_*` environment.
-//
-// The loader refuses every key it does not model, in one of three ways it decides once, here: a
-// tossed key is refused naming the key and why its setting no longer exists; a migration-only key
-// is refused with the message that names its replacement, worded exactly as operators have met it;
-// anything else is a typo, refused as an unknown key. One kind is not refused: a warned key
-// (warnedKeys) is accepted, changes nothing, and is kept as a Warning the daemon logs at boot and
-// `legion config check` prints after its OK line. Under `runtime: kubernetes` the loader
-// also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
-// keys outside it every pod needs.
-//
-// Load reads the file and nothing it names: a path key (`instructions`, `envoy_token_file`,
-// `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `operator_token_file`,
-// `hooks[].prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
-// against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, ReadDeploymentInstructions, ReadHookPrompt, and the runtime's client, so a
-// configuration loads on a machine that has none of the files it names; `legion config check`
-// then reads them as boot does (daemon.CheckStart).
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -34,307 +18,156 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/pgdsn"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
-// Runtime is the `runtime` block: its name, under kubernetes the settled `runtime.kubernetes` block
-// (nil under tmux), and under tmux the settled `runtime.tmux` block when the file names one (nil
-// otherwise).
 type Runtime struct {
 	Name       string
 	Kubernetes *Kubernetes
 	Tmux       *Tmux
 }
 
-// ControllerLaunch is who launches the project's controller (`controller`).
 type ControllerLaunch string
 
 const (
-	// ControllerLaunchOperator is the default: the operator runs `legion controller start` on a
-	// machine of theirs, and the daemon launches no controller.
 	ControllerLaunchOperator ControllerLaunch = "operator"
-	// ControllerLaunchDaemon is the daemon launching the controller itself — an Agent Sandbox pod
-	// under kubernetes, a pane of its own window under tmux — and supervising it like a root
-	// architect, minting its credential at every launch; the operator's controller secret route then
-	// refuses, since one controller per project runs.
-	ControllerLaunchDaemon ControllerLaunch = "daemon"
+	ControllerLaunchDaemon   ControllerLaunch = "daemon"
 )
 
-// Config is the daemon's settled configuration: the file, the environment, and the defaults
-// resolved into the values the daemon runs on.
+const (
+	FactScopeTree   = "tree"
+	FactScopeSerial = "serial"
+)
+
 type Config struct {
-	Project string
-	Port    int
-	Bind    string
-	// AdvertiseHost is `advertise_host`: the host every pod's shim dials the worker stream at in
-	// Bind's place, so Bind can be the unspecified address a daemon running as a pod listens on; ""
-	// (the default) has pods dial Bind. Only runtime: kubernetes accepts it, and readAdvertiseHost
-	// holds it to an IP address or an ASCII DNS name. `daemon_url` names the pod-facing API
-	// address on its own.
-	AdvertiseHost string
-	PostgresDSN   string
-	StateDir      string
-	Runtime       Runtime
-	AdmissionCap  int
+	Revision         string
+	SourceDigest     [sha256.Size]byte
+	Project          string
+	Port             int
+	Bind             string
+	AdvertiseHost    string
+	PostgresDSN      string
+	ConfigFile       string
+	StateDir         string
+	Runtime          Runtime
+	AdmissionCap     int
+	AdmissionP0Bound *int
+	FactScope        string
 
-	// DaemonURL is the API address every pane is told (`LEGION_DAEMON_URL`), with no trailing
-	// slash; the loopback address on Port unless the file names another.
-	DaemonURL string
-	// OmpInvocation is the invocation as configured, "" when the file sets none. The OMP launch
-	// fragment a pane runs is resolved from it at boot (`LEGION_OMP_PATH`, or `mise x <tool> --
-	// omp` with mise's absolute path), because resolving it reads the machine, not the file. There
-	// is no Go default: the pin has one home, the repository's .omp-pin — a second copy here would
-	// be a second literal to bump.
-	OmpInvocation string
-	// OmpLaunchPrefix is argv prepended to every OMP invocation inside a pane. It may not run
-	// `secrets`: a pane's XDG home is the daemon's isolated one, where the secrets client finds
-	// neither its config nor sops's age identity (ProviderKeys is how a provider key reaches OMP).
-	OmpLaunchPrefix []string
-	// ProviderKeys are the provider credentials every pane's or pod's OMP receives in its
-	// environment, in file order: the variable OMP reads, and where its value is held. Under tmux the
-	// source is a secretsd key, or a file (`file:/abs/path`), which boot reads once, as the daemon
-	// (MaterializeProviderKeys), into a daemon-held 0600 file, so a pane never holds the secret store
-	// itself; under kubernetes it is a key of the providers Secret, which every pod mounts as the
-	// file the shim exports.
-	ProviderKeys []ProviderKey
-	// InstructionsPath is the operator's deployment instructions, "" when none; boot copies it to
-	// `<state_dir>/deployment-instructions.md` (MaterializeDeploymentInstructions).
-	InstructionsPath string
-	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
-	// TCP; Port + 1 unless the file names another.
-	WorkerStreamPort int
+	DaemonURL               string
+	OmpInvocation           string
+	OmpLaunchPrefix         []string
+	ProviderKeys            []ProviderKey
+	InstructionsPath        string
+	instructionsUnshaped    bool
+	PlanGuidancePath        string
+	planGuidanceUnshaped    bool
+	PrivateNameRulesFile    string
+	PrivateNameRulesNamedBy string
+	GitOrigin               workspace.GitOrigin
+	WorkerStreamPort        int
 
-	WorkerBootTimeout time.Duration
-	// WorkerBootRegistrationDeadlineIntervals × WorkerBootTimeout is the registration deadline: a
-	// pane whose process is alive but whose agent has not registered by then, or has not said it is
-	// ready that long after its registration, is retired and counted as a launch failure.
+	WorkerBootTimeout                       time.Duration
 	WorkerBootRegistrationDeadlineIntervals int
 	WorkerRPCTimeout                        time.Duration
 	WorkerStopTimeout                       time.Duration
 	TreeStopTimeout                         time.Duration
 	SlowCommandTimeout                      time.Duration
-	// ProbeInterval is how often the runtime sweeps every recorded process.
-	ProbeInterval time.Duration
+	ProbeInterval                           time.Duration
 
-	// The supervision budgets: launches that failed (and, under the same limit, deaths of a ready
-	// agent while it had work outstanding), prompts acknowledged without a turn, and panes retired
-	// for those, each before the claim is failed.
 	LaunchFailureLimit int
 	PromptFailureLimit int
 	PromptRetireLimit  int
 
-	// WorkerWakesPerMinute and WorkerWakeBurst are the pace of the wakes the daemon causes — the
-	// role processes it launches, and the tasks and notices it queues to wake a live session in
-	// place of a launch — so that a restart or a wave of plugin deliveries does not push an
-	// Anthropic organization over its per-minute uncached-input cap (internal/wakepace).
-	// `worker_wakes_per_minute` is 8 by default and `worker_wake_burst` 1, which hold a minute to
-	// 9 paced wakes. A rate of 0 turns the pacing off: nothing is paced then, and no bound of this
-	// kind holds.
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 
-	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
-	// the file sets none.
-	OperatorTokenFile string
-	EnvoyURL          string
-	NatsURLs          []string
-	// EnvoyTokenFile is the Envoy bearer's file, "" when none; every pane receives the token as
-	// a 0600 file of its own.
-	EnvoyTokenFile string
-	// NatsNkeySeedFile is the file holding the NATS nkey user seed every pane receives, and the
-	// daemon connects as when it has no seed of its own, "" when the file names none (natsauth.Seed
-	// then reads NATS_NKEY_SEED_FILE or NATS_NKEY_SEED from the daemon's environment).
-	NatsNkeySeedFile string
-	// NatsDaemonNkeySeedFile is the file holding the NATS nkey user seed the daemon's own connection
-	// authenticates with, never handed to a pane, "" when the file names none (natsauth.DaemonSeed
-	// then reads NATS_DAEMON_NKEY_SEED_FILE or NATS_DAEMON_NKEY_SEED from the daemon's environment).
-	NatsDaemonNkeySeedFile string
+	GitHubGraphQLShare float64
 
-	// Stage 3's workflow dependencies. DispatchTokenFile remains a pointer here: boot reads the
-	// bearer only after every local configuration refusal has passed.
-	DispatchURL       string
-	DispatchTokenFile string
-	Projects          map[string]Project
-	Gates             Gates
-	GitHubApps        GitHubApps
-	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
-	Linger time.Duration
-	// ProductionCheckBound is how long a closed issue's production check stays open after the
-	// close before its last look (`production_check_hours`, 14 days by default): the check's
-	// bound_at is its open plus this, and the look that starts there is the last one, told that
-	// the bound is up. Nothing waits on a deploy: a look is due at the moment the checking agent
-	// named for itself, at the retry of a look nobody reported, or at this bound.
-	ProductionCheckBound time.Duration
-	// PodUpdateGrace is how long a pod's update round waits for its roles after it opens
-	// (`pod_update_grace_minutes`, thirty minutes by default): an answer from every role ends the
-	// round before it once no turn runs and no claim's activity report holds it (internal/daemon's
-	// roundEnd.holding), and no answer, turn or background work holds the round past it. It is a
-	// decimal number of minutes, as `worker_silence_minutes` is, so a live proof can drive the
-	// bound inside one run.
-	PodUpdateGrace time.Duration
-	// StalledTreeNotice bounds the stalled-tree notice (`stalled_tree_notice_hours`, six hours by
-	// default, a decimal number of hours as `production_check_hours` is): when a tree this daemon
-	// runs has been quiet for longer than this and nothing of it is at work, the daemon tells the
-	// project's controller once for that tree, unless the tree waits by design (admit's
-	// tellStalledTrees, dispatch://INFRA-2560 R5). The quiet time and the work are what
-	// `record.QuietTrees` measures — the tree's own now less the newest movement of its root, of
-	// the issues under it the workflow still runs and of those issues' claims' steps — and it is
-	// the one measure both the admission pass and the
-	// state read, so a notice and a reported quiet time can never disagree. The pass that sends
-	// the notice is the admission pass (admit's tellStalledTrees), which reads this key on every
-	// pass it makes and tells the controller once for each stall: the root it names carries the
-	// movement it was told for, and the tree is told again only once it moves past that mark.
-	//
-	// No value turns the notice off: readHours refuses zero here as it does for every key in
-	// hours, and a deployment told about more trees than it wants to read raises the number, to
-	// 596 hours at most. Six is the default because a tree between two turns is quiet for minutes
-	// rather than hours, so a tree still quiet after six has stopped rather than paused.
-	StalledTreeNotice time.Duration
-	// WorkerSilence is how long a phase worker's last recorded step may be in the past before the
-	// daemon reads that worker as one nothing will prompt and sends it its phase's task again
-	// (`worker_silence_minutes`, thirty minutes by default): workflow.SilentPhaseWorker takes it as
-	// the bound it judges a worker that is up, between turns and holding no task by. The key is a
-	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
-	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
-	WorkerSilence time.Duration
-	// WorkerBackground is how long the background work a phase worker's own session reports may
-	// stand before the daemon tells that worker's architect of it (`worker_background_hours`,
-	// four hours by default). A worker whose session reports background work running is left
-	// alone by the silence repair above, because a bound cannot tell a worker with a
-	// forty-minute job from one whose job hung; this is the other half of that, and it sends
-	// nothing at all — the daemon names the worker to its architect once and the architect
-	// decides (internal/daemon's tellSilentPhaseWorkers, workflow's workerBackgroundStalled).
-	// The key is a number of hours because that bound is hours, and no deployment may set it at
-	// or under WorkerSilence (checkWorkerBackground).
-	WorkerBackground time.Duration
-	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
-	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
-	// open in a minute (`pod_update_rounds_per_minute`). Both are pointers because a file that
-	// leaves the key out asks for no limit at all, which no number says: there is no default to
-	// fall back on, and nil is how a sweep reads "open as many as the fleet needs".
-	PodUpdateMaxOpenRounds   *int
-	PodUpdateRoundsPerMinute *int
-	ReviewRoundCap           int
-	// ControllerWakeInterval is the period of the daemon's `tick` controller wake
-	// (`controller_wake_interval_seconds`, an hour by default); when a tick wakes the controller is
-	// admission's rule (admit.Admission.wakeController and its callers). The same tick runs the
-	// workflow's status repair (workflow.Engine.correctStatuses), so this period is also how long
-	// an issue's Dispatch status can stand wrong before the daemon puts it back: an operator who
-	// raises it to quiet the controller slows that repair by as much.
-	ControllerWakeInterval time.Duration
-	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
-	// the file says the daemon does.
-	ControllerLaunch ControllerLaunch
-	// Capabilities is the `capabilities` block; the zero value with none.
-	Capabilities Capabilities
-	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
-	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
-	WorkerBackends map[claim.Role]runtime.Backend
-	// RoleConfigFiles is `role_config_files`: the Oh My Pi settings overlays one role names in its
-	// PI_CONFIG_FILES and no other role does, by role, each after the overlays every role names
-	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
-	// leaves out names those alone. Nil while the file names none.
-	RoleConfigFiles map[claim.Role][]string
-	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
-	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
-	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
-	// on its own ladder's length (StallBackstopFor); nil while the file names none.
-	WorkerStallBackstops map[claim.Role]time.Duration
-	// StallLimits are the worker stall-watch numbers this daemon's own environment sets, which
-	// it passes on to every session it starts. They are no legion.yaml key: the daemon holds
-	// them because the floor under WorkerStallBackstops is computed from them.
-	StallLimits StallLimits
-	// RepositoryRenames is `repository_renames`: the repository pairs this deployment treats as
-	// one repository wherever a name is compared, because a repository moved while Legion's
-	// records keep the name each was written under. The zero value, which answers as
-	// strings.EqualFold does, while the file configures none.
-	RepositoryRenames ghrepo.Renames
-	// LeakCheck is `leak_check`, or leakguard.RepositoryVar and leakguard.ManifestVar in the
-	// daemon's environment, which the file's members override one by one: the repository the
-	// deployment's shared public leak check is read from and the check's manifest digest
-	// (leakguard.Manifest). The zero Setting is a deployment that runs no shared leak check of its
-	// own (resolveLeakCheck).
-	LeakCheck leakguard.Setting
-	// Hooks is `hooks`: the deployment's own prompts, each put in front of named roles every
-	// Every moves back of the moves it selects. DefaultHooks() while the file names no key, and
-	// empty where it writes `hooks: []`, which runs none. A `prompt_file` is resolved against
-	// this file's directory and kept as a path: boot reads the words (ReadHookPrompt).
-	Hooks []Hook
-	// Warnings are what the loader has to say to the operator and nothing the daemon runs on, in
-	// file order; empty for a file that raises none. One line names each key the file carries that
-	// this daemon accepts and reads nothing from (warnedKeys, readKeys), and one each place
-	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
-	// about rather than refused, since the deployment that writes it releases on its own schedule
-	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
-	// `legion start` logs each before any other work this boot does with the configuration, and
-	// `legion config check` prints each right after its OK line, so an operator reads the
-	// same sentence either way.
-	Warnings []string
+	OperatorTokenFile          string
+	StateTokenFile             string
+	EnvoyURL                   string
+	NatsURLs                   []string
+	EnvoyTokenFile             string
+	NatsNkeySeedFile           string
+	NatsDaemonNkeySeedFile     string
+	NatsDaemonServiceTokenFile string
+
+	DispatchURL                 string
+	DispatchTokenFile           string
+	DispatchTokenBroker         bool
+	DispatchTokenTransitionFile string
+	Projects                    map[string]Project
+	Gates                       Gates
+	GitHubApps                  GitHubApps
+	Linger                      time.Duration
+	ProductionCheckBound        time.Duration
+	PodUpdateGrace              time.Duration
+	StalledTreeNotice           time.Duration
+	WorkerSilence               time.Duration
+	WorkerBackground            time.Duration
+	PodUpdateMaxOpenRounds      *int
+	PodUpdateRoundsPerMinute    *int
+	ControllerWakeInterval      time.Duration
+	BlockerMergeEndsWait        bool
+	ControllerLaunch            ControllerLaunch
+	ControllerP0                bool
+	ControllerTurnBound         time.Duration
+	ControllerSessionMaxAge     time.Duration
+	Capabilities                Capabilities
+	RoleTypes                   []plan.Type
+	WorkerBackends              map[claim.Role]runtime.Backend
+	Answers                     *Answers
+	RoleConfigFiles             map[claim.Role][]string
+	Models                      []string
+	WorkerStallBackstops        map[claim.Role]time.Duration
+	StallLimits                 StallLimits
+	RepositoryRenames           ghrepo.Renames
+	PrepushRepositories         []string
+	LeakCheck                   leakguard.Setting
+	ConsumerNames               consumernames.Mode
+	Hooks                       []Hook
+	Warnings                    []string
 }
 
 const (
-	defaultPort         = 13370
-	defaultBind         = "127.0.0.1"
-	defaultAdmissionCap = 4
-	// defaultWorkerWakesPerMinute is `worker_wakes_per_minute`'s default. The burst's default is
-	// on the key table's own row for it (keytable.go's positiveKey), because that reader is the
-	// one that refuses a burst below 1; the rate is read on its own, since 0 is how an operator
-	// turns the pacing off.
-	defaultWorkerWakesPerMinute = 8
+	defaultPort                 = 13370
+	defaultBind                 = "127.0.0.1"
+	defaultAdmissionCap         = 4
+	defaultWorkerWakesPerMinute = 0
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
-	// maxTimerSeconds is the shipped bound on every duration key (config.ts MAX_TIMER_SECONDS):
-	// the largest whole number of seconds whose milliseconds fit a signed 32-bit timer. Go's
-	// timers are not so bounded; the bound is kept so a file one daemon accepts, the other
-	// accepts too.
+	DefaultGitHubGraphQLShare = 0.5
+	MinGitHubGraphQLShare     = 0.01
+
 	maxTimerSeconds = 2_147_483
-	// maxTimerMinutes is that same bound for a key written in minutes
-	// (runtime.kubernetes.idle_release, worker_silence_minutes, pod_update_grace_minutes),
-	// computed from it so the two cannot drift. A key in minutes needs a bound of its own for a
-	// second reason: the daemon turns it into a time.Duration (IdleReleaseConfig.Idle, Backstop),
-	// and an unbounded number of minutes multiplied by time.Minute wraps negative, which is an
-	// idle period every pod has already passed.
 	maxTimerMinutes = maxTimerSeconds / 60
 
-	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence): half an
-	// hour with no step from a phase worker that is up, between turns and holding no task is
-	// longer than any quiet wait a healthy worker takes of its own accord, and short enough that
-	// an issue whose worker lost its task waits minutes rather than a working day.
 	defaultWorkerSilence = 30 * time.Minute
-	// minWorkerSilence is the floor under `worker_silence_minutes` (checkWorkerSilence). It is a
-	// floor against the longest wait a healthy worker takes in which nothing crosses the wire,
-	// so that to the daemon it reads exactly like silence: the worker's own phase reminder. A
-	// worker that answers a reminder with a WAITING line is reminded again only after
-	// DEFAULT_STALL_LIMITS.waitingMs (`packages/pi-shared/src/stall-limits.ts`), 15 minutes, and
-	// records no step in between. A bound at or below that would have the daemon send a second
-	// task for work the worker already holds, to a worker whose own reminder is about to start a
-	// turn. 16 minutes is the first whole minute past it.
-	minWorkerSilence = 16 * time.Minute
+	minWorkerSilence     = 6 * time.Minute
 
-	// defaultWorkerBackground is `worker_background_hours`'s default (Config.WorkerBackground):
-	// four hours is several times the longest background-work hold the reading this work was
-	// filed for measured — two holds of about three quarters of an hour on one pod
-	// (dispatch://INFRA-3163) — so a job of the length a healthy worker runs is never named,
-	// and short enough that a job which hung is named while the working day it hung in lasts.
-	// It has no floor of its own: its floor is the silence bound the deployment sets
-	// (checkWorkerBackground).
 	defaultWorkerBackground = 4 * time.Hour
 
-	// defaultPodUpdateGrace is `pod_update_grace_minutes`'s default (Config.PodUpdateGrace):
-	// four of the seven roles held on the morning this bound was set answered within about ten
-	// minutes of the ask, so thirty minutes is three times that answer and still inside one tick
-	// of a roll (dispatch://INFRA-2981 R2).
 	defaultPodUpdateGrace = 30 * time.Minute
+
+	defaultControllerTurnBound     = 90 * time.Minute
+	defaultControllerSessionMaxAge = 72 * time.Hour
 )
 
-// tossedKeys are the settings that no longer exist, mapped to why. A file carrying one is refused
-// rather than ignored: an operator who sets one expects it to act, and the daemon has nothing that
-// would.
 var tossedKeys = map[string]string{
 	"worker_cap":                 "the running-worker cap no longer exists (LEGION-208 Requirement 8)",
 	"worker_idle_retire_seconds": `an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)`,
@@ -342,23 +175,16 @@ var tossedKeys = map[string]string{
 	"max_recursion_depth":        "no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 }
 
-// warnedKeys are the settings that no longer exist and that a file may carry all the same, mapped
-// to why setting one changes nothing and what to do instead. The daemon accepts the key, reads no
-// value from it, and warns: the reviewer's rule for this loader is that a refusal must close a
-// vulnerability, and a count nothing reads closes none, so refusing a boot over it would stop a
-// deployment for a word in a file. The refusal this key would otherwise carry is the warning's
-// own text (Config.Warnings, readKeys), which boot logs and `legion config check`
-// prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml, where review_round_cap is the one cap left that blocks a pull request (dispatch://INFRA-956 R4)",
-	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
-	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
+	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
+	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 }
 
-// migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
-// The text is kept exactly, including `worker_budget`'s pointer at `worker_cap`, which this loader
-// tosses in turn: an operator who hits the message searches for the same words, and the second
-// refusal names the cap's own fate.
 var migrationKeys = map[string]string{
 	"dispatch_mcp_url":  "dispatch_mcp_url was replaced by dispatch_url (the service base URL, no /mcp)",
 	"dispatch_project":  "dispatch_project was replaced by projects",
@@ -366,13 +192,11 @@ var migrationKeys = map[string]string{
 	"repos":             "repos was replaced by projects",
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
+	"roles":             "roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml",
 }
 
-// gatesMergeMessage is readGates' refusal of `gates.merge`.
 const gatesMergeMessage = "gates.merge is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
 
-// fileConfig holds the modelled keys as they were read: a pointer per key, so a key the file
-// leaves out is distinguishable from one it sets to a zero value.
 type fileConfig struct {
 	Project          *string
 	Port             *int
@@ -381,6 +205,8 @@ type fileConfig struct {
 	PostgresDSN      *string
 	StateDir         *string
 	AdmissionCap     *int
+	AdmissionP0Bound *int
+	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
@@ -388,68 +214,81 @@ type fileConfig struct {
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
 	Instructions     *string
+	PlanGuidance     *string
 	WorkerStreamPort *int
-	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
-	// key: 0 is a value an operator may set, and the count reader refuses it.
-	WorkerWakesPerMinute *int
-	OperatorTokenFile    *string
-	EnvoyURL             *string
-	NatsURLs             []string
-	EnvoyTokenFile       *string
-	NatsNkeySeedFile     *string
-	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
-	NatsDaemonNkeySeedFile *string
-	DispatchURL            *string
-	DispatchTokenFile      *string
-	Projects               map[string]Project
-	Gates                  *Gates
-	GitHubApps             *GitHubApps
-	Linger                 *time.Duration
-	ProductionCheckBound   *time.Duration
-	PodUpdateGrace         *time.Duration
-	StalledTreeNotice      *time.Duration
-	// WorkerSilence is `worker_silence_minutes` and WorkerBackground `worker_background_hours`,
-	// pointers as every other duration key here is: a file that leaves a key out is
-	// distinguishable from one that sets it, so resolve leaves the default standing for the
-	// first and carries the operator's number for the second.
-	WorkerSilence    *time.Duration
-	WorkerBackground *time.Duration
-	// PodUpdateMaxOpenRounds is `pod_update_max_open_rounds` and PodUpdateRoundsPerMinute
-	// `pod_update_rounds_per_minute`; each stays nil when the file leaves its key out, which is
-	// how resolve tells an absent key from a number and leaves Config's own pointer nil.
-	PodUpdateMaxOpenRounds   *int
-	PodUpdateRoundsPerMinute *int
-	ReviewRoundCap           *int
-	Controller               *string
-	Capabilities             *Capabilities
-	Durations                map[string]int
-	Counts                   map[string]int
-	WorkerBackends           map[claim.Role]runtime.Backend
-	RoleConfigFiles          map[claim.Role][]string
-	WorkerStallBackstops     map[claim.Role]time.Duration
-	RepositoryRenames        []ghrepo.Rename
-	LeakCheck                *fileLeakCheck
-	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
-	// DefaultHooks(), from one that writes the empty list, which runs no hook.
-	Hooks *[]Hook
-	// Warnings are the lines the file's keys raise, in file order (warnedKeys, readProjects).
-	Warnings []string
+
+	BlockerMergeEndsWait *bool
+
+	WorkerWakesPerMinute        *int
+	OperatorTokenFile           *string
+	StateTokenFile              *string
+	PrivateNameRulesFile        *string
+	EnvoyURL                    *string
+	NatsURLs                    []string
+	EnvoyTokenFile              *string
+	NatsNkeySeedFile            *string
+	GitBaseURL                  *string
+	GitCAFile                   *string
+	NatsDaemonNkeySeedFile      *string
+	NatsDaemonServiceTokenFile  *string
+	DispatchURL                 *string
+	DispatchTokenFile           *string
+	DispatchTokenBroker         *bool
+	DispatchTokenTransitionFile *string
+	Projects                    map[string]Project
+	Gates                       *Gates
+	GitHubApps                  *GitHubApps
+	Linger                      *time.Duration
+	ProductionCheckBound        *time.Duration
+	PodUpdateGrace              *time.Duration
+	StalledTreeNotice           *time.Duration
+	WorkerSilence               *time.Duration
+	WorkerBackground            *time.Duration
+	ControllerTurnBound         *time.Duration
+	ControllerSessionMaxAge     *time.Duration
+	PodUpdateMaxOpenRounds      *int
+	PodUpdateRoundsPerMinute    *int
+	Controller                  *string
+	ConsumerNames               *string
+	ControllerP0                *bool
+	Capabilities                *Capabilities
+	Durations                   map[string]int
+	Counts                      map[string]int
+	RoleTypes                   []plan.Type
+	WorkerBackends              map[claim.Role]runtime.Backend
+	Answers                     *answersFile
+	RoleConfigFiles             map[claim.Role][]string
+	Models                      []string
+	WorkerStallBackstops        map[claim.Role]time.Duration
+	RepositoryRenames           []ghrepo.Rename
+	LeakCheck                   *fileLeakCheck
+	GitHubGraphQLShare          *float64
+	Hooks                       *[]Hook
+	PrepushRepositories         []string
+	Warnings                    []string
 }
 
-// Load reads the daemon's complete runtime configuration, Warnings among it. App private-key
-// commands and secrets resolve only after the YAML's non-secret validation has passed.
+type loadPurpose uint8
+
+const (
+	loadRuntime loadPurpose = iota
+	loadValidation
+	loadLookup
+)
+
 func Load(path string, env func(string) string) (Config, error) {
-	return load(path, env, true)
+	return load(path, env, loadRuntime)
 }
 
-// LoadForValidation checks a configuration without executing its App private-key commands or
-// secrets reads, and answers its Warnings as Load does. It is the Go equivalent of the shipped
-// daemon's `legion config check` path.
 func LoadForValidation(path string, env func(string) string) (Config, error) {
-	return load(path, env, false)
+	return load(path, env, loadValidation)
 }
 
-func load(path string, env func(string) string, resolveAppKeys bool) (Config, error) {
+func LoadForLookup(path string, env func(string) string) (Config, error) {
+	return load(path, env, loadLookup)
+}
+
+func load(path string, env func(string) string, purpose loadPurpose) (Config, error) {
 	if env == nil {
 		env = os.Getenv
 	}
@@ -460,7 +299,7 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 	}
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
-		return Config{}, fmt.Errorf("parse %s: %w", path, err)
+		return Config{}, fmt.Errorf("parse %s: %s", path, yamlerr.Reason(err))
 	}
 
 	root, err := rootMapping(&document)
@@ -472,8 +311,18 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
-		return cfg, err
+	if err != nil {
+		return Config{}, err
+	}
+	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {
+		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
+			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
+		}
+	} else {
+		cfg.SourceDigest = sha256.Sum256(data)
+	}
+	if purpose != loadRuntime || file.GitHubApps == nil {
+		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
 	if err != nil {
@@ -483,7 +332,6 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 	return cfg, nil
 }
 
-// rootMapping returns the document's root mapping, or nil for an empty file.
 func rootMapping(document *yaml.Node) (*yaml.Node, error) {
 	if document.Kind == 0 || len(document.Content) == 0 {
 		return nil, nil
@@ -495,8 +343,6 @@ func rootMapping(document *yaml.Node) (*yaml.Node, error) {
 	return root, nil
 }
 
-// readKeys walks the top-level keys in file order, dispatching each modelled one through the key
-// table (keytable.go) and classifying the rest.
 func readKeys(root *yaml.Node) (fileConfig, error) {
 	file := fileConfig{Durations: map[string]int{}, Counts: map[string]int{}}
 	if root == nil {
@@ -510,12 +356,10 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 		case modelled:
 			err = descriptor.Read(value, key, &file)
 		case warnedKeys[key] != "":
-			// The value is read for nothing, so no shape of it is refused: the key changes
-			// nothing whatever it says.
 			file.Warnings = append(file.Warnings,
 				fmt.Sprintf("setting %s changes nothing: %s", key, warnedKeys[key]))
 		default:
-			err = classify(key)
+			err = classify(root.Content[i])
 		}
 		if err != nil {
 			return fileConfig{}, err
@@ -524,20 +368,78 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 	return file, nil
 }
 
-// classify refuses an unmodelled key, naming its class.
-func classify(key string) error {
+func classify(node *yaml.Node) error {
+	key := node.Value
 	if reason, ok := tossedKeys[key]; ok {
 		return fmt.Errorf("unknown key %s: %s", key, reason)
 	}
 	if message, ok := migrationKeys[key]; ok {
 		return errors.New(message)
 	}
+	if !keyShape(key) {
+		return errors.New(unknownKeyAt(node, ""))
+	}
 	return fmt.Errorf("unknown key %s", key)
 }
 
-// readRuntime reads `runtime`: the `tmux` scalar (no block), or a one-key mapping, `{kubernetes:
-// {...}}` or `{tmux: {...}}`, whose block it reads. A bare `kubernetes` scalar is refused: it
-// carries no block, and the block is the only source of what a pod needs.
+var keyGrammar = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+func keyShape(name string) bool {
+	return keyGrammar.MatchString(name) && !redact.TokenShaped(name)
+}
+
+func tokenShaped(name string) bool {
+	return redact.TokenShaped(name)
+}
+
+const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
+
+func unknownKeyAt(node *yaml.Node, under string) string {
+	if under == "" {
+		return fmt.Sprintf("unknown key at line %d, whose name has no key's shape (%s)", node.Line, keyShapeWords)
+	}
+	return fmt.Sprintf("unknown key at line %d under %s, whose name has no key's shape (%s)", node.Line, under, keyShapeWords)
+}
+
+func shapelessWord(place, want string) error {
+	return fmt.Errorf("%s has no key's shape (%s): it must be %s", place, keyShapeWords, want)
+}
+
+func lineOf(field string, node *yaml.Node) string {
+	return fmt.Sprintf("%s at line %d", field, node.Line)
+}
+
+func wordNamed(field, word string) string {
+	if keyShape(word) {
+		return field + " " + strconv.Quote(word)
+	}
+	return field
+}
+
+func entryNamed(field string, index int, word string) string {
+	if keyShape(word) {
+		return fmt.Sprintf("%s entry %q", field, word)
+	}
+	return fmt.Sprintf("%s entry %d", field, index+1)
+}
+
+var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
+
+func pathShape(path string) bool {
+	return pathWord.MatchString(path) && !tokenShaped(path)
+}
+
+func nameShape(name string) bool {
+	return keyShape(name) || roleWordShape(name)
+}
+
+func memberField(key, name, place string) string {
+	if place != "" {
+		return key + place
+	}
+	return key + "." + name
+}
+
 func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
 	if value.Tag == "!!null" {
 		return nil, nil, nil
@@ -566,7 +468,6 @@ func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
 	return nil, nil, shape
 }
 
-// readString reads a string key; nil for an unset one (absent from its mapping, or null).
 func readString(value *yaml.Node, key string) (*string, error) {
 	if value == nil || value.Tag == "!!null" {
 		return nil, nil
@@ -578,8 +479,17 @@ func readString(value *yaml.Node, key string) (*string, error) {
 	return &read, nil
 }
 
-// readNonEmptyString is a string key whose blank value is a refusal rather than an unset key
-// (the shipped `requireNonEmpty`, config.ts).
+func readBool(value *yaml.Node, key string) (*bool, error) {
+	if value == nil || value.Tag == "!!null" {
+		return nil, nil
+	}
+	var read bool
+	if value.Tag != "!!bool" || value.Decode(&read) != nil {
+		return nil, fmt.Errorf("%s must be true or false", key)
+	}
+	return &read, nil
+}
+
 func readNonEmptyString(value *yaml.Node, key string) (*string, error) {
 	read, err := readString(value, key)
 	if err != nil || read == nil {
@@ -591,7 +501,6 @@ func readNonEmptyString(value *yaml.Node, key string) (*string, error) {
 	return read, nil
 }
 
-// stringOf is a string key's value, "" when it is unset.
 func stringOf(value *yaml.Node, key string) (string, error) {
 	read, err := readString(value, key)
 	if err != nil || read == nil {
@@ -600,24 +509,17 @@ func stringOf(value *yaml.Node, key string) (string, error) {
 	return *read, nil
 }
 
-// cleanAbsolutePath is a path key's value, refused when it is relative or unclean, the empty
-// string (`instructions: ""`) among them: the daemon reads such a file at boot from wherever it
-// starts, where a relative path resolves against no directory of the operator's. A key written
-// with no value at all never reaches it, since describedMembers leaves a null member out and the
-// key then reads as unset. The `memory` block's `instructions` and a variant's read through it
-// alike, so the two keys answer one refusal.
 func cleanAbsolutePath(value *yaml.Node, key string) (string, error) {
 	path, err := stringOf(value, key)
 	if err != nil {
 		return "", err
 	}
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", fmt.Errorf("%s %q must be a clean absolute path: the daemon reads it at boot from wherever it starts", key, path)
+		return "", fmt.Errorf("%s must be a clean absolute path: the daemon reads it at boot from wherever it starts", key)
 	}
 	return path, nil
 }
 
-// optionalString is a string key a blank value refuses, "" when it is unset.
 func optionalString(value *yaml.Node, key string) (string, error) {
 	read, err := readNonEmptyString(value, key)
 	if err != nil || read == nil {
@@ -626,8 +528,6 @@ func optionalString(value *yaml.Node, key string) (string, error) {
 	return *read, nil
 }
 
-// requiredString is optionalString refusing an unset key: "<key> is required" and why, which
-// carries its own leading punctuation.
 func requiredString(value *yaml.Node, key, why string) (string, error) {
 	read, err := optionalString(value, key)
 	if err == nil && read == "" {
@@ -636,20 +536,18 @@ func requiredString(value *yaml.Node, key, why string) (string, error) {
 	return read, err
 }
 
-// unknownKeyError is describedMembers' refusal of a name the mapping may not carry.
-type unknownKeyError struct{ key, name string }
+type unknownKeyError struct {
+	key  string
+	node *yaml.Node
+}
 
-func (e unknownKeyError) Error() string { return fmt.Sprintf("unknown key %s.%s", e.key, e.name) }
+func (e unknownKeyError) Error() string {
+	if !keyShape(e.node.Value) {
+		return unknownKeyAt(e.node, e.key)
+	}
+	return fmt.Sprintf("unknown key %s.%s", e.key, e.node.Value)
+}
 
-// describedMembers returns a mapping's members by name, refusing a name it does not know or names
-// twice. A member whose value is null is left out, as an unset key. It is the one reader of a
-// mapping in the loader: group is the dotted path of one nestedKeys entry (keytable.go), whose
-// members are the names the mapping may carry, each with the line `legion config reference --json`
-// prints for it, so every nested key the loader accepts is described. key is the path this mapping
-// was reached by, which a refusal names, and which differs from group where a project key or a
-// sequence index stands in it. A group nestedKeys does not hold panics: it is a reader naming a
-// mapping the configuration reference does not know, which is a bug TestNoKeyBypassesTheKeyTable
-// catches, never a value.
 func describedMembers(value *yaml.Node, key, group string) (map[string]*yaml.Node, error) {
 	described, ok := nestedByPath[group]
 	if !ok {
@@ -660,7 +558,7 @@ func describedMembers(value *yaml.Node, key, group string) (map[string]*yaml.Nod
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		name, node := value.Content[i].Value, value.Content[i+1]
 		if !slices.ContainsFunc(described.Members, func(m member) bool { return m.Name == name }) {
-			return nil, unknownKeyError{key, name}
+			return nil, unknownKeyError{key, value.Content[i]}
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("%s names %s twice", key, name)
@@ -673,9 +571,6 @@ func describedMembers(value *yaml.Node, key, group string) (map[string]*yaml.Nod
 	return found, nil
 }
 
-// namesKey reports whether the mapping value names the key name, whatever value follows it. It
-// reads the mapping's own keys, since describedMembers leaves out a member whose value is null, so
-// a key written with nothing after it counts as named.
 func namesKey(value *yaml.Node, name string) bool {
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		if value.Content[i].Value == name {
@@ -685,39 +580,75 @@ func namesKey(value *yaml.Node, name string) bool {
 	return false
 }
 
-// readNatsURLs is `nats_urls`: valid URLs, in order, each once.
 func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
-	read, err := readStrings(value, key)
-	if err != nil || read == nil {
-		return read, err
+	if value.Tag == "!!null" {
+		return nil, nil
 	}
-	urls := make([]string, 0, len(read))
-	for _, raw := range read {
-		if _, err := endpointURL(raw, key); err != nil {
-			return nil, fmt.Errorf("%s entry %q%s", key, raw, strings.TrimPrefix(err.Error(), key))
+	if value.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s must be an array of non-empty strings", key)
+	}
+	flow := value.Style&yaml.FlowStyle != 0
+	read := make([]string, 0, len(value.Content))
+	urls := make([]string, 0, len(value.Content))
+	for index, item := range value.Content {
+		var raw string
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" || item.Decode(&raw) != nil || raw == "" {
+			return nil, fmt.Errorf("%s entry %d must be a non-empty string", key, index+1)
 		}
+		if flow && item.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) == 0 && strings.Contains(raw, "@") {
+			return nil, fmt.Errorf("%s entry %d carries a user name or password in an unquoted [...] list item; quote it, or write the list as a block list", key, index+1)
+		}
+		if strings.Contains(raw, ",") {
+			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, natsurl.CommaReason)
+		}
+		parsed, err := endpointURL(raw, key)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry %d%s", key, index+1, strings.TrimPrefix(err.Error(), key))
+		}
+		if why := natsurl.EntryRefusal(raw); why != "" {
+			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, why)
+		}
+		if !dialableAuthority(parsed) {
+			return nil, fmt.Errorf("%s entry %d cannot be read: its host and port are no address the NATS client can dial; write an IPv6 host in brackets ([::1]:4222), and a port from 1 to 65535 or none", key, index+1)
+		}
+		read = append(read, raw)
 		if !slices.Contains(urls, raw) {
 			urls = append(urls, raw)
 		}
 	}
+	for index := 1; index < len(read); index++ {
+		if websocketURL(read[index]) != websocketURL(read[0]) {
+			return nil, fmt.Errorf("%s entry %d cannot be read: the list mixes websocket (ws, wss) and other (nats, tls) schemes, which the NATS client refuses; list servers of one kind", key, index+1)
+		}
+	}
+	if _, position, why := natsurl.Check(read); why != "" {
+		return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, position, why)
+	}
 	return urls, nil
 }
 
-// dispatchBase is `dispatch_url`: a base URL, never its clients' `/mcp` endpoint, which the clients
-// append themselves (the shipped `requireNoMcpSuffix`, config.ts). A trailing slash is gone
-// by then, so `/mcp/` is caught too. Its scheme must be http or https: anything else — a typo such
-// as `htp` — is a misconfiguration `legion config check` should catch now, rather than reaching the
-// daemon's HTTP client as "unsupported protocol scheme", which the boot's readiness gate would
-// otherwise wait out forever as if Dispatch were merely unreachable (LEGION-580).
+func dialableAuthority(parsed *url.URL) bool {
+	authority, port := strings.TrimSuffix(parsed.Host, ":"), parsed.Port()
+	if port == "" {
+		authority += ":4222"
+	}
+	if _, _, err := net.SplitHostPort(authority); err != nil {
+		return false
+	}
+	if port == "" {
+		return true
+	}
+	number, err := strconv.Atoi(port)
+	return err == nil && number >= 1 && number <= 65535
+}
+
+func websocketURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && (strings.EqualFold(parsed.Scheme, "ws") || strings.EqualFold(parsed.Scheme, "wss"))
+}
+
 func dispatchBase(value, key string) (string, error) {
-	parsed, err := validURL(value, key)
-	if err != nil {
-		return "", err
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", fmt.Errorf("%s must be http or https, not %q", key, parsed.Scheme)
-	}
-	base, err := trimmedBase(parsed, key)
+	base, err := httpBase(value, key)
 	if err != nil {
 		return "", err
 	}
@@ -727,8 +658,20 @@ func dispatchBase(value, key string) (string, error) {
 	return base, nil
 }
 
-// readStrings reads a sequence of non-empty strings, in order and with repeats — the shipped
-// `readArgv` (config.ts); a caller that wants a set dedupes it.
+func httpBase(value, key string) (string, error) {
+	parsed, err := validURL(value, key)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		if !keyShape(parsed.Scheme) {
+			return "", shapelessWord(key+"'s scheme", "http or https")
+		}
+		return "", fmt.Errorf("%s must be http or https, not %q", key, parsed.Scheme)
+	}
+	return trimmedBase(parsed, key)
+}
+
 func readStrings(value *yaml.Node, key string) ([]string, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -748,70 +691,66 @@ func readStrings(value *yaml.Node, key string) ([]string, error) {
 	return read, nil
 }
 
-// readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane's XDG home
-// is the daemon's isolated one: the secrets client finds no secretsd config there, and sops no age
-// identity — and handing a pane that identity would hand every pane every agent-tier secret on the
-// box. A provider key is named in provider_keys instead, and reaches OMP as a daemon-held file.
 func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	prefix, err := readStrings(value, key)
 	if err != nil || len(prefix) == 0 {
 		return prefix, err
 	}
 	if filepath.Base(prefix[0]) == "secrets" {
-		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`)
+		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`)
 	}
 	return prefix, nil
 }
 
-// envVarName is a name a shell accepts as a variable: what a provider key becomes in OMP's
-// environment, and a single argv word for `secrets get`, never a command line.
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// envNameRule is the refusal's words for a name envVarName does not match.
 const envNameRule = "must be an environment variable name (letters, digits, and underscores, not starting with a digit)"
 
-// spendAttributesRule is the refusal's words for an operator value of
-// runtime.SpendAttributesVariable that runtime.SpendAttributesRefusal refuses: one malformed
-// member is caught by the detector's caller with an empty hand, so it costs the launch the whole
-// variable. The two readers of that value (readPodEnv, readPaneEnv) share this clause and keep
-// their own verb before it, so each refusal reads as its own configuration key's sentence.
+func envNameRefusal(key string, entry int) error {
+	return fmt.Errorf("%s entry %d: its key %s", key, entry, envNameRule)
+}
+
+var providerVarName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+const providerVarRule = "must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)"
+
+func providerVarNamed(env string, entry int) string {
+	if tokenShaped(env) {
+		return fmt.Sprintf("the variable of entry %d", entry)
+	}
+	return env
+}
+
 const spendAttributesRule = "a value the agent's OpenTelemetry detector would throw on, which costs the launch every attribute of the variable, the operator's own among them"
 
-// ProviderKey is one `provider_keys` entry: Env, the variable Oh My Pi reads (GEMINI_API_KEY), and
-// where its value is held in this deployment, named apart because a deployment names its secrets per
-// environment while the provider's variable is fixed. Secret is the key that holds it
-// (GEMINI_API_KEY_TESTS) — a secretsd key under tmux, a key of the providers Secret under
-// kubernetes — or File, set instead when the entry's value is `file:/abs/path`: the file the daemon
-// reads the value from at boot, under tmux alone. Exactly one of the two is set.
+func spendAttributesRefusal(value string) string {
+	for index, member := range strings.Split(value, ",") {
+		why := runtime.SpendAttributesRefusal(member)
+		if why == "" {
+			continue
+		}
+		rest := strings.TrimPrefix(why, "its member ")
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return fmt.Sprintf("its member %d is one the detector throws on", index+1)
+		}
+		return fmt.Sprintf("its member %d%s", index+1, strings.TrimPrefix(rest, quoted))
+	}
+	return ""
+}
+
 type ProviderKey struct {
 	Env    string
 	Secret string
 	File   string
 }
 
-// providerKeyFilePrefix marks a `provider_keys` value that names a file rather than a key.
 const providerKeyFilePrefix = "file:"
 
-// providerKeysShape is the refusal for anything but the mapping.
 const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
-// paneGitHubEnv are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
-// sandbox runtime's ghAgentEnv): LEGION_GH_OWNERS_DIR, the role's gh bundle (one directory of gh
-// files per owner of the project), GH_CONFIG_DIR, its issue's owner's directory, LEGION_GH_PATH,
-// the real gh the `legion gh` wrapper runs, and GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the
-// empty string so nothing outranks the files. Each runtime's runtimeOwned holds the six and refuses
-// a provider key named for one — tmux at its construction, after boot has read every provider key
-// from secretsd, kubernetes in CheckPod — so the loader refuses it first, where `legion config
-// check` sees it: the shim refuses to start over a provider key its own environment
-// already names, an empty value included (shim.ReadProviderEnv, LEGION-186), so such a key would
-// stop every pane.
-var paneGitHubEnv = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
+var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
 
-// readProviderKeys is `provider_keys`: a mapping of the variable OMP reads to the key that holds
-// it, both sides environment variable names, or to `file:` and the absolute path of the file that
-// holds it, in file order. A variable named twice is refused rather than one entry silently
-// winning, as is one the daemon sets on every pane itself. Which runtime reads a file is resolve's
-// to check (checkProviderKeyFiles).
 func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -820,36 +759,40 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		return nil, errors.New(providerKeysShape)
 	}
 	keys := []ProviderKey{}
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		envNode, secretNode := value.Content[i], value.Content[i+1]
-		env := envNode.Value
-		if envNode.Kind != yaml.ScalarNode || !envVarName.MatchString(env) {
-			return nil, fmt.Errorf("%s key %q (the variable OMP reads) %s", key, env, envNameRule)
+		env, entry := envNode.Value, i/2+1
+		if envNode.Kind != yaml.ScalarNode || !providerVarName.MatchString(env) {
+			return nil, fmt.Errorf("%s entry %d: its key (the variable OMP reads) %s", key, entry, providerVarRule)
 		}
+		named := providerVarNamed(env, entry)
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
-			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, env)
+			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
-		if slices.Contains(paneGitHubEnv, env) {
+		if slices.Contains(PaneGitHubNames, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
-		if seen[env] {
+		if earlier, twice := seen[env]; twice {
+			if tokenShaped(env) {
+				return nil, fmt.Errorf("%s entry %d names the variable entry %d names: a variable is named once", key, entry, earlier)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, env)
 		}
-		seen[env] = true
+		seen[env] = entry
 		var secret string
 		if secretNode.Kind != yaml.ScalarNode || secretNode.Decode(&secret) != nil {
-			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, env)
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, named)
 		}
 		if path, isFile := strings.CutPrefix(secret, providerKeyFilePrefix); isFile {
 			if !filepath.IsAbs(path) {
-				return nil, fmt.Errorf("%s value %q for %s names a file by a path that is not absolute; write %s/abs/path", key, secret, env, providerKeyFilePrefix)
+				return nil, fmt.Errorf("%s value for %s names a file by a path that is not absolute; write %s/abs/path", key, named, providerKeyFilePrefix)
 			}
 			keys = append(keys, ProviderKey{Env: env, File: filepath.Clean(path)})
 			continue
 		}
 		if !envVarName.MatchString(secret) {
-			return nil, fmt.Errorf("%s value %q for %s (the key that holds it) %s, or %s and an absolute path", key, secret, env, envNameRule, providerKeyFilePrefix)
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) %s, or %s and an absolute path", key, named, envNameRule, providerKeyFilePrefix)
 		}
 		keys = append(keys, ProviderKey{Env: env, Secret: secret})
 	}
@@ -867,43 +810,14 @@ func readInt(value *yaml.Node, key string) (*int, error) {
 	return &read, nil
 }
 
-// readHours is a key in hours (`linger_hours`, `production_check_hours`,
-// `worker_background_hours`, `stalled_tree_notice_hours`): a positive number of hours, a
-// decimal among them (0.3 is 18 minutes), bounded as the shipped key is, by the timer bound in
-// whole hours (config.ts MAX_TIMER_HOURS). A value too small to be a nanosecond is refused, never
-// read as zero: the engine arms the deadline it is given, so a zero would close a finished tree
-// at once and take its workspace with it, bound a check before its first look, or tell a
-// project's controller about every tree of it that is between two turns.
 func readHours(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Hour, maxTimerSeconds/3600)
 }
 
-// readMinutes is readHours' twin for a key written in minutes (`worker_silence_minutes`,
-// `pod_update_grace_minutes`): a positive number of minutes, a decimal among them, bounded by the
-// timer bound in whole minutes (maxTimerMinutes), and nil for a key the file writes with no value
-// at all.
-//
-// Why these keys are in minutes where readHours' keys are in hours: their bounds are tens of
-// minutes. In hours an operator writes half an hour as 0.5, and a key whose values are written as
-// fractions is a key whose floor gets read as a number of hours: worker_silence_minutes' 16-minute
-// floor would be 0.2666… there, which neither the file nor a refusal naming it could state
-// plainly, and 0.5 meant as half an hour is half a minute to a reader of such a key. The unit an
-// operator will write the bound in is therefore the unit the key takes.
-//
-// A value too small to hold a nanosecond is refused exactly as a non-positive one is, never read
-// as zero: a bound of zero or less is the repair switched off (workflow.SilentPhaseWorker names
-// no worker silent under one), so a value that rounded to zero would leave that deployment with
-// no silence repair at all while its file read as though it had set one. An update round with a
-// bound of zero would replace its pod at the tick that opens it, before any role read the ask.
 func readMinutes(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Minute, maxTimerMinutes)
 }
 
-// readUnit is the body readHours and readMinutes share, for a key written as a number of unit
-// and bounded at most of them: a positive number, a decimal among them, refused above most and
-// refused when it is too small to hold a nanosecond of unit, and nil for a key the file writes
-// with no value at all. It is one function because the two keys differ in nothing but their unit
-// and their bound, and because the refusals a test compares whole are then written once.
 func readUnit(value *yaml.Node, key string, unit time.Duration, most int) (*time.Duration, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -925,19 +839,52 @@ func readUnit(value *yaml.Node, key string, unit time.Duration, most int) (*time
 	return &duration, nil
 }
 
-// validURL is the shipped `validateUrl` (config.ts) for the URLs this daemon dials or
-// hands out: a scheme and a host, or the key is refused.
+func readMinutesOrOff(value *yaml.Node, key string) (*time.Duration, error) {
+	return readUnitOrOff(value, key, time.Minute, maxTimerMinutes)
+}
+
+func readHoursOrOff(value *yaml.Node, key string) (*time.Duration, error) {
+	return readUnitOrOff(value, key, time.Hour, maxTimerSeconds/3600)
+}
+
+func readUnitOrOff(value *yaml.Node, key string, unit time.Duration, most int) (*time.Duration, error) {
+	var read float64
+	if (value.Tag == "!!int" || value.Tag == "!!float") && value.Decode(&read) == nil && read == 0 {
+		off := time.Duration(0)
+		return &off, nil
+	}
+	duration, err := readUnit(value, key, unit, most)
+	if err != nil {
+		return nil, fmt.Errorf("%w, or 0 to turn the rule off", err)
+	}
+	return duration, nil
+}
+
+func readShare(value *yaml.Node, key string) (*float64, error) {
+	if value.Tag == "!!null" {
+		return nil, nil
+	}
+	var read float64
+	if (value.Tag != "!!int" && value.Tag != "!!float") || value.Decode(&read) != nil {
+		return nil, fmt.Errorf("%s must be a number", key)
+	}
+	if math.IsNaN(read) || math.IsInf(read, 0) || read < MinGitHubGraphQLShare || read > 1 {
+		return nil, fmt.Errorf("%s must be at least %v and at most 1", key, MinGitHubGraphQLShare)
+	}
+	return &read, nil
+}
+
 func validURL(value, key string) (*url.URL, error) {
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return nil, fmt.Errorf("%s must be a valid URL", key)
 	}
+	if natsurl.UserinfoPastHost(parsed) {
+		return nil, fmt.Errorf("%s cannot be read: %s", key, natsurl.UserinfoPastHostReason)
+	}
 	return parsed, nil
 }
 
-// endpointURL is validURL for a URL that names an endpoint, never a request: NATS and Envoy
-// credentials belong in URL userinfo or a secret, not in a query that would reach a pod's
-// environment and any diagnostic that names it. An endpoint path remains valid.
 func endpointURL(value, key string) (*url.URL, error) {
 	parsed, err := validURL(value, key)
 	if err != nil {
@@ -956,8 +903,6 @@ func noQueryOrFragment(parsed *url.URL, key string) error {
 	return nil
 }
 
-// baseURL is the shipped `normalizeBaseUrl` (config.ts): a URL a path is appended to, so
-// a query or fragment is refused and trailing slashes are dropped.
 func baseURL(value, key string) (string, error) {
 	parsed, err := validURL(value, key)
 	if err != nil {
@@ -966,9 +911,6 @@ func baseURL(value, key string) (string, error) {
 	return trimmedBase(parsed, key)
 }
 
-// trimmedBase is baseURL's own normalization, on an already-validated URL: a query or fragment is
-// refused and trailing slashes are dropped. dispatchBase shares it after its own scheme check,
-// which must read the parsed URL's Scheme directly rather than re-parsing a normalized string.
 func trimmedBase(parsed *url.URL, key string) (string, error) {
 	if err := noQueryOrFragment(parsed, key); err != nil {
 		return "", err
@@ -976,7 +918,6 @@ func trimmedBase(parsed *url.URL, key string) (string, error) {
 	return strings.TrimRight(parsed.String(), "/"), nil
 }
 
-// underConfig resolves a path key against the directory of the file that set it.
 func underConfig(path, configDir string) string {
 	if filepath.IsAbs(path) {
 		return path
@@ -984,44 +925,69 @@ func underConfig(path, configDir string) string {
 	return filepath.Join(configDir, path)
 }
 
-// resolve applies the environment and the defaults, and validates what the daemon cannot start
-// without. Where a key has both a file and an environment source, the file wins, as it does in
-// the shipped loader. configDir is the directory of the file the keys came from: a relative
-// path in it is relative to the file, never to the cwd a command was launched from.
 func resolve(file fileConfig, env func(string) string, configDir string) (Config, error) {
 	cfg := Config{
-		Port:                 defaultPort,
-		Bind:                 defaultBind,
-		Runtime:              Runtime{Name: defaultRuntimeName},
-		AdmissionCap:         defaultAdmissionCap,
-		WorkerWakesPerMinute: defaultWorkerWakesPerMinute,
-		EnvoyURL:             defaultEnvoyURL,
-		Gates:                Gates{Design: DesignGateRootIssues.Steps()},
-		Linger:               72 * time.Hour,
-		ProductionCheckBound: 336 * time.Hour,
-		PodUpdateGrace:       defaultPodUpdateGrace,
-		StalledTreeNotice:    6 * time.Hour,
-		WorkerSilence:        defaultWorkerSilence,
-		WorkerBackground:     defaultWorkerBackground,
-		ReviewRoundCap:       3,
-		Warnings:             file.Warnings,
+		Port:                    defaultPort,
+		Bind:                    defaultBind,
+		Runtime:                 Runtime{Name: defaultRuntimeName},
+		AdmissionCap:            defaultAdmissionCap,
+		WorkerWakesPerMinute:    defaultWorkerWakesPerMinute,
+		GitHubGraphQLShare:      DefaultGitHubGraphQLShare,
+		EnvoyURL:                defaultEnvoyURL,
+		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
+		Linger:                  72 * time.Hour,
+		ProductionCheckBound:    336 * time.Hour,
+		PodUpdateGrace:          defaultPodUpdateGrace,
+		StalledTreeNotice:       6 * time.Hour,
+		WorkerSilence:           defaultWorkerSilence,
+		WorkerBackground:        defaultWorkerBackground,
+		ControllerTurnBound:     defaultControllerTurnBound,
+		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
+		Warnings:                file.Warnings,
 	}
 	if file.Project == nil || strings.TrimSpace(*file.Project) == "" {
 		return Config{}, errors.New("project is required")
+	}
+	if err := CheckProjectKey(*file.Project); err != nil {
+		return Config{}, err
 	}
 	cfg.Project = *file.Project
 
 	if file.StateDir == nil || strings.TrimSpace(*file.StateDir) == "" {
 		return Config{}, errors.New("state_dir is required")
 	}
-	cfg.StateDir = underConfig(*file.StateDir, configDir)
+	absolute, err := filepath.Abs(underConfig(*file.StateDir, configDir))
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve state_dir: %w", err)
+	}
+	if strings.ContainsAny(absolute, "\n\r") {
+		return Config{}, errors.New("state_dir, as the daemon resolves it, holds a line break, which a state directory may not hold: under tmux the working copy line every phase task opens with names a workspace directory under it and ends at its line break")
+	}
+	if root := workspace.WorkspaceRoot(absolute); root == workspace.VirtualRoot || strings.HasPrefix(root, workspace.VirtualRoot+string(filepath.Separator)) {
+		return Config{}, fmt.Errorf("state_dir %s lays its workspaces out at %s, under %s, where every workspace is read as a virtual-mode pod's", absolute, root, workspace.VirtualRoot)
+	}
+	cfg.StateDir = absolute
 
 	cfg.PostgresDSN = env("LEGION_POSTGRES_DSN")
+	postgresKey := "LEGION_POSTGRES_DSN"
 	if file.PostgresDSN != nil {
-		cfg.PostgresDSN = *file.PostgresDSN
+		cfg.PostgresDSN, postgresKey = *file.PostgresDSN, "postgres_dsn"
 	}
 	if strings.TrimSpace(cfg.PostgresDSN) == "" {
 		return Config{}, errors.New("postgres_dsn is required (or set LEGION_POSTGRES_DSN)")
+	}
+	if err := pgdsn.Refusal(postgresKey, cfg.PostgresDSN); err != nil {
+		return Config{}, err
+	}
+
+	if named := env(leakguard.RulesFileVar); named != "" {
+		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = named, leakguard.RulesFileVar
+	}
+	if file.PrivateNameRulesFile != nil {
+		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
+	}
+	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
+		return Config{}, err
 	}
 
 	if file.Port != nil {
@@ -1043,14 +1009,22 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		}
 		cfg.AdvertiseHost = *file.AdvertiseHost
 	}
+	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
 
 	if file.Kubernetes != nil {
 		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
 			return Config{}, err
 		}
 	}
-	cfg.Runtime.Tmux = resolveTmux(file.Tmux, configDir)
+	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
+		return Config{}, err
+	}
 	if err := checkProviderKeyFiles(file); err != nil {
+		return Config{}, err
+	}
+	if err := checkTmuxProviderKeyNames(file); err != nil {
 		return Config{}, err
 	}
 
@@ -1067,14 +1041,35 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.AdmissionCap < 1 {
 		return Config{}, errors.New("admission_cap must be a positive integer")
 	}
+	if file.AdmissionP0Bound != nil {
+		if !store.ValidP0Bound(*file.AdmissionP0Bound) {
+			return Config{}, fmt.Errorf("admission_p0_bound must be %s, or left out for no bound", store.P0BoundRange)
+		}
+		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
+	}
+	cfg.FactScope = FactScopeTree
+	if file.FactScope != nil {
+		if *file.FactScope != FactScopeTree && *file.FactScope != FactScopeSerial {
+			return Config{}, fmt.Errorf("fact_scope must be %s or %s (got %q)", FactScopeTree, FactScopeSerial, *file.FactScope)
+		}
+		cfg.FactScope = *file.FactScope
+	}
 
 	if file.WorkerWakesPerMinute != nil {
 		cfg.WorkerWakesPerMinute = *file.WorkerWakesPerMinute
 	}
-	// 0 is the pacing off, which is why the rate's row names no positive default: that reader
-	// refuses it.
 	if cfg.WorkerWakesPerMinute < 0 {
 		return Config{}, errors.New("worker_wakes_per_minute must be 0 (the pacing off) or a positive integer")
+	}
+	if file.ControllerTurnBound != nil {
+		cfg.ControllerTurnBound = *file.ControllerTurnBound
+	}
+	if file.ControllerSessionMaxAge != nil {
+		cfg.ControllerSessionMaxAge = *file.ControllerSessionMaxAge
+	}
+
+	if file.GitHubGraphQLShare != nil {
+		cfg.GitHubGraphQLShare = *file.GitHubGraphQLShare
 	}
 
 	if err := resolveStage2(file, configDir, &cfg); err != nil {
@@ -1083,9 +1078,12 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveStage3(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	cfg.RoleTypes = file.RoleTypes
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	resolveControllerP0(file, &cfg)
+	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1093,7 +1091,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
-	cfg.RoleConfigFiles = file.RoleConfigFiles
+	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1102,9 +1100,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	if err := checkWorkerSilence(cfg); err != nil {
-		return Config{}, err
-	}
-	if err := checkWorkerBackground(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkMemory(cfg); err != nil {
@@ -1116,23 +1111,27 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRepositoryRenames(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	cfg.PrepushRepositories = file.PrepushRepositories
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
+		return Config{}, err
+	}
+	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
 	}
+	if err := resolveAnswers(file, configDir, &cfg); err != nil {
+		return Config{}, err
+	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
+	if err := checkDeploymentRoleKeys(cfg); err != nil {
+		return Config{}, err
+	}
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
 		}
-		// The floor is the pod's lease release: a role's shim waits for its CodeGraph warm-up to
-		// release its lease on the issue volume inside the pod's terminationGracePeriodSeconds,
-		// which is this key (the launcher passes it the shim as --stop-grace), and the whole stop
-		// fits only from shim.MinStopGrace up; a smaller grace would have the launcher kill the
-		// shim with the lease held. Kubernetes-only: the tmux runtime passes its shims neither
-		// --stop-grace nor --warm-codegraph, and the daemon warms tmux workspaces itself.
 		if cfg.WorkerStopTimeout < shim.MinStopGrace {
 			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
 				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
@@ -1142,13 +1141,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	return cfg, nil
 }
 
-// resolveControllerLaunch settles `controller`: the operator's launch unless the file names the
-// daemon's — an Agent Sandbox pod of its own under kubernetes (which already requires Dispatch), a
-// pane in a window of its own under tmux, where the controller's Dispatch is dispatch_url, so the
-// daemon's launch needs it. runtime.kubernetes.resources.controller sizes that pod, so the
-// operator's launch refuses the key wherever the file names it, an entry setting no field included,
-// rather than read a key that sizes nothing. The file's own block is read: the settled one holds
-// the controller's default reservation whether or not the file named it.
 func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	cfg.ControllerLaunch = ControllerLaunchOperator
 	if file.Controller != nil {
@@ -1160,87 +1152,106 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 			}
 			cfg.ControllerLaunch = launch
 		default:
+			if !keyShape(*file.Controller) {
+				return shapelessWord("controller", "'operator' or 'daemon'")
+			}
 			return fmt.Errorf("controller must be 'operator' or 'daemon' (got %q)", *file.Controller)
 		}
 	}
 	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.controllerNamed {
 		return errors.New("runtime.kubernetes.resources.controller sizes the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
 	}
+	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.ControllerServiceAccount != "" {
+		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
+	}
 	return nil
 }
 
-// checkProviderKeyFiles refuses a `provider_keys` entry naming a file (`file:/abs/path`) under
-// runtime kubernetes: there a provider key is a key of the providers Secret, which every pod mounts,
-// and a file on the daemon's own disk reaches no pod.
+func resolveConsumerNames(file fileConfig, cfg *Config) error {
+	if file.ConsumerNames == nil {
+		cfg.ConsumerNames = consumernames.ModeFixed
+		return nil
+	}
+	raw := *file.ConsumerNames
+	mode, err := consumernames.ParseMode(raw)
+	if raw == "" || err != nil {
+		return fmt.Errorf("consumer_names must be 'fixed' or 'fresh' (got %q)", raw)
+	}
+	cfg.ConsumerNames = mode
+	return nil
+}
+
+const controllerP0WithoutBroker = "setting controller_p0 changes nothing while dispatch_token_broker is not true: Dispatch lets the controller make work P0 only with a broker credential that proves the controller's session, and the daemon publishes that session only under dispatch_token_broker"
+
+func resolveControllerP0(file fileConfig, cfg *Config) {
+	cfg.ControllerP0 = file.ControllerP0 != nil && *file.ControllerP0
+	if cfg.ControllerP0 && !cfg.DispatchTokenBroker {
+		cfg.Warnings = append(cfg.Warnings, controllerP0WithoutBroker)
+	}
+}
+
 func checkProviderKeyFiles(file fileConfig) error {
 	if file.Kubernetes == nil {
 		return nil
 	}
-	for _, key := range file.ProviderKeys {
+	for index, key := range file.ProviderKeys {
 		if key.File != "" {
-			return fmt.Errorf("provider_keys.%s names the file %s, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", key.Env, key.File)
+			field := "provider_keys." + key.Env
+			if tokenShaped(key.Env) {
+				field = fmt.Sprintf("provider_keys entry %d", index+1)
+			}
+			return fmt.Errorf("%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", field)
 		}
 	}
 	return nil
 }
 
-// checkSlackChannels refuses a project's slack_channels unless the daemon launches the
-// controller (`controller: daemon`) enrolled with the secrets broker
-// (`runtime.kubernetes.agent_secrets`): the controller answers a mention with slack_post, whose
-// bot token, LEGION_SLACK_BOT_TOKEN, is a shared agent secret the broker grants a session with a
-// broker identity, which that enrollment gives the controller. Anywhere else the controller would
-// hear mentions it could never answer. Projects are checked in key order, so the refusal names the
-// same one every load.
+func checkTmuxProviderKeyNames(file fileConfig) error {
+	if file.Kubernetes != nil {
+		return nil
+	}
+	for _, key := range file.ProviderKeys {
+		if why := runtime.PaneVariableRefusal(key.Env, ""); why != "" {
+			return fmt.Errorf("provider_keys names %s: %s", key.Env, why)
+		}
+	}
+	return nil
+}
+
 func checkSlackChannels(cfg Config) error {
 	if cfg.ControllerLaunch == ControllerLaunchDaemon && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets != nil {
 		return nil
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		if len(cfg.Projects[key].SlackChannels) > 0 {
-			return fmt.Errorf("projects.%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", key)
+			return fmt.Errorf("%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", projectField(key, cfg.Projects[key]))
 		}
 	}
 	return nil
 }
 
-// checkWorkerSilence refuses a `worker_silence_minutes` under the floor every deployment shares
-// (minWorkerSilence, whose comment holds the wait the floor is reckoned from), in the
-// register checkStallBackstops refuses a backstop bound in: the key, the value it read and the
-// floor, since the operator's own number is the only one of the three in the file being read.
-// The default is above the floor, so a file that names the key nowhere is refused nothing, and a
-// value exactly at the floor is taken.
+func durationShown(d time.Duration, name string) string {
+	if text := d.String(); !tokenShaped(text) {
+		return text
+	}
+	return name
+}
+
+func keyWithDuration(key string, d time.Duration) string {
+	if text := d.String(); !tokenShaped(text) {
+		return key + " (" + text + ")"
+	}
+	return key
+}
+
 func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("worker_silence_minutes (%s) is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
-		cfg.WorkerSilence, minWorkerSilence)
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
+		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 
-// checkWorkerBackground refuses a `worker_background_hours` at or under `worker_silence_minutes`.
-// The floor is a relation rather than a number, so the refusal names both keys and both values:
-// which of the two the operator must move is theirs to choose, and neither number means anything
-// without the other.
-//
-// Under the silence bound the telling would be about a background job that has barely begun, and
-// it would race the silence repair of the same worker: the one sweep reads both bounds over one
-// claim (internal/daemon's tellSilentPhaseWorkers), so a worker whose session reports background
-// work would be named to its architect in the same minute the repair would otherwise have left
-// it alone for. Both defaults hold the relation (four hours against half an hour), so a file
-// that names neither key is refused nothing.
-func checkWorkerBackground(cfg Config) error {
-	if cfg.WorkerBackground > cfg.WorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("worker_background_hours (%s) is at or below worker_silence_minutes (%s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		cfg.WorkerBackground, cfg.WorkerSilence)
-}
-
-// resolveStage2 settles the keys Stage 2 models. Each is read from the file alone: the shipped
-// loader's environment twins (`LEGION_DAEMON_URL`, `ENVOY_NATS_URL`, `LEGION_WORKER_*_SECONDS`, …)
-// are not read, because a daemon started from inside a Legion pane inherits that pane's values for
-// exactly those names (resolveDaemonConfig's daemon_url rule in config.ts is the shipped loader
-// working around it).
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	cfg.DaemonURL = fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
 	if file.DaemonURL != nil {
@@ -1258,6 +1269,11 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	cfg.ProviderKeys = file.ProviderKeys
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
+		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
+	}
+	if file.PlanGuidance != nil {
+		cfg.PlanGuidancePath = underConfig(*file.PlanGuidance, configDir)
+		cfg.planGuidanceUnshaped = !pathShape(*file.PlanGuidance)
 	}
 
 	switch {
@@ -1279,20 +1295,11 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		return fmt.Errorf("worker_stream_port must differ from port (both %d)", cfg.Port)
 	}
 
-	// Every positive-integer key, each onto the field its own row names (keytable.go's
-	// positiveKey): the number the file carries, or that row's default where it carries none.
 	for _, row := range topLevelKeys {
 		if row.Positive != nil {
 			row.Positive.resolve(row.Name, file, cfg)
 		}
 	}
-	// The registration deadline is one timer for the product, so each factor fitting is not
-	// enough (resolveDaemonConfig in config.ts). The product is judged by dividing the bound
-	// rather than by multiplying the two: the timeout carries the timer bound, but a count
-	// carries none of its own, and `9223372036854775807` intervals multiplied by it wraps to a
-	// negative number of seconds, which is at most anything. Dividing refuses exactly what
-	// multiplying refuses wherever multiplying holds — for whole seconds of 1 or more,
-	// seconds × intervals > bound is intervals > bound / seconds.
 	seconds := int64(cfg.WorkerBootTimeout / time.Second)
 	if int64(cfg.WorkerBootRegistrationDeadlineIntervals) > maxTimerSeconds/seconds {
 		return fmt.Errorf("worker_boot_timeout_seconds * worker_boot_registration_deadline_intervals must be at most %d", maxTimerSeconds)
@@ -1300,6 +1307,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 
 	if file.OperatorTokenFile != nil {
 		cfg.OperatorTokenFile = underConfig(*file.OperatorTokenFile, configDir)
+	}
+	if file.StateTokenFile != nil {
+		cfg.StateTokenFile = underConfig(*file.StateTokenFile, configDir)
 	}
 	if file.EnvoyURL != nil {
 		if _, err := endpointURL(*file.EnvoyURL, "envoy_url"); err != nil {
@@ -1316,6 +1326,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.NatsDaemonNkeySeedFile != nil {
 		cfg.NatsDaemonNkeySeedFile = underConfig(*file.NatsDaemonNkeySeedFile, configDir)
+	}
+	if file.NatsDaemonServiceTokenFile != nil {
+		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
 	}
 	return nil
 }

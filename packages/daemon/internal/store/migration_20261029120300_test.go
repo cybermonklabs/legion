@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// 20261029120300 records the base branch a pull request's head merges into, and the index the base push's
-// handler looks the open pull requests of one base up by. A pull request written before it has no
-// base in the row to derive one from: the column takes the empty value, which reads as "not
-// recorded yet" and matches no base push, and the daemon's next read of the pull request fills it.
 func TestAPullRequestRecordedBefore20261029120300HasNoBase(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 20261029120200)

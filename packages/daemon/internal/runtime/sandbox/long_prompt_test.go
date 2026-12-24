@@ -11,15 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A system prompt longer than Linux lets one argv string be (MAX_ARG_STRLEN, 131072 bytes with its
-// NUL) launches in a pod all the same, for an Oh My Pi role and a Claude Code role alike, because
-// no argv string carries it: the agent's argv names a file of the generation's own directory —
-// Oh My Pi's `--append-system-prompt <path>`, Claude Code's `--append-system-prompt-file <path>` —
-// and the start command carries the whole prompt as that file, which the role's launcher writes
-// there before the agent starts. Measured at 200000 bytes: one role prompt file of that size with
-// no trailing newline and no other part, so the composed prompt is the file's text exactly. No
-// argv string of either start command is longer than 4096 bytes, so the bound is nowhere near.
 func TestAPromptOver131072BytesLaunchesInAPodAsAPath(t *testing.T) {
+	t.Parallel()
 	r, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)

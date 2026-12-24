@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,21 +12,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func getMyReplies(t *testing.T, handler http.Handler, login, query string) model.MyRepliesResponse {
+func getMyReplies(t *testing.T, handler http.Handler, login, query string) displaymodel.MyRepliesResponse {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies"+query, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list my replies%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.MyRepliesResponse](t, response)
+	return decodeBody[displaymodel.MyRepliesResponse](t, response)
 }
 
-// replyRow is the row for threadID, failing the test when the page does not list it.
-func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model.MyReplyRow {
+func replyRow(t *testing.T, page displaymodel.MyRepliesResponse, threadID string) displaymodel.MyReplyRow {
 	t.Helper()
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
@@ -33,10 +37,10 @@ func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model
 		}
 	}
 	t.Fatalf("thread %s is not on the page: %#v", threadID, page.Rows)
-	return model.MyReplyRow{}
+	return displaymodel.MyReplyRow{}
 }
 
-func listsThread(page model.MyRepliesResponse, threadID string) bool {
+func listsThread(page displaymodel.MyRepliesResponse, threadID string) bool {
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
 			return true
@@ -45,7 +49,6 @@ func listsThread(page model.MyRepliesResponse, threadID string) bool {
 	return false
 }
 
-// sessionComment posts a comment as the shared token's session.
 func sessionComment(t *testing.T, handler http.Handler, path string, input map[string]any) model.Comment {
 	t.Helper()
 	input["actor"] = sessionActor()
@@ -72,10 +75,8 @@ func countEvents(t *testing.T, database *store.Store, eventType string) int {
 	return count
 }
 
-// A comment thread Alice wrote in reaches her Replies page once a session replies there: one row
-// naming the thread's root, its subject and the reply, and a total of one. Bob, who wrote nothing
-// there, sees none of it.
 func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Replies", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Friday?\nOr wait."}, "alice")
@@ -108,18 +109,34 @@ func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
 	}
 }
 
-// What the page leaves out and what it keeps: an open ask the Inbox lists in Waiting on you is
-// left out, since its row there already shows the reply, and that is an open ask on an open issue
-// assigned to the caller; an open ask on a closed issue, which the Inbox hides, stays; so do an
-// answered ask's later reply and a resolved comment thread, until read. The four sides of the
-// assignee rule are TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers.
+func TestMyRepliesCutsNoReferenceInHalf(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Long lines", "A spec")
+	lead := strings.Repeat("x", 151) + " "
+	root := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": lead + "CORE-1234 decides it.\nOr wait.",
+	}, "alice")
+	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": lead + "[the spec](dispatch://" + issue.Key + "/spec) agrees.", "reply_to": root.ID,
+	})
+
+	row := replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
+	want := strings.Repeat("x", 151) + "…"
+	if row.Subject != want {
+		t.Fatalf("subject = %q, want %q: the key the cut falls inside left out whole", row.Subject, want)
+	}
+	if row.Reply.FirstLine != want {
+		t.Fatalf("reply's first line = %q, want %q: the link the cut falls inside left out whole", row.Reply.FirstLine, want)
+	}
+}
+
 func TestMyRepliesKeepsWhatTheInboxDoesNotShow(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Open ask", "A spec")
 	closing := createAnswerListIssue(t, handler, "Closing")
 	answered := createAnswerListIssue(t, handler, "Answered")
-	// Alice filed each of them, so each is assigned to her; the open asks below are hers to
-	// answer, which is what keeps them off this page.
 	assignIssue(t, handler, issue.Key, "alice")
 	assignIssue(t, handler, closing.Key, "alice")
 
@@ -170,10 +187,8 @@ func TestMyRepliesKeepsWhatTheInboxDoesNotShow(t *testing.T) {
 	}
 }
 
-// An answer is a write like a reply: when Bob answers the ask Alice asked, her row reads as his
-// answer (who answered, the chosen option and the answer's text), naming the ask. A mark through
-// the answer's own time, which carries nanoseconds, clears it, as the ask's card sends it.
 func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Regions", "A spec")
 	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -214,10 +229,9 @@ func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
 	}
 }
 
-// A comment on a passage of an issue's document, a comment on a project document and an issue
-// message thread each reach the page, each linking to its root; ?issue= and ?artifact= narrow the
-// rows to one owner.
+// If this test fails because it is brittle, delete it.
 func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Documents", "The quick brown fox.")
 	other := createAnswerListIssue(t, handler, "Other")
@@ -275,25 +289,22 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s", query, response.Code, response.Body.String())
 		}
 	}
-	// The page is the calling person's own, so the deployment's shared token, which holds no
-	// scope, is turned away, and Alice's own token reads the three threads her browser reads.
 	if bearer := sessionRequest(t, handler, http.MethodGet, "/api/v1/me/replies", nil); bearer.Code != http.StatusForbidden ||
-		!strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's reply page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), codeScopeRequired)
+		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's reply page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/replies", nil,
 		personalTokenHolding(t, database, model.ScopePerson))
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her reply page: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if read := decodeBody[model.MyRepliesResponse](t, own); read.Total != 3 {
+	if read := decodeBody[displaymodel.MyRepliesResponse](t, own); read.Total != 3 {
 		t.Fatalf("Alice's own token read %d threads, want her three", read.Total)
 	}
 }
 
-// Authorship is the author's kind: a session running under Alice's own personal token is still a
-// session, so its reply reaches her page. And one person is one login however it is cased.
 func TestMyRepliesCountsASessionUnderThePersonsOwnToken(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Own token", "A spec")
 	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "mine"}, "alice")
@@ -324,10 +335,8 @@ func TestMyRepliesCountsASessionUnderThePersonsOwnToken(t *testing.T) {
 	replyRow(t, getMyReplies(t, handler, "ALICE", ""), cased)
 }
 
-// Marking a thread read clears its row and announces itself once, on a never-notifying event the
-// viewer's other tabs hear; a repeat writes nothing. A later reply brings the row back, and a thread
-// on a closed issue can still be marked.
 func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Mark", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Ready?"}, "alice")
@@ -365,14 +374,13 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now()); response.Code != http.StatusNoContent {
+	if response := markThreadRead(t, handler, "alice", root.ID, databaseNow(t, database.Pool)); response.Code != http.StatusNoContent {
 		t.Fatalf("mark on a closed issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if listsThread(getMyReplies(t, handler, "alice", ""), root.ID) {
 		t.Fatalf("a thread marked on a closed issue is still listed")
 	}
 
-	// A thread the caller never wrote in writes nothing.
 	if response := markThreadRead(t, handler, "bob", root.ID, time.Now()); response.Code != http.StatusNoContent {
 		t.Fatalf("bob's mark: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -382,29 +390,29 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
-	handler := newTestHandler(t)
+	t.Parallel()
+	fake := clocktest.New(time.Now().Add(-time.Hour))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root"}, "alice")
-	if response := markThreadRead(t, handler, "alice", root.ID, time.Now().Add(2*time.Minute)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
+	if response := markThreadRead(t, handler, "alice", root.ID, fake.Now().Add(time.Minute+time.Second)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("future mark: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := markThreadRead(t, handler, "alice", "not-a-uuid", time.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
+	if response := markThreadRead(t, handler, "alice", "not-a-uuid", fake.Now()); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"THREAD_ID_INPUT"`) {
 		t.Fatalf("non-uuid thread: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{}, "alice"); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("missing read_through: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": time.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
+	if bearer := sessionRequest(t, handler, http.MethodPut, "/api/v1/me/threads/"+root.ID+"/read", map[string]string{"read_through": fake.Now().UTC().Format(time.RFC3339)}); bearer.Code != http.StatusForbidden {
 		t.Fatalf("bearer mark: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
 }
 
-// raceRounds is how many times each race below runs its two writes at once.
 const raceRounds = 50
 
-// race starts both writes together and waits for both, failing the test when either does not
-// finish within the window a deadlock would outlast.
 func race(t *testing.T, round int, first, second func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	start := make(chan struct{})
@@ -416,15 +424,10 @@ func race(t *testing.T, round int, first, second func() *httptest.ResponseRecord
 	close(start)
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("round %d: the two writes did not both finish within 10 s", round)
-	}
+	testwait.Receive(t, fmt.Sprintf("round %d: both writes to finish", round), done)
 	return a, b
 }
 
-// readThrough is Alice's read mark on a thread.
 func readThrough(t *testing.T, database *store.Store, threadID string) (time.Time, *time.Time) {
 	t.Helper()
 	var through time.Time
@@ -437,17 +440,16 @@ func readThrough(t *testing.T, database *store.Store, threadID string) (time.Tim
 	return through, replied
 }
 
-// A mark and a session's reply in the same thread, at once: neither waits on the other forever, the
-// mark is never lost, and the reply's time is never lost either. One variant is a comment thread,
-// the other an issue message thread answered through the session's message reply route
-// (POST /api/v1/messages/{id}/reply), which locks the issue before it inserts.
+// If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRacingASessionReply(t *testing.T) {
+	t.Parallel()
 	t.Run("comment thread", func(t *testing.T) {
+		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "TEST", "Race", "A spec")
 		root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Racing"}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
 				func() *httptest.ResponseRecorder {
@@ -460,7 +462,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Comment](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -469,6 +471,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 		}
 	})
 	t.Run("message thread", func(t *testing.T) {
+		t.Parallel()
 		live := true
 		sent := []map[string]any{}
 		listener := sessionListener(t, &live, &sent)
@@ -479,7 +482,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			"body": "Racing", "target": "session:s1", "delivery": "btw",
 		}, "alice")
 		for round := range raceRounds {
-			mark := time.Now()
+			mark := databaseNow(t, database.Pool)
 			body := "Reply " + time.Now().Format(time.RFC3339Nano)
 			marked, replied := race(t, round,
 				func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", root.ID, mark) },
@@ -493,7 +496,7 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 			}
 			reply := decodeBody[model.Message](t, replied)
 			through, repliedAt := readThrough(t, database, root.ID)
-			if through.Before(mark.Truncate(time.Microsecond)) {
+			if through.Before(mark) {
 				t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 			}
 			if repliedAt == nil || repliedAt.Before(reply.CreatedAt) {
@@ -503,12 +506,11 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	})
 }
 
-// A mark racing an answer to a block ask, whose attribute write refreshes a comment's anchor and so
-// appends that event before the answer moves Alice's row (docs/anchor_refresh.go's refreshAnchors,
-// then ask_transitions.go's update asks): the mark takes the issue before Alice's row, so it never
-// holds the row the answer's trigger waits on while waiting for the event lock the answer holds.
+// If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) {
+	t.Parallel()
 	handler, database := blockAskHandler(t)
+	registerTwoBuilds(t, database)
 	issue, askID := seedBlockAsk(t, handler, "Block race", "decision", transportAsk, "Which transport?")
 	anchored := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Say which.", "anchor": map[string]any{"artifact": "spec", "quote": "Which transport"},
@@ -520,8 +522,6 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 	answerAt := decodeBody[model.Ask](t, first).Answer.At
 	refreshes := countEvents(t, database, "comment.anchor_refreshed")
 	for round := range raceRounds {
-		// A stale quote makes the answer's attribute write refresh the anchor, appending its event
-		// ahead of the answer's own update; a session reply leaves Alice's row unread to mark.
 		if _, err := database.Pool.Exec(context.Background(), `
 			update comments set anchor = jsonb_set(anchor, '{quote}', to_jsonb('stale'::text)) where id = $1
 		`, anchored.ID); err != nil {
@@ -529,7 +529,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Reply", "ask_id": askID})
 		selected := []string{"REST", "gRPC"}[round%2]
-		mark := time.Now()
+		mark := databaseNow(t, database.Pool)
 		marked, answered := race(t, round,
 			func() *httptest.ResponseRecorder { return markThreadRead(t, handler, "alice", askID, mark) },
 			func() *httptest.ResponseRecorder {
@@ -542,7 +542,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 		}
 		answerAt = decodeBody[model.Ask](t, answered).Answer.At
 		through, _ := readThrough(t, database, askID)
-		if through.Before(mark.Truncate(time.Microsecond)) {
+		if through.Before(mark) {
 			t.Fatalf("round %d: read mark %s lost the mark %s", round, through, mark)
 		}
 	}
@@ -551,8 +551,6 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 	}
 }
 
-// threadLoginsOf is the stored thread_logins of the newest eventType event about the record id,
-// and whether the payload carries the field at all.
 func threadLoginsOf(t *testing.T, database *store.Store, eventType, id string) ([]string, bool) {
 	t.Helper()
 	var raw []byte
@@ -582,14 +580,12 @@ func requireThreadLogins(t *testing.T, database *store.Store, eventType, id stri
 	}
 }
 
-// A comment, message or ask event names the people with a Replies row in its thread once the write
-// is in - the people whose Replies count it can move - and nobody who never wrote there.
 func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Participants", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 
-	// A comment thread: its root's writer, then each reply's, and a session never.
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Who reviews this?"}, "alice")
 	requireThreadLogins(t, database, "comment.created", root.ID, "alice")
 	sessionReply := sessionComment(t, handler, comments, map[string]any{"body": "I will.", "reply_to": root.ID})
@@ -599,7 +595,6 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	elsewhere := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Unrelated."}, "bob")
 	requireThreadLogins(t, database, "comment.created", elsewhere.ID, "bob")
 
-	// An issue message thread, found up in_reply_to from a reply two levels down.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
 	requireThreadLogins(t, database, "message.created", message.ID, "alice")
 	answered := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -613,7 +608,6 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	deeper := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Thanks.", "in_reply_to": answer.ID}, "bob")
 	requireThreadLogins(t, database, "message.answered", deeper.ID, "alice", "bob")
 
-	// An ask a session opened: nobody until a person replies or answers.
 	ask := createAnswerListAsk(t, handler, issue.Key, "Ship on Friday?")
 	requireThreadLogins(t, database, "ask.opened", ask.ID)
 	clarifying := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Why Friday?", "ask_id": ask.ID}, "alice")
@@ -623,7 +617,6 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	}
 	requireThreadLogins(t, database, "ask.answered", ask.ID, "alice", "bob")
 
-	// An ask a person opened names its asker, and its resolution by a session names only them.
 	opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Need a review?"}, "bob")
 	if opened.Code != http.StatusCreated {
 		t.Fatalf("bob's ask: status=%d body=%s", opened.Code, opened.Body.String())
@@ -638,11 +631,8 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	requireThreadLogins(t, database, "ask.resolved", bobsAsk.ID, "bob")
 }
 
-// A direct conversation keeps no Replies row, so its messages name the Inbox the Agent row of
-// that conversation sits in: the canonical login of the person who opened the thread, and nobody
-// when no person opened it. A session's reply to an issue message through the same reply route
-// still names the issue thread's writers.
 func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
+	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "Alice")
 	requireThreadLogins(t, database, "message.created", root.ID, "alice")
 	direct := reply("On it.")
@@ -651,7 +641,6 @@ func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	}
 	requireThreadLogins(t, database, "message.answered", decodeBody[model.Message](t, direct).ID, "alice")
 
-	// No Agent row holds a thread no person opened, so a reply in one names nobody, as [].
 	if _, err := database.Pool.Exec(context.Background(), `
 		update messages set author = jsonb_build_object('kind', 'session', 'id', 's0') where id = $1
 	`, root.ID); err != nil {

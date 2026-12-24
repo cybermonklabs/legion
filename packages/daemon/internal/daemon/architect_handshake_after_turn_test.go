@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -11,33 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state carries the handshake between the daemon and a root's architect: beside the two entry
-// numbers, the time the task of that entry was first queued and the time the architect confirmed
-// it (dispatch://INFRA-2614, R6). The absence of both times is what marks a root of the release
-// before this one, whose migration gives the claim the two numbers and no times (R8), and the live
-// reading of R9 reads both times once the architect has acted on its task.
-//
-// An architect acts in the turn that confirmed its task, and that turn ends. So the two times
-// outlast the turn: a root whose architect took its first task and ended its turn still stands at
-// admitted with its two entries level, and its state still says when that task was queued and
-// when the architect took it. Without them it reads exactly as a root of the release before this
-// one, and as a root that was queued nothing.
-//
-// They outlast the root's move past admitted too. A real architect requests approval and
-// registers its gate in that first turn, so the root then waits on a person, and after the
-// approval it stands in planning. The times are the architect's handshake for the root's current
-// generation, and they stay on the root through those phases, read as the architect's
-// (dispatch://INFRA-2614/comment/03dd9487-b44d-4508-bc0e-268fe951b17e, and k5 of the
-// Verification document at version 10).
-//
-// The path is main's own: admission queues the start, the outbox runner launches the architect on
-// it, the agent comes up and is prompted the task, and the turn that task starts runs and ends.
-// The two later phases are written onto the root's record, as the gate's registration and its
-// approval would leave it.
 func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
+	t.Parallel()
 	r := newMainPathRig(t, true)
 	r.put(r.waitingRoot())
 	r.admitPass()
@@ -52,7 +32,6 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 		t.Fatal("the architect holds no task after its start, so this test proves nothing")
 	}
 
-	// The turn the task's prompt starts confirms it, and the state shows both times while it runs.
 	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID}); err != nil {
 		t.Fatalf("start the architect's turn: %v", err)
 	}
@@ -63,7 +42,6 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 			"this is the handshake the test holds past the turn", during.EntryQueuedAt, during.EntryConfirmedAt)
 	}
 
-	// The turn ends, and the prompt's result retires the task the claim held.
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnEnd{Claim: r.token},
 		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true},
@@ -113,12 +91,10 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 	}
 }
 
-// rootView is the rig's root as the state projects it now, from the record and the architect's
-// claim as the supervisor holds it.
 func (r *mainPathRig) rootView() api.Issue {
 	r.t.Helper()
 	var state api.State
-	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		state, err = projection.Project(r.ctx, projection.Inputs{
 			Tx: tx, Store: r.records, Project: mainPathProject, Steps: config.DesignGateRootIssues.Steps(),

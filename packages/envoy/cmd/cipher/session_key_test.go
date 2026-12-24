@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 )
 
-// fakeHelperByOp answers each connection with the response its op names, or, for an op it has no
-// answer for, the line every helper answers an op it does not know, and returns every request it
-// received.
 func fakeHelperByOp(t *testing.T, answers map[string]helper.Response) (string, <-chan helper.Request) {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
@@ -59,11 +56,8 @@ func drainOps(reqs <-chan helper.Request) []string {
 	}
 }
 
-// TestEnrollHelperAsksForASessionKey: enroll --helper asks the helper's enroll-session-key and
-// unenroll --helper asks unenroll-session-key. --kind is no flag of enroll's: `--kind box`, which
-// an agentbox before legion-envoy 10 passed, is a usage error in either spelling naming the flag,
-// asking the helper nothing.
 func TestEnrollHelperAsksForASessionKey(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	lease := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	sock, reqs := fakeHelperByOp(t, map[string]helper.Response{
@@ -98,10 +92,8 @@ func TestEnrollHelperAsksForASessionKey(t *testing.T) {
 	}
 }
 
-// TestEnrollWithoutHelperNamesHelper: enroll without --helper is refused for that, asking the
-// helper nothing, as stage 4a's self-enroll negative (`enroll --runtime-id … --thumbprint …` in a
-// pod) pins against whatever worker image it is given.
 func TestEnrollWithoutHelperNamesHelper(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	sock, reqs := fakeHelperByOp(t, map[string]helper.Response{})
 	env := []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}

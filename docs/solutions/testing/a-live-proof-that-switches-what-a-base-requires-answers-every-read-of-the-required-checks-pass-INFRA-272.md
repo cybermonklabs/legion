@@ -39,8 +39,9 @@ against a REST stand-in you control, on the shared harness (`scripts/e2e/lib/liv
   switch.
 - **Confirm the switch reached the store before you check that something is absent.** The pass
   runs at boot and then every `requiredChecksInterval` (2 minutes). Poll `pull_requests.required`
-  with your own loop bounded at 3 minutes: `testwait.Eventually` gives up after 1 minute. Then
-  pair the absence with a control that flips the same input and reads red.
+  with `testwait.Eventually`, whose span, `testwait.DefaultSpan`, outlasts that interval; it ends
+  sooner only where the test binary's deadline less 30 s comes first. Then pair the absence with a
+  control that flips the same input and reads red.
 - **Run the fake runtime with `InPod = true`.** Otherwise a send-back's implementer start makes the
   daemon run a real `jj git clone` of the stand-in's repository from github.com.
 

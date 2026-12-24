@@ -3,30 +3,21 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// An operator's release (ReleaseNames, `legion claims release-names`) frees every name the claim
-// holds but those of the session it records, and only once the secrets broker answers that no
-// enrollment of this daemon's login carries anything for them (Enroller.Carried): the broker's own
-// rows stand in for the time window the release once estimated. A claim at the cap that needs a
-// new session — usually one an operator just gave a new one with forget-session — is refused the
-// release while the broker still carries its old session, frees nothing then, and once the carry
-// ends the release frees the old session's names and every earlier one, marks the abandoned
-// session released, and the claim's next registration of a new session is admitted. The
-// recovery needs no second switch and no wait the operator works out.
-//
-// The controls (the pull request records each run): ReleaseNames asking the broker nothing frees
-// the old session while the broker carries it; releasable keeping no current name frees the
-// claim's own current session, which it still resumes.
 func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *testing.T) {
+	t.Parallel()
 	ends := epoch.Add(12 * time.Hour)
 
 	t.Run("the recovery of a claim at the cap", func(t *testing.T) {
@@ -34,10 +25,10 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		broker := h.withSecrets()
 		h.reach(StateReady)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.must(RequestForgetSession{Claim: h.token, Session: session})
+		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
 		const fresh, freshFile = "ses_after_forget", "/state/sessions/after-forget.jsonl"
 		h.store.fillHolds(h.token, MaxHeldNamesPerClaim-h.store.heldBy(h.token)-len(RecordedHolds(fresh, freshFile))+1)
-		h.must(RequestResume{Claim: h.token})
+		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 		h.connect()
 		registerFresh := func() error {
 			return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: fresh, SessionFile: freshFile,
@@ -123,9 +114,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A broker that refuses the question for good (a 4xx) is ErrCarryRefused, not an outage, and an
-	// answer too long to read is a carry the release cannot list, refused as one (side review of
-	// #4355): neither frees anything.
 	t.Run("a broker that refuses the question frees nothing", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -172,8 +160,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A release with no name to free asks no broker and says so, rather than reporting a check
-	// that never ran (review of #4355, F3).
 	t.Run("a release with nothing to free asks no broker", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -187,18 +173,12 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A release whose commit freed the abandoned session's names but whose answer was lost leaves
-	// memory without the mark, and the claim's next write erases the stored one (review of #4355,
-	// F2). Run again, the release has nothing to free and marks the session all the same, so the
-	// boot does not hold its names for this claim again.
 	t.Run("a release with nothing to free marks the abandoned session", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
 		h.reach(StateReady)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.must(RequestForgetSession{Claim: h.token, Session: session})
-		// The store as a committed release left it: the abandoned session's names freed, the
-		// mark that commit wrote erased by the claim's next write, which wrote memory's claim.
+		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
 		h.store.mu.Lock()
 		for name, holder := range h.store.holds {
 			if holder == h.token {
@@ -223,23 +203,13 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 	})
 }
 
-// A release is one store write, the delete of the names and the claim's record of the abandoned
-// session it freed together (Store.ReleaseHolds; review of #4355): a claim write the store refuses
-// frees no name, and the machine does not mark the abandoned session released, so the claim's
-// record and the store's holds still agree and the operator's next run frees the names and marks
-// the session once. The names it would have freed leave the machine's cache all the same (a lost
-// answer may hide a commit; TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached), which costs
-// the claim one store call at its next registration of one of them.
-//
-// The controls (the pull request records each run): the machine marking the session released
-// before the write leaves memory marked after the refusal; the store freeing the names before it
-// writes the claim (two commits) leaves the claim holding none of them after the refusal.
 func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.withSecrets()
 	h.reach(StateReady)
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestForgetSession{Claim: h.token, Session: session})
+	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
 	held := h.store.heldBy(h.token)
 	if held == 0 {
 		t.Fatal("the claim holds no name of the session it abandoned, so a release would free nothing")
@@ -273,8 +243,6 @@ func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	}
 }
 
-// unlistedAnswer is the broker client's answer that was too long to read whole (cipher's
-// CarriedAnswerTooLargeError), as the machine sees it (UnlistedCarryError).
 type unlistedAnswer struct{}
 
 func (unlistedAnswer) Error() string {
@@ -282,28 +250,17 @@ func (unlistedAnswer) Error() string {
 }
 func (unlistedAnswer) UnlistedCarry() bool { return true }
 
-// lostAnswerStore commits a release and then answers an error, as a commit whose answer the
-// claim-write deadline or a dropped connection cut off does.
 type lostAnswerStore struct{ Store }
 
 func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
 	if _, err := s.Store.ReleaseHolds(ctx, c, holds); err != nil {
 		return nil, err
 	}
-	return nil, errors.New("the commit's answer was lost")
+	return nil, cutAfterTheBegin
 }
 
-// A release whose commit's answer is lost freed its names all the same, so it drops them from the
-// machine's cache (heldNames) whatever the write answers (review of #4355, F1): a name left cached
-// would let the claim register it again without asking the store, after another claim took it.
-// Here the freed name is the base name of an earlier file of the current session, which does not
-// contain the id; with the answer lost, the claim's next registration of that file is still
-// refused, as it is with the answer delivered.
-//
-// The control (the pull request records the run): ReleaseNames returning on the error before it
-// drops the names: "the re-registration of /state/sessions/implementer.jsonl, whose name
-// legion-legion-LEGION-209-tester now holds, = <nil>, want the hold's refusal" in the lost row.
 func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	const second = "/state/sessions/second.jsonl"
 	earlier := Hold{Kind: HoldFileName, Name: "implementer.jsonl"}
@@ -314,15 +271,30 @@ func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
+			var counted *countingStore
 			if lost {
-				h.deps.Store = lostAnswerStore{h.store}
+				counted = &countingStore{Store: h.store}
+				h.deps.Store = lostAnswerStore{counted}
 				h.start(h.store.load(h.token))
 			}
 			h.reach(StateReady)
 			h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: second,
 				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
-			if _, err := h.m.ReleaseNames(h.ctx); (err != nil) != lost {
+			attempted := 0
+			if lost {
+				attempted = counted.mark()
+			}
+			_, err := h.m.ReleaseNames(h.ctx)
+			if (err != nil) != lost {
 				t.Fatalf("the release = %v, want an error only when its answer is lost", err)
+			}
+			if lost {
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("the release whose answer the bound cut = %v, want the cut", err)
+				}
+				if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"ReleaseHolds"}) {
+					t.Fatalf("the release asked for %v, want one ReleaseHolds: a second try would answer the names freed as none", asked)
+				}
 			}
 			if holder, held := h.store.holdOf(earlier); held {
 				t.Fatalf("%s is still held for %s after the release committed", earlier.Name, holder)
@@ -330,7 +302,7 @@ func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 			if holders, err := h.store.HoldSessions(h.ctx, "", other, []Hold{earlier}); err != nil || len(holders) != 1 || holders[0] != other {
 				t.Fatalf("another claim's hold of the freed %s = %v, %v; want it %s's", earlier.Name, holders, err, other)
 			}
-			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+			err = h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
 			if refusal := (claim.Refusal{}); !errors.As(err, &refusal) {
 				t.Fatalf("the re-registration of %s, whose name %s now holds, = %v, want the hold's refusal", sessionFile, other, err)
@@ -339,15 +311,8 @@ func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 	}
 }
 
-// Before its agent registers, a Claude Code launch's chosen session id is held and registered for
-// the pod to trade under (ensureRegistered) while the claim records no session, so a release keeps
-// it as the claim's current session (review of #4355, F2; red team P3-1): another claim cannot then
-// take it while the pod's registration renews it.
-//
-// The control (the pull request records the run): ReleaseNames keeping only the session the claim
-// records: "the release freed [{session ses_chosen}], the session the claim's live pod-session
-// registration names".
 func TestAReleaseKeepsTheSessionALaunchChoseAndRegistered(t *testing.T) {
+	t.Parallel()
 	const pod = "pod-uid-54"
 	h := newHarness(t)
 	h.withSecrets()
@@ -372,5 +337,77 @@ func TestAReleaseKeepsTheSessionALaunchChoseAndRegistered(t *testing.T) {
 	}
 	if holder, _ := h.store.holdOf(sessionID("ses_chosen")); holder != h.token {
 		t.Fatalf("ses_chosen is held for %q after the release, want %s", holder, h.token)
+	}
+}
+
+func TestAReleaseFreesNoNameTheBrokerHasNotReleased(t *testing.T) {
+	t.Parallel()
+	unavailable := &cipher.APIError{Status: http.StatusServiceUnavailable, Code: "UNKNOWN", Message: "no healthy upstream"}
+	unserved := &cipher.APIError{Status: http.StatusNotFound, Code: "UNKNOWN", Message: "404 page not found"}
+	unlisted := &cipher.APIError{Status: http.StatusForbidden, Code: "ACCOUNT_NOT_LISTED", Message: "the account is not listed"}
+	for _, tc := range []struct {
+		name      string
+		answers   []error
+		want, not error
+	}{
+		{"a broker that does not answer", []error{unavailable, unavailable, unavailable}, ErrReleaseUnanswered, ErrReleaseRefused},
+		{"a broker from before the route", []error{unserved, unserved, unserved}, ErrReleaseUnanswered, ErrReleaseRefused},
+		{"a broker that refuses the release for good", []error{unlisted, unlisted, unlisted}, ErrReleaseRefused, ErrReleaseUnanswered},
+		{"a broker that answers at the third attempt", []error{unavailable, errors.New("dial tcp: connection refused")}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.withSecrets()
+			recorder := &sessionRecorder{releaseErrs: slices.Clone(tc.answers)}
+			h.deps.Registrar = recorder
+			h.start(h.store.load(h.token))
+			h.reach(StateReady)
+			h.store.fillHolds(h.token, 2)
+			h.store.setHold(Hold{Kind: HoldFileName, Name: "earlier.jsonl"}, h.token)
+			held := h.store.heldBy(h.token)
+			h.clock.mu.Lock()
+			sleptBefore := len(h.clock.slept)
+			h.clock.mu.Unlock()
+
+			released, err := h.m.ReleaseNames(h.ctx)
+
+			asked := recorder.released()
+			if len(asked) != releaseAttempts {
+				t.Fatalf("the release asked the broker %d times (%v), want %d", len(asked), asked, releaseAttempts)
+			}
+			for i, names := range asked {
+				if slices.Sort(names); !slices.Equal(names, []string{"ses_earlier_0", "ses_earlier_1"}) {
+					t.Fatalf("attempt %d asked the broker to release %v, want the two earlier session ids alone", i+1, names)
+				}
+			}
+			h.clock.mu.Lock()
+			slept := slices.Clone(h.clock.slept[sleptBefore:])
+			h.clock.mu.Unlock()
+			if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(slept, want) {
+				t.Fatalf("the release waited %v between its attempts, want %v", slept, want)
+			}
+			warned := h.logs.lines("level=WARN", "supervise: the secrets broker did not release a claim's session names; they stay held")
+			if len(warned) != len(tc.answers) {
+				t.Fatalf("the release logged %d Warn lines, want one for each of the %d failed attempts:\n%s", len(warned), len(tc.answers), strings.Join(warned, "\n"))
+			}
+			for i, line := range warned {
+				if !strings.Contains(line, fmt.Sprintf("attempt=%d", i+1)) || !strings.Contains(line, "names=2") || !strings.Contains(line, tc.answers[i].Error()) {
+					t.Errorf("the Warn line of attempt %d is %q, want it to name the attempt, the 2 names and the broker's reason %q", i+1, line, tc.answers[i])
+				}
+			}
+
+			if tc.want == nil {
+				if err != nil || len(released.Freed) != 3 || h.store.heldBy(h.token) != held-3 {
+					t.Fatalf("the release the broker answered at the third attempt = %+v, %v; want the 3 earlier names freed", released, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) || errors.Is(err, tc.not) || !strings.Contains(err.Error(), tc.answers[len(tc.answers)-1].Error()) {
+				t.Fatalf("the release = %v, want %v naming the broker's reason, never %v", err, tc.want, tc.not)
+			}
+			if got := h.store.heldBy(h.token); got != held {
+				t.Fatalf("the release the broker did not answer left the claim holding %d names, want the %d it held", got, held)
+			}
+		})
 	}
 }

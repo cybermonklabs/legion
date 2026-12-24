@@ -1,16 +1,14 @@
 package record
 
-import "errors"
+import (
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+)
 
-// ErrBodyIDMismatch is VerifyBodyReproducesID's error when a stored body parses cleanly but its
-// own content-addressed id does not equal the id it was stored under — the one failure ParseBody
-// itself cannot detect, since ParseBody has no id to compare against.
 var ErrBodyIDMismatch = errors.New("stored body does not reproduce its own id")
 
-// VerifyBodyReproducesID parses canonical and confirms it reproduces recordID's own hash. Every
-// caller holding a record id and its stored body shares this exact "parse, then compare id" check
-// — ChainVerifier.Verify, requests.Machine's pre-decision check, and machine.Service's own — rather
-// than each re-implementing record.ParseBody plus a hand-rolled ID comparison.
 func VerifyBodyReproducesID(canonical, recordID string) (Body, error) {
 	body, err := ParseBody(canonical)
 	if err != nil {
@@ -20,4 +18,33 @@ func VerifyBodyReproducesID(canonical, recordID string) (Body, error) {
 		return Body{}, ErrBodyIDMismatch
 	}
 	return body, nil
+}
+
+func VerifyStoredRequestObject(compact, audience, edgeAudience string, skew time.Duration, createdAt time.Time) (RequestObject, error) {
+	names := func(aud, address string) bool { return aud == address || SameOrigin(aud, address) }
+	return verifyRequestObject(compact, func(aud string, details []AuthorizationDetail) bool {
+		if names(aud, audience) {
+			return true
+		}
+		return edgeAudience != "" && len(details) > 0 && details[0].Type == KindLauncherCredential && names(aud, edgeAudience)
+	}, skew, createdAt)
+}
+
+func SameOrigin(a, b string) bool {
+	x, ok := origin(a)
+	if !ok {
+		return false
+	}
+	y, ok := origin(b)
+	return ok && x == y
+}
+
+var defaultPorts = map[string]string{"http": ":80", "https": ":443"}
+
+func origin(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || defaultPorts[u.Scheme] == "" || u.Host == "" || (u.Path != "" && u.Path != "/") {
+		return "", false
+	}
+	return u.Scheme + "://" + strings.TrimSuffix(strings.ToLower(u.Host), defaultPorts[u.Scheme]), true
 }

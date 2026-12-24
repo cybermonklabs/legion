@@ -4,14 +4,6 @@ import { parseArgs } from "node:util";
 import { judge } from "./classes.ts";
 import { type NamedText, renderPairs, renderReport } from "./render.ts";
 
-// Turns the three files of the comment delivery audit (#2366) into a document for people,
-// and a TSV file of its pairs: comments.csv from
-// packages/envoy/internal/dispatch/deliveryaudit/comments.sql, and receipts.tsv and
-// receipts-counts.txt from `tq receipts` (example-org/deployment transcript-store).
-// scripts/dispatch/README.md ("Comment delivery") gives the run. Input that does not agree with
-// itself is refused (exit 1, every problem on stderr, nothing on stdout or in the pairs file),
-// never counted.
-
 interface Options {
   readonly comments: string;
   readonly receipts: string;
@@ -53,15 +45,12 @@ function parseArguments(argv: readonly string[]): Options {
   };
 }
 
-/** Each file's name and text, in the order given. A file that cannot be read rejects. */
 function readNamed(paths: readonly string[]): Promise<NamedText[]> {
   return Promise.all(
     paths.map(async (path) => ({ name: basename(path), text: await readFile(path, "utf8") }))
   );
 }
 
-/** Writes `text` to `path` through a temporary file in the same directory, so that `path` is
- *  either absent or the whole text. */
 async function writeWhole(path: string, text: string): Promise<void> {
   const temporary = joinPath(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
   try {
@@ -73,8 +62,6 @@ async function writeWhole(path: string, text: string): Promise<void> {
   }
 }
 
-/** Judges the files, writes the pairs file, and gives the document. Writes nothing when it
- *  refuses. */
 async function run(argv: readonly string[]): Promise<string> {
   const options = parseArguments(argv);
   const [[comments, receipts, counts], findings, traces] = await Promise.all([

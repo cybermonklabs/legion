@@ -7,14 +7,12 @@ import { markIdAt } from "../src/record-mark-target";
 import { withMarksEditor } from "./marks-editor";
 
 const SENTENCE = "The quick brown fox";
-// Inside the paragraph "The quick brown fox" (the paragraph opens at 0, its text at 1).
-const WIDE = { from: 5, to: 16 }; // "quick brown"
-const NARROW = { from: 11, to: 16 }; // "brown"
+const WIDE = { from: 5, to: 16 };
+const NARROW = { from: 11, to: 16 };
 const IN_BROWN = 13;
 
 type Kind = "comment" | "suggestion" | "ask";
 
-/** Marks `range` with a record mark of `kind`, the way the selection bar does, and answers its id. */
 function mark(view: EditorView, kind: Kind, range: MarkRange): string {
   const quote = view.state.doc.textBetween(range.from, range.to);
   if (kind === "comment") return comment(view, quote, "alice", "", range).id;
@@ -26,7 +24,6 @@ function mark(view: EditorView, kind: Kind, range: MarkRange): string {
   return created.id;
 }
 
-/** The element a click on the character at `pos` lands on: the innermost span around its text. */
 function clickTarget(view: EditorView, pos: number): HTMLElement {
   const { node } = view.domAtPos(pos);
   expect(node.nodeType).toBe(3);
@@ -48,12 +45,9 @@ for (const kind of ["comment", "suggestion", "ask"] as const) {
         );
 
         expect(markIdAt(view, target)).toBe(narrow);
-        // Text only the wider mark covers names it.
         expect(markIdAt(view, clickTarget(view, 7))).toBe(wide);
       });
     }
-    // The order the marks are made in decides which span nests inside the other, so one of the two
-    // puts the wider span innermost: the case a click on the innermost span got wrong.
     expect([...innermost].sort()).toEqual(["narrower", "wider"]);
   });
 }

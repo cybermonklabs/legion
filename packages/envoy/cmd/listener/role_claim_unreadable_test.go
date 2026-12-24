@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// unreadableRoleClaims are role claim records the bus holds and no read can decode
-// (store.ErrMalformedRoleClaim), each with the detail its answer names.
 var unreadableRoleClaims = []struct {
 	name, record, detail string
 }{
@@ -30,9 +25,6 @@ var unreadableRoleClaims = []struct {
 	{name: "a legacy record with no holder", record: "  ", detail: "malformed role claim: a legacy record with an empty holder"},
 }
 
-// openUnreadableRoleClaim stores record raw in the role bucket as role's claim, past every writer
-// that would refuse it, and returns the listener state that resolves it, wired for the publish
-// route as main wires it (withPublishRoute).
 func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, *store.Registry) {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -40,15 +32,11 @@ func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, 
 	if _, err := registryRoleKV(t, registry).Put(role, []byte(record)); err != nil {
 		t.Fatalf("store the claim record %q: %v", record, err)
 	}
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), registry
+	state := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(state.delivery)
+	return state, registry
 }
 
-// assertUnreadableRoleClaimAnswer holds the answer both role routes give a claim record no read can
-// decode: the bus answered, and will answer the same record again, so it is a 500 with no
-// Retry-After - which would only send the client (packages/envoy-client/src/transport.ts retries
-// every 5xx) back for the same record - and not the bus-unavailable 503, whose prefix would send an
-// operator after an outage that never happened. The record itself is left as it was: nothing
-// releases a claim no one can read the holder of.
 func assertUnreadableRoleClaimAnswer(t *testing.T, recorder *httptest.ResponseRecorder, registry *store.Registry, role, record, detail string) {
 	t.Helper()
 	if recorder.Code != http.StatusInternalServerError {
@@ -78,36 +66,28 @@ func assertUnreadableRoleClaimAnswer(t *testing.T, recorder *httptest.ResponseRe
 }
 
 func TestARoleLookupAnswersAnUnreadableClaimRecordAsAServerError(t *testing.T) {
+	t.Parallel()
 	const role = "reviewer"
 	for _, tc := range unreadableRoleClaims {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			state, registry := openUnreadableRoleClaim(t, role, tc.record)
 			recorder := httptest.NewRecorder()
-			roleGetHandler(state).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
+			roleGetHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
 			assertUnreadableRoleClaimAnswer(t, recorder, registry, role, tc.record, tc.detail)
 		})
 	}
 }
 
-// A role send through the publish route answers the same record as the lookup does, and records it under its own
-// outcome rather than bus_unavailable, at WARN as every refusal is. It also raises no role-lane
-// exception: only a refusal that establishes the role has no live holder (unclaimed,
-// holder_lapsed) reports one, and an unreadable claim establishes nothing about the holder, so a
-// consumer of the lane is told nothing it would act on.
 func TestARolePublishAnswersAnUnreadableClaimRecordAsAServerError(t *testing.T) {
+	t.Parallel()
 	const role = "reviewer"
 	topic := contracts.RoleTopicPrefix + role
 	for _, tc := range unreadableRoleClaims {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			state, registry := openUnreadableRoleClaim(t, role, tc.record)
-			exceptionProbe, err := state.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + topic)
-			if err != nil {
-				t.Fatalf("subscribe to the role's exception lane: %v", err)
-			}
-			t.Cleanup(func() { _ = exceptionProbe.Unsubscribe() })
-			if err := state.client.Conn.Flush(); err != nil {
-				t.Fatalf("flush the exception subscription: %v", err)
-			}
+			probe := exceptionProbe(t, state.client)
 			recorder, record := serveRecorded(t,
 				func(logger *logging.Logger) http.HandlerFunc { return publishHandler(state, logger) },
 				postJSON("/v1/messages/publish", sendBody(map[string]any{
@@ -124,28 +104,23 @@ func TestARolePublishAnswersAnUnreadableClaimRecordAsAServerError(t *testing.T) 
 				"status":  float64(http.StatusInternalServerError),
 				"topic":   topic,
 			})
-			if message, err := exceptionProbe.NextMsg(250 * time.Millisecond); err == nil {
-				t.Fatalf("an unreadable claim raised an exception: %s", message.Data)
-			} else if !errors.Is(err, nats.ErrTimeout) {
-				t.Fatalf("wait for an exception: %v", err)
-			}
+			noException(t, probe)
 		})
 	}
 }
 
-// A soft claim of a role whose claim record no read can decode is answered as the lookup answers
-// it, a 500 with no Retry-After, and not the 503 the Legion claim boot claims again after
-// (packages/pi-shared/src/legion-claim-core.ts): the record will not change at the next try, so a
-// claimant that retried a 503 would claim it forever. The record is left as it was.
 func TestASoftClaimOfAnUnreadableClaimRecordIsAServerErrorAndNotClaimedAgain(t *testing.T) {
+	t.Parallel()
 	const role, claimant = "reviewer", "ses_soft_claimant"
 	for _, tc := range unreadableRoleClaims {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			state, registry := openUnreadableRoleClaim(t, role, tc.record)
 			if err := state.sessions.Put(claimant, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", claimant, err)
 			}
 			deps := withRoleClaimDrain(t, state)
+			holdDeliveryBounds(deps.delivery)
 			recorder := httptest.NewRecorder()
 			roleSetHandler(deps, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 				strings.NewReader(`{"session_id":"`+claimant+`","role":"`+role+`","soft":true}`)))
@@ -154,14 +129,11 @@ func TestASoftClaimOfAnUnreadableClaimRecordIsAServerErrorAndNotClaimedAgain(t *
 	}
 }
 
-// A record that carries no client instance id and no renewal is one an earlier build wrote, not
-// one this build cannot read: the lookup answers the holder it names, with none of the server
-// error above, and so does the bare session id that build also stored. A missing field is never
-// store.ErrMalformedRoleClaim.
 func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
 	claimed := time.Now().UnixMilli()
 	for name, older := range map[string]struct{ role, holder, record string }{
 		"a structured claim an earlier build wrote": {
@@ -176,6 +148,7 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if err := sessions.Put(older.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", older.holder, err)
 			}
@@ -183,7 +156,7 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 				t.Fatalf("store the claim record %q: %v", older.record, err)
 			}
 			recorder := httptest.NewRecorder()
-			roleGetHandler(state).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+older.role, nil))
+			roleGetHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+older.role, nil))
 			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"holder":"`+older.holder+`"`) {
 				t.Fatalf("GET /v1/roles/%s on the record %q: status %d %s, want 200 naming %s", older.role, older.record, recorder.Code, recorder.Body.String(), older.holder)
 			}

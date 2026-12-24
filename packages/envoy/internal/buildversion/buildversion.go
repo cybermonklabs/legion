@@ -1,29 +1,23 @@
-// packages/envoy/internal/buildversion/buildversion.go
-
-// Package buildversion names the release a host binary (agent-secrets, agent-secrets-helper) was
-// built as, for `--version` and the helper's startup line.
 package buildversion
 
-import "runtime/debug"
+import (
+	"regexp"
+	"runtime/debug"
+)
 
-// tag is the release tag, stamped only by the release_build job of
-// .github/workflows/release-envoy-listener.yaml:
-//
-//	-ldflags "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-vX.Y.Z"
-//
-// Every other build leaves it empty.
 var tag string
 
-// String is the stamped release tag, or "devel" for any other build, followed by the commit and
-// dirty flag Go recorded when it built from a checkout (a release builds with -buildvcs=false, so
-// it records none).
-func String() string {
-	if tag != "" {
-		return tag
+var commit string
+
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func ConnectionBuild() string {
+	if fullCommit.MatchString(commit) {
+		return "legion@" + commit
 	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return "devel"
+		return ""
 	}
 	var revision, modified string
 	for _, s := range info.Settings {
@@ -34,11 +28,45 @@ func String() string {
 			modified = s.Value
 		}
 	}
-	if revision == "" {
+	if modified != "false" || !fullCommit.MatchString(revision) {
+		return ""
+	}
+	return "legion@" + revision
+}
+
+type Build struct {
+	Tag      string
+	Commit   string
+	Revision string
+	Modified bool
+}
+
+func Current() Build {
+	b := Build{Tag: tag, Commit: commit}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return b
+	}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			b.Revision = s.Value
+		case "vcs.modified":
+			b.Modified = s.Value == "true"
+		}
+	}
+	return b
+}
+
+func String() string {
+	b := Current()
+	switch {
+	case b.Tag != "":
+		return b.Tag
+	case b.Revision == "":
 		return "devel"
+	case b.Modified:
+		return "devel (" + b.Revision + ", modified)"
 	}
-	if modified == "true" {
-		return "devel (" + revision + ", modified)"
-	}
-	return "devel (" + revision + ")"
+	return "devel (" + b.Revision + ")"
 }

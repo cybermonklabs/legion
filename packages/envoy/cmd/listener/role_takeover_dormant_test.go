@@ -11,15 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A takeover record whose claim never landed waits while its previous holder A keeps the role, and
-// A reads three role messages. Two hours later on the listener's clock, the kept lane's sweep having
-// passed every fifteen minutes, A's consumer is gone with no resume record and C takes the role.
-// With A's floor unknown, a record copies from the hour before its base time, and a record that
-// found A holding the role again counts that hour from when it last found it
-// (bus.TakeoverRecord.HolderSeenAt), not from its own claim two hours back: none of the three A read
-// is copied. The control is the same steps with no record of a claim that never landed, which leaves
-// the kept lane empty too, so a copy in the case comes from the waiting record alone.
 func TestATakeoverRecordThatWaitedWhileItsHolderKeptTheRoleCopiesNoOlderHour(t *testing.T) {
+	t.Parallel()
 	for _, waiting := range []bool{false, true} {
 		name := "control: no record of a claim that never landed"
 		if waiting {
@@ -61,13 +54,13 @@ func TestATakeoverRecordThatWaitedWhileItsHolderKeptTheRoleCopiesNoOlderHour(t *
 				}
 			}
 
-			keeper.conn.Close()
+			keeper.close()
 			awaitNoRelaySubscriber(t, rig.url, a)
 			consumer, _ := bus.SessionConsumerName(a)
 			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 				t.Fatalf("delete %s's consumer: %v", a, err)
 			}
-			waitFor(t, 10*time.Second, a+"'s consumer gone", func() bool {
+			waitFor(t, a+"'s consumer gone", func() bool {
 				_, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, consumer)
 				return err != nil
 			})

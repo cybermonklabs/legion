@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,44 +20,32 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"golang.org/x/sys/unix"
 )
 
-// The three re-entrant helpers this test runs as processes of its own: the stage, which builds a
-// fake container layout inside a mount namespace of its own and starts role-init in it; role-init
-// itself, which the stage starts as the init of the role's new namespaces; and the agent, the
-// stand-in worker shim role-init runs inside them, which reports what it can reach.
 const (
 	roleInitStageEnv = "LEGION_ROLE_INIT_TEST_STAGE"
 	roleInitAgentEnv = "LEGION_ROLE_INIT_TEST_AGENT"
 )
 
-// Each helper of this file is the test binary re-executed with its own LEGION_ marker, which
-// Guard would take out, so TestMain runs none in such a child (helperChildVariables,
-// main_test.go). This file builds only under Linux, where the namespaces it works in exist, so it
-// registers its markers itself rather than leaving them in that list.
 func init() {
 	helperChildVariables = append(helperChildVariables, roleInitStageEnv, roleInitAgentEnv, uncoverControlEnv, roleCheckEnv, roleDrainEnv)
 }
 
-// stagePlan is what the stage builds and runs. Mount is the directory it covers with a memory
-// filesystem of its own, so the layout it builds — and the role's own mounts over it — stay out
-// of the machine's filesystem and out of the test process's view.
 type stagePlan struct {
-	Self     string
 	Mount    string
 	Role     string
 	Sibling  string
 	Owner    string
-	Detached string
+	Deadline time.Time
 }
 
-// agentPlan is what the agent reports on: the paths its role should and should not reach, the
-// process the stage started outside its namespaces, and the detached, SIGTERM-ignoring process it
-// leaves behind for the stage to look for once the namespaces are gone. Label is what its lines
-// carry, so the stage's two generations read apart. TestPGLog says the stage made the server's
-// log before this generation, so role-init bound it at the fixed path.
 type agentPlan struct {
 	Home       string
 	HomeMounts string
@@ -70,10 +59,10 @@ type agentPlan struct {
 	OutsidePID int
 	Detached   string
 	TestPGLog  bool
+	Deadline   time.Time
 }
 
-// TestRoleNamespaceProbeHelper is the probe itself: cloned into a role's namespaces, it does the
-// first thing role-init does there. A machine may allow the namespaces and refuse the mounts.
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleNamespaceProbeHelper(t *testing.T) {
 	dir := os.Getenv(roleProbeEnv)
 	if dir == "" {
@@ -87,34 +76,23 @@ func TestRoleNamespaceProbeHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "probe:", err)
 		os.Exit(1)
 	}
-	os.Exit(0)
+	exitHelper(t)
 }
 
-// Every start of a role runs in namespaces of its own. The role reads its own gh bundle and its
-// generation's credentials at the fixed paths every role is told; a sibling role's directory and
-// every launcher token, its own included, are gone; it reads the log of the pod's test database
-// at its fixed path, the one file from under the roles directory it sees, and can neither write
-// it nor, from a further namespace of its own, replace or remove it, and the launcher's file
-// stays a regular file; it sees and can signal only its own processes; what it writes under its
-// home and in its temporary directories lands on its own layer, invisible to the container; every
-// mount its home carried is still there; its config home is its own, a copy of the pod's shared
-// one that no sibling reads; and when the role's init exits nothing of the role is left, not even
-// a detached process that ignores SIGTERM.
 func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := stagePlan{Self: self, Mount: stageMountPoint(t), Role: "a", Sibling: "b", Owner: "acme", Detached: "987654"}
+	plan := stagePlan{Mount: stageMountPoint(t), Role: "a", Sibling: "b", Owner: "acme", Deadline: time.Now().Add(waitBound(t))}
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage := exec.Command(self, "-test.run=^TestRoleInitStageHelper$")
+	stage := exec.Command(self, reentry(t, "TestRoleInitStageHelper")...)
 	stage.Env = append(os.Environ(), roleInitStageEnv+"="+string(encoded))
-	// The stage's own IPC namespace, as a container's, so the message queue it makes to stand for
-	// the container's lands in no namespace of the machine's.
 	stage.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWIPC,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -130,6 +108,9 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent own-gh", "gh-a", "the role reads its own gh bundle at the fixed path every role is told"},
 		{"agent own-boot-token", "boot-a", "the role reads its generation's credentials at the fixed path the daemon names"},
 		{"agent own-state", "writable", "the role's own state directory is writable at the fixed path"},
+		{"agent prepush-list", "https://github.com/acme/a.git", "the role reads the deployment's trusted list in its own gh bundle at the fixed path the push step reads"},
+		{"agent prepush-list-after", "https://github.com/acme/a.git", "after every try the list is the one the stage wrote"},
+		{"agent-sibling prepush-list", "https://github.com/acme/b.git", "the sibling reads its own trusted list"},
 		{"agent sibling", "absent", "no sibling role's directory is reachable"},
 		{"agent own-launcher-token", "absent", "no launcher token is reachable, the role's own included"},
 		{"agent roles-entries", "0", "the roles directory is covered by an empty filesystem"},
@@ -148,6 +129,12 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent home-mount-writes", "volume", "what the role writes into a volume under its home reaches the volume"},
 		{"agent home-mounts-view", "0", "the container's view of the home's volumes is covered: the role sees each at its own path alone"},
 		{"agent tmp-mount", "mounted-a", "a mount /tmp carried is bound back over the role's own /tmp"},
+		{"agent tmp-mount-nested", "nested-a", "a mount inside a mount /tmp carries comes back with it"},
+		{"agent tmp-mount-nested-extra", "0", "role-init binds back only the outermost mount /tmp carries, whose recursive bind brings the one inside it, so the inner mount has no bind of its own: role-init resolves no path inside a volume every role writes, where a sibling role could put a link"},
+		{"stage shadowed", "listed reaches=absent", "the container's mount table lists the mount its /tmp hides under a later mount, and nothing is at its path"},
+		{"stage beneath", "listed reaches=container", "the container's mount table lists the mount made beneath its /tmp after it, and its path reaches the container's own directory there"},
+		{"agent tmp-shadowed", "absent", "a mount the container's /tmp hides under a later mount is not carried: no path under /tmp reaches it, and the role sees nothing at its path"},
+		{"agent tmp-beneath", "absent", "a mount the container's /tmp hides, listed after the mount that hides it, is not carried either: the role sees nothing of the container's /tmp at its path"},
 		{"agent home-carryover", "absent", "the role's first generation starts on a home layer with nothing of its own"},
 		{"agent home-dir-rename", "ok", "the role renames a directory on its own home layer and the sandbox lives; under gVisor without userxattr the rename panics the sandbox instead"},
 		{"stage upper-home", "present", "what the role wrote under its home landed on its own layer"},
@@ -156,10 +143,10 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"stage container-home", "absent", "what the role wrote under its home is invisible to the container"},
 		{"stage container-tmp", "absent", "what the role wrote in /tmp is invisible to the container"},
 		{"stage container-shm", "absent", "what the role wrote in /dev/shm is invisible to the container"},
+		{"agent detached-carrier", "carried", "while the role ran, its detached process carried the generation's token and was the process that reported its ignore of SIGTERM: without that no process of the role ever carried the token, and `stage detached=gone` holds from the start"},
 		{"stage detached", "gone", "a detached process of the role that ignores SIGTERM is gone once the role's init exits"},
+		{"stage left-behind", "none", "no process of any generation outlives its role-init: the stage, the child subreaper of all it starts, is left no child to wait for"},
 		{"stage status", "0", "role-init reports the shim's own wait status"},
-		// The role's relaunch: a second generation of the same role, over the same role-homes
-		// volume, with no agent-secrets directory, as a pod not enrolled with the broker has it.
 		{"agent2 own-gh", "gh-a", "the relaunched role reads its own gh bundle again"},
 		{"agent2 own-agent-secrets", "absent", "a role whose pod is not enrolled starts with no agent-secrets directory"},
 		{"agent2 sibling", "absent", "the relaunched role reaches no sibling"},
@@ -173,8 +160,8 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"stage2 sibling-state", "absent", "a link the role left in its home layer is not followed: nothing appears in the sibling's state directory"},
 		{"agent2 home-mounts-view", "0", "the relaunch covers the container's view of the home's volumes too"},
 		{"stage2 status", "0", "the relaunch reports its own shim's wait status"},
+		{"agent2 detached-carrier", "carried", "the relaunch's detached process carried its own token while the role ran"},
 		{"stage2 detached", "gone", "the relaunch leaves nothing behind either"},
-		// The config home: each role's own, seeded from the pod's shared one.
 		{"agent config-legion", "legion-jj", "the role's config home holds the jj configuration workspace-init wrote in the shared one"},
 		{"agent config-nested", "nested-a", "a mount under the shared config home comes back over the role's own"},
 		{"agent config-planted", "absent", "the role's first generation starts on a config home with nothing of its own"},
@@ -186,23 +173,17 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent-sibling config-planted", "absent", "what one role wrote in its config home never reaches a sibling's"},
 		{"agent-sibling config-nested", "nested-a", "the sibling sees the mount under the shared config home too"},
 		{"stage-sibling status", "0", "the sibling's role-init reports its shim's wait status"},
+		{"agent-sibling detached-carrier", "carried", "the sibling's detached process carried its own token while the role ran"},
 		{"stage-sibling detached", "gone", "the sibling leaves nothing behind"},
 		{"stage shared-config-planted", "absent", "no role writes the pod's shared config home"},
 		{"stage own-config-planted", "present", "what the role wrote in its config home landed in its own directory"},
-		// Pseudo-terminals: the role's /dev/pts is a new instance holding none of the container's.
 		{"agent pts-entries", "0", "the role's /dev/pts holds none of the container's terminals"},
 		{"agent pty", "opened", "the role's agent can open a terminal of its own"},
 		{"agent pts-own", "1", "the terminal the role opened is in its own /dev/pts"},
 		{"agent2 pts-entries", "0", "the relaunch's /dev/pts holds none of the container's terminals either"},
-		// The pod's test database log: the one file from under the roles directory a role reads,
-		// through a read-only bind of that file alone.
 		{"agent testpg-log", "testpg-line-1", "the role reads the pod's test database log at the fixed path every role is told"},
 		{"agent testpg-log-write", "refused", "the role cannot write the log: role-init binds it read-only"},
 		{"stage testpg-source", "testpg-line-1", "the role's write never reached the server's log, which holds what the stage wrote and nothing else"},
-		// What the bind rests on: a namespace the role makes of its own may remount its view of
-		// the log read-write (gVisor allows it, Linux refuses), and even then the log is a mount
-		// point, which no rename, unlink or link replaces, so what the role reads is still the
-		// server's file and the launcher's file is still a regular one.
 		{"agent testpg-log-swap", "rename=busy unlink=busy link=busy", "a namespace of the role's own can neither rename a file over the log, nor remove it, nor link a file over it: it is a mount point"},
 		{"agent testpg-log-after-swap", "testpg-line-1", "the log the role's own namespace reads after those tries is still the server's"},
 		{"stage testpg-source-kind", "regular", "the server's log is still the regular file the launcher made, not a link or anything the role put there"},
@@ -214,13 +195,30 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
 		}
 	}
-	// The two keys the agent says when its detached process could not be started, or never
-	// reported the ignore of SIGTERM it is there for, and then goes on. The table above names
-	// neither, so nothing in it fails the row for them — and without a process of the role's that
-	// ignores SIGTERM, `detached=gone` is met by role-init's own SIGTERM and says nothing about
-	// the SIGKILL this case is about. So either key, under any generation's prefix, fails the row
-	// here. Measured twice as a pass that proved nothing: with the marker pointed at a path the
-	// agent cannot write, and with it pointed elsewhere under `go test -overlay`.
+	chmodRefused := report["stage ro-bind-chmod"] == "refused"
+	if measured := report["stage ro-bind-chmod"]; !chmodRefused && measured != "allowed" {
+		t.Errorf("stage ro-bind-chmod = %q, want refused or allowed: the stage could not measure whether a read-only bind refuses its owner's chmod\n%s", measured, output)
+	}
+	for _, key := range []string{"agent prepush-list-change", "agent prepush-list-change-nested"} {
+		tries := map[string]string{}
+		for _, try := range strings.Fields(report[key]) {
+			if name, answer, ok := strings.Cut(try, "="); ok {
+				tries[name] = answer
+			}
+		}
+		refused := []string{"write", "rename", "delete"}
+		if chmodRefused {
+			refused = append(refused, "mode")
+		}
+		for _, try := range refused {
+			if tries[try] != "read-only" {
+				t.Errorf("%s = %q, want %s=read-only: the role's gh directory is a read-only bind of the read-only volume\n%s", key, report[key], try, output)
+			}
+		}
+	}
+	if !chmodRefused {
+		t.Logf("stage ro-bind-chmod = %q: this kernel lets a file's owner chmod it through a read-only bind (gVisor enforces no read-only mount on setattr), so the list's mode-change row is CI's Linux runner's to hold here; the list's content is asserted unchanged (agent prepush-list-after)", report["stage ro-bind-chmod"])
+	}
 	for _, key := range slices.Sorted(maps.Keys(report)) {
 		who, what, _ := strings.Cut(key, " ")
 		switch what {
@@ -230,12 +228,9 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 			t.Errorf("%s said of its detached process: %s. That process may have died of role-init's own SIGTERM, so its `detached=gone` says nothing about the SIGKILL this case is about\n%s", who, report[key], output)
 		}
 	}
-	// The relaunch's role-init says which link it replaced rather than followed.
 	if want := "/deep was a link, which role-init does not follow on the way to a mount point"; !strings.Contains(string(output), want) {
 		t.Errorf("the relaunch's role-init logged no %q\n%s", want, output)
 	}
-	// POSIX message queues, where the machine has a /dev/mqueue: the role's shows its own IPC
-	// namespace's queues, none of the container's, and the container never sees one it makes.
 	if report["stage mqueue"] == "present" {
 		for _, want := range []struct{ key, value, why string }{
 			{"agent container-queue", "absent", "the role's /dev/mqueue shows none of the container's queues"},
@@ -249,16 +244,18 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 	} else if report["stage mqueue"] != "absent" {
 		t.Errorf("stage mqueue = %q, want present or absent\n%s", report["stage mqueue"], output)
 	}
-	// role-init and the agent, and nothing of the container's: the stage's own process, the
-	// process it started outside, and the test binary that started the stage are all elsewhere.
 	if pids, err := strconv.Atoi(report["agent pids"]); err != nil || pids < 2 || pids > 3 {
 		t.Errorf("the role saw %q processes, want role-init and its own agent alone\n%s", report["agent pids"], output)
 	}
 }
 
-// stageMountPoint is a directory the stage can cover with a memory filesystem of its own. It is
-// the one piece of the machine the test needs: the layout must sit outside /tmp and outside the
-// home a role's overlay covers, and must be a path the role's own mounts never hide.
+const stageSelf = "/proc/self/exe"
+
+const (
+	stageShadowed = "/tmp/shadowed"
+	stageBeneath  = "/tmp/beneath"
+)
+
 func stageMountPoint(t *testing.T) string {
 	t.Helper()
 	for _, dir := range []string{"/mnt", "/media", "/srv"} {
@@ -270,7 +267,6 @@ func stageMountPoint(t *testing.T) string {
 	return ""
 }
 
-// reported is every `<who> <key>=<value>` line the stage and the agent printed.
 func reported(output string) map[string]string {
 	lines := map[string]string{}
 	for _, line := range strings.Split(output, "\n") {
@@ -285,10 +281,7 @@ func reported(output string) map[string]string {
 	return lines
 }
 
-// TestRoleInitStageHelper is the container the role runs in: it builds a roles directory, a fixed
-// root and a home inside a memory filesystem of its own, gives the home a mount of its own to
-// carry, starts a process outside the role's namespaces, runs role-init over that layout, and
-// reports what the container can see once the role is gone.
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitStageHelper(t *testing.T) {
 	encoded := os.Getenv(roleInitStageEnv)
 	if encoded == "" {
@@ -299,41 +292,55 @@ func TestRoleInitStageHelper(t *testing.T) {
 		fmt.Println("stage error:", err)
 		os.Exit(2)
 	}
-	if err := runStage(plan); err != nil {
+	if err := runStage(t, plan); err != nil {
 		fmt.Println("stage error:", err)
 		os.Exit(1)
 	}
-	os.Exit(0)
+	exitHelper(t)
 }
 
-func runStage(plan stagePlan) error {
+func runStage(t *testing.T, plan stagePlan) error {
 	if err := privateMounts(); err != nil {
 		return err
+	}
+	subreaper := ""
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		subreaper = "make the stage a child subreaper: " + err.Error()
 	}
 	if err := mountTmpfs(plan.Mount, "size=96m"); err != nil {
 		return err
 	}
-	// The test binary runs from wherever `go test` built it, under /tmp when TMPDIR is unset, as
-	// on GitHub's runners; the stage covers /tmp next, so every process it starts runs a copy of
-	// it kept on the stage's own filesystem.
-	self := filepath.Join(plan.Mount, "launcher.test")
-	if err := copyExecutable(plan.Self, self); err != nil {
+	if err := mountTmpfs("/tmp", "size=1m"); err != nil {
 		return err
 	}
-	plan.Self = self
-	// The stage's own /tmp and /dev/shm, so what the role plants if its privacy broke lands here
-	// and never on the machine, and the stage can see that it did not.
+	below, err := os.Open("/tmp")
+	if err != nil {
+		return err
+	}
+	defer below.Close()
+	if err := mountHidden(stageShadowed); err != nil {
+		return err
+	}
 	for _, dir := range []string{"/tmp", "/dev/shm"} {
 		if err := mountTmpfs(dir, "size=16m"); err != nil {
 			return err
 		}
 	}
+	if err := mountHidden(fmt.Sprintf("/proc/self/fd/%d/%s", below.Fd(), filepath.Base(stageBeneath))); err != nil {
+		return err
+	}
+	if err := os.Mkdir(stageBeneath, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(stageBeneath, "marker"), []byte("container"), 0o644); err != nil {
+		return err
+	}
+	for _, path := range []string{stageShadowed, stageBeneath} {
+		fmt.Printf("stage %s=%s\n", filepath.Base(path), hiddenMount(path))
+	}
 	rolesDir := filepath.Join(plan.Mount, "roles")
 	fixedRoot := filepath.Join(plan.Mount, "fixed")
 	home := filepath.Join(plan.Mount, "home")
-	// The home mounts directory is reached through a link, as the worker image's is (its /var/run
-	// is a link to /run): mountinfo names every mount under it by the link's target, so role-init
-	// must find them there.
 	homeMounts := filepath.Join(plan.Mount, "home-mounts")
 	if err := os.MkdirAll(filepath.Join(plan.Mount, "run", "home-mounts"), 0o755); err != nil {
 		return err
@@ -341,12 +348,10 @@ func runStage(plan stagePlan) error {
 	if err := os.Symlink(filepath.Join(plan.Mount, "run", "home-mounts"), homeMounts); err != nil {
 		return err
 	}
+	if err := layOutRoles(rolesDir, fixedRoot, map[string]string{plan.Role: "launcher-token-" + plan.Role, plan.Sibling: "launcher-token-" + plan.Sibling}); err != nil {
+		return err
+	}
 	for _, role := range []string{plan.Role, plan.Sibling} {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
-				return err
-			}
-		}
 		if err := os.MkdirAll(filepath.Join(rolesDir, role, RoleGHDir, plan.Owner), 0o755); err != nil {
 			return err
 		}
@@ -354,8 +359,8 @@ func runStage(plan stagePlan) error {
 			return err
 		}
 		for path, content := range map[string]string{
-			filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile):        "launcher-token-" + role,
 			filepath.Join(rolesDir, role, RoleGHDir, plan.Owner, "hosts.yml"):        "gh-" + role,
+			filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PairsFile):             "",
 			filepath.Join(rolesDir, role, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN"): "boot-" + role,
 			filepath.Join(rolesDir, role, RoleAgentSecretsDir, "key.pem"):            "key-" + role,
 		} {
@@ -363,15 +368,15 @@ func runStage(plan stagePlan) error {
 				return err
 			}
 		}
-	}
-	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
-		if err := os.MkdirAll(filepath.Join(fixedRoot, name), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PrepushRepositoriesFile), []byte(stagePrepushList(role)), 0o644); err != nil {
 			return err
 		}
+		gh := filepath.Join(rolesDir, role, RoleGHDir)
+		if err := bindReadOnly(gh, gh); err != nil {
+			return fmt.Errorf("make %s's gh directory read-only as the roles container mounts it: %w", role, err)
+		}
 	}
-	// The pod's test database log, as the launcher makes it under the roles directory before any
-	// role starts, holding the server's first line, and its mount point under the fixed root,
-	// the empty file the worker image makes.
+	fmt.Printf("stage ro-bind-chmod=%s\n", readOnlyBindChmod(plan.Mount))
 	serverLog := testPGLog(rolesDir)
 	if err := os.MkdirAll(testPGDir(rolesDir), 0o755); err != nil {
 		return err
@@ -385,12 +390,6 @@ func runStage(plan stagePlan) error {
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return err
 	}
-	// The volumes the home carries, as an issue pod's sessions and operator mounts do: mounted
-	// under the home mounts at their path relative to the home, as the pod builder renders them,
-	// so the home itself carries none. One sits shallow and holds a mount of its own; one sits
-	// deep, under directories the home does not have. A mount /tmp carries, as an operator's
-	// volume may, is carried over the role's own /tmp. The pod's shared config home sits at its
-	// own place, holding the jj configuration workspace-init writes there and a mount of its own.
 	carried := filepath.Join(plan.Mount, "carried")
 	nested := filepath.Join(plan.Mount, "nested")
 	shared := filepath.Join(plan.Mount, "shared-config")
@@ -417,6 +416,7 @@ func runStage(plan stagePlan) error {
 		{carried, filepath.Join(homeMounts, "other", "cache")},
 		{carried, filepath.Join(homeMounts, "deep", "sessions")},
 		{carried, "/tmp/mounted"},
+		{nested, "/tmp/mounted/nested"},
 		{shared, filepath.Join(homeMounts, ConfigHomeDir)},
 		{nested, filepath.Join(homeMounts, ConfigHomeDir, "nested")},
 	} {
@@ -429,14 +429,12 @@ func runStage(plan stagePlan) error {
 	}
 
 	outside := exec.Command("/bin/sleep", "600")
+	outside.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := outside.Start(); err != nil {
 		return err
 	}
 	defer func() { _ = outside.Process.Kill(); _, _ = outside.Process.Wait() }()
-	// A terminal of the container's own, held open while the role runs, and, where the machine
-	// has a /dev/mqueue, a message queue of the container's IPC namespace: neither may reach the
-	// role, and nothing the role opens may reach the container.
-	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	pty, err := openStageTerminal()
 	if err != nil {
 		return err
 	}
@@ -446,22 +444,33 @@ func runStage(plan stagePlan) error {
 		if err := syscall.Mount("mqueue", "/dev/mqueue", "mqueue", 0, ""); err != nil {
 			return err
 		}
-		queue, err := os.OpenFile("/dev/mqueue/container-queue", os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		room, err := makeQueue("container-queue")
 		if err != nil {
 			return err
 		}
-		_ = queue.Close()
+		fmt.Printf("stage container-queue-room=%s\n", room)
+		if listed := presence("/dev/mqueue/container-queue"); listed != "present" {
+			return fmt.Errorf("the stage's /dev/mqueue does not list the queue it made in its own IPC namespace: %s", listed)
+		}
 		mqueue = "present"
 	}
 	fmt.Printf("stage mqueue=%s\n", mqueue)
-	roleInitLaunch = roleInitHelperLaunch(plan.Self)
+	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	layout := agentPlan{
 		Home: home, HomeMounts: homeMounts, RolesDir: rolesDir, FixedRoot: fixedRoot, Role: plan.Role,
-		Sibling: plan.Sibling, Owner: plan.Owner, OutsidePID: outside.Process.Pid, Detached: plan.Detached,
-		TestPGLog: true,
+		Sibling: plan.Sibling, Owner: plan.Owner, OutsidePID: outside.Process.Pid, Detached: detachedToken(),
+		TestPGLog: true, Deadline: plan.Deadline,
 	}
 
-	if err := runGeneration(plan, layout, 1, "agent"); err != nil {
+	var readings []detachedReading
+	defer func() {
+		_ = outside.Process.Kill()
+		_, _ = outside.Process.Wait()
+		reportDetached(readings, subreaper, plan.Deadline)
+	}()
+	hold, err := runGeneration(t, plan, layout, 1, "agent")
+	readings = append(readings, takeDetached("stage", layout.Detached, hold))
+	if err != nil {
 		return err
 	}
 	homes := filepath.Join(rolesDir, RoleHomesDir, plan.Role)
@@ -471,19 +480,9 @@ func runStage(plan stagePlan) error {
 	fmt.Printf("stage container-home=%s\n", presence(filepath.Join(home, "planted")))
 	fmt.Printf("stage container-tmp=%s\n", presence(filepath.Join("/tmp", "planted")))
 	fmt.Printf("stage container-shm=%s\n", presence(filepath.Join("/dev/shm", "planted")))
-	fmt.Printf("stage detached=%s\n", detachedProcess(plan.Detached))
-	// The log's lines go on the one line a report carries (oneLine), here and in the agent.
 	fmt.Printf("stage testpg-source=%s\n", oneLine(content(serverLog)))
-	// Read without following a link: a link the role had put in the file's place would name
-	// something else, and a link is what role-init refuses to bind.
 	fmt.Printf("stage testpg-source-kind=%s\n", fileKind(serverLog))
 
-	// The role's relaunch: a second generation over the same role-homes volume, with the
-	// agent-secrets directory gone, as a pod that is not enrolled with the secrets broker has it.
-	// Its first generation left, in its own home layer, a link where each deep volume's place
-	// goes: one naming the sibling's own config home under the roles directory, which the sibling
-	// has not made yet, and one naming the sibling's state directory, which exists. role-init must
-	// make each volume's place in the role's layer without following either link.
 	if err := os.RemoveAll(filepath.Join(rolesDir, plan.Role, RoleAgentSecretsDir)); err != nil {
 		return err
 	}
@@ -497,8 +496,6 @@ func runStage(plan stagePlan) error {
 			return err
 		}
 	}
-	// The server has gone on logging since the role's first generation: a second line, appended
-	// to the same file as the server appends.
 	appending, err := os.OpenFile(serverLog, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		return err
@@ -509,39 +506,31 @@ func runStage(plan stagePlan) error {
 	if err := appending.Close(); err != nil {
 		return err
 	}
-	layout.Detached = plan.Detached + "2"
-	// What the links named is reported even when the generation failed, so a role-init that
-	// followed one shows where it wrote.
-	relaunched := runGeneration(plan, layout, 2, "agent2")
+	layout.Detached = detachedToken()
+	hold, relaunched := runGeneration(t, plan, layout, 2, "agent2")
+	readings = append(readings, takeDetached("stage2", layout.Detached, hold))
 	fmt.Printf("stage2 sibling-config=%s\n", presence(siblingConfig))
 	fmt.Printf("stage2 sibling-state=%s\n", presence(filepath.Join(siblingState, "cache")))
 	if relaunched != nil {
 		return relaunched
 	}
-	fmt.Printf("stage2 detached=%s\n", detachedProcess(layout.Detached))
 
-	// The sibling role's first generation, after the role's two have written their own config
-	// home: what the role wrote there never reaches the sibling, nor the pod's shared one. A
-	// directory already stands at the sibling's own config home, as one a generation stopped
-	// midway, or anything else, would leave: it holds no marker of a finished copy, so the
-	// sibling's role-init makes the copy again.
 	if err := os.MkdirAll(filepath.Join(siblingConfig, "stale"), 0o755); err != nil {
 		return err
 	}
-	// The sibling starts as a role of a pod that serves no test database does: with no log under
-	// the roles directory, so role-init binds nothing over the mount point.
 	if err := os.Remove(serverLog); err != nil {
 		return err
 	}
 	siblingPlan := plan
 	siblingPlan.Role, siblingPlan.Sibling = plan.Sibling, plan.Role
 	siblingLayout := layout
-	siblingLayout.Role, siblingLayout.Sibling, siblingLayout.Detached = plan.Sibling, plan.Role, plan.Detached+"3"
+	siblingLayout.Role, siblingLayout.Sibling, siblingLayout.Detached = plan.Sibling, plan.Role, detachedToken()
 	siblingLayout.TestPGLog = false
-	if err := runGeneration(siblingPlan, siblingLayout, 1, "agent-sibling"); err != nil {
+	hold, err = runGeneration(t, siblingPlan, siblingLayout, 1, "agent-sibling")
+	readings = append(readings, takeDetached("stage-sibling", siblingLayout.Detached, hold))
+	if err != nil {
 		return err
 	}
-	fmt.Printf("stage-sibling detached=%s\n", detachedProcess(siblingLayout.Detached))
 	fmt.Printf("stage shared-config-planted=%s\n", presence(filepath.Join(shared, "git", "config")))
 	fmt.Printf("stage own-config-planted=%s\n", presence(filepath.Join(homes, RoleConfigHomeDir, "git", "config")))
 	if mqueue == "present" {
@@ -550,24 +539,131 @@ func runStage(plan stagePlan) error {
 	return nil
 }
 
-// copyExecutable copies the executable at source to target, which the stage then runs in its
-// place.
 func copyExecutable(source, target string) error {
 	body, err := os.ReadFile(source)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(target, body, 0o755)
+	return testexec.WriteFile(target, body, 0o755)
 }
 
-// runGeneration runs one generation of the role over the stage's layout and reports the wait
-// status role-init gave back for it.
-func runGeneration(plan stagePlan, layout agentPlan, generation uint64, label string) error {
+func mountHidden(path string) error {
+	if err := os.Mkdir(path, 0o755); err != nil {
+		return err
+	}
+	if err := mountTmpfs(path, "size=1m"); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(path, "marker"), []byte("hidden"), 0o644)
+}
+
+func hiddenMount(path string) string {
+	listed := "unlisted"
+	switch count, err := mountsAt(path); {
+	case err != nil:
+		return "unreadable: " + err.Error()
+	case count > 0:
+		listed = "listed"
+	}
+	return listed + " reaches=" + reached(path)
+}
+
+func mountsAt(path string) (int, error) {
+	mounts, err := ownMountLines()
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, mount := range mounts {
+		if mount.point == path {
+			count++
+		}
+	}
+	return count, nil
+}
+
+type mountLine struct {
+	point, fstype, options, line string
+}
+
+func mountLines(table string) []mountLine {
+	var mounts []mountLine
+	for each := range strings.Lines(table) {
+		fields := strings.Fields(each)
+		if len(fields) <= 4 {
+			continue
+		}
+		mount := mountLine{point: unescapeMount(fields[4]), line: strings.TrimSpace(each)}
+		if len(fields) >= 10 {
+			if dash := slices.Index(fields[6:], "-"); dash >= 0 && 6+dash+3 < len(fields) {
+				mount.fstype, mount.options = fields[6+dash+1], fields[6+dash+3]
+			}
+		}
+		mounts = append(mounts, mount)
+	}
+	return mounts
+}
+
+func ownMountLines() ([]mountLine, error) {
+	table, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	return mountLines(string(table)), nil
+}
+
+func lastMountAt(mounts []mountLine, path string) (mountLine, bool) {
+	var last mountLine
+	found := false
+	for _, mount := range mounts {
+		if mount.point == path && mount.fstype != "" {
+			last, found = mount, true
+		}
+	}
+	return last, found
+}
+
+func ownMountAt(path string) (mountLine, error) {
+	mounts, err := ownMountLines()
+	if err != nil {
+		return mountLine{}, err
+	}
+	mount, found := lastMountAt(mounts, path)
+	if !found {
+		return mountLine{}, fmt.Errorf("this process's mountinfo lists no mount at %s", path)
+	}
+	return mount, nil
+}
+
+func mountOption(options, name string) string {
+	for _, option := range strings.Split(options, ",") {
+		if key, value, _ := strings.Cut(option, "="); key == name {
+			return value
+		}
+	}
+	return ""
+}
+
+func mountFlag(options, name string) bool {
+	return slices.ContainsFunc(strings.Split(options, ","), func(option string) bool {
+		key, _, _ := strings.Cut(option, "=")
+		return key == name
+	})
+}
+
+func reached(path string) string {
+	if found := presence(path); found != "present" {
+		return found
+	}
+	return content(filepath.Join(path, "marker"))
+}
+
+func runGeneration(t *testing.T, plan stagePlan, layout agentPlan, generation uint64, label string) (roleHold, error) {
 	layout.Label = label
 	layout.Generation = generation
 	agent, err := json.Marshal(layout)
 	if err != nil {
-		return err
+		return roleHold{unreadable: "no role-init was started"}, err
 	}
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: RoleCover{
@@ -575,63 +671,368 @@ func runGeneration(plan stagePlan, layout agentPlan, generation uint64, label st
 			HomeMounts: layout.HomeMounts, FixedRoot: layout.FixedRoot,
 		},
 		Role: plan.Role, Generation: generation,
-		Argv: []string{plan.Self, "-test.run=^TestRoleInitAgentHelper$"},
+		Argv: append([]string{stageSelf}, reentry(t, "TestRoleInitAgentHelper")...),
 	}, append(os.Environ(), roleInitAgentEnv+"="+string(agent)), os.Stdout, os.Stderr)
 	if err != nil {
-		return err
+		return roleHold{unreadable: "no role-init was started"}, err
 	}
 	if err := process.start(); err != nil {
-		return err
+		return roleHold{unreadable: "no role-init was started"}, err
 	}
-	status, _ := io.ReadAll(process.status)
+	hold := holdRole(process.cmd.Process.Pid)
+	var status []byte
+	testwait.Returns(t, label+"'s role-init to report its shim's status", func() { status, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		return fmt.Errorf("role-init generation %d: %w", generation, err)
+	var waited error
+	testwait.Returns(t, label+"'s role-init to exit after its status", func() { waited = process.cmd.Wait() })
+	if waited != nil {
+		return hold, fmt.Errorf("role-init generation %d: %w", generation, waited)
 	}
-	// The stage's line for a generation carries the agent's label with `stage` in place of
-	// `agent`: stage, stage2, stage-sibling.
 	who := "stage" + strings.TrimPrefix(label, "agent")
 	if reported := parseStatus(status); reported == nil {
 		fmt.Printf("%s status=none\n", who)
 	} else {
 		fmt.Printf("%s status=%d\n", who, reported.ExitStatus())
 	}
-	return nil
+	return hold, nil
 }
 
-// detachedProcess says whether any process of the machine still runs the detached command the
-// role started, once the role's init has exited.
-func detachedProcess(marker string) string {
-	var unreadable string
-	gone := testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		entries, err := os.ReadDir("/proc")
+func detachedToken() string { return "legion-role-detached-" + rand.Text() }
+
+type detachedReading struct {
+	who, token string
+	hold       roleHold
+}
+
+type roleHold struct {
+	files                  []*os.File
+	links                  map[string]string
+	user                   *os.File
+	userUnread, unreadable string
+}
+
+func holdRole(pid int) roleHold {
+	hold := roleHold{links: map[string]string{}}
+	for _, kind := range []string{"pid", "ipc", "user"} {
+		file, err := os.Open(filepath.Join("/proc", strconv.Itoa(pid), "ns", kind))
 		if err != nil {
-			unreadable = "unreadable: " + err.Error()
-			return true
-		}
-		for _, entry := range entries {
-			if _, err := strconv.Atoi(entry.Name()); err != nil {
+			if kind == "user" {
+				hold.userUnread = "the role's user namespace: " + err.Error()
 				continue
 			}
-			body, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
-			if err == nil && strings.Contains(string(body), marker) {
-				return false
-			}
+			hold.unreadable = fmt.Sprintf("hold the role's %s namespace: %v", kind, err)
+			return hold
 		}
-		return true
-	})
-	if unreadable != "" {
-		return unreadable
+		hold.files = append(hold.files, file)
+		link, err := os.Readlink(filepath.Join("/proc/self/fd", strconv.Itoa(int(file.Fd()))))
+		if err != nil {
+			hold.unreadable = fmt.Sprintf("the link of the role's %s namespace: %v", kind, err)
+			return hold
+		}
+		own, err := os.Readlink(filepath.Join("/proc/self/ns", kind))
+		if err != nil {
+			hold.unreadable = fmt.Sprintf("the stage's own %s namespace: %v", kind, err)
+			return hold
+		}
+		switch {
+		case link == own && kind == "user":
+			hold.userUnread = "the role shares the stage's user namespace"
+		case link == own:
+		case kind == "user":
+			hold.user = file
+		default:
+			hold.links[kind] = link
+		}
 	}
-	if gone {
-		return "gone"
+	if hold.user != nil {
+		if parent, err := namespaceParent(hold.user); err != nil {
+			hold.user, hold.userUnread = nil, "the parent of the role's user namespace: "+err.Error()
+		} else if stage, err := os.Open("/proc/self/ns/user"); err != nil {
+			_ = parent.Close()
+			hold.user, hold.userUnread = nil, "the stage's own user namespace: "+err.Error()
+		} else {
+			if !sameNamespace(parent, stage) {
+				hold.user, hold.userUnread = nil, "the parent of the role's user namespace is not the stage's"
+			}
+			_ = parent.Close()
+			_ = stage.Close()
+		}
 	}
-	return "running"
+	if len(hold.links) == 0 && hold.user == nil {
+		hold.unreadable = "the role shares with the stage every namespace the stage could look in"
+	}
+	return hold
 }
 
-// TestRoleInitAgentHelper is the worker shim's stand-in: the process role-init starts inside the
-// role's namespaces, which reports what the role can reach and leaves a detached process behind.
-// Every line it prints carries its generation's label, so the stage's two runs read apart.
+func (hold roleHold) close() {
+	for _, file := range hold.files {
+		_ = file.Close()
+	}
+}
+
+func sameNamespace(a, b *os.File) bool {
+	var one, two unix.Stat_t
+	return unix.Fstat(int(a.Fd()), &one) == nil && unix.Fstat(int(b.Fd()), &two) == nil && sameStat(one, two)
+}
+
+func takeDetached(who, token string, hold roleHold) detachedReading {
+	if hold.userUnread != "" {
+		fmt.Printf("%s detached-user-ancestry=unread: %s\n", who, hold.userUnread)
+	}
+	return detachedReading{who: who, token: token, hold: hold}
+}
+
+func reportDetached(readings []detachedReading, subreaper string, deadline time.Time) {
+	defer func() {
+		for _, reading := range readings {
+			reading.hold.close()
+		}
+	}()
+	if subreaper == "" {
+		subreaper = subreaperReceives()
+	}
+	var found [][]string
+	var unreadable, unwaited error
+	left := false
+	var scans int
+	var longest time.Duration
+	began := time.Now()
+	testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+		scan := time.Now()
+		found, unreadable = leftBehind(readings)
+		if subreaper == "" {
+			left, unwaited = childrenLeft()
+		}
+		scans++
+		longest = max(longest, time.Since(scan))
+		scanned := unreadable != nil || !slices.ContainsFunc(found, func(each []string) bool { return len(each) > 0 })
+		return scanned && (unwaited != nil || !left) || time.Until(deadline) < 2*longest
+	})
+	fmt.Printf("stage detached-reading=%d scans in %s, the longest %s\n", scans, time.Since(began).Round(time.Millisecond), longest.Round(time.Millisecond))
+	for index, reading := range readings {
+		verdict := "gone"
+		switch {
+		case reading.hold.unreadable != "":
+			verdict = "unreadable: " + reading.hold.unreadable
+		case unreadable != nil:
+			verdict = "unreadable: " + unreadable.Error()
+		case len(found[index]) > 0:
+			verdict = "running: " + strings.Join(found[index], "; ")
+		}
+		fmt.Printf("%s detached=%s\n", reading.who, verdict)
+	}
+	switch {
+	case subreaper != "":
+		fmt.Printf("stage left-behind=unread: %s\n", subreaper)
+	case unwaited != nil:
+		fmt.Printf("stage left-behind=unread: %v\n", unwaited)
+	case left:
+		fmt.Printf("stage left-behind=%s\n", childrenNamed())
+	default:
+		fmt.Println("stage left-behind=none")
+	}
+}
+
+func childrenLeft() (bool, error) {
+	for {
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG|syscall.WALL, nil)
+		switch {
+		case errors.Is(err, syscall.ECHILD):
+			return false, nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("wait for the stage's children: %w", err)
+		case pid == 0:
+			return true, nil
+		}
+	}
+}
+
+func subreaperReceives() string {
+	const failed = "the subreaper did not receive its canary"
+	out, err := exec.Command("/bin/sh", "-c", "/bin/sleep 600 </dev/null >/dev/null 2>&1 & echo $!").Output()
+	if err != nil {
+		return fmt.Sprintf("%s: start it: %v", failed, err)
+	}
+	canary, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return fmt.Sprintf("%s: its pid %q: %v", failed, out, err)
+	}
+	defer func() {
+		_ = syscall.Kill(canary, syscall.SIGKILL)
+		var status syscall.WaitStatus
+		for {
+			if _, err := syscall.Wait4(canary, &status, syscall.WALL, nil); !errors.Is(err, syscall.EINTR) {
+				return
+			}
+		}
+	}()
+	left, err := childrenLeft()
+	switch {
+	case err != nil:
+		return fmt.Sprintf("%s: %v", failed, err)
+	case !left:
+		return fmt.Sprintf("%s: the stage's wait found no child while its canary, pid %d, ran", failed, canary)
+	}
+	var status syscall.WaitStatus
+	if pid, err := syscall.Wait4(canary, &status, syscall.WNOHANG|syscall.WALL, nil); err != nil || pid != 0 {
+		return fmt.Sprintf("%s: a wait on its pid %d answered pid %d, error %v, not a live child of the stage's", failed, canary, pid, err)
+	}
+	return ""
+}
+
+func childrenNamed() string {
+	var named []string
+	tasks, _ := filepath.Glob("/proc/self/task/*/children")
+	for _, task := range tasks {
+		body, err := os.ReadFile(task)
+		if err != nil {
+			continue
+		}
+		for _, pid := range strings.Fields(string(body)) {
+			cmdline, _ := os.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+			named = append(named, fmt.Sprintf("pid %s (%s)", pid, strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))))
+		}
+	}
+	if len(named) == 0 {
+		return "children the stage's wait found and its thread lists did not name"
+	}
+	return "children of the stage's, none its own: " + strings.Join(named, "; ")
+}
+
+func leftBehind(readings []detachedReading) ([][]string, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	self, listedSelf := strconv.Itoa(os.Getpid()), false
+	found := make([][]string, len(readings))
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		listedSelf = listedSelf || entry.Name() == self
+		body, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		cmdline := strings.TrimSpace(strings.ReplaceAll(string(body), "\x00", " "))
+		state, _, err := procStat(entry.Name())
+		live := err == nil && state != "Z" && state != "X"
+		process := processNamespaces{pid: entry.Name(), links: map[string]string{}}
+		for index, reading := range readings {
+			if reading.hold.unreadable != "" {
+				continue
+			}
+			where := ""
+			if live {
+				if where, err = process.in(reading.hold); err != nil {
+					return nil, err
+				}
+			}
+			switch carries := strings.Contains(string(body), reading.token); {
+			case where != "":
+				found[index] = append(found[index], fmt.Sprintf("pid %s (%s), %s", entry.Name(), cmdline, where))
+			case carries:
+				found[index] = append(found[index], fmt.Sprintf("pid %s (%s)", entry.Name(), cmdline))
+			}
+		}
+	}
+	if !listedSelf {
+		return nil, fmt.Errorf("/proc does not list the stage's own pid %s, so it is not the stage's PID namespace's", self)
+	}
+	return found, nil
+}
+
+type processNamespaces struct {
+	pid      string
+	links    map[string]string
+	ancestry []unix.Stat_t
+	walked   bool
+}
+
+func (process *processNamespaces) in(hold roleHold) (string, error) {
+	for _, kind := range []string{"pid", "ipc"} {
+		want, ok := hold.links[kind]
+		if !ok {
+			continue
+		}
+		link, read := process.links[kind]
+		if !read {
+			var err error
+			link, err = os.Readlink(filepath.Join("/proc", process.pid, "ns", kind))
+			switch {
+			case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+				link = ""
+			case err != nil:
+				return "", fmt.Errorf("the %s namespace of pid %s: %w", kind, process.pid, err)
+			}
+			process.links[kind] = link
+		}
+		if link == want {
+			return "in the role's " + kind + " namespace", nil
+		}
+	}
+	if hold.user == nil {
+		return "", nil
+	}
+	var role unix.Stat_t
+	if err := unix.Fstat(int(hold.user.Fd()), &role); err != nil {
+		return "", fmt.Errorf("the role's user namespace: %w", err)
+	}
+	process.walk()
+	for _, each := range process.ancestry {
+		if sameStat(each, role) {
+			return "in a user namespace of the role's", nil
+		}
+	}
+	return "", nil
+}
+
+func (process *processNamespaces) walk() {
+	if process.walked {
+		return
+	}
+	process.walked = true
+	file, err := os.Open(filepath.Join("/proc", process.pid, "ns", "user"))
+	if err != nil {
+		return
+	}
+	for range 33 {
+		var each unix.Stat_t
+		if unix.Fstat(int(file.Fd()), &each) != nil {
+			break
+		}
+		process.ancestry = append(process.ancestry, each)
+		parent, err := namespaceParent(file)
+		if err != nil {
+			break
+		}
+		_ = file.Close()
+		file = parent
+	}
+	_ = file.Close()
+}
+
+func procStat(pid string) (string, string, error) {
+	body, err := os.ReadFile(filepath.Join("/proc", pid, "stat"))
+	if err != nil {
+		return "", "", err
+	}
+	end := strings.LastIndexByte(string(body), ')')
+	if end < 0 {
+		return "", "", fmt.Errorf("/proc/%s/stat holds no command: %q", pid, body)
+	}
+	fields := strings.Fields(string(body[end+1:]))
+	if len(fields) < 20 {
+		return "", "", fmt.Errorf("/proc/%s/stat holds %d fields after its command, not 20", pid, len(fields))
+	}
+	return fields[0], fields[19], nil
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitAgentHelper(t *testing.T) {
 	encoded := os.Getenv(roleInitAgentEnv)
 	if encoded == "" {
@@ -647,14 +1048,13 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	say("own-gh", content(filepath.Join(plan.FixedRoot, RoleGHDir, plan.Owner, "hosts.yml")))
 	say("own-boot-token", content(filepath.Join(plan.FixedRoot, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN")))
 	say("own-state", writable(filepath.Join(plan.FixedRoot, RoleStateDir)))
-	// The pod's test database log at its fixed path: what the server has written so far, which
-	// the role reads and cannot add to.
+	list := filepath.Join(plan.FixedRoot, RoleGHDir, ghconfig.PrepushRepositoriesFile)
+	say("prepush-list", oneLine(content(list)))
+	say("prepush-list-change", changeList(plan.FixedRoot, 0))
+	say("prepush-list-change-nested", changeList(plan.FixedRoot, syscall.CLONE_NEWUSER|syscall.CLONE_NEWNS))
+	say("prepush-list-after", oneLine(content(list)))
 	say("testpg-log", oneLine(content(filepath.Join(plan.FixedRoot, RoleTestPGLog))))
 	say("testpg-log-write", appended(filepath.Join(plan.FixedRoot, RoleTestPGLog)))
-	// The property that bind rests on, tried from a further namespace of the role's own, as an
-	// agent's `unshare -Urm` makes one: the log is a mount point there too, so even over a view
-	// remounted read-write it can be neither replaced nor removed. A generation with no log bound
-	// has an empty file of the image's there, which nothing need hold, so it tries nothing.
 	if plan.TestPGLog {
 		remount, swap, after := swapLog(plan.FixedRoot)
 		say("testpg-log-remount", remount)
@@ -663,8 +1063,6 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	} else {
 		say("testpg-log-swap", "no-log")
 	}
-	// The agent-secrets directory is bound only when the pod is enrolled with the broker: its
-	// key is the role's own in the first generation, and the second runs with none.
 	say("own-agent-secrets", presence(filepath.Join(plan.FixedRoot, RoleAgentSecretsDir, "key.pem")))
 	say("own-agent-secrets-key", content(filepath.Join(plan.FixedRoot, RoleAgentSecretsDir, "key.pem")))
 	say("sibling", presence(filepath.Join(plan.RolesDir, plan.Sibling)))
@@ -678,10 +1076,6 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	say("pids", strconv.Itoa(processes()))
 	say("outside-process", presence(filepath.Join("/proc", strconv.Itoa(plan.OutsidePID))))
 	say("signal-outside", signalOutside(plan.OutsidePID))
-	// Its own role-init, PID 1 of this namespace, holds CAP_SYS_ADMIN over the mount namespace
-	// that carries the cover and the launcher's status pipe. The role runs in a user namespace
-	// of its own, so the kernel refuses it every read of that process: its memory, the
-	// environment its generation was started with, and the descriptors it holds.
 	say("init-mem", readable("/proc/1/mem"))
 	say("init-environ", readable("/proc/1/environ"))
 	say("init-status-fd", readable("/proc/1/fd/"+strconv.Itoa(roleStatusFD)))
@@ -700,16 +1094,19 @@ func TestRoleInitAgentHelper(t *testing.T) {
 		say("home-mounts-view", strconv.Itoa(len(entries)))
 	}
 	say("tmp-mount", content(filepath.Join("/tmp", "mounted", "marker")))
-	// What an earlier generation of this role wrote under its home is still the role's own: the
-	// writable layer is the role's across its generations, as a role container's filesystem was.
+	say("tmp-mount-nested", content(filepath.Join("/tmp", "mounted", "nested", "marker")))
+	outer, outerErr := mountsAt(filepath.Join("/tmp", "mounted"))
+	inner, innerErr := mountsAt(filepath.Join("/tmp", "mounted", "nested"))
+	if err := errors.Join(outerErr, innerErr); err != nil {
+		say("tmp-mount-nested-extra", "unreadable: "+err.Error())
+	} else {
+		say("tmp-mount-mounts", strconv.Itoa(outer))
+		say("tmp-mount-nested-mounts", strconv.Itoa(inner))
+		say("tmp-mount-nested-extra", strconv.Itoa(inner-outer))
+	}
+	say("tmp-shadowed", reached(stageShadowed))
+	say("tmp-beneath", reached(stageBeneath))
 	say("home-carryover", presence(filepath.Join(plan.Home, "planted")))
-	// A directory of the role's own, made and then renamed on its home overlay: the live
-	// reading of the userxattr option the home layer is mounted with. On gVisor a home overlay
-	// mounted without that option does not fail this case, it panics the sandbox and ends the
-	// pod, so this case must never be run at a head whose options string lacks the option. The
-	// safe negative control of the option is TestARoleHomeLayerIsMountedWithUserxattr, which
-	// compares the string alone. The name carries the generation's label: the upper layer is
-	// the role's across its generations and every generation of this helper renames here.
 	made := filepath.Join(plan.Home, "renamed-"+plan.Label)
 	if err := os.MkdirAll(made, 0o755); err != nil {
 		say("home-dir-rename", err.Error())
@@ -718,10 +1115,6 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	} else {
 		say("home-dir-rename", "ok")
 	}
-	// The role's config home is its own: what workspace-init wrote in the pod's shared one is
-	// there, a mount under the shared one comes back over it, and what this role's earlier
-	// generations wrote there is still the role's, while a sibling's writes never are. A
-	// planted git configuration stands for a `core.fsmonitor` that would run in the sibling's git.
 	configHome := filepath.Join(plan.Home, ConfigHomeDir)
 	say("config-legion", content(filepath.Join(configHome, "jj", "repos", "id", "config.toml")))
 	say("config-nested", content(filepath.Join(configHome, "nested", "marker")))
@@ -732,8 +1125,6 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	} else if err := os.WriteFile(filepath.Join(configHome, "git", "config"), []byte("[core]\n\tfsmonitor = /planted-by-"+plan.Label+"\n"), 0o600); err != nil {
 		say("config-write", err.Error())
 	}
-	// The role's own terminals and message queues: none of the container's is there, and what
-	// the role opens lands in its own.
 	say("pts-entries", ptsEntries())
 	if pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0); err != nil {
 		say("pty", err.Error())
@@ -743,44 +1134,58 @@ func TestRoleInitAgentHelper(t *testing.T) {
 		_ = pty.Close()
 	}
 	say("container-queue", presence("/dev/mqueue/container-queue"))
-	if queue, err := os.OpenFile("/dev/mqueue/role-queue", os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o600); err != nil {
+	switch room, err := makeQueue("role-queue"); {
+	case err != nil:
 		say("own-queue", err.Error())
-	} else {
+	case presence("/dev/mqueue/role-queue") != "present":
+		say("own-queue-room", room)
+		say("own-queue", "made in the role's IPC namespace, and its /dev/mqueue does not list it: "+presence("/dev/mqueue/role-queue"))
+	default:
+		say("own-queue-room", room)
 		say("own-queue", "made")
-		_ = queue.Close()
 	}
 	for _, dir := range []string{plan.Home, "/tmp", "/var/tmp", "/dev/shm"} {
 		if err := os.WriteFile(filepath.Join(dir, "planted"), []byte("planted"), 0o600); err != nil {
 			say("write-"+dir, err.Error())
 		}
 	}
-	// The detached process says it is running by writing trapped, which it does once its ignore
-	// of SIGTERM is installed: the agent exits the moment it is told that, role-init then reports
-	// the shim's status and signals the role's whole namespace, and a detached process still
-	// under the default disposition would die of that SIGTERM. The row reads only that nothing of
-	// the role is left, so such a run would pass without the SIGKILL this case is about having
-	// reached anything. The marker is removed again before the agent leaves, so the role's own
-	// /tmp is what it was.
 	trapped := "/tmp/detached-trapped"
-	detached := exec.Command("/bin/sh", "-c", "trap '' TERM; : >"+trapped+"; /bin/sleep "+plan.Detached)
+	detached := exec.Command("/bin/sh", "-c", "trap '' TERM; : >"+trapped+"-$$; /bin/sleep 987654; :", plan.Detached)
 	detached.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := detached.Start(); err != nil {
 		say("detached-start", err.Error())
-	} else if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
-		_, err := os.Stat(trapped)
-		return err == nil
-	}) {
-		say("detached-trap", "the detached process never reported its ignore of SIGTERM")
+	} else {
+		var reported []string
+		if !testwait.Holds(time.Until(plan.Deadline), 10*time.Millisecond, func() bool {
+			reported, _ = filepath.Glob(trapped + "*")
+			return len(reported) > 0
+		}) {
+			say("detached-trap", "the detached process had not reported its ignore of SIGTERM by the stage's deadline, "+plan.Deadline.UTC().Format(time.RFC3339Nano)+", which an earlier wait of the stage's may have spent")
+		}
+		say("detached-carrier", detachedCarrier(detached.Process.Pid, plan.Detached, trapped, reported))
 	}
-	_ = os.Remove(trapped)
+	markers, _ := filepath.Glob(trapped + "*")
+	for _, marker := range markers {
+		_ = os.Remove(marker)
+	}
 	say("done", "yes")
-	os.Exit(0)
+	exitHelper(t)
 }
 
-// readable is what the role gets when it tries to read path: `refused` where the kernel denies
-// it, which is what every probe of its own role-init must answer, and `readable` wherever it
-// could open and reach the file at all. It never blocks: a descriptor of role-init's that is a
-// pipe would otherwise hold the role here until its own init let go of the other end.
+func detachedCarrier(pid int, token, trapped string, reported []string) string {
+	if want := fmt.Sprintf("%s-%d", trapped, pid); !slices.Equal(reported, []string{want}) {
+		return fmt.Sprintf("the ignore of SIGTERM was reported by %q, not by the detached process alone (%s)", reported, want)
+	}
+	body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	if err != nil {
+		return fmt.Sprintf("pid %d's command line is unreadable: %v", pid, err)
+	}
+	if !strings.Contains(string(body), token) {
+		return fmt.Sprintf("pid %d does not carry the token %s: %s", pid, token, strings.TrimSpace(strings.ReplaceAll(string(body), "\x00", " ")))
+	}
+	return "carried"
+}
+
 func readable(path string) string {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err == nil {
@@ -800,17 +1205,13 @@ func readable(path string) string {
 	}
 }
 
-// uncover is what a further namespace of the role's own (cloneflags: a user and mount namespace,
-// as an agent's `unshare -Urm` makes) can do to the cover over the roles directory. The nested
-// shell tries to unmount it and then looks for the sibling's directory itself, in its own mount
-// namespace, where an unmount would have taken effect: `refused` when the cover stayed and the
-// sibling is out of reach, `uncovered` when the sibling came back, `unmounted` when the unmount
-// succeeded though no sibling showed, and `no-namespace: …` when the nested namespace could not be
-// made at all, which proves nothing about the cover.
 func uncover(rolesDir, sibling string, cloneflags uintptr) string {
-	script := `if umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null; then unmounted=yes; else unmounted=no; fi
-if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo unmounted; else echo refused; fi`
-	nested := exec.Command("/bin/sh", "-c", script, "sh", rolesDir, sibling)
+	return nestedShell(cloneflags, `if umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null; then unmounted=yes; else unmounted=no; fi
+if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo unmounted; else echo refused; fi`, rolesDir, sibling)
+}
+
+func nestedShell(cloneflags uintptr, script string, args ...string) string {
+	nested := exec.Command("/bin/sh", append([]string{"-c", script, "sh"}, args...)...)
 	nested.SysProcAttr = &syscall.SysProcAttr{Cloneflags: cloneflags}
 	if cloneflags&syscall.CLONE_NEWUSER != 0 {
 		nested.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
@@ -823,31 +1224,24 @@ if [ -e "$1/$2" ]; then echo uncovered; elif [ "$unmounted" = yes ]; then echo u
 	return strings.TrimSpace(string(output))
 }
 
-// swapLog is what a further namespace of the role's own (a user and a mount namespace, as an
-// agent's `unshare -Urm` makes) can do to the test database log bound under fixedRoot. The nested
-// shell first remounts its view of the log read-write, which Linux refuses and gVisor allows, so
-// remount is reported and asserted nowhere. It then makes a file in fixedRoot itself, on the
-// filesystem the log's mount point sits on, so no refusal below is EXDEV, and tries to rename that
-// file over the log, to remove the log, and to link that file over it. Each try reads `busy` when
-// its error says so (EBUSY, a mount point's refusal), `allowed` when it went through, and its
-// error's own text otherwise; swap is the three, `rename=… unlink=… link=…`. after is the log's
-// content as that namespace reads it once the tries are done, where a rename or link that went
-// through would show the planted file's emptiness instead. The planted file is removed again.
-// A nested namespace that could not be made answers `no-namespace: …` for all three.
-func swapLog(fixedRoot string) (remount, swap, after string) {
-	script := `log=$1 planted=$2
-if mount -o remount,bind,rw "$log" 2>/dev/null; then echo allowed; else echo refused; fi
-try() {
+func shellTry(pattern, word string) string {
+	return `try() {
 	if err=$("$@" 2>&1); then
 		echo allowed
 		return
 	fi
 	case $err in
-	*[Bb][Uu][Ss][Yy]*) echo busy ;;
+	` + pattern + `) echo ` + word + ` ;;
 	*) printf '%s' "$err" | tr '\n' ' ' ;;
 	esac
 }
-: > "$planted"
+`
+}
+
+func swapLog(fixedRoot string) (remount, swap, after string) {
+	script := `log=$1 planted=$2
+if mount -o remount,bind,rw "$log" 2>/dev/null; then echo allowed; else echo refused; fi
+` + shellTry("*[Bb][Uu][Ss][Yy]*", "busy") + `: > "$planted"
 rename=$(try mv -f "$planted" "$log")
 unlink=$(try rm -f "$log")
 : > "$planted"
@@ -872,8 +1266,45 @@ exit 0`
 	return remount, strings.TrimSpace(swap), oneLine(after)
 }
 
-// fileKind is what Lstat finds at path, never following a link: `regular` for a regular file, the
-// file's type otherwise, and the error's text where there is nothing to read.
+func readOnlyBindChmod(root string) string {
+	source, view := filepath.Join(root, "chmod-probe"), filepath.Join(root, "chmod-probe-view")
+	for _, dir := range []string{source, view} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "unmeasured: " + err.Error()
+		}
+	}
+	if err := os.WriteFile(filepath.Join(source, "file"), nil, 0o644); err != nil {
+		return "unmeasured: " + err.Error()
+	}
+	if err := bindReadOnly(source, view); err != nil {
+		return "unmeasured: " + err.Error()
+	}
+	switch err := os.Chmod(filepath.Join(view, "file"), 0o600); {
+	case err == nil:
+		return "allowed"
+	case errors.Is(err, syscall.EROFS):
+		return "refused"
+	default:
+		return "unmeasured: " + err.Error()
+	}
+}
+
+func stagePrepushList(role string) string { return "https://github.com/acme/" + role + ".git\n" }
+
+func changeList(fixedRoot string, cloneflags uintptr) string {
+	script := "list=$1 other=$2\n" + shellTry("*[Rr]ead-only*", "read-only") + `write=$(try sh -c 'printf planted >>"$1"' sh "$list")
+rename=$(try mv -f "$other" "$list")
+delete=$(try rm -f "$list")
+mode=$(try chmod 0666 "$list")
+echo "write=$write rename=$rename delete=$delete mode=$mode"`
+	gh := filepath.Join(fixedRoot, RoleGHDir)
+	return nestedShell(cloneflags, script, filepath.Join(gh, ghconfig.PrepushRepositoriesFile), filepath.Join(gh, ghconfig.PairsFile))
+}
+
+func oneLine(report string) string {
+	return strings.Join(workspace.OutputLines(report), "; ")
+}
+
 func fileKind(path string) string {
 	info, err := os.Lstat(path)
 	switch {
@@ -886,13 +1317,14 @@ func fileKind(path string) string {
 	}
 }
 
-// The uncover probe can fail: over a cover a further mount namespace may remove — one made in the
-// same user namespace, so the kernel does not lock it, as the reviewer's reproduction had it — it
-// answers `uncovered`, read in the namespace where the unmount happened. A probe that read the
-// sibling from its caller's namespace, where the cover never left, answered `refused` here.
 func TestTheUncoverProbeReportsAnUnlockedCoverRemoved(t *testing.T) {
+	t.Parallel()
 	if dir := os.Getenv(uncoverControlEnv); dir != "" {
 		if err := privateMounts(); err != nil {
+			fmt.Println("control error:", err)
+			os.Exit(1)
+		}
+		if err := stageOwnProc(); err != nil {
 			fmt.Println("control error:", err)
 			os.Exit(1)
 		}
@@ -907,21 +1339,16 @@ func TestTheUncoverProbeReportsAnUnlockedCoverRemoved(t *testing.T) {
 		}
 		fmt.Printf("control locked=%s\n", uncover(roles, "b", syscall.CLONE_NEWUSER|syscall.CLONE_NEWNS))
 		fmt.Printf("control unlocked=%s\n", uncover(roles, "b", syscall.CLONE_NEWNS))
-		os.Exit(0)
+		exitHelper(t)
 	}
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	control := exec.Command(self, "-test.run=^TestTheUncoverProbeReportsAnUnlockedCoverRemoved$")
+	control := exec.Command(self, reentry(t, "TestTheUncoverProbeReportsAnUnlockedCoverRemoved")...)
 	control.Env = append(os.Environ(), uncoverControlEnv+"="+t.TempDir())
-	control.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
+	control.SysProcAttr = roleStageAttr()
 	output, err := control.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the control: %v\n%s", err, output)
@@ -940,11 +1367,8 @@ func TestTheUncoverProbeReportsAnUnlockedCoverRemoved(t *testing.T) {
 	}
 }
 
-// uncoverControlEnv names the directory TestTheUncoverProbeReportsAnUnlockedCoverRemoved's
-// re-entered control builds its cover in.
 const uncoverControlEnv = "LEGION_ROLE_INIT_TEST_UNCOVER"
 
-// processes is how many processes the role can see.
 func processes() int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -966,7 +1390,6 @@ func signalOutside(pid int) string {
 	return "delivered"
 }
 
-// ptsEntries is how many terminals /dev/pts lists, its ptmx aside.
 func ptsEntries() string {
 	entries, err := os.ReadDir("/dev/pts")
 	if err != nil {
@@ -979,6 +1402,36 @@ func ptsEntries() string {
 		}
 	}
 	return strconv.Itoa(count)
+}
+
+func makeQueue(name string) (string, error) {
+	path, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return "", err
+	}
+	attr := mqAttr{maxmsg: 1, msgsize: 1}
+	fd, _, errno := syscall.Syscall6(syscall.SYS_MQ_OPEN, uintptr(unsafe.Pointer(path)), uintptr(syscall.O_RDONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_CLOEXEC),
+		0o600, uintptr(unsafe.Pointer(&attr)), 0, 0)
+	if errno != 0 {
+		return "", fmt.Errorf("make the message queue %s: %w", name, errno)
+	}
+	defer syscall.Close(int(fd))
+	var got mqAttr
+	_, _, errno = syscall.Syscall(syscall.SYS_MQ_GETSETATTR, fd, 0, uintptr(unsafe.Pointer(&got)))
+	switch {
+	case errno == syscall.ENOSYS:
+		return "unread: this kernel has no mq_getsetattr", nil
+	case errno != 0:
+		return "", fmt.Errorf("read the room of the message queue %s: %w", name, errno)
+	case got.maxmsg != 1 || got.msgsize != 1:
+		return "", fmt.Errorf("the message queue %s has room for %d messages of %d B, not 1 of 1 B", name, got.maxmsg, got.msgsize)
+	}
+	return "1 x 1 B", nil
+}
+
+type mqAttr struct {
+	flags, maxmsg, msgsize, curmsgs int
+	_                               [4]int
 }
 
 func presence(path string) string {
@@ -1000,11 +1453,6 @@ func content(path string) string {
 	return strings.TrimSpace(string(body))
 }
 
-// appended is what the role gets when it tries to add a line to the file at path: `refused` where
-// the open is denied because the file is on a read-only mount (EROFS), `written` when the line
-// went in, and the error's own text for anything else. EROFS alone is the bind's refusal: the
-// role's agent maps to the file's owner and the file is 0600, so a permission denial would come
-// from something other than the bind, and its text is reported rather than read as the bind's.
 func appended(path string) string {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	switch {
@@ -1029,20 +1477,14 @@ func writable(dir string) string {
 	return "writable"
 }
 
-// roleCheckEnv names the directory TestTheRoleNamespaceCheckRunsARoleGeneration's re-entered
-// helper lays the check's layouts out under.
 const roleCheckEnv = "LEGION_ROLE_INIT_TEST_CHECK"
 
-// The image probe's role-namespace check runs a whole role generation: it passes where role-init
-// sets the namespaces up and its shim exits 0, and refuses, naming the shim's exit, where the shim
-// fails. Its layout sits on a memory filesystem of the helper's own outside /tmp, as the probe
-// pod's sits on a volume of its own: role-init covers the roles directory after it has given the
-// role its own /tmp.
 func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
+	t.Parallel()
 	if dir := os.Getenv(roleCheckEnv); dir != "" {
-		self, err := os.Executable()
+		err := privateMounts()
 		if err == nil {
-			err = privateMounts()
+			err = stageOwnProc()
 		}
 		if err == nil {
 			err = mountTmpfs(dir, "size=16m")
@@ -1051,7 +1493,7 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 			fmt.Println("check error:", err)
 			os.Exit(1)
 		}
-		roleInitLaunch = roleInitHelperLaunch(self)
+		roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 		answer := func(err error) string {
 			if err == nil {
 				return "passed"
@@ -1060,21 +1502,16 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 		}
 		fmt.Printf("check clean=%s\n", answer(CheckRoleNamespaces(filepath.Join(dir, "clean"), "/bin/true")))
 		fmt.Printf("check failing=%s\n", answer(CheckRoleNamespaces(filepath.Join(dir, "failing"), "/bin/false")))
-		os.Exit(0)
+		exitHelper(t)
 	}
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := exec.Command(self, "-test.run=^TestTheRoleNamespaceCheckRunsARoleGeneration$")
+	check := exec.Command(self, reentry(t, "TestTheRoleNamespaceCheckRunsARoleGeneration")...)
 	check.Env = append(os.Environ(), roleCheckEnv+"="+stageMountPoint(t))
-	check.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
+	check.SysProcAttr = roleStageAttr()
 	output, err := check.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the check's helper: %v\n%s", err, output)
@@ -1093,14 +1530,8 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 	}
 }
 
-// role-init makes a mount point's place in a role's own layer without following a link the role
-// left there: a link where a directory of the path goes, naming another role's directory under the
-// roles directory (one that exists, and the sibling's own config home before the sibling made it),
-// is replaced by a directory in the role's layer and reported, and nothing appears where it
-// pointed; a link where the mount point itself goes is replaced too, for a directory's bind and for
-// a file's. A file already at a file's mount point is left as it is. An entry in the way that is
-// neither a directory nor a link is refused, and so is a target outside the root.
 func TestAMountPointsPlaceFollowsNoLinkARoleLeft(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	root, elsewhere := filepath.Join(dir, "home"), filepath.Join(dir, "roles", RoleHomesDir, "b")
 	for _, path := range []string{root, elsewhere} {
@@ -1155,16 +1586,7 @@ func TestAMountPointsPlaceFollowsNoLinkARoleLeft(t *testing.T) {
 	}
 }
 
-// A mount point's place is decided from a handle the walk opened and read, so a component that
-// changed between the removal of the link that stood there and the making of the place is read
-// again rather than assumed: the directory replaced leaves at the component's own name is the
-// directory the walk descends, where a walk that took its own Mkdirat's refusal as the answer
-// would refuse a place it had just been given. replaced is the only thing that can put an entry
-// at that name while role-init runs — nothing of the role runs then, and no other role reaches
-// the role's layers — so the callback below stands for that window and for nothing else. The two
-// refusals are unchanged behaviour: a new link at the component's name is refused, and so is a
-// directory where a file's mount point goes. No walk here, refused or not, leaves a descriptor
-// behind.
+//nolint:paralleltest // it reads every descriptor of the whole process (descriptorsKept), so a parallel test's open file would read as a descriptor the walk left behind.
 func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
 	dir := t.TempDir()
 	root, elsewhere := filepath.Join(dir, "home"), filepath.Join(dir, "elsewhere")
@@ -1174,9 +1596,9 @@ func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
 		}
 	}
 	for _, place := range []struct {
-		name    string // the component the role left a link at, one per case so the cases do not meet
-		plant   string // what replaced puts back at that component's own name: a dir or a link
-		target  string // the path under the root the walk is asked to make, relative to it
+		name    string
+		plant   string
+		target  string
 		dir     bool
 		wantErr bool
 	}{
@@ -1241,8 +1663,6 @@ func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
 	}
 }
 
-// openDescriptors is every descriptor this process holds open and what each names, read the
-// moment it is called.
 func openDescriptors(t *testing.T) map[int]string {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")
@@ -1257,24 +1677,16 @@ func openDescriptors(t *testing.T) map[int]string {
 		}
 		target, err := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
 		if err != nil {
-			continue // the listing's own descriptor, closed before this read
+			continue
 		}
 		open[number] = target
 	}
 	return open
 }
 
-// descriptorsKept reports what the call between the two snapshots left open, as a set and never
-// as a count: a descriptor open after it, on a target that was not open on that number before
-// it, is one the call opened and did not close. It reads the whole process, so it holds only
-// while nothing else opens a descriptor in the window: no test of this package runs in parallel,
-// and every goroutine a test starts ends with that test. That is why it checks this direction
-// alone: a descriptor vanishing between the snapshots is no finding, because the finaliser of a
-// file an earlier test left unreferenced closes it at whatever garbage collection lands in the
-// window (measured, with the two snapshots around a runtime.GC()), and a finaliser closes where
-// it never opens.
 func descriptorsKept(t *testing.T, label string, before, after map[int]string) {
 	t.Helper()
+	requireRunsAlone(t, "descriptorsKept")
 	for number, target := range after {
 		if held, ok := before[number]; !ok || held != target {
 			t.Errorf("%s left descriptor %d open on %s, want every handle it opened closed", label, number, target)
@@ -1282,12 +1694,8 @@ func descriptorsKept(t *testing.T, label string, before, after map[int]string) {
 	}
 }
 
-// A role's own config home is a finished copy only once it holds ownConfigHome's marker: a
-// directory at its path without the marker — a copy a generation stopped midway, or an empty
-// directory something else made there before the role's first start — is removed and copied
-// again from the pod's shared one, and so is a link at its path, which is removed without touching
-// what it named. A finished copy is the role's own from then on: what the role wrote there stays.
 func TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	shared, own, elsewhere := filepath.Join(dir, "shared"), filepath.Join(dir, "own"), filepath.Join(dir, "elsewhere")
 	for path, body := range map[string]string{
@@ -1335,15 +1743,8 @@ func TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain(t *testing.T) {
 	}
 }
 
-// The role's own layer over its home is mounted with userxattr, over the home as its lower layer
-// and the role's own upper and work directories. Without that option gVisor marks a renamed
-// directory opaque by writing trusted.overlay.opaque, which a task in the role's nested user
-// namespace may not write, and gVisor panics when that write is refused, which ends the pod's
-// whole sandbox. The safe negative control is this case alone: take ,userxattr out of the string
-// homeOverlayOptions returns and the case fails, naming the options the launch would mount with.
-// Never prove the option by running TestARoleRunsInNamespacesOfItsOwn against a head without it:
-// under gVisor that ends the pod's sandbox rather than failing a test.
 func TestARoleHomeLayerIsMountedWithUserxattr(t *testing.T) {
+	t.Parallel()
 	homes := filepath.Join("/roles", RoleHomesDir, "a")
 	home, upper, work := Home, filepath.Join(homes, "upper"), filepath.Join(homes, "work", "0000000001")
 	options := homeOverlayOptions(home, upper, work)
@@ -1355,14 +1756,8 @@ func TestARoleHomeLayerIsMountedWithUserxattr(t *testing.T) {
 	}
 }
 
-// A refused home layer names the options the mount was tried with, userxattr among them, so the
-// operator who reads the failure is told what the launch asked the kernel for rather than that
-// the mount failed. The home here is a regular file and the upper layer does not exist, only the
-// work directory beside it: the file carries no mount, so the call reaches the mount itself,
-// which is refused for every caller on every runtime because there is no upper layer to mount.
-// Nothing is mounted and no directory is renamed. The case reads the refusal's text alone, and
-// fails when the error is nil.
 func TestARefusedRoleHomeLayerNamesTheOptionsItTried(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	homes, home := filepath.Join(dir, "homes"), filepath.Join(dir, "home")
 	upper, work := filepath.Join(homes, "upper"), filepath.Join(homes, "work", "0000000001")
@@ -1379,7 +1774,7 @@ func TestARefusedRoleHomeLayerNamesTheOptionsItTried(t *testing.T) {
 		},
 		Role: "a", Generation: 1,
 	}
-	err := privateHome(cfg, home, homes, work)
+	err := privateHome(cfg, home, homes, homeLayer{upper: upper, work: work})
 	if err == nil {
 		t.Fatalf("the role's home layer over the regular file %s went on, want the mount refused", home)
 	}
@@ -1390,17 +1785,8 @@ func TestARefusedRoleHomeLayerNamesTheOptionsItTried(t *testing.T) {
 	}
 }
 
-// TestTheStatusPipeReadsTheWidthItCarries pins the reading end of role-init's status pipe, which
-// is parseStatus and nothing else: every line reportStatus can write — it writes the 32 bits of a
-// syscall.WaitStatus as a decimal, so from zero to the largest of them — reads back as itself,
-// and a line holding anything but such a number is no status at all rather than one truncated
-// into a role exit that never happened. Whitespace around the number is ignored, which costs
-// nothing and asks no caller to trim what it read: both readers take the pipe whole with
-// io.ReadAll (roleinit.go:151, launcher.go:634), and the writer sends no newline of its own.
-// What the writer prints is not checked here: reportStatus lives in roleinit_linux.go, runs
-// inside the re-exec stage and writes to an inherited descriptor, so a test of it is a test of
-// that stage rather than of this function.
 func TestTheStatusPipeReadsTheWidthItCarries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		raw  string
@@ -1443,100 +1829,86 @@ func TestTheStatusPipeReadsTheWidthItCarries(t *testing.T) {
 	}
 }
 
-// roleDrainEnv carries the plan of the re-entered stage of
-// TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills, and roleDrainFile is the file the
-// role's descendant removes there when it catches SIGTERM, in the role's own /tmp.
 const (
 	roleDrainEnv  = "LEGION_ROLE_INIT_TEST_DRAIN"
 	roleDrainFile = "descendant"
 )
 
-// roleDrainPlan is what that stage builds and runs: a role layout under Dir, which it covers with
-// a memory filesystem of its own, and a shim that leaves a descendant behind which catches
-// SIGTERM and removes roleDrainFile. Leaves says whether that descendant then exits or goes on
-// running, which is the whole difference between the row's two cases.
 type roleDrainPlan struct {
 	Dir    string
 	Leaves bool
+	Bound  time.Duration
 }
 
-// roleDrainSlack is what that row allows the stage's own clock on a loaded machine. The stage
-// times role-init's wait from its read of the status report, while role-init starts its
-// roleNamespaceDrain after it has written that report and sent the SIGTERM, so under load the
-// stage's clock starts the later of the two and a wait that ran in full reads a little short of
-// the ceiling. It is that scheduling gap alone, never a span of the wait itself: it is a small
-// part of roleNamespaceDrain, and an init that sends no signal and kills the namespace at once
-// ends its wait in milliseconds, which the lower bound below still reads as the failure it is.
-const roleDrainSlack = 250 * time.Millisecond
+const roleDrainStaysBound = time.Second
 
-// A role whose shim exits on its own has its namespace signalled before it is killed: role-init
-// sends SIGTERM over the role's whole namespace once it has reported the shim's status and before
-// the kill(-1, SIGKILL) that ends the namespace, so a git or a jj the role left running finishes
-// and removes its lock rather than dying mid-write. The shim of each case here exits while a
-// descendant that catches SIGTERM is still running, and the case reads the file that descendant
-// removes when it is signalled: the role's namespace is gone by the time the stage looks, so a
-// file that is gone was removed before role-init exited, and one still there is a descendant that
-// was killed with no signal before it.
-//
-// The cases differ in what the descendant does once it has removed the file. One goes on running,
-// so nothing but the SIGKILL ends it and the wait spends the whole of roleNamespaceDrain, which
-// bounds it. The other leaves, and role-init's own exit then comes well inside that ceiling,
-// which is the one reading that tells a wait ending with the namespace from a fixed two-second
-// sleep. Each is timed from role-init's report of the shim's status, where its wait begins, to
-// its own exit.
 func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
+	t.Parallel()
 	if encoded := os.Getenv(roleDrainEnv); encoded != "" {
 		var plan roleDrainPlan
 		if err := json.Unmarshal([]byte(encoded), &plan); err != nil {
 			fmt.Println("drain error:", err)
 			os.Exit(2)
 		}
-		if err := runRoleDrain(plan); err != nil {
+		if err := runRoleDrain(t, plan); err != nil {
 			fmt.Println("drain error:", err)
 			os.Exit(1)
 		}
-		os.Exit(0)
+		exitHelper(t)
 	}
 	requireRoleNamespaces(t)
 	mount := stageMountPoint(t)
 	for _, tc := range []struct {
 		name   string
 		leaves bool
+		bound  time.Duration
 	}{
-		{"a descendant that stays is signalled before it is killed", false},
-		{"a descendant that leaves ends the wait with the namespace", true},
+		{"a descendant that stays is killed at the bound", false, roleDrainStaysBound},
+		{"a descendant that leaves ends the wait with the namespace", true, testwait.Bounded(t, 2*time.Minute, time.Minute).Truncate(time.Millisecond)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			report, output := roleDrainReport(t, roleDrainPlan{Dir: mount, Leaves: tc.leaves})
+			report, output := roleDrainReport(t, roleDrainPlan{Dir: mount, Leaves: tc.leaves, Bound: tc.bound})
 			if report["status"] != "0" {
 				t.Fatalf("the role's status = %q, want the shim's own exit 0\n%s", report["status"], output)
 			}
-			if report["descendant"] != "absent" {
+			if tc.leaves && report["descendant"] != "absent" {
 				t.Errorf("the file the role's descendant removes on SIGTERM is %q, want it gone: the descendant was killed with no signal before it\n%s",
 					report["descendant"], output)
 			}
-			drained, err := time.ParseDuration(report["drained"])
-			if err != nil {
-				t.Fatalf("role-init's wait = %q (%v)\n%s", report["drained"], err, output)
-			}
+			ended, span := roleDrainEnd(output)
 			switch {
-			case tc.leaves && drained > roleNamespaceDrain/2:
-				t.Errorf("role-init exited %s after it reported the shim's status, want well inside %s: the wait runs to its ceiling rather than ending with the namespace\n%s",
-					drained, roleNamespaceDrain, output)
-			case !tc.leaves && drained < roleNamespaceDrain-roleDrainSlack:
-				t.Errorf("role-init exited %s after it reported the shim's status, want at least %s (roleNamespaceDrain less the roleDrainSlack the stage's own clock may lose under load): a descendant that never leaves is killed before the wait is over\n%s",
-					drained, roleNamespaceDrain-roleDrainSlack, output)
-			case !tc.leaves && drained > 2*roleNamespaceDrain:
-				t.Errorf("role-init exited %s after it reported the shim's status, want twice roleNamespaceDrain (%s) and no more: the wait is not bounded\n%s",
-					drained, 2*roleNamespaceDrain, output)
+			case tc.leaves && ended != roleDrainEmptied:
+				t.Errorf("role-init's wait ended with %q, want %q: the wait does not end when the role's processes leave\n%s",
+					ended, roleDrainEmptied, output)
+			case !tc.leaves && ended != roleDrainBounded:
+				t.Errorf("role-init's wait ended with %q, want %q: a descendant that never leaves is not waited for until the bound\n%s",
+					ended, roleDrainBounded, output)
+			case !tc.leaves && span < tc.bound:
+				t.Errorf("role-init's wait ended at its bound %s after its SIGTERM by its own clock, want at least the bound the case set (%s): a descendant that never leaves is killed before the wait is over\n%s",
+					span, tc.bound, output)
 			}
 		})
 	}
 }
 
-// roleDrainReport runs that row's stage in a user and mount namespace of its own, as the role
-// namespace check's helper runs, and answers every `drain <key>=<value>` line it printed, with
-// its whole output for a failure to print.
+func roleDrainEnd(output string) (string, time.Duration) {
+	for _, line := range strings.Split(output, "\n") {
+		for _, ended := range []string{roleDrainEmptied, roleDrainBounded} {
+			_, rest, ok := strings.Cut(line, "role-init: "+ended+" ")
+			if !ok {
+				continue
+			}
+			spelled, _, _ := strings.Cut(rest, " ")
+			span, err := time.ParseDuration(spelled)
+			if err != nil {
+				return ended + " (an unreadable span " + strconv.Quote(spelled) + ")", 0
+			}
+			return ended, span
+		}
+	}
+	return "", 0
+}
+
 func roleDrainReport(t *testing.T, plan roleDrainPlan) (map[string]string, string) {
 	t.Helper()
 	self, err := os.Executable()
@@ -1547,14 +1919,10 @@ func roleDrainReport(t *testing.T, plan roleDrainPlan) (map[string]string, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage := exec.Command(self, "-test.run=^TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills$")
+	stage := exec.Command(self, reentry(t, "TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills")...)
+	stage.WaitDelay = time.Second
 	stage.Env = append(os.Environ(), roleDrainEnv+"="+string(encoded))
-	stage.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
+	stage.SysProcAttr = roleStageAttr()
 	output, err := stage.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the stage: %v\n%s", err, output)
@@ -1572,23 +1940,17 @@ func roleDrainReport(t *testing.T, plan roleDrainPlan) (map[string]string, strin
 	return report, string(output)
 }
 
-// runRoleDrain is that stage: it builds a role layout of its own on a memory filesystem under the
-// plan's directory, as CheckRoleNamespaces lays one out, runs one generation over it whose shim
-// leaves a descendant behind and exits, and reports the shim's status, whether the file the
-// descendant removes on SIGTERM is still in the role's own /tmp once the role's namespace is
-// gone, and how long role-init took from its report of that status to its own exit.
-func runRoleDrain(plan roleDrainPlan) error {
-	self, err := os.Executable()
-	if err != nil {
+func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
+	if err := privateMounts(); err != nil {
 		return err
 	}
-	if err := privateMounts(); err != nil {
+	if err := stageOwnProc(); err != nil {
 		return err
 	}
 	if err := mountTmpfs(plan.Dir, "size=16m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(self)
+	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	const role = "drain"
 	caught := "rm -f /tmp/" + roleDrainFile + "; while :; do /bin/sleep 600 & wait; done"
 	if plan.Leaves {
@@ -1608,64 +1970,39 @@ func runRoleDrain(plan roleDrainPlan) error {
 			return err
 		}
 	}
-	process, err := newRoleProcess(cfg, os.Environ(), os.Stdout, os.Stderr)
+	process, err := newRoleProcess(cfg, append(os.Environ(), roleDrainBoundEnv+"="+plan.Bound.String()), os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}
 	if err := process.start(); err != nil {
 		return err
 	}
-	// The status pipe closes as soon as role-init has reported the shim's status, which is where
-	// its wait over the role's namespace begins: what is left until role-init is gone is that
-	// wait and the kill that ends the namespace.
-	raw, _ := io.ReadAll(process.status)
+	var raw []byte
+	testwait.Returns(t, "role-init to report its shim's status", func() { raw, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	reported := time.Now()
-	if err := process.cmd.Wait(); err != nil {
-		return fmt.Errorf("role-init: %w", err)
+	var waited error
+	testwait.Returns(t, "role-init's exit after its drain", func() { waited = process.cmd.Wait() })
+	if waited != nil {
+		return fmt.Errorf("role-init: %w", waited)
 	}
-	drained := time.Since(reported)
 	if status := parseStatus(raw); status == nil {
 		fmt.Println("drain status=none")
 	} else {
 		fmt.Printf("drain status=%d\n", status.ExitStatus())
 	}
 	fmt.Printf("drain descendant=%s\n", presence(filepath.Join(cfg.RolesDir, RoleHomesDir, role, "tmp", roleDrainFile)))
-	fmt.Printf("drain drained=%s\n", drained)
 	return nil
 }
 
-// roleDrainShim is the shim that stage runs: it starts a descendant that traps SIGTERM with
-// caught, waits until that descendant is up, and exits on its own while it is still running, as a
-// worker shim that leaves a git or a jj behind does. The descendant installs its trap before it
-// writes the file it removes when it is signalled, so the shim's exit says the trap is in place,
-// and a file that is gone was removed rather than never written; a file that never appeared is
-// the shim's own exit 1 rather than a case that reads as a pass.
-//
-// The descendant holds its life in one sleep, started before its trap so the trap can name it,
-// and spends that life waiting on that one sleep: it forks nothing after the signal but its own
-// cleanup — caught begins with the `rm -f` that removes the file, a process that runs after the
-// SIGTERM and ends on its own — and its trap ends that sleep before caught runs. A descendant
-// that waited in a loop of sleeps would fork its next sleep the moment role-init's SIGTERM killed
-// the one it was waiting for, before the shell ran the pending trap, and a trap that then left
-// would leave that new sleep behind with no signal of its own — a process of the row's own
-// making, which role-init rightly waits the whole of roleNamespaceDrain for and then kills, so
-// the case that reads an early end would read the ceiling instead and fail for what the rig left
-// rather than for what role-init did. The caught of the case whose descendant stays does go on
-// forking sleeps after the signal, which is that case's whole point: a descendant that never
-// leaves is what keeps the role's namespace up until the ceiling.
 func roleDrainShim(caught string) string {
 	return fmt.Sprintf(`/bin/sh -c "/bin/sleep 600 &
 sleeper=\$!
 trap 'kill \$sleeper 2>/dev/null; %s' TERM
 printf alive > /tmp/%s
 wait \$sleeper" &
-waited=0
+descendant=$!
 while [ ! -f /tmp/%s ]; do
-	waited=$((waited + 1))
-	if [ "$waited" -gt 1000 ]; then
-		exit 1
-	fi
+	kill -0 "$descendant" 2>/dev/null || exit 1
 	/bin/sleep 0.01
 done
 exit 0

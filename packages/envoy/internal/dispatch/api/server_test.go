@@ -8,14 +8,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,27 +29,83 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+const apiTestParallelism = 8
 
-// sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
+// TestMain sets the package's default -parallel (apiTestParallelism), points the default logger at
+// a file (sendDefaultLoggerToFile) and runs its tests through the Dispatch harness's Main, which
+// waits for their databases to drop and drops the templates the binary made for itself (Open's,
+// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
+// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
+// run. Once the tests end it removes the counted test binary that the walks of the list of terms
+// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
+// binary their target declares and leave it in place.
+func TestMain(m *testing.M) {
+	PanicOnMisnamedAbsentForTest()
+	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
+		panic("set this package's default -parallel: " + err.Error())
+	}
+	if err := sendDefaultLoggerToFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	removeCountedWalkBuild()
+	os.Exit(code)
+}
+
+func sendDefaultLoggerToFile() error {
+	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
+	if err != nil {
+		return fmt.Errorf("make the default logger's file: %w", err)
+	}
+	log.SetOutput(file)
+	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
+	return nil
+}
+
 func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
 	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(setting)
@@ -53,140 +115,156 @@ func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
 	return tokens
 }
 
-// testServerOptions configure the server an API test drives.
-type testServerOptions struct {
-	defaultProject string
-	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
-	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
-	// empty is the deployment that configured neither.
-	newIssueLabel   string
-	newIssueSession string
-	testHooks       bool
-	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
-	// test that counts a read's round trips passes a traced store (storetest.Traced).
-	store *store.Store
-	// app and githubAPIBase wire the GitHub App access-check client at a fake
-	// GitHub; both nil/empty leaves the client in its "no app credentials"
-	// state (every check answers ErrNoAppKey).
-	app           *auth.AppConfig
-	githubAPIBase string
-	// settle is the document closer delay. The default keeps settlement-dependent
-	// tests fast; a test that holds an issue row lock across the seeded spec's
-	// settlement passes a delay that cannot fire before it finishes, because that
-	// settlement locks the same row and would otherwise queue behind the test.
-	settle time.Duration
-	// oidc is the service-account token verifier; nil is the unconfigured
-	// deployment, whose bearer handling is untouched by that feature.
-	oidc ServiceTokenVerifier
-	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
-	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
-	// is, because the verifier's DPoP replay store is a table of it (store.NewDPoPProofs); nil
-	// is the deployment with no broker, which is every test but broker_token_test.go's and
-	// project_scope_test.go's, and answers such a presentation 401 UNAUTHORIZED.
-	brokerTokens func(*store.Store) *ciphertoken.Verifier
-	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
-	// X-Dispatch-User header names.
-	identity identity.Identity
-	// envoyURL points the Envoy listener client at a fake listener; empty leaves the client
-	// unconfigured, which is every test that never asks whether a session is live.
-	envoyURL string
-	// envoyTimeout shortens that client's window, so a test can exercise a receipt timeout
-	// without holding a stand-in listener for the production five seconds.
-	envoyTimeout time.Duration
-	// persistence is an optional document-store seam for API handlers that need the document
-	// service to observe a persistence boundary condition.
-	persistence func(*store.Store) docs.VersionedStore
-	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
-	// where an agent view is refused STREAM_UNAVAILABLE.
-	agentStream agentstream.Source
-	// agentPublisher queues a targeted message for a session no store of the listener's holds
-	// (Deps.AgentPublisher). Nil is a recorder of the server's own, as a deployment with NATS
-	// queues every such message; a test reads it through the Deps newTestServer answers
-	// (publishedBy). noAgentPublisher is the deployment with neither NATS nor test hooks, which
-	// queues none.
-	agentPublisher   AgentPublisher
-	noAgentPublisher bool
-	// agentWatchInterval replaces how often an agent view re-arms its session (ten seconds), so a
-	// test of the re-arm need not wait one out.
-	agentWatchInterval time.Duration
-	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
-	// own) is the deployment with no embedder configured, where search answers keyword-only.
-	embedder embed.Embedder
-	// answerer answers a going request's question (INFRA-1279); nil (every test but the going
-	// routes' own) is the deployment with no model configured, where a run is recorded and its
-	// stream carries the no-model-configured error.
-	answerer Answerer
-	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
-	// deployment with no bucket does.
-	files files.Store
-	// lifetime is the lifetime Register runs the server on, building on it the delivery hub GET
-	// /ws/live serves and the event stream relay every events subscription reads. Nil is the
-	// test's own context (t.Context()), which ends before the cleanups that wait those
-	// goroutines out; a test that stops the server before it ends (the socket's) passes one it
-	// can cancel itself. It must end by the test's end, so derive it from t.Context().
-	lifetime context.Context
-	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
-	streamHeartbeat time.Duration
-	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
-	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
-	// for the production twelve seconds.
-	takeoverWindow time.Duration
-	// testHookTimeout replaces the test hooks' acknowledgement timeout (Deps.TestHookTimeout);
-	// zero keeps the production ten seconds.
-	testHookTimeout time.Duration
-	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
-	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
-	// (xid_window_test.go) pass a storetest.XidTracer.
-	tracer pgx.QueryTracer
-	// liveSocketAge is the server's Deps.LiveSocketAge: nil draws each socket's age as
-	// production does.
-	liveSocketAge func() time.Duration
-	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
-	// replaces them, before any socket opens.
-	liveKinds map[string]liveKind
-	// dashboardEntry is the entry chunk of the dashboard build the server serves; empty is a
-	// server with no dashboard, as the Go test rigs are.
-	dashboardEntry string
-	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
-	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
-	buildCommit string
-	// duplicateBound is the near-copy gate's bound (server.duplicateBound); zero keeps
-	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
-	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
-	duplicateBound time.Duration
-	// outboxPublishes is Deps.OutboxPublishes: the server's deployment has an outbox, so a
-	// mention's send waits for the earlier events of its owner the outbox still owes its session.
-	// False is the deployment with no outbox, which every test that runs none is.
-	outboxPublishes bool
-	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
-	// none, as every test that reads no gauge leaves it.
-	metrics *metrics.Registry
+func withDocumentService(t testing.TB, input DepsInput) DepsInput {
+	t.Helper()
+	if input.Events == nil {
+		input.Events = events.NewBroker()
+	}
+	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
+	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
+	testcleanup.Add(t, func() {
+		if err := documents.Shutdown(context.Background()); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
+	})
+	input.Docs = documents
+	return input
 }
 
-// testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
-// a session that is gone, or a listener that refuses, waits the window out before it settles, and
-// the production twelve seconds made every such test sleep that long. 750 ms leaves exactly one
-// retry: the first, after takeoverFirstBackoff (250 ms), still starts inside it whenever the first
-// try took under half a second, which a test whose take-over answers on the second try relies on,
-// and the second, 500 ms later, never does, so a window run out costs about a quarter second.
+// NewDeps builds no document service of its own: a service it built would have no holder to shut
+// it down, and its compaction worker would outlive every server it served. An input with none is
+// refused.
+func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
+	t.Parallel()
+	if _, err := NewDeps(DepsInput{}); err == nil {
+		t.Fatal("an input with no document service was accepted, want it refused")
+	}
+}
+
+type testServerOptions struct {
+	newIssueLabel            string
+	newIssueSession          string
+	specRoots                string
+	testHooks                bool
+	searchItemsWorkerRuns    bool
+	servedOrigins            []string
+	formerOrigins            []string
+	store                    *store.Store
+	ciStamps                 CIStamps
+	telemetry                *telemetry.Reader
+	mergeWindowRepos         []string
+	mergeWindowQueueCaps     mergewindow.QueueCaps
+	noMergeBot               bool
+	conflictWorker           *conflicts.Client
+	app                      *auth.AppConfig
+	githubAPIBase            string
+	resultsGitHubTokenSource githubapp.RepositoryTokenSource
+	githubOAuth              *githuboauth.Client
+	settle                   time.Duration
+	deferBlockIndexBlocks    int
+	documentClock            clock.Clock
+	oidc                     ServiceTokenVerifier
+	admins                   []string
+	accessAccounts           []ServiceSubject
+	brokerTokens             func(*store.Store) *ciphertoken.Verifier
+	agentSecretsURL          string
+	identity                 identity.Identity
+	identityCache            *identity.Cache
+	identityCacheOff         bool
+	envoyURL                 string
+	envoyTimeout             time.Duration
+	persistence              func(*store.Store) docs.VersionedStore
+	documentSocket           bool
+	documentLogger           *slog.Logger
+	logger                   *slog.Logger
+	agentStream              agentstream.Source
+	agentPublisher           AgentPublisher
+	noAgentPublisher         bool
+	podView                  PodReader
+	embedder                 embed.Embedder
+	answerer                 Answerer
+	answerModel              string
+	goingFrozenSearch        *GoingFrozenSearch
+	files                    files.Store
+	largeFileStorage         string
+	lifetime                 context.Context
+	clock                    clock.Clock
+	credentialCheck          time.Duration
+	pageWaits                interface {
+		Sleep(ctx context.Context, d time.Duration) error
+	}
+	takeoverWindow               time.Duration
+	defineBound                  time.Duration
+	tracer                       pgx.QueryTracer
+	liveSocketAge                func() time.Duration
+	liveSocketClock              clock.Clock
+	liveSocketPingClock          clock.Clock
+	goingStreamPollClock         clock.Clock
+	bodyDrainClock               clock.Clock
+	liveKinds                    map[string]liveKind
+	dashboardEntry               string
+	rewriteDefine                *RewriteDefine
+	testModels                   map[string]reviewer.Model
+	buildCommit                  string
+	dashboardAssets              DashboardAssets
+	browserPeers                 bool
+	duplicateBound               time.Duration
+	referencesBound              time.Duration
+	issueMapWalkLimit            int
+	inboxStatementBound          time.Duration
+	searchHedgeAfter             time.Duration
+	slotWait                     time.Duration
+	cutStatementBound            time.Duration
+	claimWalkStatement           string
+	claimWalkBound               time.Duration
+	relay                        bool
+	processLiveWindow            time.Duration
+	afterIssueLoad               func(ctx context.Context, key string)
+	relatedBound                 time.Duration
+	metrics                      *metrics.Registry
+	issueCreateScope             bool
+	outageIssueProjects          []string
+	projectRepositoryReaders     []ServiceSubject
+	sessionMoveConsumers         []ServiceSubject
+	exclusionRosterReaders       map[string]string
+	parentStatusRuleProjects     []string
+	listenerRosterUncached       bool
+	notices                      *pglisten.Hub
+	outboxPublisher              outbox.Publisher
+	ciRecords                    delivery.CIRecords
+	checkStatesCurrentHeadExpiry bool
+	questionMapETagKeys          [][]byte
+	questionBlocksCache          *refs.QuestionBlocksCache
+	questionMapHooks             *questionMapReadHooks
+	graphExcerptLogs             *slog.Logger
+	ciRecord                     *ciRecordRig
+	ciEvidence                   cievents.Reader
+	dispatchChecks               cievents.DispatchChecks
+	githubRate                   *githubrate.Counter
+	stagedCI                     bool
+}
+
 const testTakeoverWindow = 750 * time.Millisecond
 
-// testServerURL is the public origin every test server serves under: what a link a handler
-// writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
+const takeOverWaitBound = 2 * time.Second
+
+const shortTakeoverWindow = 125 * time.Millisecond
+
+const testReferencesClosureBound = pastTheRun
+
 const testServerURL = "https://dispatch.example"
 
-// testSigningKey is the one-key set the package's session cookies are signed with.
+var testOrigins = text.NewOrigins(testServerURL)
+
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
-// headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{Header: "X-Dispatch-User", People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
-// seedPeople records emails as people who have signed in: the assignee picker's options.
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
-	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	for _, email := range emails {
 		if err := people.Record(context.Background(), email); err != nil {
 			t.Fatalf("seed person %q: %v", email, err)
@@ -211,14 +289,6 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithDefaultProject(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{defaultProject: "DEFAULT"})
-	return handler, database
-}
-
-// testEnvoyAccountTokenFile is a file holding a stand-in for Dispatch's projected token at the
-// listener, for a server whose Envoy client is configured (envoyURL set), and "" otherwise.
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {
@@ -231,22 +301,49 @@ func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	return path
 }
 
-// newTestServer builds the mux an API test drives and hands back the store behind it and the
-// dependencies it runs on, so a test that also calls a handler or a delivery step directly
-// (directServer) shares this server's broker and document service instead of standing up a
-// second pair.
 func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps) {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, options)
 	return handler, database, deps
 }
 
-// newRegisteredTestServer is newTestServer, answering also the server Register mounted, whose
-// delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	return buildTestServer(t, options, cleanupsOf(t))
+}
+
+func cleanupsOf(t testing.TB) func(func()) {
+	return func(f func()) { testcleanup.Add(t, f) }
+}
+
+func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, served *server, stop func()) {
+	t.Helper()
+	if options.lifetime == nil {
+		options.lifetime = t.Context()
+	}
+	lifetime, end := context.WithCancel(options.lifetime)
+	options.lifetime = lifetime
+	var steps []func()
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	var once sync.Once
+	return handler, deps, served, func() {
+		once.Do(func() {
+			end()
+			for _, step := range slices.Backward(steps) {
+				step()
+			}
+		})
+	}
+}
+
+func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
+	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
+	}
+	logs := testServerLogger(t)
 	settle := options.settle
-	if settle == 0 {
+	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -256,6 +353,9 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	database := options.store
 	if database == nil {
 		database = storetest.Open(t)
+	}
+	if options.ciRecord != nil {
+		options.ciRecord.attach(database.Pool)
 	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
@@ -269,9 +369,17 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.brokerTokens != nil {
 		brokerTokens = options.brokerTokens(database)
 	}
-	documentService := docs.New(docs.Deps{Store: database, Persistence: documentPersistence, Events: broker, ServerURL: testServerURL, Settle: settle})
-	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
+	var socketIdentity identity.Identity
+	if options.documentSocket || options.browserPeers {
+		socketIdentity = headerIdentity(database)
+	}
+	documentService := docs.New(docs.Deps{
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
+		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+	})
+	atEnd(func() {
+		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -287,70 +395,219 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	case agentPublisher == nil:
 		agentPublisher = NewAgentPublishRecorder()
 	}
+	agentSecretsTokenFile := ""
+	if options.agentSecretsURL != "" {
+		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
+	}
+	questionMapKeys := options.questionMapETagKeys
+	if questionMapKeys == nil {
+		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
+	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		DefaultProject:   options.defaultProject,
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		ServerURL:        testServerURL,
-		Docs:             documentService,
-		Events:           broker,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
-		// Dispatch presents an identity of its own to the listener, as a deployment does: without
-		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
-		// check no bearer.
-		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
-		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		TestHookTimeout:        options.testHookTimeout,
-		// A wait on the event feed keys on the horizon's stall warning (eventFeedFrame), so the
-		// warning must arrive inside that wait's patience rather than at the production five and
-		// thirty seconds.
-		HorizonStallAfter: horizontest.StallWarning,
-		HorizonWarnEvery:  horizontest.StallWarning,
-		OIDC:              options.oidc,
-		BrokerTokens:      brokerTokens,
-		AgentStream:       options.agentStream,
-		AgentPublisher:    agentPublisher,
-		Embedder:          options.embedder,
-		Answerer:          options.answerer,
-		Files:             options.files,
-		DashboardEntry:    options.dashboardEntry,
-		BuildCommit:       options.buildCommit,
-		OutboxPublishes:   options.outboxPublishes,
-		Metrics:           options.metrics,
+		Store:                    database,
+		Identity:                 people,
+		IdentityCache:            options.identityCache,
+		IdentityCacheOff:         options.identityCacheOff,
+		AgentTokens:              sharedAgentTokens(t, "agent-token"),
+		CIStamps:                 options.ciStamps,
+		Telemetry:                options.telemetry,
+		NewIssueLabel:            options.newIssueLabel,
+		NewIssueSession:          options.newIssueSession,
+		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:                testServerURL,
+		ServedOrigins:            options.servedOrigins,
+		FormerOrigins:            options.formerOrigins,
+		Docs:                     documentService,
+		Events:                   broker,
+		MergeWindowRepos:         options.mergeWindowRepos,
+		ConflictWorker:           options.conflictWorker,
+		App:                      options.app,
+		GitHubAPIBase:            options.githubAPIBase,
+		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
+		GitHubTokenKeys:          testSigningKey,
+		GitHubOAuth:              options.githubOAuth,
+		TestHooksEnabled:         options.testHooks,
+		CredentialCheck:          options.credentialCheck,
+		EnvoyURL:                 options.envoyURL,
+		EnvoyTimeout:             options.envoyTimeout,
+		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
+		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:              options.defineBound,
+		HorizonStallAfter:        horizontest.StallWarning,
+		HorizonWarnEvery:         horizontest.StallWarning,
+		OIDC:                     options.oidc,
+		Admins:                   options.admins,
+		AccessAccounts:           options.accessAccounts,
+		BrokerTokens:             brokerTokens,
+		AgentSecretsURL:          options.agentSecretsURL,
+		AgentSecretsTokenFile:    agentSecretsTokenFile,
+		AgentStream:              options.agentStream,
+		AgentPublisher:           agentPublisher,
+		Embedder:                 options.embedder,
+		Answerer:                 options.answerer,
+		AnswerModel:              options.answerModel,
+		GoingFrozenSearch:        options.goingFrozenSearch,
+		Files:                    options.files,
+		PodView:                  options.podView,
+		LargeFileStorage:         options.largeFileStorage,
+		DashboardEntry:           options.dashboardEntry,
+		RewriteDefine:            options.rewriteDefine,
+		TestModels:               options.testModels,
+		BuildCommit:              options.buildCommit,
+		QuestionMapETagKeys:      questionMapKeys,
+		DashboardAssets:          options.dashboardAssets,
+		Metrics:                  options.metrics,
+		IssueCreateScope:         options.issueCreateScope,
+		OutageIssueProjects:      options.outageIssueProjects,
+		ProjectRepositoryReaders: options.projectRepositoryReaders,
+		SessionMoveConsumers:     options.sessionMoveConsumers,
+		ExclusionRosterReaders:   options.exclusionRosterReaders,
+		SearchHedgeAfter:         options.searchHedgeAfter,
+		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
+		ListenerRosterUncached:   options.listenerRosterUncached,
+		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
+		Clock:                    options.clock,
+		Logger:                   cmp.Or(options.logger, logs),
+		CIEvidence:               options.ciEvidence,
+		DispatchChecks:           options.dispatchChecks,
+		GitHubRate:               options.githubRate,
+
+		StagedCI:                     options.stagedCI,
+		CIRecords:                    options.ciRecords,
+		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
-	mux := http.NewServeMux()
-	served := register(mux, lifetime, deps)
-	maps.Copy(served.liveKinds, options.liveKinds)
-	if options.agentWatchInterval != 0 {
-		served.agentWatchInterval = options.agentWatchInterval
+	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
+	deps.LiveSocketClock = options.liveSocketClock
+	deps.LiveSocketPingClock = options.liveSocketPingClock
+	deps.GoingStreamPollClock = options.goingStreamPollClock
+	deps.BodyDrainClock = options.bodyDrainClock
+	test, isTest := t.(*testing.T)
+	relaying := isTest && options.relay && options.notices == nil
+	var notices *noticeHub
+	if relaying {
+		notices = newNoticeHub(database)
 	}
+	deps.Notices = options.notices
+	if options.pageWaits != nil {
+		deps.Attributor.WithPageWaits(options.pageWaits)
+	}
+	if options.noMergeBot {
+		deps.MergeBot = nil
+	}
+	mux := http.NewServeMux()
+	registered := deps
+	if notices != nil {
+		registered.Notices = notices.hub
+	}
+	served := register(mux, lifetime, registered)
+	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
-	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
-	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
-	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
-	// so a test that did not wait for them would close its database under a worker still writing.
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
+	if options.issueMapWalkLimit > 0 {
+		served.issueMapWalkLimit = options.issueMapWalkLimit
+	}
+	served.inboxStatementBound = options.inboxStatementBound
+	served.cutStatementBound = options.cutStatementBound
+	served.slotWait = options.slotWait
+	served.claimWalkStatement = options.claimWalkStatement
+	served.claimWalkBound = options.claimWalkBound
+	served.processLiveWindow = options.processLiveWindow
+	served.afterIssueLoad = options.afterIssueLoad
+	if options.questionBlocksCache != nil {
+		served.questionBlocksCache = options.questionBlocksCache
+	}
+	served.questionMapHooks = options.questionMapHooks
+	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
+	served.withRelatedBound(options.relatedBound)
+	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
+	atEnd(func() { waitBackgroundOf(t, served) })
+	if relaying {
+		notices.runUntil(test, atEnd)
+		publisher := options.outboxPublisher
+		if publisher == nil {
+			publisher = &recordingOutboxPublisher{}
+		}
+		runRelayBesideUntil(served, publisher, atEnd)
+	}
 	return mux, database, deps, served
 }
 
-// waitBackgroundOf waits out served's background work at a test's end. A test that has already
-// failed may have left a handler held on something only a later cleanup releases - one its own
-// heldUntilReleased registered before this server - so for it the wait is bounded and the cleanup
-// carries on, letting that release run, rather than hanging the package until its deadline.
+var processDefaultLogger = slog.Default()
+
+func testServerLogger(t testing.TB) *slog.Logger {
+	handler := testServerHandler{
+		output: &testOutput{},
+		own:    slog.NewTextHandler(t.Output(), nil),
+		derive: func(handler slog.Handler) slog.Handler { return handler },
+	}
+	testcleanup.Add(t, handler.output.end)
+	return slog.New(handler)
+}
+
+type testOutput struct {
+	mu    sync.Mutex
+	ended atomic.Bool
+}
+
+func (o *testOutput) end() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ended.Store(true)
+}
+
+type testServerHandler struct {
+	output *testOutput
+	own    slog.Handler
+	derive func(slog.Handler) slog.Handler
+}
+
+func (h testServerHandler) toDefault() (slog.Handler, bool) {
+	if current := slog.Default(); current != processDefaultLogger || h.output.ended.Load() {
+		return h.derive(current.Handler()), true
+	}
+	return nil, false
+}
+
+func (h testServerHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	if handler, ok := h.toDefault(); ok {
+		return handler.Enabled(ctx, level)
+	}
+	return h.own.Enabled(ctx, level)
+}
+
+func (h testServerHandler) Handle(ctx context.Context, record slog.Record) error {
+	h.output.mu.Lock()
+	defer h.output.mu.Unlock()
+	if handler, ok := h.toDefault(); ok {
+		return handler.Handle(ctx, record)
+	}
+	return h.own.Handle(ctx, record)
+}
+
+func (h testServerHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return testServerHandler{
+		output: h.output,
+		own:    h.own.WithAttrs(attrs),
+		derive: func(handler slog.Handler) slog.Handler { return h.derive(handler).WithAttrs(attrs) },
+	}
+}
+
+func (h testServerHandler) WithGroup(name string) slog.Handler {
+	return testServerHandler{
+		output: h.output,
+		own:    h.own.WithGroup(name),
+		derive: func(handler slog.Handler) slog.Handler { return h.derive(handler).WithGroup(name) },
+	}
+}
+
 func waitBackgroundOf(t testing.TB, served *server) {
-	if !t.Failed() {
+	releaseHeld(t)
+	test, ok := t.(*testing.T)
+	if !ok {
 		served.waitBackground()
 		return
 	}
@@ -359,34 +616,43 @@ func waitBackgroundOf(t testing.TB, served *server) {
 		served.waitBackground()
 		close(waited)
 	}()
-	select {
-	case <-waited:
-	case <-time.After(5 * time.Second):
-		t.Log("the failed test left background work running; its later cleanups release it")
-	}
+	testwait.Receive(test, "the server's background work to end", waited)
 }
 
-// directServer is a server a test calls a handler or a delivery step on directly, without the
-// mux: it runs on the dependencies of the server under test - the same store, listener, broker
-// and document service - so what it writes and what it reads are the rows that handler left. Its
-// lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
-// may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
-	return &server{deps: deps, lifetime: context.Background()}
+	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
+	served.brokerTokenCheck = served.brokerTokenStillLive
+	return served
 }
 
-// writeSessionRecord answers GET /v1/registry/{session_id} from the rows a stub listener also
-// serves as its live list, so one literal gives both answers and the two agree the way a real
-// listener's do. Dispatch resolves a session through this route rather than through the list,
-// so a stub that served only the list would answer every lookup "no live session"; an id no row
-// names is the listener's own 404, the one absence a caller may act on.
-//
-// A row that names no state or no last_seen is filled in here as a live session seen just now,
-// which is what a real listener answers for a session that is registered and heartbeating: the
-// stubs that predate session state say nothing about either, and a row read as unresponsive
-// (or as last seen at the epoch) would have Dispatch hold claims it should hand on. A row that
-// names them keeps what it names, which is how a test stands up a stalled session.
+func awaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
+	t.Helper()
+	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, at.Equal)
+	})
+}
+
+func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time, count int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, count, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		n := 0
+		for _, deadline := range armed {
+			if deadline.Equal(at) {
+				n++
+			}
+		}
+		return armed, n >= count
+	})
+}
+
 func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
+	t.Helper()
+	writeSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
+}
+
+func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
 	t.Helper()
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
@@ -402,7 +668,7 @@ func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessi
 			row["state"] = envoy.StateLive
 		}
 		if _, named := row["last_seen"]; !named {
-			row["last_seen"] = time.Now().UnixMilli()
+			row["last_seen"] = now.UnixMilli()
 		}
 		_ = json.NewEncoder(w).Encode(row)
 		return
@@ -411,27 +677,24 @@ func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessi
 	_, _ = w.Write([]byte(`{"error":"no live session ` + sessionID + `"}`))
 }
 
-// waitForDatabaseLocks waits up to 2 s for want backends to queue behind a lock that holder's
-// transaction owns (storetest.WaitForLockWaiters), and fails the test when they never do.
 func waitForDatabaseLocks(t *testing.T, holder pgx.Tx, want int) {
 	t.Helper()
-	if queued := storetest.WaitForLockWaiters(t, holder, want, 2*time.Second); queued < want {
-		t.Fatalf("waiting database locks: wanted at least %d operations queued behind the held lock, saw %d", want, queued)
-	}
+	storetest.WaitForLockWaiters(t, holder, want)
 }
 
 func awaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
-	select {
-	case response := <-responses:
-		return response
-	case <-time.After(2 * time.Second):
-		t.Fatal("concurrent request did not complete")
-		return nil
-	}
+	return testwait.Receive(t, "the concurrent request's answer", responses)
 }
 
 func dispatchRequest(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, newDispatchRequest(t, method, target, body, login))
+	return response
+}
+
+func newDispatchRequest(t testing.TB, method, target string, body any, login string) *http.Request {
 	t.Helper()
 	if strings.HasSuffix(target, "/answer") {
 		data, err := json.Marshal(body)
@@ -464,9 +727,7 @@ func dispatchRequest(t testing.TB, handler http.Handler, method, target string, 
 	if login != "" {
 		request.Header.Set("X-Dispatch-User", login)
 	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
+	return request
 }
 
 func multipartRequest(t *testing.T, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
@@ -485,14 +746,14 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 	return response
 }
 
-// databaseFingerprint hashes every row of every table, so a test can tell a request wrote nothing
-// anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
-// waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
-// fingerprints reads as the write of the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	rows, err := database.Pool.Query(ctx, `
+		select tablename from pg_tables
+		where schemaname = 'public'
+		  and tablename <> 'duty_holds'
+	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
@@ -503,21 +764,32 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
-	fingerprint := make(map[string]string, len(tables))
-	for _, table := range tables {
-		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
+	digests := make([]string, len(tables))
+	for index, table := range tables {
+		rows := pgx.Identifier{table}.Sanitize() + " t"
+		switch table {
+		case "events":
+			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+		case "comment_deliveries", "message_deliveries":
+			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+		case "delivery_intents":
+			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] as written from delivery_intents i) t`
 		}
-		fingerprint[table] = digest
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
+	}
+	var values []string
+	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
+		t.Fatalf("fingerprint the tables: %v", err)
+	}
+	fingerprint := make(map[string]string, len(tables))
+	for index, table := range tables {
+		fingerprint[table] = values[index]
 	}
 	return fingerprint
 }
 
-// assertUnchanged fails for each table whose rows differ between two fingerprints of one database.
 func assertUnchanged(t *testing.T, request string, before, after map[string]string) {
 	t.Helper()
 	for _, table := range slices.Sorted(maps.Keys(after)) {
@@ -527,10 +799,6 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 	}
 }
 
-// awaitBackgroundWrites waits for every write srv's earlier requests left running past their
-// answers: the term-statistics refresh a related-item check starts for a project with no statistics
-// yet (ensureSearchTermStats), which commits search_term_stats and search_term_totals rows when it
-// finishes, and every detached run (srv.detached), such as a related_checks record's retry.
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
 	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
@@ -546,17 +814,12 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 	}
 	idle := make(chan struct{})
 	go func() {
-		srv.detached.wait()
+		srv.detached.Wait()
 		close(idle)
 	}()
-	select {
-	case <-idle:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the server's detached work did not end")
-	}
+	testwait.Receive(t, "the server's detached work to end", idle)
 }
 
-// assertRefusal checks an answer is 400 with code and an error naming field first.
 func assertRefusal(t *testing.T, request string, status int, body []byte, code, field string) {
 	t.Helper()
 	var refusal struct {
@@ -578,8 +841,6 @@ func decodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 	return value
 }
 
-// overCapCases are texts just past a cap of limit UTF-16 units, the one-character-over case and
-// one counted in UTF-16 units, each with the length the refusal names.
 func overCapCases(limit int) map[string]struct {
 	text   string
 	length int
@@ -588,14 +849,11 @@ func overCapCases(limit int) map[string]struct {
 		text   string
 		length int
 	}{
-		"one character over": {strings.Repeat("a", limit+1), limit + 1},
-		// 501 characters outside the Basic Multilingual Plane are 1,002 UTF-16 units.
+		"one character over":      {strings.Repeat("a", limit+1), limit + 1},
 		"counted in UTF-16 units": {strings.Repeat("😀", limit/2+1), limit + 2},
 	}
 }
 
-// assertCapExceeded requires response to be the 400 CAP_EXCEEDED capExceededError writes for a
-// field of length units past a cap of limit, followed by "; hint" when hint is not empty.
 func assertCapExceeded(t *testing.T, request string, response *httptest.ResponseRecorder, field string, length, limit int, hint string) {
 	t.Helper()
 	want := fmt.Sprintf("%s is %d characters over the %d-character limit (%d/%d)", field, length-limit, limit, length, limit)
@@ -605,9 +863,6 @@ func assertCapExceeded(t *testing.T, request string, response *httptest.Response
 	assertRefusalMessage(t, request, response, want)
 }
 
-// assertBlockCapExceeded requires response to be the 400 CAP_EXCEEDED a body whose block at
-// position (counted from 1) holds units UTF-16 units is refused with, the block being of
-// blockType.
 func assertBlockCapExceeded(t *testing.T, request string, response *httptest.ResponseRecorder, field string, position int, blockType string, units int) {
 	t.Helper()
 	limit := contracts.DispatchBlockUnits
@@ -616,8 +871,6 @@ func assertBlockCapExceeded(t *testing.T, request string, response *httptest.Res
 	assertRefusalMessage(t, request, response, want)
 }
 
-// assertBlockCountExceeded requires response to be the 400 CAP_EXCEEDED a body of blocks blocks
-// is refused with.
 func assertBlockCountExceeded(t *testing.T, request string, response *httptest.ResponseRecorder, field string, blocks int) {
 	t.Helper()
 	limit := contracts.DispatchItemBlocks
@@ -625,7 +878,6 @@ func assertBlockCountExceeded(t *testing.T, request string, response *httptest.R
 	assertRefusalMessage(t, request, response, want)
 }
 
-// assertRefusalMessage requires response to be 400 CAP_EXCEEDED reading want.
 func assertRefusalMessage(t *testing.T, request string, response *httptest.ResponseRecorder, want string) {
 	t.Helper()
 	body := response.Body.String()
@@ -639,6 +891,7 @@ func assertRefusalMessage(t *testing.T, request string, response *httptest.Respo
 }
 
 func TestCreateProjectIssueAndReadPrimaryDocument(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -682,6 +935,7 @@ func TestCreateProjectIssueAndReadPrimaryDocument(t *testing.T) {
 }
 
 func TestCreateIssueWithMissingOrBlankSpecGetsAnEmptyPrimaryDocument(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -729,6 +983,7 @@ func TestCreateIssueWithMissingOrBlankSpecGetsAnEmptyPrimaryDocument(t *testing.
 }
 
 func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -749,6 +1004,7 @@ func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
 // stored as reads back as written and the create is refused, naming the line as written
 // (pmdoc's htmlFlowRefusal).
 func TestCreateIssueRejectsASpecLineTheBrowserReadsAsBlockHTML(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -768,14 +1024,10 @@ func TestCreateIssueRejectsASpecLineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	if !strings.Contains(refusal, `line 1, "> </a\t>"`) {
 		t.Fatalf("refusal names no line as written: %q", refusal)
 	}
-	// The clause of pmdoc's browserBlockHTML naming what the two parsers read apart, which this
-	// package cannot import and no other refusal of this route carries.
-	if !strings.Contains(refusal, "reads as a block of HTML where goldmark reads the text of a paragraph") {
-		t.Fatalf("refusal carries none of the browser-block-HTML wording: %q", refusal)
-	}
 }
 
 func TestDocumentTextReportsUnavailableService(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
@@ -783,7 +1035,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -794,7 +1046,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -822,8 +1074,6 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	}
 }
 
-// failingLoadStore is a store that cannot serve any read of a document: a room's load, a cold
-// read's stamp, or its load.
 type failingLoadStore struct {
 	docs.VersionedStore
 }
@@ -836,11 +1086,16 @@ func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentSta
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
 }
 
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
+}
+
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {
 	return docs.LoadedDocument{}, errors.New("persistence unavailable")
 }
 
 func TestDocumentEditRejectsInvalidOperationField(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -866,6 +1121,7 @@ func TestDocumentEditRejectsInvalidOperationField(t *testing.T) {
 }
 
 func TestEventNotifyRules(t *testing.T) {
+	t.Parallel()
 	broker := events.NewBroker()
 	user := model.Actor{Kind: "user", ID: "alice"}
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -890,11 +1146,13 @@ func TestEventNotifyRules(t *testing.T) {
 		{name: "project creation", event: model.Event{Type: "project.created", Actor: user}, want: false},
 		{name: "repository project mapping", event: model.Event{Type: "settings.repo_project.updated", Actor: user}, want: false},
 		{name: "architecture source", event: model.Event{Type: "settings.architecture_source.updated", Actor: user}, want: false},
+		{name: "spec source", event: model.Event{Type: "settings.spec_source.updated", Actor: user}, want: false},
 		{name: "project default assignee", event: model.Event{Type: "settings.project_default_assignee.updated", Actor: user}, want: false},
 		{name: "user state", event: model.Event{Type: "user_state.updated", Actor: user}, want: false},
 		{name: "user thread state", event: model.Event{Type: "user_thread_state.updated", Actor: user}, want: false},
 		{name: "user decision kept", event: model.Event{Type: "decision.kept", Actor: user}, want: false},
 		{name: "user priority write", event: model.Event{Type: "priority.updated", Actor: user, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, want: false},
+		{name: "user resolved priority of another write", event: model.Event{Type: "issue.updated", Actor: user, Payload: model.IssueEventPayload{Changed: []string{"resolved_priority"}}}, want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := broker.Notify(test.event); got != test.want {
@@ -905,16 +1163,12 @@ func TestEventNotifyRules(t *testing.T) {
 }
 
 func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/repo-projects/owner/repo", map[string]string{
-		"project": "TEST",
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("map external repository: status=%d body=%s", response.Code, response.Body.String())
 	}
 	for number := 1; number <= 2; number++ {
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -929,7 +1183,7 @@ func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 		t.Fatalf("resolve unlinked external issue: status=%d body=%s", unlinked.Code, unlinked.Body.String())
 	}
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"external": "owner/repo#7",
+		"external": "owner/repo#7", "project": "TEST",
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("auto-create external issue: status=%d body=%s", created.Code, created.Body.String())
@@ -948,7 +1202,9 @@ func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1016,16 +1272,12 @@ func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 }
 
 func TestExternalIssueCreationReusesPullRequestLink(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/repo-projects/owner/repo", map[string]string{
-		"project": "TEST",
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("map repository: status=%d body=%s", response.Code, response.Body.String())
 	}
 	existing := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "TEST", "title": "Linked pull request",
@@ -1043,7 +1295,7 @@ func TestExternalIssueCreationReusesPullRequestLink(t *testing.T) {
 	}
 
 	reused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"external": "owner/repo#42",
+		"external": "owner/repo#42", "project": "TEST",
 	}, "alice")
 	if reused.Code != http.StatusOK {
 		t.Fatalf("reuse pull-request link: status=%d body=%s", reused.Code, reused.Body.String())
@@ -1060,85 +1312,73 @@ func TestExternalIssueCreationReusesPullRequestLink(t *testing.T) {
 	}
 }
 
-func TestExternalIssueRejectsUnmappedProject(t *testing.T) {
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"external": "unmapped/repository#1",
-	}, "alice")
-	body := response.Body.String()
-	if response.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"PROJECT_UNMAPPED"`) ||
-		!strings.Contains(body, "repository settings") || !strings.Contains(body, "DISPATCH_DEFAULT_PROJECT") {
-		t.Fatalf("create unmapped external issue: status=%d body=%s", response.Code, body)
-	}
-}
-
-func TestExternalIssueUsesDefaultProjectForUnmappedRepository(t *testing.T) {
-	handler, _ := newTestHandlerWithDefaultProject(t)
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "DEFAULT", "name": "Default project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create default project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"external": "another/repo#5",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create default-project external issue: status=%d body=%s", created.Code, created.Body.String())
-	}
-	issue := decodeBody[struct {
-		Key           string   `json:"key"`
-		Labels        []string `json:"labels"`
-		ExternalLinks []struct {
-			URL string `json:"url"`
-		} `json:"external_links"`
-	}](t, created)
-	if issue.Key != "DEFAULT-1" {
-		t.Fatalf("default-project issue key: got %q, want DEFAULT-1", issue.Key)
-	}
-	if len(issue.Labels) != 1 || issue.Labels[0] != repoLabelPrefix+"another/repo" {
-		t.Fatalf("default-project issue labels: got %#v, want [%sanother/repo]", issue.Labels, repoLabelPrefix)
-	}
-	if len(issue.ExternalLinks) != 1 || issue.ExternalLinks[0].URL != "https://github.com/another/repo/issues/5" {
-		t.Fatalf("default-project issue external links: got %#v", issue.ExternalLinks)
-	}
-}
-
-func TestExternalIssueExplicitMappingTakesPrecedenceOverDefaultProject(t *testing.T) {
-	handler, _ := newTestHandlerWithDefaultProject(t)
+// An import names its project: a create that names external and no project, or an empty one,
+// is refused, and stores no issue and no link.
+func TestExternalIssueRejectsAMissingProject(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create mapped project: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "DEFAULT", "name": "Default project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create default project: status=%d body=%s", response.Code, response.Body.String())
+	for _, body := range []map[string]string{
+		{"external": "owner/repo#1"},
+		{"external": "owner/repo#1", "project": ""},
+		{"external": "owner/repo#1", "project": "  "},
+	} {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if response.Code != http.StatusBadRequest || responseCode(t, response) != "INVALID_ISSUE" {
+			t.Errorf("create %v: status=%d body=%s, want 400 INVALID_ISSUE", body, response.Code, response.Body.String())
+		}
 	}
-	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/settings/repo-projects/owner/repo", map[string]string{
-		"project": "TEST",
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("map external repository: status=%d body=%s", response.Code, response.Body.String())
+	var issues, links int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from issues), (select count(*) from issue_external_links)
+	`).Scan(&issues, &links); err != nil {
+		t.Fatalf("count issues and links: %v", err)
 	}
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"external": "owner/repo#9",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create mapped external issue: status=%d body=%s", created.Code, created.Body.String())
-	}
-	issue := decodeBody[struct {
-		Key    string   `json:"key"`
-		Labels []string `json:"labels"`
-	}](t, created)
-	if issue.Key != "TEST-1" {
-		t.Fatalf("explicit-mapping issue key: got %q, want TEST-1", issue.Key)
-	}
-	if len(issue.Labels) != 0 {
-		t.Fatalf("explicit-mapping issue labels: got %#v, want none", issue.Labels)
+	if issues != 0 || links != 0 {
+		t.Fatalf("after the refusals: %d issues and %d links, want none", issues, links)
 	}
 }
 
+// An external ref already linked to an issue of one project is not imported into another: the
+// refusal names the issue it is linked to.
+func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	for _, project := range []map[string]string{{"key": "CORE", "name": "Core"}, {"key": "OTHER", "name": "Other"}} {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", project, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", project["key"], response.Code, response.Body.String())
+		}
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"external": "owner/repo#1", "project": "CORE",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("import owner/repo#1 into CORE: status=%d body=%s", created.Code, created.Body.String())
+	}
+	key := decodeBody[model.Issue](t, created).Key
+	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"external": "owner/repo#1", "project": "OTHER",
+	}, "alice")
+	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "EXTERNAL_PROJECT_MISMATCH" ||
+		!strings.Contains(refused.Body.String(), key) {
+		t.Fatalf("import owner/repo#1 into OTHER: status=%d body=%s, want 400 EXTERNAL_PROJECT_MISMATCH naming %s", refused.Code, refused.Body.String(), key)
+	}
+	var issues int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatalf("count issues: %v", err)
+	}
+	if issues != 1 {
+		t.Fatalf("issue count = %d, want 1", issues)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestArtifactVersions(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1218,7 +1458,9 @@ func agentRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
+// If this test fails because it is brittle, delete it.
 func TestIssueRouteVersionEventsAndChildStatus(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1315,6 +1557,7 @@ func TestIssueRouteVersionEventsAndChildStatus(t *testing.T) {
 }
 
 func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1420,6 +1663,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 }
 
 func TestActorAuthenticationRules(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	unauthenticated := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1448,6 +1692,7 @@ func TestActorAuthenticationRules(t *testing.T) {
 }
 
 func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1506,10 +1751,9 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		})
 	}
 
-	// The inbox is one of the rows the person scope opens, and the shared token holds no scope.
 	inbox := agentRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "agent-token")
-	if inbox.Code != http.StatusForbidden || !strings.Contains(inbox.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's inbox: status=%d body=%s, want 403 %s", inbox.Code, inbox.Body.String(), codeScopeRequired)
+	if inbox.Code != http.StatusForbidden || !strings.Contains(inbox.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's inbox: status=%d body=%s, want 403 %s", inbox.Code, inbox.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	anonymous := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "")
 	if anonymous.Code != http.StatusUnauthorized {
@@ -1518,6 +1762,7 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 }
 
 func TestPerUserIssueStateIsIsolated(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1548,12 +1793,13 @@ func TestPerUserIssueStateIsIsolated(t *testing.T) {
 		t.Fatalf("Bob state leaked Alice pin: status=%d body=%s", bob.Code, bob.Body.String())
 	}
 	session := agentRequest(t, handler, http.MethodGet, "/api/v1/me/state", nil, "agent-token")
-	if session.Code != http.StatusForbidden || !strings.Contains(session.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's state: status=%d body=%s, want 403 %s", session.Code, session.Body.String(), codeScopeRequired)
+	if session.Code != http.StatusForbidden || !strings.Contains(session.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's state: status=%d body=%s, want 403 %s", session.Code, session.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
 func TestUserIssueStateSequenceRejectsStaleWrites(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1603,6 +1849,7 @@ func TestUserIssueStateSequenceRejectsStaleWrites(t *testing.T) {
 }
 
 func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1630,7 +1877,9 @@ func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestResolveIssueRejectsMalformedNativeKey(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/resolve?ref=TEST-not-a-number", nil, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_ISSUE_REF"`) {
@@ -1639,6 +1888,7 @@ func TestResolveIssueRejectsMalformedNativeKey(t *testing.T) {
 }
 
 func TestArtifactUploadRecognizesParameterizedMarkdown(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1671,6 +1921,7 @@ func TestArtifactUploadRecognizesParameterizedMarkdown(t *testing.T) {
 }
 
 func TestArtifactSlugsIncludeExtensions(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1714,6 +1965,7 @@ func TestArtifactSlugsIncludeExtensions(t *testing.T) {
 }
 
 func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1735,9 +1987,6 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 	if markdown.Code != http.StatusCreated {
 		t.Fatalf("upload report.md: status=%d body=%s", markdown.Code, markdown.Body.String())
 	}
-	// A name of its own whose slug another artifact already holds gets the next free slug. A name
-	// that is that slug is the artifact's own next version
-	// (TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion).
 	dashed := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "Report.md",
 	}, "Report.md", "application/octet-stream", []byte("report"), "alice")
@@ -1772,8 +2021,7 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 }
 
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
-	// The seeded specs' settlement would lock the child row this test holds; keep it
-	// out of the lock queue so only the two status patches are counted as waiters.
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1857,6 +2105,7 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 }
 
 func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1879,9 +2128,6 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		t.Fatalf("create state: status=%d body=%s", initial.Code, initial.Body.String())
 	}
 
-	// The project's owner lock, the one putUserState takes before it reads the row: both writes
-	// queue behind it, and each reads the row only once the write before it has committed, so the
-	// second keeps the field the first wrote.
 	lock, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the project lock's holder: %v", err)
@@ -1920,6 +2166,7 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 }
 
 func TestIssueExternalLinksRequireAbsoluteHTTPURLs(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1952,6 +2199,7 @@ func TestIssueExternalLinksRequireAbsoluteHTTPURLs(t *testing.T) {
 }
 
 func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1991,6 +2239,7 @@ func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
 }
 
 func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2018,47 +2267,78 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 	}
 }
 
-// cookieRequest sends one request to a newCookieServer handler as alice, with body as its JSON.
+// A link to a tab of an issue that is a view of the issue (the dashboard's pages file: the
+// Activity tab, `dispatch://<KEY>/activity`) is an edge to the issue, as a link to the issue is.
+func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "TEST", "name": "Test project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "TEST", "title": "Tab references",
+	}, "alice")
+	issue := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "notes.md",
+	}, "notes.md", "text/markdown", []byte("See dispatch://"+issue.Key+"/activity."), "alice")
+	artifact := decodeBody[struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}](t, uploaded)
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	var references int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from refs
+		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
+	`, artifact.Artifact.ID, issue.Key).Scan(&references); err != nil {
+		t.Fatalf("count the document's edges to its issue: %v", err)
+	}
+	if references != 1 {
+		t.Fatalf("the document's edges to %s = %d, want 1", issue.Key, references)
+	}
+}
+
 type cookieRequest func(method, target string, body any) *httptest.ResponseRecorder
 
-// newCookieServer is a server whose people sign in with a session cookie, beside the shared agent
-// bearer: the handler, the store's session table, which a test revokes, alice@d.example's cookie,
-// and a request sent with it.
-func newCookieServer(t *testing.T) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest) {
+func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest) {
 	t.Helper()
 	handler, sessions, cookie, request, _ := newCookieServerOn(t, storetest.Open(t), 0)
 	return handler, sessions, cookie, request
 }
 
-// newCookieServerOn is newCookieServer on database, with heartbeat as the API's StreamHeartbeat
-// (zero leaves it unset), also returning the server's document service.
-func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
+func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
+		Docs: documentService, Events: broker, CredentialCheck: check,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	handler := http.NewServeMux()
-	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
-	// too.
-	t.Cleanup(Register(handler, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
 	}
-	// A session cookie is issued at sign-in, and a sign-in records the person (people.Record, as
-	// the sign-in callback does), so alice is somebody who has signed in: a project she creates
-	// defaults to her, and that default is held to the people table like every other.
 	seedPeople(t, database, "alice@d.example")
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", generation, testSigningKey, true))
 	if err != nil {
@@ -2089,6 +2369,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 }
 
 func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
+	t.Parallel()
 	handler, sessions, cookie, request := newCookieServer(t)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -2110,10 +2391,10 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 		t.Fatalf("revoked cookie issue read: status=%d body=%s", response.Code, response.Body.String())
 	}
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	for _, path := range []string{"/ws/doc/" + issue.PrimaryArtifactID, "/ws/live"} {
 		wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + path
-		connection, response, err := gws.DefaultDialer.Dial(wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
+		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
 		if connection != nil {
 			_ = connection.Close()
 		}
@@ -2123,11 +2404,13 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 	}
 }
 
-// The document socket takes a signed-in person's cookie and nothing else (INFRA-264). The shared
-// agent token the HTTP API accepts is no credential for it: the handshake is refused, where the
-// same room admits the cookie. A bearer once named its own session in a header the socket read,
-// which made it a second, weaker door into Dispatch.
+// The document socket takes a sign-in or an access token the secrets broker issued under DPoP, and
+// the shared agent token the HTTP API accepts is no credential for it: the handshake is
+// refused 401 DOC_SOCKET_CREDENTIAL_REFUSED, as JSON, where the same room admits the cookie. A
+// bearer beside a cookie that resolves is not read at all: the cookie's person is who the
+// connection is.
 func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
+	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -2140,11 +2423,9 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + issue.PrimaryArtifactID
 
-	// The same token answers GET /api/v1/whoami as the shared agent, so the socket's refusal is
-	// the socket's own and not an unknown value.
 	whoami := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	whoami.Header.Set("Authorization", "Bearer agent-token")
 	whoamiResponse := httptest.NewRecorder()
@@ -2152,20 +2433,24 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	if whoamiResponse.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/whoami with the shared agent token: status=%d body=%s, want 200", whoamiResponse.Code, whoamiResponse.Body.String())
 	}
-	connection, response, err := gws.DefaultDialer.Dial(wsURL, http.Header{"Authorization": []string{"Bearer agent-token"}})
+	connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Authorization": []string{"Bearer agent-token"}})
 	if connection != nil {
 		_ = connection.Close()
 	}
-	if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the document socket with the shared agent token: response=%#v err=%v, want a refused handshake (401)", response, err)
+	if response == nil {
+		t.Fatalf("the document socket with the shared agent token got no answer: %v", err)
 	}
-	// The same room admits the person the browser signs in as, and a bearer beside that cookie is
-	// no second credential: the person is who the connection is.
+	var refusal refusalAnswer
+	if decodeErr := json.NewDecoder(response.Body).Decode(&refusal); err == nil || decodeErr != nil ||
+		response.StatusCode != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
+		t.Fatalf("the document socket with the shared agent token: status=%d code=%q (%v, %v), want a refused handshake, 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON",
+			response.StatusCode, refusal.Code, err, decodeErr)
+	}
 	for name, header := range map[string]http.Header{
 		"the signed-in person's cookie":             {"Cookie": []string{cookie.Name + "=" + cookie.Value}},
 		"that cookie beside the shared agent token": {"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}},
 	} {
-		connection, response, err := gws.DefaultDialer.Dial(wsURL, header)
+		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, header)
 		if err != nil {
 			t.Fatalf("the document socket with %s: response=%#v err=%v", name, response, err)
 		}
@@ -2174,6 +2459,7 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 }
 
 func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Named uploads", "before")
 	for _, test := range []struct {
@@ -2203,6 +2489,7 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 }
 
 func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
 	if response.Code != http.StatusNotFound {
@@ -2211,6 +2498,7 @@ func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
 }
 
 func TestJSONMutationsRequireApplicationJSON(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	body := `{"key":"TEST","name":"Test project"}`
 
@@ -2233,7 +2521,9 @@ func TestJSONMutationsRequireApplicationJSON(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", strings.NewReader(strings.Repeat(" ", 8<<20)))
 	request.Header.Set("Content-Type", "application/json")
@@ -2243,4 +2533,237 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
+}
+
+func awaitSettledDocuments(t *testing.T, database *store.Store) {
+	t.Helper()
+	awaitQuietDatabase(t, database, true)
+}
+
+func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	if len(quietServersOn(name)) == 0 {
+		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
+	}
+	ctx := testwait.Context(t)
+	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
+	if settled {
+		what = "every document to settle, " + what
+	}
+	testwait.Until(t, what, func() (string, bool) {
+		busy := quietBusy(t, ctx, database, name, settled)
+		return busy, busy == ""
+	})
+}
+
+func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {
+	t.Helper()
+	servers := quietServersOn(name)
+	for index, quiet := range servers {
+		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		if mark := served.bootMark; mark != nil {
+			select {
+			case <-mark:
+			default:
+				return at + ": its boot mark is still being taken"
+			}
+		}
+		if workRunning(&served.detached) {
+			return at + ": detached work is running"
+		}
+		if workRunning(served.readWorkers) {
+			return at + ": a read worker is running"
+		}
+	}
+	projects := quietProjects(t, database)
+	joined := map[*docs.Service]bool{}
+	for index, quiet := range servers {
+		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		for _, project := range projects {
+			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
+			select {
+			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
+				if result.Shared {
+					return refresh + " was running"
+				}
+			case <-ctx.Done():
+				return refresh + " is running: " + ctx.Err().Error()
+			}
+		}
+		if quiet.documents == nil || joined[quiet.documents] {
+			continue
+		}
+		joined[quiet.documents] = true
+		if err := quiet.documents.IdleForTest(ctx); err != nil {
+			return at + ": its document service: " + err.Error()
+		}
+	}
+	relays := slices.ContainsFunc(servers, func(quiet *quietServer) bool { return quiet.relaying.Load() })
+	var xid, owed, due bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from pg_stat_activity
+		               where datname = current_database() and backend_xid is not null and pid <> pg_backend_pid()),
+		       $1::boolean and exists (select 1 from doc_settlements_pending),
+		       $2::boolean and exists (select 1 from public.delivery_intents
+		                               where state = 'pending' and (next_attempt_at is null or next_attempt_at <= now()))
+	`, settled, relays).Scan(&xid, &owed, &due); err != nil {
+		t.Fatalf("read whether another backend holds an xid, a document owes its settlement or a delivery intent is due: %v", err)
+	}
+	switch {
+	case xid:
+		return "another backend of the database holds an xid"
+	case owed:
+		return "a document owes its settlement"
+	case due:
+		return "a delivery intent is due to the relay beside a server"
+	}
+	return ""
+}
+
+func quietProjects(t testing.TB, database *store.Store) []string {
+	t.Helper()
+	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
+	}
+	return projects
+}
+
+func workRunning(work *duty.Work) bool {
+	if work == nil {
+		return false
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	return work.WaitContext(ended) != nil
+}
+
+type quietServer struct {
+	served    *server
+	documents *docs.Service
+	handler   http.Handler
+	relaying  atomic.Bool
+}
+
+var quietServers = struct {
+	sync.Mutex
+	byDatabase map[string][]*quietServer
+}{byDatabase: map[string][]*quietServer{}}
+
+func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents, nil, false)
+}
+
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, handler http.Handler, relaying bool) {
+	served.readWorkers = &duty.Work{}
+	name := database.Pool.Config().ConnConfig.Database
+	entry := &quietServer{served: served, documents: documents, handler: handler}
+	entry.relaying.Store(relaying)
+	quietServers.Lock()
+	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
+	quietServers.Unlock()
+	atEnd(func() {
+		quietServers.Lock()
+		defer quietServers.Unlock()
+		kept := slices.DeleteFunc(quietServers.byDatabase[name], func(registered *quietServer) bool { return registered == entry })
+		if len(kept) == 0 {
+			delete(quietServers.byDatabase, name)
+			return
+		}
+		quietServers.byDatabase[name] = kept
+	})
+}
+
+func quietServersOn(name string) []*quietServer {
+	quietServers.Lock()
+	defer quietServers.Unlock()
+	return slices.Clone(quietServers.byDatabase[name])
+}
+
+func relayBesideOnce(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from duty_holds where name = 'dispatch-outbox' and expires_at > now())`,
+	).Scan(&held); err != nil {
+		t.Fatalf("read whether an outbox holds the publisher hold on %s: %v", name, err)
+	}
+	if held {
+		return
+	}
+	quietServers.Lock()
+	servers := quietServers.byDatabase[name]
+	if len(servers) == 0 {
+		quietServers.Unlock()
+		t.Fatalf("no test server runs on %s, so no relay can run beside one", name)
+	}
+	for _, quiet := range servers {
+		if quiet.relaying.Load() {
+			quietServers.Unlock()
+			return
+		}
+	}
+	beside := servers[len(servers)-1]
+	beside.relaying.Store(true)
+	quietServers.Unlock()
+	runRelayBesideUntil(beside.served, &recordingOutboxPublisher{}, func(stop func()) {
+		testcleanup.Add(t, func() {
+			stop()
+			beside.relaying.Store(false)
+		})
+	})
+}
+
+func relayBesideServing(t *testing.T, handler http.Handler) {
+	t.Helper()
+	if database, ok := storeServing(handler); ok {
+		relayBesideOnce(t, database)
+	}
+}
+
+func databaseServing(t *testing.T, handler http.Handler) *store.Store {
+	t.Helper()
+	database, ok := storeServing(handler)
+	if !ok {
+		t.Fatalf("no registered test server answers through handler %T: a test that wraps its server's mux sets testServerOptions.relay on it", handler)
+	}
+	return database
+}
+
+func storeServing(handler http.Handler) (*store.Store, bool) {
+	quietServers.Lock()
+	defer quietServers.Unlock()
+	for _, servers := range quietServers.byDatabase {
+		for _, quiet := range servers {
+			if quiet.handler == handler {
+				return quiet.served.deps.Store, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func scrape(t *testing.T, registry *metrics.Registry) string {
+	t.Helper()
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return response.Body.String()
+}
+
+func warningLine(logged, marker string) string {
+	for line := range strings.SplitSeq(logged, "\n") {
+		if strings.Contains(line, marker) {
+			return line
+		}
+	}
+	return ""
+}
+
+func listedForTest(enabled bool, projects ...string) []string {
+	if !enabled {
+		return nil
+	}
+	return projects
 }

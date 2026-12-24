@@ -1,12 +1,17 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { AskAnswer, DispatchEvent } from "../../api/types";
+import type { AskAnswer, DispatchEvent, DisplayTree } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { EventBody } from "./EventBody";
+import { EventBody, EventEditedMark } from "./EventBody";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const markdownMessage: DispatchEvent = {
   actor: { id: "alice", kind: "user" },
@@ -102,23 +107,124 @@ test("EventBody shows the answer a change replaced, struck through", async () =>
   const view = render(<EventBody event={changed} />);
 
   try {
-    const was = await screen.findByText("was: Ship - Go now.");
-    expect(was.closest("s")).not.toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector("s")?.textContent).toBe("was: Ship - Go now.")
+    );
     const { previous_answer: _dropped, ...first } = changed.payload;
     view.rerender(<EventBody event={{ ...changed, payload: first }} />);
-    expect(screen.queryByText(/^was:/)).toBeNull();
+    expect(view.container.querySelector("s")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-// An answer an agent gave for its person is recorded as the person's, so the feed names the
-// agent beside them: a reader must not take the agent's answer for the person's own words.
+test("EventBody draws a replaced answer's options from their trees and its text as rendered markdown", async () => {
+  await warmMarkdownRenderer();
+  const changed: Extract<DispatchEvent, { type: "ask.answered" }> = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 6,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor: null,
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      block_id: null,
+      answer: { at: "2026-09-11T00:00:00Z", selected: ["Hold"], text: null, user: "alice" },
+      author: { id: "session-1", kind: "session" },
+      created_at: "2026-09-10T00:00:00Z",
+      edited_at: null,
+      id: "ask-6",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: [{ label: "Ship [now](https://example.test/now)" }, { label: "Hold" }],
+      previous_answer: {
+        at: "2026-09-10T12:00:00Z",
+        selected: ["Ship [now](https://example.test/now)", "**Wait**"],
+        text: "**Go** now.",
+        user: "alice",
+      },
+      question: "Publish?",
+      state: "answered",
+      urgency: "med",
+    },
+    seq: 6,
+    trees: {
+      "payload.options.0.label": displayTree(
+        "Ship [later](https://example.test/later)"
+      ) as DisplayTree,
+      "payload.previous_answer.selected.0": displayTree(
+        "Ship [soon](https://example.test/soon)"
+      ) as DisplayTree,
+      "payload.previous_answer.selected.1": displayTree("**Went**") as DisplayTree,
+    },
+    type: "ask.answered",
+  };
+  const view = render(<EventBody event={changed} />);
+
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("s")?.textContent).toBe("was: Ship soon, Went - Go now.")
+    );
+    expect(
+      [...view.container.querySelectorAll("s strong")].map((bold) => bold.textContent)
+    ).toEqual(["Went", "Go"]);
+    expect(view.container.querySelector("s a")?.getAttribute("href")).toBe(
+      "https://example.test/soon"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("EventBody draws the question an event's line quotes as its plain words", async () => {
+  const edited: Extract<DispatchEvent, { type: "ask.edited" }> = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 7,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: {
+      anchor: null,
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      block_id: null,
+      answer: null,
+      author: { id: "session-1", kind: "session" },
+      created_at: "2026-09-10T00:00:00Z",
+      edited_at: "2026-09-11T00:00:00Z",
+      edited_by: { id: "session-1", kind: "session" },
+      id: "ask-7",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: [],
+      previous: { multiple: false, options: [], question: "Draft?", urgency: "med" },
+      question: "Publish [the plan](https://example.test/plan)?",
+      state: "open",
+      urgency: "med",
+    },
+    seq: 7,
+    type: "ask.edited",
+  };
+  const view = render(<EventBody event={edited} />);
+
+  try {
+    await waitFor(() => expect(view.container.textContent).toBe("Ask edited: Publish the plan?"));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("EventBody names the agent an answer was given through, beside the person", async () => {
-  // The answer below is a frame's payload, not a route's read of one: the route states
-  // `selected` as a nilable list because the Go field is a nilable slice, while an answer
-  // Dispatch writes always carries the list (`model.AskAnswer` normalises nil to `[]`). So it
-  // is stated as the payload states it rather than borrowed from the read's wider type.
   const alice = {
     at: "2026-09-11T00:00:00Z",
     selected: ["Ship"],
@@ -215,8 +321,6 @@ test("EventBody names how an ask was resolved: a withdrawal by the close, a retr
     seq: 4,
     type: "ask.resolved",
   };
-  // A session actor renders through `AgentName`, which links to its live page and reads the
-  // agent registry.
   const client = new QueryClient();
   const view = render(<EventBody event={withdrawn} />, {
     wrapper: ({ children }) => (
@@ -257,11 +361,7 @@ test("EventBody names how an ask was resolved: a withdrawal by the close, a retr
   }
 });
 
-// An ask.answered event written before answers stored an empty list holds null where the
-// contract says a list; the body reads it as no option chosen rather than throwing.
 test("EventBody reads a null selected list on an answer and its previous answer as empty", async () => {
-  // The answer is read as soon as the struck line shows, and only a loaded engine has drawn it by
-  // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   const stored: Extract<DispatchEvent, { type: "ask.answered" }> = {
     actor: { id: "alice", kind: "user" },
@@ -307,17 +407,15 @@ test("EventBody reads a null selected list on an answer and its previous answer 
   const view = render(<EventBody event={stored} />);
 
   try {
-    const was = await screen.findByText("was: Go now.");
-    expect(was.closest("s")).not.toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector("s")?.textContent).toBe("was: Go now.")
+    );
     expect(screen.getByText("Hold it.")).not.toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-// A body is bounded block by block, so one event carries its first part alone and says so with
-// `body_truncated`. The row then shows the text it has and a link to the item's own page, which
-// reads the stored body whole; an event that carries its body whole shows nothing extra.
 test("EventBody links to the whole item when the event carried the body in part", async () => {
   const cut: DispatchEvent = {
     ...markdownMessage,
@@ -339,7 +437,6 @@ test("EventBody links to the whole item when the event carried the body in part"
   }
 });
 
-// A comment's link reads "Read the whole comment" and opens the comment's own page.
 test("EventBody links to the whole comment when a comment event carried its body in part", async () => {
   const cut: DispatchEvent = {
     actor: { id: "alice", kind: "user" },
@@ -387,8 +484,6 @@ test("EventBody links to the whole comment when a comment event carried its body
   }
 });
 
-// A comment on a project document belongs to no issue: its link opens the document with the
-// comment in view, the address every other in-app link to one uses.
 test("EventBody links a cut comment on a project document through that document", async () => {
   const cut: DispatchEvent = {
     actor: { id: "alice", kind: "user" },
@@ -436,4 +531,90 @@ test("EventBody links a cut comment on a project document through that document"
   } finally {
     view.unmount();
   }
+});
+
+test("the event of a deleted post reads as deleted, with no body and no whole-post link", async () => {
+  const payload = {
+    ...(markdownMessage.payload as unknown as Record<string, unknown>),
+    body_truncated: true,
+  };
+  await warmMarkdownRenderer();
+  const view = render(
+    <MemoryRouter>
+      <EventBody
+        event={
+          {
+            ...markdownMessage,
+            payload: {
+              ...payload,
+              deleted_at: "2026-09-10T00:05:00Z",
+              deleted_by: { id: "alice", kind: "user" },
+            },
+          } as DispatchEvent
+        }
+      />
+    </MemoryRouter>
+  );
+
+  try {
+    await waitFor(() => expect(screen.getByText(/Deleted by/)).toBeDefined());
+    expect(screen.queryByRole("heading", { name: "Status" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Read the whole/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the byline of an edited comment's event is marked edited, and a standing or deleted one's is not", () => {
+  const comment = (
+    type: "comment.created" | "comment.answered",
+    marks: Record<string, unknown>
+  ): DispatchEvent =>
+    ({
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-09-10T00:00:00Z",
+      id: 4,
+      issue_key: "CORE-1",
+      notify: true,
+      payload: {
+        anchor: null,
+        answers: null,
+        artifact_id: null,
+        artifact_name: "",
+        ask_id: null,
+        author: { id: "alice", kind: "user" },
+        body: "Ship it on Friday.",
+        created_at: "2026-09-10T00:00:00Z",
+        deliveries: [],
+        edited_at: null,
+        id: "comment-4",
+        issue_key: "CORE-1",
+        mentions: [],
+        reply_block: null,
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+        turn: null,
+        ...marks,
+      },
+      seq: 4,
+      type,
+    }) as DispatchEvent;
+  const byline = (event: DispatchEvent): string | null => {
+    const view = render(<EventEditedMark event={event} />);
+    try {
+      return view.container.textContent;
+    } finally {
+      view.unmount();
+    }
+  };
+  const edited = { edited_at: "2026-09-10T00:05:00Z" };
+  const deleted = { deleted_at: "2026-09-10T00:10:00Z", deleted_by: { id: "alice", kind: "user" } };
+
+  expect(byline(comment("comment.created", edited))).toBe(" · edited");
+  expect(byline(comment("comment.answered", edited))).toBe(" · edited");
+  expect(byline(comment("comment.created", {}))).toBe("");
+  expect(byline(comment("comment.created", { ...edited, ...deleted }))).toBe("");
 });

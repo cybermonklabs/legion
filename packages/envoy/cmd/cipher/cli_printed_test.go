@@ -1,14 +1,3 @@
-// packages/envoy/cmd/cipher/cli_printed_test.go
-//
-// What the forms print about a value a person typed or set: a flag's value that does not parse,
-// keygen's help, AGENT_SECRETS_ENROLL_WAIT, an argument a form does not take, a settings-file key,
-// an id that cannot be in a call's path, an unknown form, and the route of a failed call whose path
-// holds a typed id. Each names the flag, the variable or the form, and never the value: a URL
-// flag's value can carry a credential, and an argument in the wrong place is where a person who
-// pasted one puts it. Each test runs a form in-process (runIn), or the client's revoke calls where
-// no form reaches the line alone, with a made-up secret where a person could put one, and a
-// control row that shows the clean case still works. keydir_printed_test.go holds the files that
-// hold a key or a sign-in.
 package main
 
 import (
@@ -28,16 +17,11 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// signArgs is a use command that asks nothing of the network once it has a signer.
 var signArgs = []string{"sign", "--method", "GET", "--url", "https://broker.example/v1/enrollments/self"}
 
-// useBareEnvironment gives the rest of t an environment of its own: HOME, XDG_STATE_HOME and
-// XDG_RUNTIME_DIR empty directories (so no settings file, sign-in, machine cache or helper socket
-// of the developer's is read), AGENT_SECRETS_KEY_DIR an empty directory, no home from the password
-// database (so a row that empties HOME reaches none of the developer's files either), and no
-// broker, helper socket, machine identity, person or enrollment wait named.
 func useBareEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -52,7 +36,6 @@ func useBareEnvironment(t *testing.T) {
 	t.Cleanup(func() { passwdHome = original })
 }
 
-// runIn runs `agent-secrets args...` in-process.
 func runIn(args ...string) (stdout, stderr string, code int) {
 	var out, errOut bytes.Buffer
 	code = run(args, &out, &errOut)
@@ -65,13 +48,14 @@ func runIn(args ...string) (stdout, stderr string, code int) {
 // argument that starts with '-' can be a token pasted in the wrong place. Each prints the form's
 // usage and exits 2, as before. A flag given no value is still named as Go names it, and values
 // that parse still parse (the controls).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.useBareEnvironment, t.Setenv at cli_printed_test.go:44); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 func TestAFlagValueThatDoesNotParseIsNotPrinted(t *testing.T) {
 	const secret = "hunter2pw-flagvalue-5e0b32"
 	for _, row := range []struct {
-		name string
-		args []string
-		want []string
-		// parses is a row whose values all parse, which no line may refuse as invalid.
+		name   string
+		args   []string
+		want   []string
 		parses bool
 	}{
 		{"a duration given as the next argument", []string{"request", "GRANT_ME", "--ttl", secret}, []string{"invalid value for flag -ttl", "usage: agent-secrets request"}, false},
@@ -117,11 +101,8 @@ func TestAFlagValueThatDoesNotParseIsNotPrinted(t *testing.T) {
 	})
 }
 
-// TestHelpNamesTheKeyDirVariableNotItsValue: keygen's --out defaults to AGENT_SECRETS_KEY_DIR, the
-// directory of key.pem, and a help text is pasted wherever a person asks for help, so -h and the
-// usage a parse failure prints name the variable beside the flag, never its value. A default
-// that is the program's own constant still prints as it is (the control).
 func TestHelpNamesTheKeyDirVariableNotItsValue(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at cli_printed_test.go:140); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-helpdir-80c4f1"
 	for _, row := range []struct {
 		args []string
@@ -144,10 +125,8 @@ func TestHelpNamesTheKeyDirVariableNotItsValue(t *testing.T) {
 	}
 }
 
-// TestEnrollWaitRefusalNamesTheRuleNotTheValue: an AGENT_SECRETS_ENROLL_WAIT that is no duration
-// is refused naming the variable and the rule it broke, never its value, by a use command and by
-// `identity --source` alike, exit 2; a duration still bounds the wait (the control).
 func TestEnrollWaitRefusalNamesTheRuleNotTheValue(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at cli_printed_test.go:167); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-enrollwait-6a2d90"
 	for _, row := range []struct {
 		name, wait string
@@ -177,19 +156,13 @@ func TestEnrollWaitRefusalNamesTheRuleNotTheValue(t *testing.T) {
 	}
 }
 
-// wantUnexpectedArgument is the refusal of an argument a form does not take, as every form prints
-// it, written out by hand.
 const wantUnexpectedArgument = "unexpected argument (not printed: an argument this form does not take may be a credential pasted in the wrong place)"
 
-// TestAnUnexpectedArgumentIsNotPrinted: a form that takes no such argument refuses it, exit 2,
-// without quoting it: an argument a form does not take is where a credential pasted in the wrong
-// place lands. Each form run without it goes on past the check (the control).
 func TestAnUnexpectedArgumentIsNotPrinted(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at cli_printed_test.go:206); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-positional-4e7a19"
 	for _, form := range []struct {
-		args []string
-		// waits is a form that, with nothing after it, waits on the helper, so it has no control
-		// row: its refusal row above is the check.
+		args  []string
 		waits bool
 	}{
 		{args: []string{"grant", "list"}}, {args: []string{"identity"}}, {args: []string{"login"}}, {args: []string{"keygen"}}, {args: []string{"self"}},
@@ -223,6 +196,8 @@ func TestAnUnexpectedArgumentIsNotPrinted(t *testing.T) {
 // does not take is refused naming the file and the line, never the key: a token pasted into the
 // file as a line of its own reads as a key up to its first '='. A line whose key the file takes is
 // still read (the control).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.unsetenv, t.Setenv at config_test.go:38); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.writeClientConfig, clientConfig set at config_test.go:31).
 func TestASettingsFileKeyItDoesNotTakeIsNotPrinted(t *testing.T) {
 	const secret = "eyJhbGciOiJSUzI1NiJ9.hunter2pw-settingsline-0b6c33"
 	for _, line := range []string{secret + "==", secret + "=x"} {
@@ -247,11 +222,8 @@ func TestASettingsFileKeyItDoesNotTakeIsNotPrinted(t *testing.T) {
 	})
 }
 
-// TestAnIdThatCannotBeInAPathIsNotPrinted: an id a form would put in a call's path, which a URL
-// path would change, is refused before any call naming the kind of id and never the argument, which
-// is where a credential pasted in the wrong place lands. An id that can be in a path goes on to the
-// call (the control).
 func TestAnIdThatCannotBeInAPathIsNotPrinted(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at cli_printed_test.go:284); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw/pathid-91de07"
 	for _, row := range []struct {
 		args []string
@@ -274,7 +246,7 @@ func TestAnIdThatCannotBeInAPathIsNotPrinted(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				useBareEnvironment(t)
-				t.Setenv("AGENT_SECRETS_URL", "http://127.0.0.1:1")
+				t.Setenv("AGENT_SECRETS_URL", "http://"+testport.Refused(t))
 				t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
 				sock := filepath.Join(t.TempDir(), "helper.sock")
 				if err := os.WriteFile(sock, nil, 0o600); err != nil {
@@ -301,6 +273,8 @@ func TestAnIdThatCannotBeInAPathIsNotPrinted(t *testing.T) {
 // TestAnUnknownFormIsNotPrinted: a group of forms - machine, grant, secret - refuses a form it does
 // not have naming the forms it has, never the argument, which is where a credential pasted in the
 // wrong place lands. A group given no form still says one is required (the control).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.useBareEnvironment, t.Setenv at cli_printed_test.go:44); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 func TestAnUnknownFormIsNotPrinted(t *testing.T) {
 	const secret = "hunter2pw-form-2a5c70"
 	for _, row := range []struct{ group, forms string }{
@@ -326,8 +300,6 @@ func TestAnUnknownFormIsNotPrinted(t *testing.T) {
 	}
 }
 
-// useUnreachableBroker leaves the rest of t with a bare environment whose broker is url, a key dir
-// that holds a session to sign with, and a helper that signs every call this machine's login makes.
 func useUnreachableBroker(t *testing.T, url string) {
 	t.Helper()
 	useBareEnvironment(t)
@@ -343,6 +315,8 @@ func useUnreachableBroker(t *testing.T, url string) {
 // broker never accepted the id, and an argument that is no id is where a credential pasted in the
 // wrong place lands. A call whose path holds no typed id still prints its URL whole (the control),
 // and the failure still classifies as it did (errors.Is).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.useUnreachableBroker, t.Setenv at cli_printed_test.go:342); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useUnreachableBroker, main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 	const secret = "hunter2pw-typedid-60b1e4"
 	forms := []struct {
@@ -353,7 +327,6 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 		{[]string{"cancel", secret}, "POST %s/v1/requests/(the request id, not printed)/cancel"},
 		{[]string{"revoke", secret}, "POST %s/v1/grants/(the grant id, not printed)/revoke"},
 		{[]string{"machine", "revoke", secret}, "POST %s/v1/operator/machines/(the machine id, not printed)/revoke"},
-		// In a session (the key dir here holds one), grant revoke is the session's own revoke.
 		{[]string{"grant", "revoke", secret}, "POST %s/v1/grants/(the grant id, not printed)/revoke"},
 	}
 	cutOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -362,8 +335,9 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 		_, _ = w.Write([]byte(`{"partial":`))
 	}))
 	t.Cleanup(cutOff.Close)
+	refused := "http://" + testport.Refused(t)
 	for _, broker := range []struct{ name, url, says string }{
-		{"nothing answers", "http://127.0.0.1:1", "the connection was refused"},
+		{"nothing answers", refused, "the connection was refused"},
 		{"the answer is cut off", cutOff.URL, "read response"},
 	} {
 		for _, form := range forms {
@@ -378,9 +352,9 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 		}
 	}
 	t.Run("control: a call whose path holds no typed id", func(t *testing.T) {
-		useUnreachableBroker(t, "http://127.0.0.1:1")
+		useUnreachableBroker(t, refused)
 		_, stderr, code := runIn("grant", "list")
-		if code == 0 || !strings.Contains(stderr, "GET http://127.0.0.1:1/v1/operator/grants") || strings.Contains(stderr, "not printed)") {
+		if code == 0 || !strings.Contains(stderr, "GET "+refused+"/v1/operator/grants") || strings.Contains(stderr, "not printed)") {
 			t.Fatalf("exit %d, stderr %q; want a failure naming the call's URL whole", code, stderr)
 		}
 	})
@@ -389,11 +363,11 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := newClient(cipheraddr.New("http://127.0.0.1:1"))
+		c := newClient(cipheraddr.New(refused))
 		signer := &fileSigner{key: key, enrollmentID: "enr-test"}
 		for route, err := range map[string]error{
-			"POST http://127.0.0.1:1/v1/operator/machines/(the machine id, not printed)/revoke": c.RevokeOperatorMachine(context.Background(), signer, secret),
-			"POST http://127.0.0.1:1/v1/operator/grants/(the grant id, not printed)/revoke":     c.RevokeOperatorGrant(context.Background(), signer, secret),
+			"POST " + refused + "/v1/operator/machines/(the machine id, not printed)/revoke": c.RevokeOperatorMachine(context.Background(), signer, secret),
+			"POST " + refused + "/v1/operator/grants/(the grant id, not printed)/revoke":     c.RevokeOperatorGrant(context.Background(), signer, secret),
 		} {
 			var unreachable *unreachableError
 			if !errors.Is(err, syscall.ECONNREFUSED) || !errors.As(err, &unreachable) {

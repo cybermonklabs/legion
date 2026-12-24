@@ -1,17 +1,23 @@
-import { actorActText } from "@legion/contracts";
-import type { ReactNode } from "react";
+import { actorActText } from "@legion/contracts/actor-label";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { DispatchEvent, DisplayTree } from "../../api/types";
-import { linkText, textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
-import { AskOptionList } from "../inbox/AskOptionList";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
+import { AskOptionList } from "../ask-body/AskOptionList";
 import { eventDescription } from "../issue/event-description";
-import { AgentParts, AskResolutionLine } from "../refs/AgentName";
+import { AskResolutionLine } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { buildIssuePath, buildReferencePath, itemRoute } from "../refs/routes";
+import { PostBody } from "../refs/PostBody";
+import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
+import { postDeletion } from "../refs/post-marks";
+import { buildReferencePath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { eventTextScope, SentenceParts } from "./SentenceParts";
 
 type AskEvent = Extract<DispatchEvent, { type: "ask.opened" | "ask.answered" | "ask.resolved" }>;
 
@@ -21,11 +27,6 @@ export function isAskEvent(event: DispatchEvent): event is AskEvent {
   );
 }
 
-/** The tree of one stored text an event's payload carries, by that text's path in the envelope
- *  (`payload.body`, `payload.resolution.reason`). A payload keeps the shape every reader of the
- *  message bus knows, so its trees ride beside it in `trees` rather than on it
- *  (`api/event_trees.go`); a frame from a Dispatch older than the map carries none, and the
- *  body then renders as its own literal text. */
 function payloadTree(event: DispatchEvent, path: string): DisplayTree | undefined {
   return event.trees?.[path];
 }
@@ -37,14 +38,12 @@ function AskEventBody({
   event: AskEvent;
   onRendered?: () => void;
 }): ReactNode {
-  const source = textSourceOf("ask", event.payload.id);
+  const source = textSourceOf("ask", event.payload.id, event.issue_key);
   const { answer, question, options, resolution, created_at } = event.payload;
   const resolutionReason = resolution === undefined ? undefined : askResolutionReason(resolution);
-  // A changed answer names the one it replaced; the first answer's event carries none. An event
-  // written before answers stored an empty list holds null for either's selected: no option.
   const previous = event.type === "ask.answered" ? event.payload.previous_answer : undefined;
-  // An option's two texts are keyed by its place in the payload's own list, so the trees pair
-  // with the options by index, never by label.
+  const wasSelected = previous?.selected ?? [];
+  const wasText = previous?.text ?? "";
   const optionsWithTrees = options.map((option, index) => ({
     ...option,
     description_tree: payloadTree(event, `payload.options.${index}.description`),
@@ -56,12 +55,15 @@ function AskEventBody({
         {event.type === "ask.opened" ? "Ask opened:" : "Ask:"}
       </p>
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={question}
         onRendered={onRendered}
         source={source}
+        surface="activity-event-body"
         tree={payloadTree(event, "payload.question")}
+        wholeText
       />
-      <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} />
+      <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} source={source} />
       <p className={`mt-2 text-xs ${textMutedOnSurface}`}>
         Opened <Timestamp at={created_at} />
       </p>
@@ -73,10 +75,13 @@ function AskEventBody({
           {answer.text === null || answer.text === "" ? null : (
             <div className="mt-2">
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={answer.text}
                 onRendered={onRendered}
                 source={source}
+                surface="activity-event-body"
                 tree={payloadTree(event, "payload.answer.text")}
+                wholeText
               />
             </div>
           )}
@@ -84,9 +89,35 @@ function AskEventBody({
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
               <s>
                 was:{" "}
-                {[(previous.selected ?? []).join(", "), previous.text ?? ""]
-                  .filter((part) => part !== "")
-                  .join(" - ")}
+                {wasSelected.map((label, index) => (
+                  <Fragment key={label}>
+                    {index === 0 ? null : ", "}
+                    {}
+                    <MarkdownBody
+                      taskComments={WHOLE_TEXT}
+                      markdown={label}
+                      onRendered={onRendered}
+                      source={source}
+                      surface="earlier-chosen-option"
+                      tree={payloadTree(event, `payload.previous_answer.selected.${index}`)}
+                      variant="inline"
+                      wholeText
+                    />
+                  </Fragment>
+                ))}
+                {wasSelected.length === 0 || wasText === "" ? null : " - "}
+                {wasText === "" ? null : (
+                  <MarkdownBody
+                    taskComments={WHOLE_TEXT}
+                    markdown={wasText}
+                    onRendered={onRendered}
+                    source={source}
+                    surface="activity-event-body"
+                    tree={payloadTree(event, "payload.previous_answer.text")}
+                    variant="inline"
+                    wholeText
+                  />
+                )}
               </s>
             </p>
           )}
@@ -100,11 +131,14 @@ function AskEventBody({
               {" "}
               -{" "}
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={resolutionReason}
                 onRendered={onRendered}
                 source={source}
+                surface="activity-event-body"
                 tree={payloadTree(event, "payload.resolution.reason")}
                 variant="inline"
+                wholeText
               />
             </>
           )}{" "}
@@ -115,18 +149,26 @@ function AskEventBody({
   );
 }
 
-/** The event of a comment or message whose body the reader may have only part of. */
 type BodyEvent = Extract<
   DispatchEvent,
   { type: "comment.answered" | "comment.created" | "message.answered" | "message.created" }
 >;
 
-/** The page that reads the whole body of the item an event carried the first part of: the item's
- *  own page under its issue, and for a comment on a project document, which belongs to no issue,
- *  that document with the comment in view (`itemRoute`), the address every other link to one
- *  uses. Undefined where no page names it: an agent's direct message, which belongs to no issue
- *  either, and a document comment whose event was written before the payload named its
- *  document. */
+function isBodyEvent(event: DispatchEvent): event is BodyEvent {
+  return (
+    event.type === "message.created" ||
+    event.type === "message.answered" ||
+    event.type === "comment.created" ||
+    event.type === "comment.answered"
+  );
+}
+
+export function EventEditedMark({ event }: { event: DispatchEvent }): ReactNode {
+  return isBodyEvent(event) ? (
+    <EditedMark at={event.payload.edited_at} deleted={postDeletion(event.payload)} />
+  ) : null;
+}
+
 function wholeItemPath(event: BodyEvent): string | undefined {
   if (event.issue_key !== null) {
     return buildIssuePath({
@@ -152,24 +194,22 @@ export function EventBody({
   if (isAskEvent(event)) {
     return <AskEventBody event={event} onRendered={onRendered} />;
   }
-  if (
-    event.type === "message.created" ||
-    event.type === "message.answered" ||
-    event.type === "comment.created" ||
-    event.type === "comment.answered"
-  ) {
+  if (isBodyEvent(event)) {
     const message = event.type.startsWith("message.");
-    // A body is bounded block by block, so one event carries its first part alone and says so
-    // (`body_truncated`). The reader is given the text the event holds and the page that reads
-    // the stored body whole.
-    const whole = event.payload.body_truncated === true ? wholeItemPath(event) : undefined;
+    const deleted = postDeletion(event.payload);
+    const whole =
+      deleted === null && event.payload.body_truncated === true ? wholeItemPath(event) : undefined;
     return (
       <>
-        <MarkdownBody
-          markdown={event.payload.body}
+        <PostBody
+          taskComments={eventTextScope(event, "payload.body")}
+          deleted={deleted}
+          markdown={event.payload.body ?? ""}
           onRendered={onRendered}
-          source={textSourceOf(message ? "message" : "comment", event.payload.id)}
+          source={textSourceOf(message ? "message" : "comment", event.payload.id, event.issue_key)}
+          surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}
+          wholeText
         />
         {whole === undefined ? null : (
           <p className="mt-1 text-xs">
@@ -183,7 +223,7 @@ export function EventBody({
   }
   return (
     <p className={`font-medium ${textPrimaryOnSurface}`}>
-      <AgentParts parts={eventDescription(event)} />
+      <SentenceParts oneLine parts={eventDescription(event)} />
     </p>
   );
 }

@@ -1,7 +1,10 @@
 import type {
   Agent,
   ClaimHolderLiveness,
+  CommentEventPayload,
   DispatchEvent,
+  GraphEdgeKind,
+  GraphReferences,
   Issue,
   IssueAdvance,
   IssueClaim,
@@ -9,19 +12,29 @@ import type {
   IssueCoverage,
   IssueDetails,
   IssueProgress,
-  IssueReferences,
+  IssueReferencesAnswer,
   IssueRouteStatus,
+  MessageEventPayload,
+  ReferenceLink,
 } from "@legion/contracts";
-import { actorLabel, claimHolds, claimTakeableAt, ISSUE_ROUTE_STATUSES } from "@legion/contracts";
-import { actorText } from "../actor-text";
+import {
+  actorLabel,
+  claimHolds,
+  claimTakeableAt,
+  graphNodeKey,
+  ISSUE_ROUTE_STATUSES,
+  issueReferenceSections,
+} from "@legion/contracts";
+import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import type { DispatchClient } from "../dispatch-http";
 import { humanEditHead } from "../human-edit";
+import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { linkFor } from "./links";
+import { edgeLine, graphSectionLines, inboundWords } from "./render-graph";
 
-/** The Components line of an issue read: the effective set with where it came from. */
-function componentsLine(components: IssueComponents): string {
+function componentsLine(components: IssueComponents, asOf: string | undefined): string {
   const ids = components.ids ?? [];
   const unknown = components.unknown ?? [];
   const inherited =
@@ -29,60 +42,53 @@ function componentsLine(components: IssueComponents): string {
   const retired = unknown.length === 0 ? "" : ` (retired: ${unknown.join(", ")})`;
   switch (components.mode) {
     case "explicit":
+      if (asOf !== undefined) return `Components: ${leftOutAt(asOf)}${inherited}`;
       return `Components: ${ids.length === 0 ? "none live" : ids.join(", ")}${inherited}${retired}`;
     case "none":
       return `Components: none — ${components.reason ?? ""}${inherited}`;
     case "inherit":
       return "Components: unassigned";
     default:
-      return `Components: ${components.mode}${inherited}${retired}`;
+      return `Components: ${components.mode}${inherited}${asOf === undefined ? retired : ""}`;
   }
 }
 
-/** One `advances` entry as every printed read names it: the priority, marked own where the
- *  issue states it and inherited where an issue above it does. The issue read's Advances line
- *  and each row of `dispatch priorities` print it alike. */
 export function advanceText(advance: IssueAdvance): string {
   return `${advance.id} (${advance.inherited ? "inherited" : "own"})`;
 }
 
-/** The Advances line of an issue read: each priority the issue serves, marked own where the
- *  issue states it and inherited where an issue above it does. A Dispatch server from before
- *  priorities sends no `advances`, and its answer is unknown, never none: none means the issue
- *  advances no priority. */
-function advancesLine(issue: { readonly advances?: readonly IssueAdvance[] | null }): string {
+function advancesLine(issue: {
+  readonly advances?: readonly IssueAdvance[] | null;
+  readonly advances_revision?: number;
+}): string {
   if (issue.advances === undefined) {
     return "Advances: unknown (this Dispatch server predates priorities; upgrade it)";
   }
   const advances = issue.advances ?? [];
-  if (advances.length === 0) return "Advances: no priority";
-  return `Advances: ${advances.map(advanceText).join(", ")}`;
+  const set = advances.length === 0 ? "no priority" : advances.map(advanceText).join(", ");
+  const revision =
+    issue.advances_revision === undefined ? "" : `; revision ${issue.advances_revision}`;
+  return `Advances: ${set}${revision}`;
 }
 
-/**
- * How every agent surface names a claim's holder and says whether the claim still holds. The
- * name is `actorLabel` from `@legion/contracts`, the same function the dashboard's header, List
- * rows and Board cards call, so a session reading `dispatch_read` and a human reading the issue
- * page see one name for one holder; without a registry it falls back to the title the session
- * stamped on the claim, as the dashboard's does. Whether it holds is `claimHolds`, the judgement
- * the dashboard's claim chip makes too: a session the loaded registry does not list reads
- * "· not running", as the chip does, and its issue is free to claim; with no registry (`agents`
- * undefined) a session's claim reads "· liveness unknown", since nothing can say whether that
- * session runs. A person's claim, and a session the registry lists as live, carry no marker.
- *
- * `read` is the issue read's own answer about the holder, which only `dispatch_read` has; a list
- * row has none and is judged by the holder's own registry row instead (`holderLiveness`). Either
- * way a holder that has missed its heartbeats without ending reads
- * "· unresponsive since <last seen>, takeable at <time>". An agent deciding whether to take the
- * issue reads exactly that - wait until the second time, or pick it up now - so both times are
- * named, and the second is `claimTakeableAt`, the moment the server's own refusal names.
- */
 export function claimText(
   claim: IssueClaim,
   agents: LiveAgents | undefined,
-  read: ClaimHolderLiveness = {}
+  {
+    read = {},
+    name = (label) => label,
+    asOf,
+  }: {
+    read?: ClaimHolderLiveness;
+    name?: (label: string) => string;
+    asOf?: string | undefined;
+  } = {}
 ): string {
   const titles = agents?.titles;
+  if (asOf !== undefined) {
+    const marker = claim.actor.kind === "session" ? ` · liveness ${leftOutAt(asOf)}` : "";
+    return `${name(actorLabel(claim.actor, titles))} since ${claim.at}${marker}`;
+  }
   const liveness = holderLiveness(claim, agents, read);
   const holding = claimHolds(claim, titles, liveness);
   const takeableAt = claimTakeableAt(liveness);
@@ -98,17 +104,9 @@ export function claimText(
         : holding === "unresponsive"
           ? unresponsive
           : "";
-  return `${actorLabel(claim.actor, titles)} since ${claim.at}${marker}`;
+  return `${name(actorLabel(claim.actor, titles))} since ${claim.at}${marker}`;
 }
 
-/**
- * What a reader knows about a session claim's holder: the issue read's own answer wherever it
- * gave one, filled in from the holder's row in the live agent registry, which says the same
- * thing for a reader that has no such read. The registry lists an unresponsive session, because
- * an unresponsive session keeps its roles and its claims, so reading the list as membership
- * alone showed such a holder as plainly holding while `dispatch read` and the dashboard said
- * unresponsive (dispatch://INFRA-392, R5).
- */
 function holderLiveness(
   claim: IssueClaim,
   agents: LiveAgents | undefined,
@@ -117,9 +115,6 @@ function holderLiveness(
   if (claim.actor.kind !== "session") return read;
   const row = agents?.liveness.get(claim.actor.id);
   if (row === undefined) return read;
-  // Each field is omitted rather than set to undefined: a reader compiled with
-  // exactOptionalPropertyTypes (claude-envoy) takes "absent" and "undefined" for different
-  // things, and `null` is what either side says when it looked and could not tell.
   const holderState = read.holder_state ?? row.holder_state;
   const lastSeen = read.last_seen ?? row.last_seen;
   const takeableAt = read.takeable_at ?? row.takeable_at;
@@ -130,32 +125,21 @@ function holderLiveness(
   };
 }
 
-/**
- * The live agent registry behind one piece of output: each listed session's title, for naming a
- * holder, and what that session's own row says about it, for judging one.
- */
 export interface LiveAgents {
-  /** Session titles by session id, as `actorLabel` and `claimHolds` read them. */
   readonly titles: ReadonlyMap<string, string>;
-  /** Each listed session's state and last registration, by session id (`agentLiveness`). */
   readonly liveness: ReadonlyMap<string, ClaimHolderLiveness>;
 }
 
-/**
- * The registry behind one piece of output: at most one `GET /api/v1/agents` per tool call, never
- * per row, and none at all unless a session holds something being rendered — the same gate the
- * dashboard applies with `useAgents(holdsSession)`.
- *
- * `undefined` is no registry: none was needed, or the agents request failed. Names then fall back
- * to the title each session stamped on its write, and a session's claim reads "liveness unknown"
- * (`claimText`) rather than running or not running. A holder the registry does not list is the
- * ordinary case, a session that has ended, whose claim the next agent may take.
- */
 export async function liveAgents(
   client: DispatchClient,
-  needed: boolean
+  needed: boolean,
+  cut?: ReadCut
 ): Promise<LiveAgents | undefined> {
   if (!needed) {
+    return undefined;
+  }
+  if (cut !== undefined) {
+    cut.leave(LEFT_OUT.liveness);
     return undefined;
   }
   try {
@@ -169,12 +153,6 @@ export async function liveAgents(
   }
 }
 
-/**
- * One agent row as a claim's reader judges it. A Dispatch server predating `state` names none,
- * and a claim is then judged by list membership alone, as it always was. The row's `last_seen`
- * is epoch milliseconds, where a claim's liveness carries RFC3339, and a row with no
- * registration behind it (0) names no time rather than 1970.
- */
 function agentLiveness(agent: Agent): ClaimHolderLiveness {
   return {
     ...(agent.state === undefined ? {} : { holder_state: agent.state }),
@@ -182,7 +160,6 @@ function agentLiveness(agent: Agent): ClaimHolderLiveness {
   };
 }
 
-/** Whether a claim needs the live registry to be named: only a session has a title that moves. */
 export function holdsSession(claim: IssueClaim | null | undefined): boolean {
   return claim?.actor.kind === "session";
 }
@@ -190,39 +167,36 @@ export function holdsSession(claim: IssueClaim | null | undefined): boolean {
 export type RoutedIssue = Pick<Issue, "route"> &
   Partial<Pick<IssueDetails, "route_status" | "route_holder" | "route_status_reason">>;
 
-/** Whether a `route_status` the server sent is one the words below judge. The wire type is an
- *  open string, so a status a newer Dispatch adds reads as the route alone. */
 function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
 }
 
-/** Whether the route is a role a live session holds, which the live registry names. */
 export function routeHeldBySession(issue: RoutedIssue): boolean {
   return issue.route_status === "live" && issue.route?.startsWith("role:") === true;
 }
 
-/**
- * An issue's route as every agent surface reads it: where its messages go and whether that
- * reaches anyone, from the `route_status` the server resolved on this read. A route to a role
- * nobody holds, or to a session that is not running, reaches nobody as of the listener's session
- * list Dispatch last stored, at most 5 s old and the same on every server process, so it says
- * so - and says "right now", because a restarting session is absent for minutes. A route whose
- * holder is unresponsive still reaches it - the listener stores what is sent while it is silent
- * - so it names the state rather than reading as unreachable. An `unknown` route says why from
- * `route_status_reason`: a listener whose agent list is refilling did answer and will judge it
- * in a moment, while one that is unreachable (or a server too old to give a reason) did not
- * answer at all.
- */
-export function routeText(issue: RoutedIssue, titles?: ReadonlyMap<string, string>): string {
+export function routeText(
+  issue: RoutedIssue,
+  {
+    titles,
+    name = (label) => label,
+    asOf,
+  }: {
+    titles?: ReadonlyMap<string, string> | undefined;
+    name?: (label: string) => string;
+    asOf?: string | undefined;
+  } = {}
+): string {
   if (issue.route === null) return "none";
+  if (asOf !== undefined) {
+    return `${issue.route} (whether it reaches anyone is ${leftOutAt(asOf)})`;
+  }
   const holder = issue.route_holder ?? null;
+  const holderLabel = holder === null ? null : name(titles?.get(holder) ?? holder);
   const reach: Record<IssueRouteStatus, string> = {
-    live:
-      routeHeldBySession(issue) && holder !== null
-        ? ` (held by ${titles?.get(holder) ?? holder})`
-        : "",
+    live: routeHeldBySession(issue) && holder !== null ? ` (held by ${holderLabel})` : "",
     holder_unresponsive: issue.route.startsWith("role:")
-      ? ` (its holder${holder === null ? "" : ` ${titles?.get(holder) ?? holder}`} is unresponsive: messages wait for it)`
+      ? ` (its holder${holderLabel === null ? "" : ` ${holderLabel}`} is unresponsive: messages wait for it)`
       : " (that session is unresponsive: messages wait for it)",
     no_holder: issue.route.startsWith("role:")
       ? " (nobody holds it right now)"
@@ -236,11 +210,6 @@ export function routeText(issue: RoutedIssue, titles?: ReadonlyMap<string, strin
   return issue.route + (status != null && isRouteStatus(status) ? reach[status] : "");
 }
 
-/**
- * One issue's progress as the tools print it: `tasks 3/7, children 2/5`, each part only when the
- * server counted it (`null` is a spec with no task list, an issue with no child), joined by sep.
- * Empty when neither counted.
- */
 export function progressText(progress: IssueProgress | undefined, sep: string): string {
   if (progress === undefined) return "";
   const parts: string[] = [];
@@ -251,10 +220,19 @@ export function progressText(progress: IssueProgress | undefined, sep: string): 
   return parts.join(sep);
 }
 
-/** Which repository the issue targets and where it came from: its own, or resolved through its
- *  parent chain and the project's default mapping. A Dispatch server from before the repository
- *  fields sends neither field, and its answer is unknown, never none: none means the server
- *  resolved no repository. */
+export function priorityText(issue: {
+  readonly priority: number | null;
+  readonly resolved_priority?: number | null;
+  readonly priority_from?: string | null;
+}): string | undefined {
+  if (issue.resolved_priority === undefined) {
+    return issue.priority === null ? undefined : `P${issue.priority}`;
+  }
+  if (issue.resolved_priority === null) return undefined;
+  const from = issue.priority_from ?? null;
+  return `P${issue.resolved_priority}${from === null ? "" : ` (from ${from})`}`;
+}
+
 function repositoryLine(issue: {
   readonly repo?: string | null;
   readonly resolved_repo?: string | null;
@@ -267,13 +245,18 @@ function repositoryLine(issue: {
   return `Repository: ${issue.resolved_repo} (inherited or project default)`;
 }
 
-/** The warnings a read from a Dispatch server without the repository fields or without
- *  priorities carries, one per field it lacks: each names the refusal this client does not make,
- *  so a session's clients can update before its server does. */
+function dueDateLine(issue: { readonly due_date?: string | null }): string {
+  if (issue.due_date === undefined) {
+    return "Due date: unknown (this Dispatch server predates due dates; upgrade it)";
+  }
+  return `Due date: ${issue.due_date ?? "none"}`;
+}
+
 export function olderServerWarnings(issue: {
   readonly key: string;
   readonly resolved_repo?: string | null;
   readonly advances?: readonly IssueAdvance[] | null;
+  readonly due_date?: string | null;
 }): { readonly warnings?: readonly string[] } {
   const warnings = [
     ...(issue.resolved_repo !== undefined
@@ -286,22 +269,101 @@ export function olderServerWarnings(issue: {
       : [
           `dispatch: warning: Dispatch issue is missing advances: this Dispatch server predates priorities, so the priorities ${issue.key} advances are unknown; upgrade the server`,
         ]),
+    ...(issue.due_date !== undefined
+      ? []
+      : [
+          `dispatch: warning: Dispatch issue is missing due_date: this Dispatch server predates due dates, so ${issue.key}'s due date is unknown; upgrade the server`,
+        ]),
   ];
   return warnings.length === 0 ? {} : { warnings };
 }
+
+export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
+
+export function referencedByReadsEveryEdgeIn(
+  references: IssueReferencesAnswer | string
+): references is string | (IssueReferencesAnswer & { links?: undefined }) {
+  return typeof references === "string" || references.links === undefined;
+}
+
+function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "to"): string {
+  const address = node.ref ?? node.id;
+  const target =
+    node.deleted_at == null
+      ? withEditedMark(address, node.edited_at)
+      : `${address} · ${deletedMark(node.deleted_at, node.deleted_by)}`;
+  const words = near === "to" ? inboundWords(kinds ?? []) : (kinds ?? []).join(",");
+  return `- ${words} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
+}
+
+function memberLines(references: Pick<IssueReferencesAnswer, "members" | "truncated">): string[] {
+  const members = references.members ?? [];
+  return [
+    ...(members.length === 0
+      ? ["- none"]
+      : members.map(
+          ({ artifact, depth, via }) =>
+            `- ${artifact.project}/${artifact.slug} · depth ${depth} via ${via.kind} ${via.id}`
+        )),
+    ...(references.truncated ? ["- more references beyond 8 hops"] : []),
+  ];
+}
+
+function referenceSections(
+  references: IssueReferencesAnswer | string,
+  incoming: GraphReferences | string,
+  outgoing: GraphReferences | string
+): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
+  if (referencedByReadsEveryEdgeIn(references)) {
+    return {
+      references: typeof references === "string" ? [`- ${references}`] : memberLines(references),
+    };
+  }
+  const sections = issueReferenceSections(references);
+  const structural =
+    typeof incoming === "string"
+      ? []
+      : (incoming.edges ?? []).filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
+  const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
+  const elsewhere = new Set(
+    [...outgoingEdges, ...structural].map((edge) => graphNodeKey(edge.node))
+  );
+  const referencesLines = sections.references
+    .filter(({ row }) => !elsewhere.has(graphNodeKey(row.node)))
+    .map(({ alsoReferences, row }) => {
+      const also = alsoReferences ? " · also references this issue" : "";
+      return `${referenceLinkLine(row, "via")}${also}`;
+    });
+  const referencedBy = [
+    ...sections.referencedBy.map((row) => referenceLinkLine(row, "to")),
+    ...(typeof incoming === "string"
+      ? [`- ${incoming}`]
+      : structural.map((edge) => edgeLine(edge, "in"))),
+  ];
+  return {
+    references: referencesLines.length === 0 ? ["- none"] : referencesLines,
+    referencedBy: referencedBy.length === 0 ? ["- none"] : referencedBy,
+  };
+}
+
 export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
-  references: IssueReferences | string,
-  graph: readonly string[],
+  references: IssueReferencesAnswer | string,
+  pictures: readonly string[],
+  graph: {
+    readonly incoming: GraphReferences | string;
+    readonly outgoing: GraphReferences | string;
+  },
   linkBase: string | undefined,
   coverage: IssueCoverage | string,
-  agents?: LiveAgents
+  agents?: LiveAgents,
+  asOf?: string
 ): string {
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const members = typeof references === "string" ? [] : (references.members ?? []);
+  const sections = referenceSections(references, graph.incoming, graph.outgoing);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");
@@ -312,60 +374,47 @@ export function issueSummary(
   if (issue.external_links === undefined) {
     throw new Error("Dispatch issue is missing external_links");
   }
+  const priority = priorityText(issue);
   return [
     `Title: ${issue.title}`,
     `Key: ${issue.key}`,
-    // The issue's page, on the dashboard people open (DISPATCH_PUBLIC_URL when set), so an agent
-    // asked about the issue repeats a link rather than building one; its reference where no base
-    // prints (`linkFor`).
     `Link: ${linkFor(`/issues/${encodeURIComponent(issue.key)}`, linkBase)}`,
     `Status: ${issue.status}`,
     `Assignee: ${issue.assignee ?? "unassigned"}`,
-    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, issue)}`,
-    ...(issue.priority === null ? [] : [`Priority: P${issue.priority}`]),
+    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
+    ...(priority === undefined ? [] : [`Priority: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
-    componentsLine(issue.components),
+    componentsLine(issue.components, asOf),
     advancesLine(issue),
-    `Route: ${routeText(issue, agents?.titles)}`,
+    `Route: ${routeText(issue, { titles: agents?.titles, asOf })}`,
     repositoryLine(issue),
+    dueDateLine(issue),
     `Progress: ${progressText(issue.progress, ", ") || "none"}`,
     ...(specApproval === undefined
       ? []
       : [`Spec ${specApproval.replace(/^Approval/, "approval")}`]),
-    // What the spec's requirements lack: one line per gap, or the one line that says the spec
-    // marks none. A gap refuses nothing; it is what the reader fixes before the work starts. A
-    // read the server could not answer says so rather than reading as a spec with no gaps.
     ...(typeof coverage === "string"
       ? [`Coverage: ${coverage}`]
       : (coverage.gaps ?? []).map((gap) => `Coverage: ${gap}`)),
-    // The links a person or an agent put on the issue — the pull request that delivers it among
-    // them — which the issue page renders with their state; the reference graph below carries
-    // only links between Dispatch nodes.
     "External links:",
     ...(links.length === 0
       ? ["- none"]
       : links.map((link) => `- ${link.url}${link.kind === undefined ? "" : ` (${link.kind})`}`)),
-    // Every document, picture and file the issue holds, oldest first, which a document
-    // reference's not-found hint points to once the issue holds more than the hint lists.
     "Documents:",
-    ...documentListLines(issue.artifacts ?? []),
+    ...documentListLines(issue.artifacts ?? [], asOf),
     "Open asks:",
-    ...(asks.length === 0 ? ["- none"] : asks.map((ask) => `- ${ask.id}: ${ask.question}`)),
+    ...(asks.length === 0
+      ? ["- none"]
+      : asks.map((ask) => {
+          const question: string | undefined = ask.question;
+          return `- ${ask.id}: ${orLeftOut(question, asOf)}`;
+        })),
     "References:",
-    ...(typeof references === "string"
-      ? [`- ${references}`]
-      : members.length === 0
-        ? ["- none"]
-        : members.map(
-            ({ artifact, depth, via }) =>
-              `- ${artifact.project}/${artifact.slug} · depth ${depth} via ${via.kind} ${via.id}`
-          )),
-    ...(typeof references === "string" || !references.truncated
-      ? []
-      : ["- more references beyond 8 hops"]),
+    ...sections.references,
     "Events:",
     ...(events.length === 0 ? ["- none"] : events.map(eventLine)),
-    ...graph,
+    ...pictures,
+    ...graphSectionLines(graph.incoming, graph.outgoing, sections.referencedBy),
   ].join("\n");
 }
 
@@ -377,7 +426,12 @@ export function logSummary(issue: IssueDetails, events: readonly DispatchEvent[]
   ].join("\n");
 }
 
-/** The head of the text an event carries, so a log reads without opening each item. */
+function postEventHead(payload: CommentEventPayload | MessageEventPayload): string | undefined {
+  if (payload.deleted_at != null) return deletedMark(payload.deleted_at, payload.deleted_by);
+  if (payload.body === undefined) return undefined;
+  return withEditedMark(textHead(payload.body), payload.edited_at);
+}
+
 function eventHead(event: DispatchEvent): string | undefined {
   switch (event.type) {
     case "ask.opened":
@@ -391,8 +445,6 @@ function eventHead(event: DispatchEvent): string | undefined {
       return `${textHead(event.payload.question)} -> ${textHead(askAnswerText(event.payload.answer))}${previousAnswer === undefined ? "" : ` (was: ${textHead(askAnswerText(previousAnswer))})`}`;
     }
     case "ask.asked_of":
-      // Whom the question waits on after the hand-on. An empty `asked_of` handed it to the
-      // assignee of its own issue, whom the payload does not name.
       return `${textHead(event.payload.question)} -> asked of ${event.payload.asked_of ?? "the assignee of its issue"}`;
     case "comment.created":
     case "comment.answered":
@@ -400,11 +452,14 @@ function eventHead(event: DispatchEvent): string | undefined {
     case "comment.edited":
     case "comment.resolved":
     case "comment.reopened":
+    case "comment.deleted":
     case "suggestion.accepted":
     case "suggestion.rejected":
     case "message.created":
     case "message.answered":
-      return textHead(event.payload.body);
+    case "message.edited":
+    case "message.deleted":
+      return postEventHead(event.payload);
     case "artifact.version":
       return textHead(
         `${event.payload.name} v${event.payload.version.number}${event.payload.version.summary ? `: ${event.payload.version.summary}` : ""}`
@@ -413,20 +468,16 @@ function eventHead(event: DispatchEvent): string | undefined {
     case "artifact.changes_requested": {
       const { name, version, kind, reason } = event.payload;
       const verb = event.type === "artifact.approved" ? "approved" : "changes requested";
-      // A Dispatch older than review kinds writes none, and a newer one may write a kind this
-      // build does not know: neither names who reviewed.
       const reviewer =
         kind === "plan_review" ? " by plan review" : kind === "person" ? " by a person" : "";
       return textHead(`${name} v${version} ${verb}${reviewer}${reason ? `: ${reason}` : ""}`);
     }
     case "artifact.human_edited":
       return textHead(humanEditHead(event.payload));
+    case "artifact.removed":
+    case "artifact.restored":
+      return textHead(event.payload.artifact.name);
     case "issue.created": {
-      // What a create went past with --force, which the controller's weekly audit counts off
-      // this line: the event is the only record of an override, and `dispatch read` is the only
-      // surface that shows it. The audit counts the two apart, so they read apart: `forced` with
-      // issues is an override of the refusal, `forced` with none is a create whose near-copy
-      // check never answered, and no `forced` is a create the refusal would not have stopped.
       const forced = event.payload.forced;
       const head = `status ${event.payload.status}`;
       if (forced === undefined) return head;
@@ -437,13 +488,15 @@ function eventHead(event: DispatchEvent): string | undefined {
     case "issue.updated":
     case "issue.closed":
       return `status ${event.payload.status}`;
+    case "issue.pull_request_attribution_changed": {
+      const { repo, number, from, to, source, reason } = event.payload;
+      return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
+    }
     default:
       return undefined;
   }
 }
 
-/** The `dispatch://` reference of the message, comment or ask an issue event carries, so a log
- *  line names what `dispatch read --ref` reads and a spec links: the log shows no other id. */
 function eventRef(event: DispatchEvent): string | undefined {
   const payload: unknown = event.payload;
   const id =
@@ -459,11 +512,6 @@ function eventRef(event: DispatchEvent): string | undefined {
   return kind === undefined ? undefined : `dispatch://${event.issue_key}/${kind}/${id}`;
 }
 
-/** The writer an event log line names: `actorText`, and a session's own title beside its id when
- *  the actor carries one. The controller's weekly audit counts a week's creates by their filer,
- *  and the filer is that title (`Legion implementer · INFRA-1160` counts as `Legion
- *  implementer`): a session id names one process, so without the title the count is one row per
- *  session (`skill://legion-controller/references/weekly-audit.md`). */
 function eventActorText(actor: DispatchEvent["actor"]): string {
   const title = actor.kind === "session" ? actor.origin?.session_title : undefined;
   return title === undefined || title === "" ? actorText(actor) : `${actorText(actor)} (${title})`;

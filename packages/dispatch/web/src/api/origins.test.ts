@@ -1,0 +1,118 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { Window as HappyDOMWindow } from "happy-dom";
+
+import { referenceRouteFromHref } from "../features/refs/routes";
+import { createApiClient } from "./client";
+import { dispatchOrigins, hereHref, setDispatchOrigins } from "./origins";
+
+const testWindow = window as unknown as HappyDOMWindow;
+
+const CANONICAL = "https://a.example.test";
+const SERVED = "https://b.example.test";
+const FORMER = "https://old.example.test";
+const OTHER = "https://other.example.test";
+
+const CORE_1 = { key: "CORE-1", kind: "issue" } as const;
+
+let pageBefore = "about:blank";
+
+function pageAt(origin: string): void {
+  testWindow.happyDOM.setURL(`${origin}/issues/CORE-2`);
+}
+
+beforeEach(() => {
+  pageBefore = window.location.href;
+  pageAt(SERVED);
+});
+
+afterEach(() => {
+  testWindow.happyDOM.setURL(pageBefore);
+});
+
+function whoamiAnswering(answer: Record<string, unknown>) {
+  return createApiClient(async () => Response.json(answer));
+}
+
+function signedIn(origins?: readonly string[]): Record<string, unknown> {
+  return {
+    event_head: "0",
+    kind: "user",
+    login: "alice@a.example.test",
+    ...(origins === undefined ? {} : { origins }),
+  };
+}
+
+test("an href that names no origin already opens on the page's own, and is left as it is", () => {
+  setDispatchOrigins([CANONICAL, SERVED]);
+
+  expect(hereHref("/issues/A-1?x=1#b-2")).toBe("/issues/A-1?x=1#b-2");
+});
+
+test("with no origins in whoami's answer, a link at another address of the deployment stays external", async () => {
+  pageAt(SERVED);
+  await whoamiAnswering(signedIn()).whoAmI();
+
+  expect(dispatchOrigins()).toEqual([SERVED]);
+  expect(referenceRouteFromHref(`${CANONICAL}/issues/CORE-1`)).toBeUndefined();
+  expect(hereHref(`${CANONICAL}/issues/CORE-1?x=1#b-2`)).toBe(`${CANONICAL}/issues/CORE-1?x=1#b-2`);
+});
+
+test("a link at a served or a former address whoami names is a reference, and opens on the page's own origin", async () => {
+  pageAt(CANONICAL);
+  await whoamiAnswering(signedIn([CANONICAL, SERVED, FORMER])).whoAmI();
+
+  for (const origin of [SERVED, FORMER]) {
+    expect(referenceRouteFromHref(`${origin}/issues/CORE-1`), origin).toEqual(CORE_1);
+    expect(hereHref(`${origin}/issues/CORE-1?x=1#b-2`), origin).toBe(
+      `${CANONICAL}/issues/CORE-1?x=1#b-2`
+    );
+  }
+});
+
+test("beside the lists whoami names, a link at a host it does not name stays external", async () => {
+  pageAt(CANONICAL);
+  await whoamiAnswering(signedIn([CANONICAL, SERVED, FORMER])).whoAmI();
+
+  expect(referenceRouteFromHref(`${OTHER}/issues/CORE-1`)).toBeUndefined();
+  expect(hereHref(`${OTHER}/issues/CORE-1?x=1#b-2`)).toBe(`${OTHER}/issues/CORE-1?x=1#b-2`);
+});
+
+test("the page reads the lists of whoami's newest answer, and keeps one list while they stay the same", async () => {
+  pageAt(CANONICAL);
+  await whoamiAnswering(signedIn([CANONICAL, SERVED])).whoAmI();
+  const first = dispatchOrigins();
+  expect(referenceRouteFromHref(`${FORMER}/issues/CORE-1`)).toBeUndefined();
+
+  await whoamiAnswering(signedIn([CANONICAL, SERVED])).whoAmI();
+  expect(dispatchOrigins()).toBe(first);
+
+  await whoamiAnswering(signedIn([CANONICAL, SERVED, FORMER])).whoAmI();
+  const second = dispatchOrigins();
+  expect(second).not.toBe(first);
+  expect(second).toEqual([CANONICAL, SERVED, FORMER]);
+  expect(referenceRouteFromHref(`${FORMER}/issues/CORE-1`)).toEqual(CORE_1);
+
+  await whoamiAnswering(signedIn([CANONICAL, SERVED, FORMER])).whoAmI();
+  expect(dispatchOrigins()).toBe(second);
+
+  await whoamiAnswering(signedIn([CANONICAL, FORMER])).whoAmI();
+  expect(referenceRouteFromHref(`${SERVED}/issues/CORE-1`)).toBeUndefined();
+});
+
+test("on a served address, a link at the canonical address is a reference that opens on the served one", async () => {
+  pageAt(SERVED);
+  await whoamiAnswering(signedIn([CANONICAL, SERVED, FORMER])).whoAmI();
+
+  expect(referenceRouteFromHref(`${CANONICAL}/issues/CORE-1`)).toEqual(CORE_1);
+  expect(hereHref(`${CANONICAL}/issues/CORE-1?x=1#b-2`)).toBe(`${SERVED}/issues/CORE-1?x=1#b-2`);
+});
+
+test("a link whose host is written in capitals is a reference at the address it names", async () => {
+  pageAt(CANONICAL);
+  await whoamiAnswering(signedIn([CANONICAL, SERVED, FORMER])).whoAmI();
+
+  expect(referenceRouteFromHref("https://B.EXAMPLE.TEST/issues/CORE-1")).toEqual(CORE_1);
+  expect(hereHref("https://B.EXAMPLE.TEST/issues/CORE-1?x=1#b-2")).toBe(
+    `${CANONICAL}/issues/CORE-1?x=1#b-2`
+  );
+});

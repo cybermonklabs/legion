@@ -9,28 +9,19 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// The Go mirror of packages/contracts/src/dispatch-api.ts's Live* and DeliveryLive* frames: what an
-// open page and Dispatch send each other over GET /ws/live, the page's one live socket. A page
-// subscribes to views by kind. A delivery view (LEGION-690) is answered a snapshot (the matching
-// GET route's body and a revision per key), then only deltas: list items by id, map entries by
-// key, counts two levels deep, and the other fields whole. The events view is the event feed,
-// event by event, and the agent view one session's live conversation.
-
-// The four delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
-// three answer the Delivery and Pipeline pages' bodies; the fourth is the Legion board of one
-// project (legion_board.go), which has no window: it shows what the daemon's state says now.
 const (
 	deliveryLiveTimeline = "timeline"
 	deliveryLiveMeasures = "measures"
 	deliveryLivePipeline = "pipeline"
 	legionBoardView      = "legion"
+	legionIssueView      = "legion_issue"
 )
 
-// The two views beside the delivery views: the event feed, and one session's live conversation.
 const (
 	liveEventsView = "events"
 	liveAgentView  = "agent"
@@ -47,18 +38,20 @@ type DeliveryLiveWindow struct {
 // DeliveryLiveView is one view a page shows. A timeline or measures view names its Window and
 // Query, the query string the page would send to the GET route without from/to (search and every
 // facet); a pipeline view names at most an At; a legion view names its Project and nothing else,
-// since the board has no window.
+// since the board has no window; and a legion_issue view names its Issue and nothing else, which
+// is all GET /api/v1/issues/{key}/legion reads.
 type DeliveryLiveView struct {
 	Kind    string              `json:"kind"`
 	Window  *DeliveryLiveWindow `json:"window,omitempty"`
 	Query   *string             `json:"query,omitempty"`
 	At      *string             `json:"at,omitempty"`
 	Project *string             `json:"project,omitempty"`
+	Issue   json.RawMessage     `json:"issue,omitempty"`
 }
 
-// DeliveryLiveRevs is what a page holds, as revisions (deliveryLiveRevision) in the frame's own
-// sections: by list and item id, by map and key, by count map, facet and value, and by the name
-// of each field sent whole.
+// DeliveryLiveRevs is what a page holds, as revisions (the server's deliveryLiveRevision, in
+// internal/dispatch/api) in the frame's own sections: by list and item id, by map and key, by
+// count map, facet and value, and by the name of each field sent whole.
 type DeliveryLiveRevs struct {
 	Items  map[string]map[string]string            `json:"items"`
 	Maps   map[string]map[string]string            `json:"maps"`
@@ -177,44 +170,46 @@ type LiveEventFrame struct {
 	Sub   string          `json:"sub"`
 	ID    string          `json:"id"`
 	Event json.RawMessage `json:"event"`
+
+	epoch     <-chan struct{}
+	position  int64
+	createdAt time.Time
 }
 
 // LiveAgentFrame is one message of a session's agent stream: Event names it ("responder",
-// "replay" or "frame"), and Data is the session's own JSON, which Dispatch relays and never parses.
+// "replay" or "frame"), and Data is the session's own JSON. Only live output gets a relay stamp.
 type LiveAgentFrame struct {
-	Type  string          `json:"type"`
-	Sub   string          `json:"sub"`
-	Event string          `json:"event"`
-	Data  json.RawMessage `json:"data"`
+	Type   string          `json:"type"`
+	Sub    string          `json:"sub"`
+	Event  string          `json:"event"`
+	Data   json.RawMessage `json:"data"`
+	timing agentFrameTiming
 }
 
-// LiveEnded says Dispatch ended the subscription Sub: it fell behind ("behind"), or the relay
-// dropped its viewer ("dropped"). The page subscribes it again at once.
+// LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as
+// an agent view does when Dispatch's connection to the sessions is lost while it is open, or when
+// its session stops answering while the view holds its frames for a replay; or the relay dropped
+// its viewer ("dropped"). The page subscribes it again at once.
 type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
 	Reason string `json:"reason"`
 }
 
-// liveEndedBehind is an ended frame's reason for a subscription that fell behind: an events
-// subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
-// agent view whose buffer filled.
 const liveEndedBehind = "behind"
 
-// liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a lost
-// connection does, or whose relay call failed.
 const liveEndedDropped = "dropped"
 
-// liveEnded is the frame ending sub, for reason.
 func liveEnded(sub, reason string) LiveEnded {
 	return LiveEnded{Type: "ended", Sub: sub, Reason: reason}
 }
 
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
-// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, and the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED), the socket's own (INVALID_FRAME, TOO_MANY_SUBSCRIPTIONS) or an agent
-// view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT, STREAM_UNAVAILABLE). Sub names the subscription
-// it refuses, and is empty for a frame Dispatch could not read a sub from.
+// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
+// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
+// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
+// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
+// could not read a sub from.
 type LiveError struct {
 	Type    string `json:"type"`
 	Sub     string `json:"sub,omitempty"`
@@ -222,89 +217,50 @@ type LiveError struct {
 	Message string `json:"message"`
 }
 
-// LiveHeartbeat goes out every StreamHeartbeat beside the socket's control ping and carries
-// nothing: a browser never shows a ping to the page's script, so this frame is how an open page
-// tells a quiet socket from a dead one.
+// LiveHeartbeat goes out beside the socket's control ping, which the browser does not expose to
+// the page. Once Dispatch has measured a round trip, the frame carries the latest positive sample.
 type LiveHeartbeat struct {
-	Type string `json:"type"`
+	Type        string  `json:"type"`
+	RoundTripMS float64 `json:"round_trip_ms,omitempty"`
 }
 
-// liveHeartbeat is the one heartbeat frame.
 var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 
-// viewReads is what a view kind's answer is read from, and the hub derives from it everything that
-// differs between the two sources: what moves the view, whether it names a project, whether it
-// judges freshness, and what its subscribers are refused with (refusal).
 type viewReads int
 
 const (
-	// viewReadsDelivery is the deployment's delivery rows: a change of one can move the view
-	// (touchedBy), its read holds the delivery settings, its freshness is the hub's one verdict,
-	// and a deployment with no delivery settings is DELIVERY_NOT_CONFIGURED.
 	viewReadsDelivery viewReads = iota + 1
-	// viewReadsLegion is one project's Legion daemon as the sampler recorded it: the view names
-	// that project, a read of its daemon marks it (dirtyLegionBoard), no delivery change touches
-	// it, it judges no freshness, and a project that names no daemon is LEGION_NOT_CONFIGURED.
 	viewReadsLegion
 )
 
-// refusal is the code and message a view's subscribers are refused with when its read answered
-// err, and refused false for an err that is a failed read, which the hub retries. A deployment
-// that configured nothing the view reads is told so, and an *apiError is refused as the matching
-// GET route answers it: a Legion board of a project that does not exist is loadProject's 404
-// PROJECT_NOT_FOUND.
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
 	var answered *apiError
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
-		return deliveryNotConfiguredCode, deliveryNotConfiguredMessage, true
+		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(apiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
-		return legionNotConfiguredCode, legionNotConfiguredMessage, true
+		return apicode.LegionNotConfigured.V1Name(), legionNotConfigured(apiV2), true
 	case errors.As(err, &answered):
-		return answered.code, answered.message, true
+		return answered.code.V1Name(), answered.message, true
 	}
 	return "", "", false
 }
 
-// deliveryLiveClasses is everything the hub knows of one view kind: how a delta sends its body's
-// fields, and what the hub does differently for it — what it reads, and the two functions that
-// read a subscription and an answer. A kind's behaviour is declared here and nowhere else, so the
-// hub's shared code branches on no kind's name and a new kind is one entry rather than a line in
-// each of its files.
 type deliveryLiveClasses struct {
-	// body is the response struct the matching GET route writes.
-	body reflect.Type
-	// lists are sent item by item, each item by its "id" field.
-	lists []string
-	// maps are sent entry by entry, by key.
-	maps []string
-	// counts are {facet: {value: count}}, sent count by count.
-	counts []string
-	// whole fields are sent whole when their revision changes; each names the subfields its
-	// revision leaves out (they are still sent, with the rest, when the field is).
-	whole map[string][]string
-	// withChanges are sent with any delta when they moved, but never make a delta by themselves.
+	body        reflect.Type
+	lists       []string
+	maps        []string
+	counts      []string
+	whole       map[string][]string
 	withChanges []string
-	// out are never in a delta: computed_at moves on every compute, and freshness goes out as
-	// its own frame.
-	out []string
+	out         []string
 
-	// reads is what the view's answer is read from (viewReads).
-	reads viewReads
-	// unownedP0 is whether the view shows the unowned P0 list, so a write of a P0 issue moves it
-	// even where its own population does not name the issue.
+	reads     viewReads
 	unownedP0 bool
-	// parse reads a subscribed view's own fields into its spec, or refuses it: what the matching
-	// GET route reads of a query, including the key one view of this kind is held under.
-	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
-	// read is the kind's own read and compute, outside the hub's lock: it fills the parts of the
-	// read its kind holds and answers the body, which the caller encodes by these classes.
-	read func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
+	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
+	read      func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 
-// deliveryLiveKinds is each view kind's classes. The timeline's waiting entries have no id, and
-// are few, so they are sent whole; its measures are sent whole on a change of anything but their
-// own computed_at, window and freshness.
 var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	deliveryLiveTimeline: {
 		body:        reflect.TypeFor[deliveryTimelineWithMeasures](),
@@ -340,31 +296,31 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		parse: parsePipelineLiveView,
 		read:  (*deliveryHub).readPipelineView,
 	},
-	// The Legion board is one project's small, whole picture, so every field of it but its
-	// computed_at is sent whole: its eleven columns are a fixed order rather than a list a page
-	// merges by id (the page's applyDelta sorts each list it knows, which a column order would
-	// have to be taught), and the header and the settings the daemon reports each move as a
-	// block.
 	legionBoardView: {
 		body: reflect.TypeFor[legionBoardResponse](),
 		whole: map[string][]string{
-			"project": nil, "header": nil, "columns": nil, "settings": nil,
+			"project": nil, "header": nil, "columns": nil, "telemetry": {"window"}, "settings": nil,
 		},
 		out:   []string{"computed_at"},
 		reads: viewReadsLegion,
 		parse: parseLegionLiveView,
 		read:  (*deliveryHub).readLegionBoardView,
 	},
+	legionIssueView: {
+		body: reflect.TypeFor[legionIssueResponse](),
+		whole: map[string][]string{
+			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
+		},
+		reads: viewReadsLegion,
+		parse: parseLegionIssueLiveView,
+		read:  (*deliveryHub).readLegionIssueView,
+	},
 }
 
-// classes is the view kind's own entry; a spec the hub holds always names a kind the table has,
-// since parseDeliveryLiveView refuses every other one.
 func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return deliveryLiveKinds[spec.kind]
 }
 
-// deliveryLiveRevision is a value's revision: the 64-bit FNV-1a of its JSON encoding, as 16
-// lowercase hex digits.
 func deliveryLiveRevision(encoded []byte) string {
 	hash := fnv.New64a()
 	_, _ = hash.Write(encoded)

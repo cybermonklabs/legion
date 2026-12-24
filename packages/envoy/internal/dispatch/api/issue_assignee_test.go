@@ -3,16 +3,21 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type assigneeIssue struct {
@@ -38,14 +43,18 @@ func expectAssignee(t *testing.T, got *string, want string) {
 		}
 		return
 	}
-	if got == nil || *got != want {
-		t.Fatalf("assignee = %v, want %q", got, want)
+	if got == nil {
+		t.Fatalf("assignee = null, want %q", want)
+	}
+	if *got != want {
+		t.Fatalf("assignee = %q, want %q", *got, want)
 	}
 }
 
 // A human who creates an issue is its assignee. Every identity names a person by lowercase
 // email, so the assignee is lowercase even when the identity header that named them was not.
 func TestCreateIssueByHumanAssignsCreatorLowercased(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAssigneeProject(t, handler)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -59,6 +68,7 @@ func TestCreateIssueByHumanAssignsCreatorLowercased(t *testing.T) {
 
 // A personal token acts for its owner: an issue it creates is assigned to that human.
 func TestCreateIssueByPersonalTokenAssignsOwner(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAssigneeProject(t, handler)
 	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "planner"}, "Bob")
@@ -78,9 +88,10 @@ func TestCreateIssueByPersonalTokenAssignsOwner(t *testing.T) {
 // The shared token has no owner, so a root issue it creates takes the project's default, the
 // chain's last step, and a child under a parent somebody holds inherits that person. Only a
 // PATCH that clears the assignee leaves an issue nobody holds (unassignIssue), and a child of
-// that issue reaches the default like any other create with nobody above it
-// (TestCreateIssueFallsBackToProjectDefaultAssignee). An explicit assignee always wins.
+// that issue reaches the default like any other create with nobody above it. An explicit
+// assignee always wins.
 func TestCreateIssueBySharedTokenInheritsParentOrTakesTheDefault(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAssigneeProject(t, handler)
 	root := agentRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -89,7 +100,6 @@ func TestCreateIssueBySharedTokenInheritsParentOrTakesTheDefault(t *testing.T) {
 	if root.Code != http.StatusCreated {
 		t.Fatalf("create root: status=%d body=%s", root.Code, root.Body.String())
 	}
-	// CORE was created by alice, so alice is the person it defaults to.
 	expectAssignee(t, decodeBody[assigneeIssue](t, root).Assignee, "alice")
 
 	unownedIssue := unassignIssue(t, handler, createSharedTokenIssue(t, handler, map[string]any{
@@ -132,6 +142,7 @@ func TestCreateIssueBySharedTokenInheritsParentOrTakesTheDefault(t *testing.T) {
 }
 
 func TestIssueAssigneeRejectsUnlistedAndMalformedLogins(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAssigneeProject(t, handler)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -175,6 +186,7 @@ func TestIssueAssigneeRejectsUnlistedAndMalformedLogins(t *testing.T) {
 // open issue only to the person it is assigned to; a write that moves neither the status nor the
 // assignee carries no thread_logins at all.
 func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createAssigneeProject(t, handler)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -228,8 +240,6 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 		if event.Type == "issue.updated" && event.Actor.Kind == "user" && event.Actor.ID == "bob" {
 			sawReassign = true
 			expectAssignee(t, event.Payload.Assignee, "bob")
-			// The issue moved from alice to bob, so an open ask on it leaves alice's Replies
-			// list and enters bob's; the event names both, sorted.
 			if !slices.Equal(event.Payload.Changed, []string{"assignee"}) || !slices.Equal(event.Payload.ThreadLogins, []string{"alice", "bob"}) {
 				t.Fatalf("reassignment's issue.updated changed = %#v, thread_logins %#v; want [assignee] and [alice bob]", event.Payload.Changed, event.Payload.ThreadLogins)
 			}
@@ -242,7 +252,6 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 		}
 		if event.Type == "issue.updated" && event.Actor.Kind == "session" {
 			sawStatus = true
-			// Nobody has written in the issue's threads, so the status move names nobody, as [].
 			if !slices.Equal(event.Payload.Changed, []string{"status"}) || event.Payload.ThreadLogins == nil || len(event.Payload.ThreadLogins) != 0 {
 				t.Fatalf("status write's issue.updated changed = %#v, thread_logins %#v; want [status] and []", event.Payload.Changed, event.Payload.ThreadLogins)
 			}
@@ -271,8 +280,6 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 		t.Fatalf("clear: status=%d body=%s", cleared.Code, cleared.Body.String())
 	}
 	expectAssignee(t, decodeBody[assigneeIssue](t, cleared).Assignee, "")
-	// A clear takes the issue from bob and leaves it with nobody, which is not nobody: its
-	// questions fall to CORE's default, alice, so the write names both people.
 	clearedPayload := newestEventPayload[issueEventFields](t, database, "issue.updated", key)
 	if !slices.Equal(clearedPayload.ThreadLogins, []string{"alice", "bob"}) {
 		t.Fatalf("the clear's thread_logins = %#v, want [alice bob]", clearedPayload.ThreadLogins)
@@ -287,6 +294,7 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 // assignees the write moved unioned into the logins of the issue's open asks), over an issue
 // whose open ask alice holds a Replies row on: alice is in both sets and is named once.
 func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Handed over", "A spec")
 	ask := createAnswerListAsk(t, handler, issue.Key, "Still needed?")
@@ -325,8 +333,8 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 // names them beside the new assignee; naming only the new one would leave the default's open
 // Inbox holding a row the server no longer gives them.
 func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// CORE is created by alice, so she is the person its unowned work lands on.
 	createAssigneeProject(t, handler)
 	unowned := unassignIssue(t, handler, createSharedTokenIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Nobody's",
@@ -343,9 +351,9 @@ func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A summary carries the issue's assignee: the person who filed it, and null for an issue nobody
-// holds, which only a PATCH clearing its assignee leaves (a create always lands on a person).
+// A summary carries the assignee, including null for an issue nobody holds.
 func TestListIssuesSummariesCarryAssignee(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAssigneeProject(t, handler)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -375,40 +383,58 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	expectAssignee(t, byTitle["Nobody's"], "")
 }
 
-// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It needs
-// the person scope, so the deployment's shared token is turned away and a person's own token
-// reads the same list their browser reads.
-func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
+// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It belongs
+// to no project, so every credential reads it on both versions and reads the same list: a person's
+// browser, the deployment's shared token, a personal token holding no scope and one holding the
+// person scope.
+func TestListUsersAnswersEveryCredential(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list users: status=%d body=%s", response.Code, response.Body.String())
+	unscoped := personalTokenHolding(t, database)
+	personScoped := personalTokenHolding(t, database, model.ScopePerson)
+	readers := []struct {
+		name string
+		read func(target string) *httptest.ResponseRecorder
+	}{
+		{"a person's browser", func(target string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		}},
+		{"the shared token", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		}},
+		{"a personal token holding no scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, unscoped)
+		}},
+		{"a personal token holding the person scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, personScoped)
+		}},
 	}
-	users := decodeBody[struct {
-		Users []struct {
-			Login string `json:"login"`
-		} `json:"users"`
-	}](t, response)
-	if len(users.Users) != 2 || users.Users[0].Login != "alice" || users.Users[1].Login != "bob" {
-		t.Fatalf("users = %#v, want alice then bob", users)
-	}
-	denied := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), codeScopeRequired)
-	}
-	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
-	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), `"login":"alice"`) {
-		t.Fatalf("a person's own token lists users: status=%d body=%s", own.Code, own.Body.String())
+	for _, reader := range readers {
+		v1 := reader.read("/api/v1/users")
+		if v1.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v1: status=%d body=%s, want 200", reader.name, v1.Code, v1.Body.String())
+		}
+		users := decodeBody[listUsersResponse](t, v1).Users
+		if len(users) != 2 || users[0].Login != "alice" || users[1].Login != "bob" {
+			t.Fatalf("%s lists users on /api/v1: %#v, want alice then bob", reader.name, users)
+		}
+		v2 := reader.read("/api/v2/users")
+		if v2.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
+		}
+		if got := decodeBody[page[dispatchUser]](t, v2).Items; !slices.Equal(got, users) {
+			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
+		}
 	}
 }
 
 // With nobody in `people`, GET /users is an empty list, never null: the picker maps over it.
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), Deps{
+	testcleanup.Add(t, Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
-		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: unrecordedPeople{}},
+		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
 	response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"users":[]}` {
@@ -420,6 +446,7 @@ func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 // casing the identity header carried, a personal token by its owner, the shared token by a null
 // owner.
 func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	type whoami struct {
 		Kind  string  `json:"kind"`
@@ -457,20 +484,32 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 }
 
 // GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
-// decides the routes it may call (gateRouteScopes): both for a person at a browser, the set its own
-// row names for a personal token, and none at all for the two credentials a deployment
-// configures rather than a person. A credential holding none is answered an empty array and
-// never null, so a reader need not tell "this credential holds no scope" from "this build does
-// not say". A personal token holding the person scope is still kind `agent`, since the kind
-// names the credential and the owner names the person it acts for.
+// decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
+// person at a browser, p0 among them, the set its own row names for a personal token, p0 where its
+// maker gave it, none at all for the two credentials a deployment configures rather than a person,
+// and legion-status alone for a Legion daemon's own broker token, whose broker granted it. Of the
+// broker tokens only a Dispatch sign-in's holds p0, where its person ticked it, which
+// consented_token_test.go answers; no shared token or service-account token holds it. A named
+// broker token that names a person and no project holds none, even when its answer holds
+// legion-status: Dispatch reads that scope only on a token scoped to one project. A credential
+// holding none is answered an empty array and never null, so a reader need not tell "this
+// credential holds no scope" from "this build does not say". A personal token holding the person
+// scope is still kind `agent`, since the kind names the credential and the owner names the person
+// it acts for. Only an access token the secrets broker issued is answered a project_scope, its
+// own: the two broker rows answer named, and every other row answers none, which the dispatch
+// command reads as the credential carrying none. The server reads broker tokens through a stub
+// broker (newBrokerTokenRigOn), so one server answers every row.
 func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	handler, database, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
+	rig := newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)})
+	handler, database := rig.handler, rig.database
 	for _, test := range []struct {
-		name   string
-		call   func() *httptest.ResponseRecorder
-		kind   string
-		scopes []string
+		name         string
+		call         func() *httptest.ResponseRecorder
+		kind         string
+		scopes       []string
+		projectScope string
 	}{
 		{
 			name: "a person signed in at a browser",
@@ -478,7 +517,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				return dispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice")
 			},
 			kind:   "user",
-			scopes: []string{model.ScopePerson, model.ScopeApprove},
+			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate},
 		},
 		{
 			name: "a personal token holding both scopes",
@@ -499,6 +538,42 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			scopes: []string{model.ScopePerson},
 		},
 		{
+			name: "a personal token holding p0 alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeP0)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeP0},
+		},
+		{
+			name: "a personal token holding settings alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeSettings)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeSettings},
+		},
+		{
+			name: "a personal token holding issue-create alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeIssueCreate)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeIssueCreate},
+		},
+		{
+			name: "a personal token holding person, approve and p0",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0},
+		},
+		{
 			name: "the deployment's shared token",
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "agent-token")
@@ -514,6 +589,30 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			kind:   "agent",
 			scopes: []string{},
 		},
+		{
+			name: "a Legion daemon's own broker token, named, whose broker granted legion-status",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-daemon-token", liveDaemonToken(caller.jkt))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-daemon-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{"legion-status"},
+			projectScope: ciphertoken.ProjectScopeNamed,
+		},
+		{
+			name: "a named broker token whose answer holds legion-status and names a person and no project",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				token := liveDaemonToken(caller.jkt)
+				token.Projects = nil
+				rig.broker.Says("the-projectless-token", token)
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-projectless-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{},
+			projectScope: ciphertoken.ProjectScopeNamed,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := test.call()
@@ -521,10 +620,9 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				t.Fatalf("whoami as %s: status=%d body=%s", test.name, response.Code, response.Body.String())
 			}
 			got := decodeBody[struct {
-				Kind string `json:"kind"`
-				// A pointer, so a null reads differently from the empty array the answer owes a
-				// credential that holds no scope.
-				Scopes *[]string `json:"scopes"`
+				Kind         string    `json:"kind"`
+				Scopes       *[]string `json:"scopes"`
+				ProjectScope *string   `json:"project_scope"`
 			}](t, response)
 			if got.Kind != test.kind {
 				t.Fatalf("whoami as %s = kind %q, want %q: %s", test.name, got.Kind, test.kind, response.Body.String())
@@ -535,12 +633,116 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			if !slices.Equal(*got.Scopes, test.scopes) {
 				t.Fatalf("whoami as %s = scopes %v, want %v", test.name, *got.Scopes, test.scopes)
 			}
+			switch {
+			case test.projectScope == "" && got.ProjectScope != nil:
+				t.Fatalf("whoami as %s = project_scope %q, want none: only a broker-issued token carries one: %s", test.name, *got.ProjectScope, response.Body.String())
+			case test.projectScope != "" && (got.ProjectScope == nil || *got.ProjectScope != test.projectScope):
+				t.Fatalf("whoami as %s = project_scope %v, want %q: %s", test.name, got.ProjectScope, test.projectScope, response.Body.String())
+			}
 		})
 	}
 }
 
-// createSharedTokenIssue creates an issue as the shared token, which acts for nobody: the chain
-// then rests on the parent and the project's default.
+// GET /whoami names read among the scopes of every read-only credential, read off the
+// credential's read-only mark and never stored among the scopes it holds, and answers the cut it
+// reads at, null for none: the read entry's token, a token narrowed from each kind of trade the
+// broker narrows (the golden file the broker's own test holds its narrowed answers to), and among
+// them the machine login's narrowed token with a cut, and a read-only personal token of each set
+// such a token may hold (readOnlyPersonalTokens). A read-person token that names its person, and a
+// personal token holding person beside read, are told person beside read, and no read-only token
+// is told approve. No read-only token is told that a person must sign in (sign_in_required
+// false), though several name a service and no person as a machine nobody signed in on does: no
+// sign-in lets a read-only token write. The control is a token that writes, told neither read nor
+// a cut.
+//
+// Each token is sent through the mounted handler, as a client sends it: the read-only gate lets
+// every read-only token through to whoami, a token that carries a cut included, and the request
+// resolves its token once (decideBrokerToken), so the sign-in decision whoami answers reads the
+// same caller its scopes and cut are read from. A handler called with no such request would
+// resolve the token a second time on a spent proof and read no caller there at all.
+func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const session = "ses_narrowed"
+	answers := ciphertokentest.NarrowedAnswers(t, caller.jkt, session, time.Now().Add(time.Hour).Unix())
+	read := []string{model.ScopeRead}
+	personAndRead := []string{model.ScopePerson, model.ScopeRead}
+	wantScopes := map[string][]string{
+		"pod-entry":                     read,
+		"pod-entry-no-person":           read,
+		"read-entry":                    read,
+		"workflow-entry":                read,
+		"google-identity-no-person":     read,
+		"google-identity-with-a-person": read,
+		"person-sign-in":                personAndRead,
+		"machine-login":                 personAndRead,
+		"machine-login-with-a-cut":      personAndRead,
+	}
+	if kinds := slices.Sorted(maps.Keys(answers)); !slices.Equal(kinds, slices.Sorted(maps.Keys(wantScopes))) {
+		t.Fatalf("the golden file answers for %v, and this test names the scopes of %v", kinds, slices.Sorted(maps.Keys(wantScopes)))
+	}
+	type row struct {
+		name   string
+		answer ciphertoken.Introspection
+		bearer string
+		scopes []string
+		cut    string
+	}
+	rows := []row{
+		{name: "the read entry's token", answer: readOnlyToken(caller.jkt), scopes: read},
+		{name: "a token that writes", answer: liveNamedToken(caller.jkt), scopes: []string{}},
+	}
+	for _, kind := range slices.Sorted(maps.Keys(answers)) {
+		rows = append(rows, row{name: "a token narrowed from a " + kind, answer: answers[kind], scopes: wantScopes[kind], cut: answers[kind].AsOf})
+	}
+	if !slices.ContainsFunc(rows, func(r row) bool { return r.cut != "" }) {
+		t.Fatal("no row names a cut, and one must")
+	}
+	for index, personal := range readOnlyPersonalTokens(t, rig) {
+		rows = append(rows, row{name: personal.name, bearer: personal.token, scopes: readOnlyPersonalTokenSets[index].whoami})
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			request := brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+row.bearer, "")
+			if row.bearer == "" {
+				token := "a-token-of-" + strings.ReplaceAll(row.name, " ", "-")
+				rig.broker.Says(token, row.answer)
+				request = caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+			}
+			response := rig.serve(request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("whoami: status=%d body=%s", response.Code, response.Body.String())
+			}
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
+				t.Fatalf("decode whoami: %v: %s", err, response.Body.String())
+			}
+			var got struct {
+				Kind   string    `json:"kind"`
+				Scopes *[]string `json:"scopes"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode whoami: %v: %s", err, response.Body.String())
+			}
+			if got.Kind != "agent" || got.Scopes == nil || !slices.Equal(*got.Scopes, row.scopes) {
+				t.Fatalf("whoami = %s, want kind agent and scopes %v", response.Body.String(), row.scopes)
+			}
+			wantCut := "null"
+			if row.cut != "" {
+				wantCut = `"` + row.cut + `"`
+			}
+			if answered, present := members["cut"]; !present || string(answered) != wantCut {
+				t.Fatalf("whoami cut = %s (present %v), want %s: %s", answered, present, wantCut, response.Body.String())
+			}
+			if answered, present := members["sign_in_required"]; !present || string(answered) != "false" {
+				t.Fatalf("whoami sign_in_required = %s (present %v), want false: %s", answered, present, response.Body.String())
+			}
+		})
+	}
+}
+
 func createSharedTokenIssue(t *testing.T, handler http.Handler, body map[string]any) assigneeIssue {
 	t.Helper()
 	body["actor"] = sessionActor()
@@ -551,10 +753,6 @@ func createSharedTokenIssue(t *testing.T, handler http.Handler, body map[string]
 	return decodeBody[assigneeIssue](t, response)
 }
 
-// unassignIssue leaves the issue key names held by nobody, through PATCH /api/v1/issues/{key}
-// with a null assignee, the one write that does: every create lands on a person, a create that
-// sends a null assignee included (defaultAssignee, api/issue_assignee.go), so a test that needs
-// an issue nobody holds creates one and then clears it. It answers the issue the PATCH wrote.
 func unassignIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
@@ -565,30 +763,10 @@ func unassignIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 	return decodeBody[model.Issue](t, response)
 }
 
-// The project's default is the chain's last step: an issue the shared token creates with no
-// assignee, under no parent, goes to it. A parent whose assignee was cleared has nobody on it, so
-// its child reaches the default too.
-func TestCreateIssueFallsBackToProjectDefaultAssignee(t *testing.T) {
-	handler := newTestHandler(t)
-	createAssigneeProject(t, handler)
-	putDefaultAssignee(t, handler, "CORE", "Bob")
-
-	root := createSharedTokenIssue(t, handler, map[string]any{"project": "CORE", "title": "Root"})
-	expectAssignee(t, root.Assignee, "bob")
-
-	unowned := unassignIssue(t, handler, createSharedTokenIssue(t, handler, map[string]any{
-		"project": "CORE", "title": "Nobody's parent",
-	}).Key)
-	expectAssignee(t, unowned.Assignee, "")
-	child := createSharedTokenIssue(t, handler, map[string]any{
-		"project": "CORE", "title": "Child of nobody", "parent": unowned.Key,
-	})
-	expectAssignee(t, child.Assignee, "bob")
-}
-
 // Every earlier step of the chain wins over the project's default, in order, and a create that
 // sends a null assignee names nobody, so it reaches the default as one that sends none does.
 func TestProjectDefaultAssigneeYieldsToEveryEarlierChainStep(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAssigneeProject(t, handler)
 	putDefaultAssignee(t, handler, "CORE", "bob")

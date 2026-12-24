@@ -1,4 +1,3 @@
-// Package credential owns the daemon-only, short-lived grants a worker's commands redeem.
 package credential
 
 import (
@@ -14,31 +13,15 @@ import (
 
 const ttl = 60 * time.Second
 
-// expiredRetention is how long an expired grant's record is kept, so a command that outran its
-// grant still learns it expired; after it, Mint prunes the record and the id is unavailable.
 const expiredRetention = time.Hour
 
 var (
-	// ErrUnauthenticated means Mint was not given the live, authenticated claim a route obtained,
-	// or MintController no session.
 	ErrUnauthenticated = errors.New("grant requires an authenticated claim")
-	// ErrExpired means the grant's sixty-second window elapsed before redemption.
-	ErrExpired = errors.New("grant expired")
-	// ErrUnavailable is deliberately the one answer for an unknown id and for a pruned one: a
-	// bearer must not become an oracle.
-	ErrUnavailable = errors.New("grant is unavailable")
+	ErrExpired         = errors.New("grant expired")
+	ErrUnavailable     = errors.New("grant is unavailable")
+	ErrReplaced        = errors.New("the controller capability that registered the session was replaced")
 )
 
-// Grant is the in-memory capability returned by Mint, MintController or MintOperatorController. ID
-// is the bearer and is never persisted or logged. CapabilityHash is deliberately private: routes
-// compare it through StillMatches, so a grant authenticates only while its claim holds the
-// capability that minted it.
-//
-// A controller grant (Controller) says who minted it, because a project's pause records who acted
-// (decision 19 of dispatch://INFRA-3759): Session is the controller session that minted it
-// (MintController), and Operator is set where the operator's bearer minted it instead
-// (MintOperatorController). Exactly one of the two is set on every controller grant, and neither
-// on a claim's.
 type Grant struct {
 	ID         string
 	Issue      string
@@ -52,17 +35,17 @@ type Grant struct {
 	Session    string
 
 	capabilityHash []byte
+	generation     uint64
 }
 
-// Grants holds process-local grants. A daemon restart invalidates them by design.
 type Grants struct {
 	now func() time.Time
 
-	mu     sync.Mutex
-	issued map[string]Grant
+	mu        sync.Mutex
+	issued    map[string]Grant
+	confirmed uint64
 }
 
-// New constructs a grant service. A nil clock is the wall clock.
 func New(now func() time.Time) *Grants {
 	if now == nil {
 		now = time.Now
@@ -70,9 +53,6 @@ func New(now func() time.Time) *Grants {
 	return &Grants{now: now, issued: make(map[string]Grant)}
 }
 
-// Mint records a grant for the authenticated claim a route already proved with the exact same
-// capability comparison as /claims/ready and /claims/exit. The capability hash is copied so a
-// later registration replacement cannot retain the old session's authority.
 func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
 	if c.Token == "" || c.Project == "" || c.Tree == "" || c.Issue == "" || c.Role == "" || len(c.CapabilityHash) == 0 {
 		return Grant{}, ErrUnauthenticated
@@ -95,55 +75,52 @@ func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
 	return grant, nil
 }
 
-// MintController records a sixty-second controller grant for session, the session registered with
-// the current controller capability. Authorization happens at the route (the grants route's
-// controller-session form): the service keeps no secret and cannot accidentally copy one into a
-// grant record. A blank session is refused, since a controller grant that names no session would
-// read as nobody's.
-func (g *Grants) MintController(session string) (Grant, error) {
+func (g *Grants) MintController(session string, generation uint64) (Grant, error) {
 	if session == "" {
 		return Grant{}, ErrUnauthenticated
 	}
-	return g.mintController(Grant{Session: session})
+	return g.mintController(Grant{Session: session}, generation)
 }
 
-// MintOperatorController records a sixty-second controller grant for the operator's bearer, which
-// the route compared before it asked (the grants route's empty form, which `legion issue status`
-// takes). The service keeps no bearer.
-func (g *Grants) MintOperatorController() (Grant, error) {
-	return g.mintController(Grant{Operator: true})
+func (g *Grants) MintOperatorController(generation uint64) (Grant, error) {
+	return g.mintController(Grant{Operator: true}, generation)
 }
 
-// mintController records grant, which names who minted it, as a controller grant.
-func (g *Grants) mintController(grant Grant) (Grant, error) {
+func (g *Grants) mintController(grant Grant, generation uint64) (Grant, error) {
 	id, err := grantID()
 	if err != nil {
 		return Grant{}, err
 	}
 	grant.ID, grant.ExpiresAt, grant.Controller = id, g.now().Add(ttl), true
-	g.record(grant)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if grant.Session != "" && generation < g.confirmed {
+		return Grant{}, ErrReplaced
+	}
+	grant.generation = max(generation, g.confirmed)
+	g.recordLocked(grant)
 	return grant, nil
 }
 
-// RevokeControllers ends every controller grant, the operator's among them, so none minted under a
-// controller capability outlives the capability a new mint replaces. A revoked id is unavailable,
-// like one never minted.
-func (g *Grants) RevokeControllers() {
+func (g *Grants) RevokeControllersBelow(generation uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.confirmed = max(g.confirmed, generation)
 	for id, held := range g.issued {
-		if held.Controller {
+		if held.Controller && held.generation < generation {
 			delete(g.issued, id)
 		}
 	}
 }
 
-// record stores a freshly minted grant and prunes every record past its retention, so the
-// process-local map holds only the last hour's grants however many commands never redeem theirs.
 func (g *Grants) record(grant Grant) {
-	cutoff := g.now().Add(-expiredRetention)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.recordLocked(grant)
+}
+
+func (g *Grants) recordLocked(grant Grant) {
+	cutoff := g.now().Add(-expiredRetention)
 	for id, held := range g.issued {
 		if held.ExpiresAt.Before(cutoff) {
 			delete(g.issued, id)
@@ -152,11 +129,6 @@ func (g *Grants) record(grant Grant) {
 	g.issued[grant.ID] = grant
 }
 
-// Redeem answers id's grant for as long as ttl lasts. A grant is the credential of one call the
-// `legion` tool or the operator CLI makes, which may reach the daemon more than once (`legion issue status`, which mints then posts),
-// so it serves every redemption until it expires — as the shipped daemon's resolveGrant does.
-// Redeem knows nothing of the claim: a route refuses a grant whose claim no longer holds the
-// capability that minted it (StillMatches), on every redemption.
 func (g *Grants) Redeem(id string) (Grant, error) {
 	g.mu.Lock()
 	grant, ok := g.issued[id]
@@ -170,9 +142,6 @@ func (g *Grants) Redeem(id string) (Grant, error) {
 	return grant, nil
 }
 
-// StillMatches says whether current is the same authenticated claim that minted grant. It is the
-// revocation fence: every redemption passes it, and the credential routes ask it again after their
-// GitHub await, since a replacement registration changes CapabilityHash.
 func (g *Grants) StillMatches(grant Grant, current supervise.Claim) bool {
 	if grant.Controller || current.Token != grant.Claim || len(current.CapabilityHash) != len(grant.capabilityHash) {
 		return false

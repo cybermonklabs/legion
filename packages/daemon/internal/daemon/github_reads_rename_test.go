@@ -18,21 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A record keeps the repository's name for its whole life, and GitHub, after a transfer, holds
-// the repository under the other name on the other owner's installation. Every GitHub call the
-// daemon makes for a recorded tree therefore reads the name GitHub serves (repositories.serving),
-// and the two reads of a pull request are no exception:
-//
-//   - readPullRequest, which the per-issue read and the merge-state read both go through, would
-//     otherwise GET /repos/<recorded>/pulls/<n> with a token minted on the installation the
-//     repository has left;
-//   - openPullRequestOn, which also names an owner in its `head=` filter, would otherwise ask the
-//     old installation for heads of an owner that holds none, find nothing, and have its caller
-//     report the pull request missing to the architect.
-//
-// With no pair configured the same record is read under its own name, as a deployment that
-// configures no rename always did.
 func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepositoryGitHubServes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		renames ghrepo.Renames
@@ -53,10 +40,10 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 					}
 				}},
 				{name: "the listing of an issue's branch", run: func(t *testing.T, w *workflowRuntime, pr record.PullRequest) {
-					pull, found, err := w.openPullRequestOn(context.Background(), pr.Repo, pr.Branch)
-					if err != nil || !found || pull.Number != pr.Number {
-						t.Fatalf("list the open pull request = %+v, %v, %v; want #%d found on %s",
-							pull, found, err, pr.Number, pr.Branch)
+					pulls, err := w.openPullRequestsOn(context.Background(), pr.Repo, pr.Branch)
+					if err != nil || len(pulls) == 0 || pulls[0].Number != pr.Number {
+						t.Fatalf("list the open pull requests = %+v, %v; want #%d found on %s",
+							pulls, err, pr.Number, pr.Branch)
 					}
 				}},
 			} {
@@ -68,10 +55,8 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 					seedRenamedCapture(t, pool, pr)
 					w := readRuntime(pool, github.url, quietLogger())
 					repos := newRepositories("CAPTURE", tc.renames)
-					repos.set([]mappedRepository{{Repo: ghrepo.MustParse(tc.served), Default: true}}, nil)
+					repos.fill(ghrepo.MustParse(tc.served))
 					w.repositories = repos
-					// roleTokens names the owner each lease was minted for, which is half of what
-					// this case reads: the other half is the repository the path addresses.
 					w.tokens = roleTokens{}
 
 					read.run(t, w, pr)
@@ -83,12 +68,8 @@ func TestThePullRequestReadsOfATreeRecordedBeforeItsTransferAddressTheRepository
 	}
 }
 
-// transferredCapture is the pair a deployment configures over the CAPTURE project's own transfer:
-// its records keep acme/widgets, and GitHub holds the repository as cybermonklabs/widgets.
 var transferredCapture = ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets"))
 
-// readRenameGitHub answers both reads for one repository and records how each was addressed: the
-// `<owner>/<name>` of the path, the `head=` filter of a listing, and the bearer the call carried.
 type readRenameGitHub struct {
 	url   string
 	repo  string
@@ -110,8 +91,8 @@ func newReadRenameGitHub(t *testing.T, repo string) *readRenameGitHub {
 		}
 		g.mu.Unlock()
 		pull := map[string]any{"number": 86, "state": "open", "merged": false, "mergeable_state": "clean",
-			"head": map[string]any{"sha": "code", "ref": "legion/CAPTURE-1"},
-			"base": map[string]any{"ref": "main", "sha": "base"}}
+			"head": map[string]any{"sha": "code", "ref": "legion/CAPTURE-1", "repo": map[string]any{"full_name": g.repo}},
+			"base": map[string]any{"ref": "main", "sha": "base", "repo": map[string]any{"full_name": g.repo}}}
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(r.URL.Path, "/repos/") && strings.Contains(r.URL.Path, "/pulls") && r.URL.RawQuery != "" {
 			_ = json.NewEncoder(w).Encode([]any{pull})
@@ -124,8 +105,6 @@ func newReadRenameGitHub(t *testing.T, repo string) *readRenameGitHub {
 	return g
 }
 
-// assertAddressed holds every call to the repository GitHub serves: the path names it, the token
-// is minted for its owner, and a listing's head filter names that owner too.
 func (g *readRenameGitHub) assertAddressed(t *testing.T, repo, branch string) {
 	t.Helper()
 	g.mu.Lock()
@@ -151,16 +130,13 @@ func (g *readRenameGitHub) assertAddressed(t *testing.T, repo, branch string) {
 	}
 }
 
-// seedRenamedCapture records the issue and its pull request under the name the record was written
-// with, which is the name GitHub no longer serves.
 func seedRenamedCapture(t *testing.T, pool *store.Pool, pr record.PullRequest) {
 	t.Helper()
 	records := record.NewStore()
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-		ctx := context.Background()
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: pr.Issue, Repo: pr.Repo, DefaultBranch: "main",
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: pr.Issue, Repo: pr.Repo, DefaultBranch: "main",
 			GitHubRepo: pr.Repo, Tree: pr.Issue, Project: "CAPTURE", Title: "root", Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+			Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, pr); err != nil {

@@ -9,43 +9,24 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 )
 
-// A document's stored history costs a cold read only the document it leaves, however much the
-// writes before it deleted, and compaction stores only that document. Each history is one
-// ordinary writes leave within LEGION-481's caps, which bound what one write adds but not how
-// much history accumulates: five hundred 400-byte replies to one anchored comment, each of which
-// projects the thread's whole margin record again; sixty-four 1 MB versions of one document;
-// thirty-two suggestions of 28 KB, each its own margin record, together within the document's 1
-// MiB margin. Measured on a fresh server: the replies left 55.6 MB stored, and a cold GET /text
-// of the still-uncompacted document held 11 MiB above idle; compacting it left 243 KB stored,
-// the document's own state. The suggestions are not history: an open suggestion keeps its
-// replace_with in its margin record, so their 889 KB is the document itself, which compaction
-// must keep whole, and what a cold read of it costs is the size of the live document, which no
-// fold of the log bounds; their reads are logged rather than held to the bound. The writer is
-// killed rather than stopped, so its shutdown compacts nothing and every read meets the log the
-// writes left, as it meets one stored before LEGION-496; then a server that holds the room stops
-// as a deploy stops it, which compacts it once its rows are older than the tail a compaction
-// leaves as written (two minutes), as a document left at rest is.
 func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
-	memory := newMemoryHarness(t)
+	t.Parallel()
+	requireMemoryLinux(t)
 	words := make([]string, 0, 600)
 	for index := range 600 {
 		words = append(words, fmt.Sprintf("w%03d", index))
 	}
 	spec := "Before sentinel.\n\n" + strings.Join(words, " ") + "\n"
-	for _, history := range []struct {
+	histories := []struct {
 		name  string
 		write func(t *testing.T, server *memoryServer) createdIssue
-		// holds reports what the compacted document should still hold beyond its text.
 		holds func(t *testing.T, marks map[string]any)
-		// live is a history whose stored bytes are the live document's, so a cold read is held to
-		// no bound here.
-		live bool
+		live  bool
 	}{
 		{
 			name: "five hundred 400-byte replies to one anchored comment",
@@ -116,36 +97,64 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			},
 			live: true,
 		},
-	} {
+	}
+	for _, history := range histories {
 		t.Run(history.name, func(t *testing.T) {
-			writer := memory.start(t)
-			issue := history.write(t, writer)
+			t.Parallel()
+			run := memorySnapshotRunKey(t)
+			writes := memorySnapshotFromSeed(t, "writes "+history.name+" "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
+				t.Logf("building the log of the history %q", history.name)
+				writer := memory.startWriter(t, "GOGC=200")
+				issue := history.write(t, writer)
+				artifactID := issue.PrimaryArtifactID
+				memory.waitForSettled(t, artifactID)
+				writer.kill(t)
+				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
+				return issue
+			})
+			textDB, issue := writes.open(t)
 			artifactID := issue.PrimaryArtifactID
-			memory.waitForSettlement(t, uploadResult{status: http.StatusCreated, artifactID: artifactID})
-			writer.kill(t)
-			t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
+			dispatchSlots.reserve(t, 2)
 
-			for _, read := range []struct {
-				name string
-				run  func(t *testing.T, server *memoryServer)
-			}{
-				{"GET /text", func(t *testing.T, server *memoryServer) { server.text(t, artifactID) }},
-				{"a websocket load", func(t *testing.T, server *memoryServer) { server.loadOverWebsocket(t, artifactID) }},
-				{"a one-word edit", func(t *testing.T, server *memoryServer) {
-					if answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}); answer.status != http.StatusOK {
-						t.Fatalf("edit: status %d body %.300s", answer.status, answer.body)
-					}
-					memory.waitForSettlement(t, uploadResult{status: http.StatusCreated, artifactID: artifactID})
-				}},
-			} {
-				cold := memory.start(t)
-				peak := cold.peakAboveIdle(t, func() { read.run(t, cold) })
-				cold.kill(t)
-				t.Logf("a cold %s: %d MiB above idle", read.name, peak>>20)
+			recordRead := func(name string, peak int64) {
+				t.Logf("a cold %s: %d MiB above idle", name, peak>>20)
 				if !history.live && peak > requestMemoryBound {
-					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB", read.name, peak>>20, requestMemoryBound>>20)
+					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB", name, peak>>20, requestMemoryBound>>20)
 				}
 			}
+			group := atOnce(t)
+			textRead := &memoryWindow{
+				name: "GET /text", harness: textDB, kill: true,
+				during: func(p *memoryServer) error {
+					_, err := p.tryText(artifactID)
+					return err
+				},
+			}
+			group.start(textRead)
+			afterWebsocket := memorySnapshot(t, "after websocket "+run, &writes.built, func(t *testing.T, memory *memoryHarness) struct{} {
+				cold := memory.start(t)
+				peak := cold.peakAboveIdle(t, func() { cold.loadOverWebsocket(t, artifactID) })
+				cold.kill(t)
+				recordRead("a websocket load", peak)
+				return struct{}{}
+			})
+			memory, _ := afterWebsocket.open(t)
+			edit := &memoryWindow{
+				name: "a one-word edit", harness: memory, kill: true,
+				during: func(p *memoryServer) error {
+					answer, err := p.tryEdit(artifactID, sentinelEdit)
+					if err != nil {
+						return err
+					}
+					if answer.status != http.StatusOK {
+						return fmt.Errorf("edit: status %d body %.300s", answer.status, answer.body)
+					}
+					return memory.tryWaitForSettled(p.waitCtx, p.testName, artifactID)
+				},
+			}
+			group.start(edit)
+			group.waitFor(edit)
+			recordRead(edit.name, edit.peak)
 
 			holder := memory.start(t)
 			holder.loadOverWebsocket(t, artifactID)
@@ -167,11 +176,12 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			}
 			reader.kill(t)
 			history.holds(t, marks)
+			group.wait()
+			recordRead(textRead.name, textRead.peak)
 		})
 	}
 }
 
-// comment posts a comment on the issue as alice, and requires it stored.
 func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) response {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -185,19 +195,13 @@ func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) 
 	return answer
 }
 
-// kill ends the server at once, as a crash does: its shutdown runs nothing, so it compacts no room.
 func (p *memoryServer) kill(t *testing.T) {
 	t.Helper()
-	select {
-	case <-p.exited:
-		return
-	default:
+	if err := p.tryEnd(t, true); err != nil {
+		t.Fatal(err)
 	}
-	_ = p.command.Process.Signal(syscall.SIGKILL)
-	<-p.exited
 }
 
-// storedUpdateBytes is the size of the document's stored update log.
 func (h *memoryHarness) storedUpdateBytes(t *testing.T, artifactID string) int {
 	t.Helper()
 	var stored int
@@ -209,8 +213,6 @@ func (h *memoryHarness) storedUpdateBytes(t *testing.T, artifactID string) int {
 	return stored
 }
 
-// backdateUpdates ages the document's stored rows past the tail a compaction leaves as written
-// (two minutes), as a document left at rest is, so the compaction of a stop folds all of them.
 func (h *memoryHarness) backdateUpdates(t *testing.T, artifactID string) {
 	t.Helper()
 	if _, err := h.database.Pool.Exec(context.Background(),
@@ -220,8 +222,6 @@ func (h *memoryHarness) backdateUpdates(t *testing.T, artifactID string) {
 	}
 }
 
-// foldedState applies the document's stored updates in order to one document and reports the size
-// of that document's state and its margin records: what the stored log holds that a reader sees.
 func (h *memoryHarness) foldedState(t *testing.T, artifactID string) (int, map[string]any) {
 	t.Helper()
 	rows, err := h.database.Pool.Query(context.Background(),

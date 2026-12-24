@@ -3,8 +3,8 @@
 
 usage:
   held-port.py exec [--host H | --from SOCKPATH] [--port-file F] --fd-env NAME
-                    [--env K=V]... -- CMD [ARG]...
-  held-port.py keep [--host H] --port-file F --socket SOCKPATH
+                    [--env K=V]... [--pass NAME]... -- CMD [ARG]...
+  held-port.py keep [--host H] --port-file F --socket SOCKPATH [--remove-socket-dir]
 
 exec
   Opens a listening TCP socket on H:0 (default 127.0.0.1; an IPv6 address such as ::1 works),
@@ -14,6 +14,12 @@ exec
   with the socket's port, sets each --env K=V and NAME=3 in the environment, writes the port
   and a newline to F (atomically: a temporary file in F's directory, then a rename) and executes
   CMD in its own process. The PID stays the same, so a shell's $! is the server's PID.
+
+  With --pass, CMD's environment is exactly each NAME of this process's environment, each --env
+  K=V and NAME=3, and nothing else: no other variable of this process's environment, and nothing
+  Python adds to its own (PEP 538's LC_CTYPE). A caller that must keep a setting out of every
+  process's arguments (a database URL's password) exports it to this process and names it here.
+  A NAME this process's environment lacks is refused before CMD runs.
 
   CMD must adopt the socket NAME names (ENVOY_LISTEN_FD, DISPATCH_LISTEN_FD, LEGION_LISTEN_FD):
   a server that binds the port itself fails with "address already in use".
@@ -27,7 +33,10 @@ keep
   socket SOCKPATH, answering each connection with a copy of the held socket (SCM_RIGHTS), then
   writes the port to F, so a reader of F can connect at once. Each server started with
   `exec --from SOCKPATH` serves the same port, and a restart cannot lose it to another process.
-  It runs until killed: SIGTERM or SIGINT exits 0 and removes SOCKPATH.
+  It runs until killed: SIGTERM or SIGINT exits 0 and removes SOCKPATH. With --remove-socket-dir
+  it also removes SOCKPATH's directory, made for it alone, on every exit: a caller keeps the
+  socket in a short directory of its own (a unix socket path holds at most 107 bytes) and the
+  keeper's stop cleans it up.
 
   Between servers the kept port still listens: the kernel accepts a connection into the queue,
   and nothing answers it until the next server starts and accepts it. A caller that checks
@@ -75,9 +84,9 @@ def receive(path):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as keeper:
             keeper.connect(path)
-            # Close-on-exec from the moment it arrives where the platform can (Linux's
-            # MSG_CMSG_CLOEXEC; darwin has none, so the descriptor is made so right after), so no
-            # copy but descriptor 3 reaches CMD.
+
+
+
             cloexec = getattr(socket, "MSG_CMSG_CLOEXEC", 0)
             _, fds, flags, _ = socket.recv_fds(keeper, 1, 1, cloexec)
             if not cloexec:
@@ -97,8 +106,8 @@ def receive(path):
     if (
         held.family not in (socket.AF_INET, socket.AF_INET6)
         or held.type != socket.SOCK_STREAM
-        # Linux answers 1 for a listening socket and darwin the option's own bit, so any non-zero
-        # answer is listening, as listenfd reads it.
+
+
         or held.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 0
     ):
         held.close()
@@ -151,7 +160,13 @@ def run_exec(args, command):
     def substitute(text):
         return text.replace("{port}", str(port))
 
-    env = dict(os.environ)
+    if args.passed:
+        missing = [name for name in args.passed if name not in os.environ]
+        if missing:
+            raise Refusal(f"--pass names variables this process's environment lacks: {', '.join(missing)}")
+        env = {name: os.environ[name] for name in args.passed}
+    else:
+        env = dict(os.environ)
     for pair in args.env:
         key, _, value = pair.partition("=")
         env[key] = substitute(value)
@@ -159,7 +174,7 @@ def run_exec(args, command):
     argv = [substitute(word) for word in command]
     if args.port_file:
         write_port(args.port_file, port)
-    # Python ignores these two at start, and an ignored signal stays ignored across exec.
+
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
     try:
@@ -174,6 +189,17 @@ def stop(signum, frame):
 
 
 def run_keep(args):
+    try:
+        keep(args)
+    finally:
+        if args.remove_socket_dir:
+            try:
+                os.rmdir(os.path.dirname(args.socket))
+            except OSError:
+                pass
+
+
+def keep(args):
     held = listen(args.host)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     signal.signal(signal.SIGTERM, stop)
@@ -212,9 +238,11 @@ def parser(name):
         source.add_argument("--from", dest="source")
         commands.add_argument("--fd-env", required=True)
         commands.add_argument("--env", action="append", default=[], type=environment_pair)
+        commands.add_argument("--pass", dest="passed", action="append", default=[])
     else:
         commands.add_argument("--host", default="127.0.0.1")
         commands.add_argument("--socket", required=True)
+        commands.add_argument("--remove-socket-dir", action="store_true")
     return commands
 
 

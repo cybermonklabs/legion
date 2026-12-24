@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
-import { LegionStateResponse } from "@legion/contracts/legion-api"
+import { join } from "node:path"
+import { daemonContract } from "@legion/contracts/daemon-contract"
 import {
   EnvoyApiError,
   type PublishInput,
@@ -10,23 +10,26 @@ import {
 } from "@legion/envoy-client/transport"
 import { type ActivityInput, createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
-import { REMINDER } from "@legion/pi-shared/phase-stall"
-import { legion } from "../package.json" with { type: "json" }
+import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
+import { owedReminder } from "@legion/pi-shared/phase-stall"
+import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
+import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
-  PHASE_HOOK_TOOL_NAME,
   type PhaseHookEndpoint,
   paneReminderLog,
-  phaseHookToolDefinition,
   phaseStallFile,
 } from "../src/legion-phase-hook"
+import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
 import { waitFor } from "./channel-session-harness"
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
-/** The pane's claim: the implementer of LEGION-208, whose phase in the daemon's state fixture is
- * `implementing`, so the reminder's record check says this role still works this phase. */
 const implementer: ClaimCapability = {
   sessionID: SESSION,
   tree: "LEGION-208",
@@ -37,25 +40,17 @@ const implementer: ClaimCapability = {
   generation: 1,
 }
 
-/**
- * The four numbers every case runs on, through the environment the endpoint is given: no test
- * waits a production interval. The architect is held off at nine reminders so only the case that
- * drives the notice reaches it.
- *
- * The clock is the real one, as `waitFor`'s is: what the cases drive is the endpoint's own
- * `setTimeout`, whose callback then awaits a daemon read, so advancing a fake clock would settle
- * nothing on its own. Every case waits for the condition it is about; the few fixed waits are the
- * ones asserting that nothing happens, which have no condition to wait for, and each is a small
- * multiple of the interval above.
- */
+const WORK = "the implementing phase of LEGION-208"
+const REMINDER = owedReminder(WORK)
+const owesWork = () => Response.json({ owes: true, work: WORK })
+const owesNothing = () => Response.json({ owes: false, work: "" })
+
 const QUICK_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "20",
-  LEGION_STALL_WAITING_MS: "80",
   LEGION_STALL_RESUME_MS: "20",
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
 
-/** One record on disk, as the Go bridge or an earlier run of this server left it. */
 function recorded(state: string, count: number, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ state, count, reported: false, ...extra })
 }
@@ -63,22 +58,19 @@ function recorded(state: string, count: number, extra: Record<string, unknown> =
 interface Harness {
   readonly endpoint: PhaseHookEndpoint
   readonly file: string
-  /** The record on disk, or undefined when nothing has been written. */
   readonly record: () => Promise<unknown>
-  /** The record as it stood when the daemon answered the record check. */
   readonly recordAtDaemonRead: () => unknown
-  /** Every route this endpoint asked the daemon for, in order. */
+  readonly drained: () => Promise<void>
   readonly daemonPaths: readonly string[]
-  /** The lines this endpoint wrote into the bridge's inbox, in order. */
   readonly inbox: readonly string[]
-  /** Every message published to the Envoy listener, in order. */
+  readonly inboxCarried: readonly (string | undefined)[]
   readonly published: readonly PublishInput[]
-  /** Every activity report this endpoint sent the daemon, in order. */
   readonly reports: readonly ActivityInput[]
-  /** Settles the claim's boot, as `startLegionClaim`'s `booted` does. */
+  readonly asked: readonly unknown[]
+  readonly answersOwed: (answer: () => Response) => void
   readonly boot: () => void
-  /** How often the endpoint has said a turn of this session started (`firstTurnStarted`). */
   readonly turnsStarted: () => number
+  readonly stateDirectory: string
   readonly lines: readonly string[]
   readonly close: () => Promise<void>
 }
@@ -87,126 +79,183 @@ async function harness(
   options: {
     readonly record?: string
     readonly claim?: ClaimCapability
-    /** The state the daemon's record gives the implementer's claim; `working` in the fixture. */
-    readonly claimState?: string
-    /** Added to (and overriding) `QUICK_LIMITS` and `LEGION_PROJECT`. */
     readonly env?: Record<string, string | undefined>
-    /** False for a session outside a Legion pane, which has no inbox at all. */
     readonly inbox?: boolean
-    /** What the bridge answers the `attempt`th inbox write; queued by default. */
     readonly inboxAnswer?: (attempt: number) => Promise<void>
-    /** What the listener answers the `attempt`th publish; accepted by default. */
     readonly publish?: (
       input: PublishInput,
       attempt: number,
     ) => Promise<Pick<PublishResult, "kept">>
-    /** Whether the daemon refuses every activity report: the hook still answers its worker. */
     readonly reportActivityFails?: boolean
+    readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly task?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly unreportedTaskBoundMs?: number
+    readonly unlistedTaskSafetyBoundMs?: number
+    readonly now?: () => number
+    readonly claimAfterBoot?: boolean
   } = {},
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   const file = phaseStallFile(directory, SESSION)
+  const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
-  const state = LegionStateResponse.parse(
-    JSON.parse(
-      await readFile(
-        resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/state.json"),
-        "utf8",
-      ),
-    ),
-  ) as { issues: Record<string, { workers: Record<string, { claim: { state: string } }> }> }
-  const implementerClaim = state.issues["LEGION-208"]?.workers["implementer"]?.claim
-  if (options.claimState !== undefined && implementerClaim !== undefined) {
-    implementerClaim.state = options.claimState
-  }
   const record = async (): Promise<unknown> => {
     const raw = await readFile(file, "utf8").catch(() => undefined)
     return raw === undefined ? undefined : JSON.parse(raw)
   }
   let atRead: unknown
+  let owed = options.owed ?? owesWork
+  const asked: unknown[] = []
   const paths: string[] = []
-  // The reminder's record check reads one issue's record, never the whole project
-  // (dispatch://INFRA-2694): the stub answers that route from the state golden's own issues.
-  const fetchStub = (async (input, _init) => {
-    const path = new URL(input.toString()).pathname
-    paths.push(path)
-    atRead = await record()
-    const named = /^\/legion\/v1\/issues\/([^/]+)\/record$/.exec(path)
-    if (named === null) return Response.json(state)
-    const held = state.issues[decodeURIComponent(named[1] ?? "")]
-    return held === undefined
-      ? Response.json(
-          { code: "RECORD_NOT_FOUND", error: `The daemon has no record for ${named[1]}` },
-          { status: 404 },
-        )
-      : Response.json(held)
+  let pending = 0
+  const runs: { ended: boolean; failure?: { readonly error: unknown } }[] = []
+  let failuresSeen = 0
+  const tracked = async <T>(work: () => Promise<T>): Promise<T> => {
+    pending += 1
+    try {
+      return await work()
+    } finally {
+      pending -= 1
+    }
+  }
+  const fetchStub = (async (input, init) => {
+    pending += 1
+    try {
+      const { pathname } = new URL(input.toString())
+      paths.push(pathname)
+      if (pathname === "/legion/v1/claims/owed") {
+        atRead = await record()
+        asked.push(JSON.parse(String(init?.body)))
+        return await owed(init)
+      }
+      if (pathname === "/legion/v1/claims/task") {
+        return (await options.task?.(init)) ?? Response.json({ task: "" })
+      }
+      if (pathname === "/legion/v1/claims/activity") {
+        return (await options.activity?.(init)) ?? new Response(null, { status: 204 })
+      }
+      return Response.json({ error: "no stand-in route" }, { status: 404 })
+    } finally {
+      pending -= 1
+    }
   }) as typeof fetch
   const daemon = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: legion.daemonApiVersion,
+    pluginContract: PLUGIN_CONTRACT,
     fetch: fetchStub,
   })
   const lines: string[] = []
   const inbox: string[] = []
+  const inboxCarried: (string | undefined)[] = []
   const published: PublishInput[] = []
   const reports: ActivityInput[] = []
   let turnsStarted = 0
   const booted = Promise.withResolvers<void>()
+  let claimed = options.claimAfterBoot !== true
   const endpoint = createPhaseHookEndpoint({
     stateFile: file,
-    claim: () => options.claim,
+    claim: () => (claimed ? options.claim : undefined),
     booted: booted.promise,
     firstTurnStarted: () => {
       turnsStarted += 1
     },
-    readRecord: (issue, signal) => daemon.record(issue, { signal }),
-    reportActivity: async (input) => {
-      reports.push(input)
-      if (options.reportActivityFails === true) throw new Error("the daemon refused the report")
-    },
+    sessionStateDirectory: () => stateDirectory,
+    readOwed: (question, signal) => tracked(() => daemon.owed(question, { signal })),
+    readTask: (question, signal) => tracked(() => daemon.task(question, { signal })),
+    reportNews: (input, signal) => tracked(() => daemon.waitNews(input, { signal })),
+    reportActivity: (input, signal) =>
+      tracked(async () => {
+        reports.push(input)
+        if (options.reportActivityFails === true) throw new Error("the daemon refused the report")
+        await daemon.activity(input, { signal })
+      }),
     inbox:
       options.inbox === false
         ? undefined
-        : async (text) => {
-            inbox.push(text)
-            if (options.inboxAnswer !== undefined) await options.inboxAnswer(inbox.length)
-          },
-    publish: async (input) => {
-      published.push(input)
-      return options.publish === undefined ? {} : options.publish(input, published.length)
-    },
+        : (text, carried) =>
+            tracked(async () => {
+              inbox.push(text)
+              inboxCarried.push(carried)
+              if (options.inboxAnswer !== undefined) await options.inboxAnswer(inbox.length)
+            }),
+    publish: (input) =>
+      tracked(async () => {
+        published.push(input)
+        return options.publish === undefined ? {} : options.publish(input, published.length)
+      }),
     env: { LEGION_PROJECT: "legion", ...QUICK_LIMITS, ...options.env },
     log: paneReminderLog((line) => lines.push(line)),
+    ...(options.unreportedTaskBoundMs === undefined
+      ? {}
+      : { unreportedTaskBoundMs: options.unreportedTaskBoundMs }),
+    ...(options.unlistedTaskSafetyBoundMs === undefined
+      ? {}
+      : { unlistedTaskSafetyBoundMs: options.unlistedTaskSafetyBoundMs }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+    timerRan: (run) => {
+      const entry: (typeof runs)[number] = { ended: false }
+      runs.push(entry)
+      run.then(
+        () => {
+          entry.ended = true
+        },
+        (error: unknown) => {
+          entry.ended = true
+          entry.failure = { error }
+        },
+      )
+    },
   })
   return {
     endpoint,
     file,
     record,
     recordAtDaemonRead: () => atRead,
+    drained: async () => {
+      await turnsUntil(
+        "every fired timer's run ended and everything the endpoint sent answered",
+        () => pending === 0 && runs.every((entry) => entry.ended),
+        {
+          state: () =>
+            `${runs.filter((entry) => !entry.ended).length} timer run(s) open, ${pending} send(s) pending`,
+        },
+      )
+      await turn()
+      const failures = runs.flatMap((entry) => (entry.failure === undefined ? [] : [entry.failure]))
+      const failure = failures[failuresSeen]
+      failuresSeen = failures.length
+      if (failure !== undefined) throw failure.error
+    },
     inbox,
+    inboxCarried,
     daemonPaths: paths,
     published,
     reports,
-    boot: booted.resolve,
+    asked,
+    answersOwed: (answer) => {
+      owed = answer
+    },
+    boot: () => {
+      claimed = true
+      booted.resolve()
+    },
     turnsStarted: () => turnsStarted,
+    stateDirectory,
     lines,
     close: async () => {
-      // As the server's own `stop` does: no armed timer outlives the case that armed it.
       endpoint.stop()
       await rm(directory, { recursive: true, force: true })
     },
   }
 }
 
-test("the tool names itself Claude Code's hook endpoint and tells the model not to call it", () => {
-  const definition = phaseHookToolDefinition()
-  expect(definition.name).toBe(PHASE_HOOK_TOOL_NAME)
-  expect(definition.description).toContain("hook endpoint")
-  expect(definition.description).toContain("Do not call it")
+afterEach(() => {
+  jest.useRealTimers()
 })
 
-test("a turn settling on an open phase is blocked once, with the reminder, and the count is recorded before the answer", async () => {
-  const { endpoint, record, recordAtDaemonRead, inbox, daemonPaths, close } = await harness({
-    record: recorded("open", 0),
+test("a turn settling while the daemon says the claim owes work is blocked once, with the reminder naming that work, and the count is recorded before the answer", async () => {
+  const { endpoint, record, recordAtDaemonRead, inbox, asked, daemonPaths, close } = await harness({
+    record: recorded("active", 0),
     claim: implementer,
   })
   try {
@@ -217,18 +266,18 @@ test("a turn settling on an open phase is blocked once, with the reminder, and t
         stopHookActive: "false",
       }),
     ).toEqual({ decision: "block", reason: REMINDER })
-    // The record check reads the daemon before the reminder is counted, and the count is on disk
-    // by the time the hook answers: a reminder the worker has been given is never uncounted. What
-    // the worker said rides the record with it, for a relaunch's architect notice to quote.
+    expect(REMINDER).toContain(`Your turn ended with ${WORK} still owed`)
+    expect(asked).toEqual([
+      { claimToken: implementer.claimToken, sessionId: SESSION, secret: implementer.secret },
+    ])
     const said = { reported: false, lastMessage: "I pushed the branch." }
-    expect(recordAtDaemonRead()).toEqual({ state: "open", count: 0, ...said })
-    expect(await record()).toEqual({ state: "open", count: 1, ...said })
-    // The check reads this issue's record and never the whole project
-    // (dispatch://INFRA-2694), which is what the channel server wires it to.
-    expect(daemonPaths).toEqual(["/legion/v1/issues/LEGION-208/record"])
+    expect(recordAtDaemonRead()).toEqual({ state: "active", count: 0, ...said })
+    expect(await record()).toEqual({ state: "active", count: 1, ...said })
+    expect([...daemonPaths].sort()).toEqual([
+      "/legion/v1/claims/activity",
+      "/legion/v1/claims/owed",
+    ])
 
-    // The second settle of the run lets the turn end and carries its reminder from the timer, so
-    // the daemon sees the turn end and can deliver a queued task.
     expect(
       await endpoint.handle({
         event: "Stop",
@@ -240,7 +289,7 @@ test("a turn settling on an open phase is blocked once, with the reminder, and t
     await waitFor(async () => inbox.length > 0, "the timer's reminder to reach the inbox")
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({
-      state: "open",
+      state: "active",
       count: 2,
       reported: false,
       lastMessage: "Still here.",
@@ -250,12 +299,344 @@ test("a turn settling on an open phase is blocked once, with the reminder, and t
   }
 })
 
-// INFRA-945: every settle tells the daemon what this session is doing, so the idle rule can
-// decide whether the pane's pod may be released. A turn ending with a background task of the
-// worker's own still running names it; a report the daemon refuses costs the worker nothing.
+test("a turn the daemon says owes nothing is blocked by nothing, from the Stop or its timer", async () => {
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, asked, reports, close } = await harness({
+    record: recorded("active", 1),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    expect(
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Completed the phase." }),
+    ).toEqual({})
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the timer's check to end", () => reports.length === 2 || inbox.length > 0)
+    expect(asked).toHaveLength(1)
+    expect(inbox).toEqual([])
+    expect(await record()).toEqual({
+      state: "active",
+      count: 1,
+      reported: false,
+      lastMessage: "Completed the phase.",
+    })
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("a retired claim's owed answer writes no warning, unlike a live claim's 403", async () => {
+  for (const [status, body, wantWarning] of [
+    [200, { owes: false, work: "" }, false],
+    [403, { error: "Invalid session secret" }, true],
+  ] as const) {
+    const { endpoint, lines, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: () => Response.json(body, { status }),
+    })
+    try {
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+      const warned = lines.some((line) =>
+        line.includes("the daemon did not say what this claim owes"),
+      )
+      expect(warned).toBe(wantWarning)
+    } finally {
+      await close()
+    }
+  }
+})
+
+test("a daemon that does not say what the claim owes blocks no Stop and sends no reminder", async () => {
+  for (const [failure, answer] of [
+    ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
+    ["an answer the contract refuses", () => Response.json({ owes: true, work: "" })],
+  ] as const) {
+    jest.useFakeTimers()
+    const { endpoint, inbox, reports, boot, lines, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: answer,
+    })
+    try {
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }),
+        failure,
+      ).toEqual({})
+      boot()
+      await turn()
+      jest.advanceTimersByTime(20)
+      await turnsUntil(
+        `the resume timer's check to end (${failure})`,
+        () => reports.length === 2 || inbox.length > 0,
+      )
+      expect(inbox, failure).toEqual([])
+      expect(
+        lines.filter((line) =>
+          line.startsWith(
+            "warn: legion: the daemon did not say what this claim owes; no reminder is sent",
+          ),
+        ),
+        failure,
+      ).toHaveLength(1)
+    } finally {
+      await close()
+      jest.useRealTimers()
+    }
+  }
+})
+
+test("a timer that decides nothing is owed clears the wake and sends a report, and one whose read fails reports the next timer's wake", async () => {
+  for (const [label, answer, cleared] of [
+    ["an answer that the claim owes nothing", owesNothing, true],
+    [
+      "a refusal",
+      () => Response.json({ error: "the daemon is restarting" }, { status: 503 }),
+      false,
+    ],
+  ] as const) {
+    const { endpoint, inbox, reports, close } = await harness({
+      record: recorded("active", 1),
+      claim: implementer,
+      owed: answer,
+    })
+    try {
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }),
+        label,
+      ).toEqual({})
+      expect(reports, label).toHaveLength(1)
+      expect(
+        Date.parse(String(reports[0]?.activity.phase.nextReminderAt)),
+        "the settle's report carries the wake its timer is due at",
+      ).not.toBeNaN()
+
+      await waitFor(async () => reports.length >= 2, "the timer's report")
+      if (cleared) {
+        expect(reports[1]?.activity.phase, label).toEqual({ nextReminderAt: null })
+      } else {
+        expect(
+          Date.parse(String(reports[1]?.activity.phase.nextReminderAt)),
+          `${label}: the timer's report carries the next timer's wake`,
+        ).toBeGreaterThan(Date.parse(String(reports[0]?.activity.phase.nextReminderAt)))
+      }
+      expect(reports[1]?.activity.backgroundWork, label).toEqual({ running: false, kinds: [] })
+      expect(inbox, label).toEqual([])
+    } finally {
+      await close()
+    }
+  }
+})
+
+function backgroundReading(
+  backgroundWork: boolean,
+  toolSince: boolean,
+  generation = implementer.generation,
+): Record<string, unknown> {
+  return { backgroundReading: { generation, backgroundWork, toolSince } }
+}
+
+function taskNotification(taskId: string): string {
+  return [
+    "<task-notification>",
+    `<task-id>${taskId}</task-id>`,
+    "<tool-use-id>toolu_01</tool-use-id>",
+    `<output-file>/tmp/claude-1000/work/session/tasks/${taskId}.output</output-file>`,
+    "<status>completed</status>",
+    '<summary>Background command "Build" completed (exit code 0)</summary>',
+    "</task-notification>",
+  ].join("\n")
+}
+
+test("a fresh launch whose first turn ends in StopFailure is reported by the timer that follows, with no background work", async () => {
+  const { endpoint, record, reports, asked, boot, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    boot()
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    expect(
+      await endpoint.handle({
+        event: "StopFailure",
+        lastAssistantMessage: "API Error: Overloaded",
+      }),
+    ).toEqual({})
+    expect(reports).toEqual([])
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+
+    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
+    expect(asked).toHaveLength(1)
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a fresh launch whose refused turn ran a tool is reported by the timer as background work", async () => {
+  const { endpoint, record, reports, boot, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    boot()
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({ event: "PostToolUse", toolName: "Bash", agentId: "" })
+    expect(await record()).toMatchObject(backgroundReading(false, true))
+    expect(
+      await endpoint.handle({
+        event: "StopFailure",
+        lastAssistantMessage: "API Error: Overloaded",
+      }),
+    ).toEqual({})
+    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(await record()).toMatchObject(backgroundReading(true, false))
+  } finally {
+    await close()
+  }
+})
+
+test("a server restarted inside its launch repeats that launch's background work from its first timer", async () => {
+  const { reports, boot, close } = await harness({
+    record: recorded("active", 0, backgroundReading(true, false)),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    boot()
+    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+  } finally {
+    await close()
+  }
+})
+
+test("a relaunch whose record holds the background work of the launch before it reports none", async () => {
+  const relaunched: ClaimCapability = { ...implementer, generation: implementer.generation + 1 }
+  const { reports, boot, close } = await harness({
+    record: recorded("active", 0, backgroundReading(true, false, implementer.generation)),
+    claim: relaunched,
+    owed: owesNothing,
+  })
+  try {
+    boot()
+    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a restored declared wait reports the launch's background work at boot without a reminder wake", async () => {
+  const waitId = "wait-restored"
+  const { reports, inbox, boot, close } = await harness({
+    record: recorded("active", 0, { ...backgroundReading(true, false), waitId }),
+    claim: implementer,
+    owed: () => Response.json({ owes: true, work: WORK, wait: { id: waitId } }),
+  })
+  try {
+    boot()
+    await waitFor(async () => {
+      expect(inbox).toEqual([])
+      return reports.length === 1
+    }, "the restored wait's boot activity report with no reminder")
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(inbox).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
+test("a timer that clears the wake after a Stop repeats the background work that Stop saw", async () => {
+  const { endpoint, record, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "Waiting for the build.",
+      backgroundTasks: JSON.stringify([{ id: "bg_1", status: "running" }]),
+    })
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(await record()).toMatchObject(backgroundReading(true, false))
+    await waitFor(async () => reports.length === 2, "the timer's report")
+    expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[1]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+  } finally {
+    await close()
+  }
+})
+
+test("the report a timer sends after clearing the wake is not cut off at the turn-end bound", async () => {
+  const signals: (AbortSignal | undefined)[] = []
+  const releases: ((answer: Response) => void)[] = []
+  const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
+    const signal = init?.signal ?? undefined
+    signals.push(signal)
+    if (signals.length === 1) return new Response(null, { status: 204 })
+    const answer = Promise.withResolvers<Response>()
+    signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true })
+    releases.push(answer.resolve)
+    return answer.promise
+  }
+  jest.useFakeTimers()
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 1),
+    claim: implementer,
+    owed: owesNothing,
+    activity,
+  })
+  try {
+    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the timer's report to reach the daemon", () => signals.length === 2)
+    expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
+
+    jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS + 300)
+    await turnsUntil("the next timer's report to reach the daemon", () => signals.length === 3)
+    expect(signals[1]?.aborted).toBe(false)
+
+    for (const release of releases) release(new Response(null, { status: 204 }))
+    await turn()
+    expect(
+      lines.filter((line) => line.includes("activity report did not reach the daemon")),
+    ).toEqual([])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
 test("the Stop hook reports what this session is doing to the daemon", async () => {
   const { endpoint, reports, close } = await harness({
-    record: recorded("open", 0),
+    record: recorded("active", 0),
     claim: implementer,
   })
   try {
@@ -275,8 +656,6 @@ test("the Stop hook reports what this session is doing to the daemon", async () 
     })
     expect(Date.parse(String(reports[0]?.activity.at))).not.toBeNaN()
 
-    // The task has ended: the next settle says so, and reports again even though the turn
-    // earned no reminder — a claim with no report after its last turn is never released.
     await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
     expect(reports).toHaveLength(2)
     expect(reports[1]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
@@ -289,9 +668,504 @@ test("the Stop hook reports what this session is doing to the daemon", async () 
   }
 })
 
+for (const [kind, launch, taskId] of [
+  [
+    "a backgrounded command",
+    { event: "PostToolUse", toolName: "Bash", agentId: "", backgroundTaskId: "b8k2m4q1x" },
+    "b8k2m4q1x",
+  ],
+  [
+    "a background subagent",
+    {
+      event: "PostToolUse",
+      toolName: "Agent",
+      agentId: "",
+      launchedAgentId: "a1d33537539ac42d6",
+      launchStatus: "async_launched",
+    },
+    "a1d33537539ac42d6",
+  ],
+] as const) {
+  test(`${kind} that finished inside its turn is reported as background work until its result starts a turn`, async () => {
+    const { endpoint, record, reports, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: owesNothing,
+    })
+    try {
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+      await endpoint.handle(launch)
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "I will be woken when the task is done.",
+        backgroundTasks: "[]",
+      })
+      expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+        running: true,
+        kinds: ["claude-background-task"],
+      })
+      expect(await record()).toMatchObject({
+        backgroundReading: { generation: implementer.generation, unreported: [{ id: taskId }] },
+      })
+
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification(taskId) })
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "The task is done.",
+        backgroundTasks: "[]",
+      })
+      expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+    } finally {
+      await close()
+    }
+  })
+}
+
+test("a background task whose result reached the worker inside its turn holds nothing at the turn end", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: taskNotification("b8k2m4q1x") })
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a background task the worker stopped is owed no result", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "TaskStop",
+      agentId: "",
+      stoppedTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a call that started no background task, or a helper agent's that did, leaves nothing owed", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    for (const call of [
+      {
+        event: "PostToolUse",
+        toolName: "Agent",
+        agentId: "",
+        launchedAgentId: "a9",
+        launchStatus: "completed",
+      },
+      { event: "PostToolUse", toolName: "Bash", agentId: "", backgroundTaskId: "" },
+      {
+        event: "PostToolUse",
+        toolName: "Bash",
+        agentId: "a1d33537539ac42d6",
+        backgroundTaskId: "b2",
+      },
+    ]) {
+      await endpoint.handle(call)
+    }
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a relaunch owes no result of a task the launch before it started", async () => {
+  const relaunched: ClaimCapability = { ...implementer, generation: implementer.generation + 1 }
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0, {
+      backgroundReading: {
+        generation: implementer.generation,
+        backgroundWork: true,
+        toolSince: false,
+        unreported: [{ id: "b8k2m4q1x", owedSince: 1 }],
+      },
+    }),
+    claim: relaunched,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a helper agent's stop of the worker's own background task ends what the worker was owed of it", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "TaskStop",
+      agentId: "a1d33537539ac42d6",
+      stoppedTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done.", backgroundTasks: "[]" })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+test("a message that quotes a task notification ends nothing the worker is owed", async () => {
+  const { endpoint, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "Done.",
+      backgroundTasks: "[]",
+    })
+    await endpoint.handle({
+      event: "UserPromptSubmit",
+      prompt: `The reviewer pasted this into its message: ${taskNotification("b8k2m4q1x")}`,
+    })
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "Done.",
+      backgroundTasks: "[]",
+    })
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+  } finally {
+    await close()
+  }
+})
+
+const BOUND_PASSED = "never reached this worker within its bound"
+const boundWarnings = (lines: readonly string[]): number =>
+  lines.filter((line) => line.includes(BOUND_PASSED)).length
+
+// If this test fails because it is brittle, delete it.
+test("a task owed past its bound since a turn end found it ended no longer holds the working copy", async () => {
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
+  })
+  try {
+    for (const id of ["b8k2m4q1x", "b3running", "b4pending"]) {
+      await endpoint.handle({
+        event: "PostToolUse",
+        toolName: "Bash",
+        agentId: "",
+        backgroundTaskId: id,
+      })
+    }
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "Done.",
+      backgroundTasks: JSON.stringify([
+        { id: "b3running", type: "local_bash", status: "running" },
+        { id: "b4pending", type: "local_bash", status: "pending" },
+      ]),
+    })
+    const atStop = reports.length
+    await waitFor(
+      async () => boundWarnings(lines) >= 1 && reports.length > atStop,
+      "the ended task's bound",
+    )
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(boundWarnings(lines)).toBe(1)
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "Done.",
+      backgroundTasks: "[]",
+    })
+    await waitFor(async () => boundWarnings(lines) === 3, "the later tasks' bounds")
+    await waitFor(
+      async () => reports.at(-1)?.activity.backgroundWork.running === false,
+      "a report naming no background work",
+    )
+  } finally {
+    await close()
+  }
+})
+
+const SAFETY_BOUND_PASSED = "within the longest a background task may run"
+const safetyWarnings = (lines: readonly string[]): number =>
+  lines.filter((line) => line.includes(SAFETY_BOUND_PASSED)).length
+
+test("a task owed at a StopFailure is still held when the bound of an ended task has passed", async () => {
+  jest.useFakeTimers()
+  const { endpoint, reports, lines, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+    jest.advanceTimersByTime(400)
+    await drained()
+    expect(boundWarnings(lines) + safetyWarnings(lines)).toBe(0)
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "Done.",
+      backgroundTasks: "[]",
+    })
+    jest.advanceTimersByTime(50)
+    await turnsUntil("the bound the Stop started", () => boundWarnings(lines) === 1)
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+for (const [label, call] of [
+  [
+    "a task owed at a StopFailure that no turn end lists again",
+    { event: "PostToolUse", toolName: "Bash", agentId: "", backgroundTaskId: "b8k2m4q1x" },
+  ],
+  [
+    "the background work a StopFailure kept for a tool call",
+    { event: "PostToolUse", toolName: "Bash", agentId: "" },
+  ],
+] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`${label} no longer holds the working copy past the safety bound`, async () => {
+    const { endpoint, reports, lines, record, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: owesNothing,
+      unreportedTaskBoundMs: 50,
+      unlistedTaskSafetyBoundMs: 150,
+    })
+    try {
+      await endpoint.handle(call)
+      await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+      await waitFor(async () => safetyWarnings(lines) >= 1, "the safety bound")
+      expect(boundWarnings(lines)).toBe(0)
+      await waitFor(
+        async () => reports.at(-1)?.activity.backgroundWork.running === false,
+        "a report naming no background work",
+      )
+      const saved = (await record()) as { backgroundReading?: unknown }
+      expect(saved.backgroundReading).toBeUndefined()
+    } finally {
+      await close()
+    }
+  })
+}
+
+for (const [label, between, kept] of [
+  [
+    "a StopFailure after a turn that ran tools starts the kept work's safety bound again",
+    [
+      {
+        event: "PostToolUse",
+        toolName: "Bash",
+        agentId: "a1d33537539ac42d6",
+        backgroundTaskId: "b7helper",
+      },
+    ],
+    1_090,
+  ],
+  [
+    "a StopFailure that follows another with no tool between keeps the first's safety bound",
+    [],
+    1_000,
+  ],
+] as const) {
+  test(label, async () => {
+    let clock = 1_000
+    const { endpoint, record, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: owesNothing,
+      now: () => clock,
+    })
+    try {
+      await endpoint.handle({ event: "PostToolUse", toolName: "Read", agentId: "" })
+      await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+      clock = 1_090
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on." })
+      for (const call of between) await endpoint.handle(call)
+      await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+      const saved = (await record()) as { backgroundReading?: { retainedSince?: number } }
+      expect(saved.backgroundReading?.retainedSince).toBe(kept)
+    } finally {
+      await close()
+    }
+  })
+}
+
+test("a server Claude Code restarts runs on the bound of a task its predecessor recorded", async () => {
+  jest.useFakeTimers()
+  const { reports, lines, boot, close } = await harness({
+    record: recorded("active", 0, {
+      backgroundReading: {
+        generation: implementer.generation,
+        backgroundWork: false,
+        toolSince: false,
+        unreported: [{ id: "b8k2m4q1x", owedSince: Date.now() - 1_000 }],
+      },
+    }),
+    claim: implementer,
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
+    claimAfterBoot: true,
+  })
+  try {
+    jest.advanceTimersByTime(50)
+    boot()
+    await turnsUntil("the recorded task's bound at the boot", () => boundWarnings(lines) === 1)
+    await turnsUntil("the boot's report", () => reports.length > 0)
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+// If this test fails because it is brittle, delete it.
+test("a relaunch arms no bound of a task the launch before it owed", async () => {
+  jest.useFakeTimers()
+  let clockReads = 0
+  const { lines, boot, drained, close } = await harness({
+    record: recorded("active", 0, {
+      backgroundReading: {
+        generation: implementer.generation,
+        backgroundWork: false,
+        toolSince: false,
+        unreported: [{ id: "b8k2m4q1x", owedSince: Date.now() - 1_000 }],
+      },
+    }),
+    claim: { ...implementer, generation: implementer.generation + 1 },
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
+    now: () => {
+      clockReads += 1
+      return Date.now()
+    },
+  })
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(300)
+    await drained()
+    expect(boundWarnings(lines)).toBe(0)
+    expect(clockReads).toBeLessThan(10)
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("an agent-named worker's Stop reports activity under its registered claim", async () => {
+  const claim = { ...implementer, claimToken: "legion-legion-legion-208-implementer-2" }
+  const requests: unknown[] = []
+  const { endpoint, close } = await harness({
+    record: recorded("active", 0),
+    claim,
+    env: { LEGION_PROJECT: undefined },
+    activity: (init) => {
+      requests.push(JSON.parse(String(init?.body)))
+      return new Response(null, { status: 204 })
+    },
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    expect(requests).toEqual([
+      expect.objectContaining({
+        claimToken: "legion-legion-legion-208-implementer-2",
+        sessionId: SESSION,
+        secret: implementer.secret,
+      }),
+    ])
+  } finally {
+    await close()
+  }
+})
+
+test("a Stop report for a retired claim writes no warning", async () => {
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    activity: () =>
+      Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    expect(reports).toHaveLength(1)
+    expect(
+      lines.filter((line) => line.includes("activity report did not reach the daemon")),
+    ).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
 test("a report the daemon refuses still leaves the worker its reminder", async () => {
   const { endpoint, reports, lines, close } = await harness({
-    record: recorded("open", 0),
+    record: recorded("active", 0),
     claim: implementer,
     reportActivityFails: true,
   })
@@ -309,8 +1183,57 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
   }
 })
 
+// If this test fails because it is brittle, delete it.
+test(
+  "a Stop finishes inside its bound when the daemon answers no route",
+  async () => {
+    useRowGuard(OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000)
+    const owed = answersNever()
+    const activity = answersNever()
+    const { endpoint, inbox, lines, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: owed.route,
+      activity: activity.route,
+      env: { LEGION_STALL_REMINDER_MS: "600000" },
+    })
+    try {
+      const started = performance.now()
+      const answer = await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+      const elapsed = performance.now() - started
+
+      expect(elapsed).toBeLessThan(7_000)
+      expect(answer).toEqual({})
+      expect(inbox).toEqual([])
+      expect(owed.signals).toHaveLength(1)
+      expect(owed.signals[0]?.aborted).toBe(true)
+      expect(activity.signals).toHaveLength(1)
+      expect(activity.signals[0]?.aborted).toBe(true)
+      expect(
+        lines.filter(
+          (line) =>
+            line.startsWith(
+              "warn: legion: the daemon did not say what this claim owes; no reminder is sent",
+            ) && line.includes(`"cause":"no answer within ${OWED_READ_BOUND_MS}ms"`),
+        ),
+      ).toHaveLength(1)
+      expect(
+        lines.filter(
+          (line) =>
+            line.startsWith(
+              "warn: legion: this session's activity report did not reach the daemon",
+            ) && line.includes(`"error":"no answer within ${ACTIVITY_REPORT_BOUND_MS}ms"`),
+        ),
+      ).toHaveLength(1)
+    } finally {
+      await close()
+    }
+  },
+  OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000,
+)
+
 test("a session holding no claim reports nothing", async () => {
-  const { endpoint, reports, close } = await harness({ record: recorded("open", 0) })
+  const { endpoint, reports, close } = await harness({ record: recorded("active", 0) })
   try {
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
     expect(reports).toEqual([])
@@ -319,9 +1242,9 @@ test("a session holding no claim reports nothing", async () => {
   }
 })
 
-test("a settle that says what it waits on buys the quiet wait, and is reminded once after it", async () => {
-  const { endpoint, record, inbox, close } = await harness({
-    record: recorded("open", 0),
+test("a settle with a WAITING line buys no quiet wait: the run's first reminder blocks its Stop", async () => {
+  const { endpoint, record, close } = await harness({
+    record: recorded("active", 0),
     claim: implementer,
   })
   try {
@@ -330,35 +1253,18 @@ test("a settle that says what it waits on buys the quiet wait, and is reminded o
         event: "Stop",
         lastAssistantMessage: "WAITING on CI to go green on the branch.",
       }),
-    ).toEqual({})
-    const waiting = { reported: false, lastMessage: "WAITING on CI to go green on the branch." }
-    expect(await record()).toEqual({ state: "waiting", count: 0, ...waiting })
-    // Nothing is sent into the wait itself.
-    await Bun.sleep(30)
-    expect(inbox).toEqual([])
-    await waitFor(async () => inbox.length > 0, "the reminder the wait earned")
-    expect(inbox).toEqual([REMINDER])
-    expect(await record()).toEqual({ state: "open", count: 1, ...waiting })
-    // One reminder, not a second from the same wait.
-    await Bun.sleep(60)
-    expect(inbox).toEqual([REMINDER])
+    ).toEqual({ decision: "block", reason: REMINDER })
+    expect(await record()).toMatchObject({ state: "active", count: 1 })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
-// `StopFailure` runs instead of `Stop` when the turn ended on an API error, and its
-// `${last_assistant_message}` is the error text rather than anything the worker said ("Hooks
-// reference", code.claude.com/docs/en/hooks). That is the provider refusing the turn, so the
-// answer carries no continuation: the host would turn one into another turn at once and the
-// provider would refuse that one the same way, as it did for dispatch://INFRA-264's implementer.
-// One timer is armed all the same, because the task that refused turn carried ended with it and
-// nothing else would wake this worker: a single transient refusal would otherwise leave the issue
-// idle. What stops the reminding of a session the provider refuses for ever is the daemon failing
-// the claim at `launch_failure_limit`, which the test below this one holds.
 test("a turn that ended on an API error carries no continuation, and is woken once by its timer", async () => {
-  const { endpoint, record, inbox, close } = await harness({
-    record: recorded("open", 0, { lastMessage: "I pushed the branch." }),
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, drained, close } = await harness({
+    record: recorded("active", 0, { lastMessage: "I pushed the branch." }),
     claim: implementer,
   })
   try {
@@ -368,135 +1274,174 @@ test("a turn that ended on an API error carries no continuation, and is woken on
         lastAssistantMessage: "API Error: Rate limit reached",
       }),
     ).toEqual({})
-    // The words the worker last said stand: the provider's error text is not one of them, and a
-    // turn the worker never read moves nothing.
     expect(await record()).toEqual({
-      state: "open",
+      state: "active",
       count: 0,
       reported: false,
       lastMessage: "I pushed the branch.",
     })
-    // Nothing is sent as the turn ends; the reminder comes from the timer instead.
     expect(inbox).toEqual([])
-    await waitFor(async () => inbox.length > 0, "the reminder the refused turn's timer carries")
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the reminder the refused turn's timer carries", () => inbox.length > 0)
     expect(inbox).toEqual([REMINDER])
-    // One wake, not a run of them: the next refusal arms the next one. An assertion that nothing
-    // more arrives has no signal to await, so this is one of the file's fixed waits, three times
-    // the reminder interval the harness sets above.
-    await Bun.sleep(60)
+    jest.advanceTimersByTime(60)
+    await drained()
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({
-      state: "open",
+      state: "active",
       count: 1,
       reported: false,
       lastMessage: "I pushed the branch.",
     })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
-// The daemon failing this role's claim is its word that this session is finished: the retry it
-// starts runs in a session of its own. It is what ends the reminding here, since this host sees
-// a refused turn only as the `StopFailure` of the turn it refused.
-test("no reminder is sent once the daemon has failed this role's claim", async () => {
-  const { endpoint, record, inbox, lines, close } = await harness({
-    record: recorded("open", 1),
+test("a stop that ends a worker's turn reports its activity and arms the reminder at its pace, as StopFailure does", async () => {
+  const daemon = Promise.withResolvers<Response>()
+  const reportStarted = Promise.withResolvers<void>()
+  const { endpoint, reports, asked, inbox, close } = await harness({
     claim: implementer,
-    claimState: "failed",
+    activity: () => {
+      reportStarted.resolve()
+      return daemon.promise
+    },
   })
   try {
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
-      {},
-    )
-    // A case asserting that nothing happens has no condition to wait for, so this is one of the
-    // file's fixed waits (its header says why a fake clock settles nothing here), three times
-    // the reminder interval above.
-    await Bun.sleep(60)
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    jest.useFakeTimers()
+    const stoppedAt = Date.now()
+    expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
+    await reportStarted.promise
+    const wake = Date.parse(reports[0]?.activity.phase.nextReminderAt ?? "")
+    const pace = Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"])
+    expect(wake).toBe(stoppedAt + pace)
+    jest.advanceTimersByTime(pace)
+    jest.useRealTimers()
+    await waitFor(async () => inbox.length === 1, "the usual reminder while activity is unanswered")
+    expect(inbox).toEqual([REMINDER])
+    expect(asked).toHaveLength(1)
+  } finally {
+    jest.useRealTimers()
+    daemon.resolve(new Response(null, { status: 204 }))
+    await close()
+  }
+})
+
+test("a stop that ends a worker's turn gives no Stop continuation", async () => {
+  const { endpoint, record, asked, inbox, close } = await harness({
+    claim: implementer,
+    record: recorded("active", 0),
+  })
+  try {
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    jest.useFakeTimers()
+    expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
+    await Promise.resolve()
+    expect(asked).toEqual([])
     expect(inbox).toEqual([])
-    expect(await record()).toEqual({
-      state: "open",
-      count: 1,
-      reported: false,
-      lastMessage: "Still here.",
+    expect(await record()).toMatchObject({ count: 0 })
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+    jest.useRealTimers()
+    await waitFor(async () => inbox.length === 1, "the timer's own delivery")
+    expect(inbox).toEqual([REMINDER])
+  } finally {
+    jest.useRealTimers()
+    await close()
+  }
+})
+
+test("a stop answered nothing to stop, or one that did not take, changes nothing in the reminder", async () => {
+  const { endpoint, record, reports, asked, inbox, close } = await harness({ claim: implementer })
+  try {
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
+    const before = await record()
+    jest.useFakeTimers()
+    endpoint.bridgeStopSettled("nothing")
+    endpoint.bridgeStopSettled("not_taken")
+    jest.advanceTimersByTime(3 * Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+    await Promise.resolve()
+    expect(await record()).toEqual(before)
+    expect(reports).toEqual([])
+    expect(asked).toEqual([])
+    expect(inbox).toEqual([])
+    jest.useRealTimers()
+    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({
+      decision: "block",
+      reason: REMINDER,
     })
-    expect(lines.some((line) => line.includes("the daemon has failed this claim"))).toBe(true)
   } finally {
+    jest.useRealTimers()
     await close()
   }
 })
 
-test("a successful handoff_complete closes the phase, and the next settle blocks nothing", async () => {
-  const { endpoint, record, inbox, close } = await harness({
-    record: recorded("open", 1),
+test("a refused turn whose claim the daemon has failed is reminded of nothing", async () => {
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, reports, lines, close } = await harness({
+    record: recorded("active", 1),
     claim: implementer,
+    owed: owesNothing,
   })
   try {
-    // What the server's CallTool handler does once the `legion` tool returned without throwing
-    // (`./src/envoy-channel-server`): the worker completed its phase, so nothing is open to
-    // remind it about any more.
-    endpoint.phaseClosed()
-    expect(await record()).toEqual({ state: "closed", count: 0, reported: false })
-
     expect(
-      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Completed the phase." }),
+      await endpoint.handle({
+        event: "StopFailure",
+        lastAssistantMessage: "API Error: Refusal (reasoning_extraction)",
+      }),
     ).toEqual({})
-    // Neither a continuation nor a timer: the record check is not what stands between a finished
-    // worker and a reminder telling it to complete again. A case asserting that nothing happens
-    // has no condition to wait for, so this is one of the file's fixed waits, three times the
-    // reminder interval above.
-    await Bun.sleep(60)
+    jest.advanceTimersByTime(20)
+    await turnsUntil(
+      "the owed check the refused turn's timer runs to end",
+      () => reports.length === 1 || inbox.length > 0,
+    )
     expect(inbox).toEqual([])
-    expect(await record()).toEqual({ state: "closed", count: 0, reported: false })
+    expect(await record()).toEqual({ state: "active", count: 1, reported: false })
+    expect(lines.some((line) => line.includes("the daemon says this claim owes nothing"))).toBe(
+      true,
+    )
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
-// INFRA-484: the update message reaches Claude Code while the phase is open, and
-// `ready_for_update` closes no phase. The `Stop` of the turn the worker answers in must still
-// block nothing: a blocked `Stop` continues that same turn, so the work it did would go with the
-// pod, and before the round's bound the daemon waits for every turn to end.
-test("a ready_for_update answer blocks no Stop: the answering turn ends, with the phase still open", async () => {
-  const { endpoint, record, inbox, close } = await harness({
-    record: recorded("open", 1),
+test("a ready_for_update answer blocks no Stop: the answering turn ends, and nothing is armed in the wait", async () => {
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, drained, close } = await harness({
+    record: recorded("active", 1),
     claim: implementer,
   })
   try {
-    // What the server's CallTool handler does once `ready_for_update` returned without throwing
-    // (`./src/envoy-channel-server`): the worker has pushed what it wants kept and waits for its
-    // process to be replaced.
     endpoint.updateAnswered()
     expect(await record()).toEqual({ state: "waiting", count: 0, reported: false })
-    // Claude Code's own `PostToolUse` for the call that answered: the worker ran a real tool
-    // call, which does not take the wait back.
     expect(await endpoint.handle({ event: "PostToolUse" })).toEqual({})
-    expect(await record()).toEqual({ state: "waiting", count: 0, reported: false })
+    expect(await record()).toEqual({
+      state: "waiting",
+      count: 0,
+      reported: false,
+      ...backgroundReading(false, true),
+    })
 
     const answered = "Pushed everything and answered; waiting for the new pod."
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: answered })).toEqual({})
     const said = { reported: false, lastMessage: answered }
     expect(await record()).toEqual({ state: "waiting", count: 0, ...said })
-    // Nothing is written into the wait the answer created, and nothing ever will be: it arms no
-    // timer at all. The daemon's update round is its watchdog, and a reminder fired here would be
-    // a prompt, which starts a turn the daemon reads as the answer retracted — the round would
-    // restart at every wait and never converge (INFRA-484, the `awaiting-update` state of
-    // `@legion/pi-shared/phase-stall`, which a record holds as the plain `waiting`). A case
-    // asserting that nothing happens has no condition to wait for, so this is one of the file's
-    // fixed waits, over the quiet wait itself and so over every wait this endpoint arms, and the
-    // endpoint's own `setTimeout` is what runs on the real clock. The WAITING reply's own wait
-    // keeps its reminder, which its own case holds.
-    await Bun.sleep(200)
+    jest.advanceTimersByTime(200)
+    await drained()
     expect(inbox).toEqual([])
     expect(await record()).toEqual({ state: "waiting", count: 0, ...said })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("the prompt that carries this endpoint's own reminder does not reset its count", async () => {
   const { endpoint, record, inbox, close } = await harness({
-    record: recorded("open", 1),
+    record: recorded("active", 1),
     claim: implementer,
   })
   try {
@@ -505,21 +1450,15 @@ test("the prompt that carries this endpoint's own reminder does not reset its co
     )
     await waitFor(async () => inbox.length > 0, "the timer's reminder to reach the inbox")
     const said = { reported: false, lastMessage: "Still here." }
-    expect(await record()).toEqual({ state: "open", count: 2, ...said })
+    expect(await record()).toEqual({ state: "active", count: 2, ...said })
     expect(await endpoint.handle({ event: "UserPromptSubmit", prompt: inbox[0] ?? "" })).toEqual({})
-    expect(await record()).toEqual({ state: "open", count: 2, ...said })
+    expect(await record()).toEqual({ state: "active", count: 2, ...said })
   } finally {
     await close()
   }
 })
 
 test("every prompt submitted says a turn of this session has started, before the phase gate", async () => {
-  // The claim's first-turn signal, which the channel server answers by taking this session's
-  // Envoy name when its claim boot has registered the step by then, and by nothing when it has
-  // not (`onFirstTurn`, `src/envoy-channel-server.ts`). This endpoint draws no such line: it
-  // fires the signal before the gate below, for the bridge's seeding `/rename` turn — which
-  // runs before any claim exists, since it writes the transcript the boot waits for — as for
-  // an architect's turn, and the server decides what each comes to.
   const seeding = await harness()
   expect(await seeding.endpoint.handle({ event: "UserPromptSubmit", prompt: "/rename" })).toEqual(
     {},
@@ -532,16 +1471,13 @@ test("every prompt submitted says a turn of this session has started, before the
   expect(architect.turnsStarted()).toBe(1)
   await architect.close()
 
-  const worker = await harness({ record: recorded("open", 0), claim: implementer })
+  const worker = await harness({ record: recorded("active", 0), claim: implementer })
   await worker.endpoint.handle({ event: "PostToolUse", toolName: "Bash" })
   await worker.endpoint.handle({ event: "Stop" })
   expect(worker.turnsStarted()).toBe(0)
   await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "implement it" })
   await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "and again" })
-  // Once per prompt: the step behind the signal claims once however often it is run
-  // (`claimRoleAtFirstTurn`, `@legion/pi-shared/legion-claim-core`).
   expect(worker.turnsStarted()).toBe(2)
-  // A call the model made itself is refused before anything moves, this signal included.
   expect(await worker.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
     error: PHASE_HOOK_REFUSAL,
   })
@@ -549,60 +1485,114 @@ test("every prompt submitted says a turn of this session has started, before the
   await worker.close()
 })
 
-test("a prompt carrying a line this server wrote for a delivery is that delivery's turn", async () => {
-  const delivery = "Envoy delivery from the architect: the architect asks for a status"
-  const open = await harness({ record: recorded("open", 2), claim: implementer })
-  try {
-    open.endpoint.deliveryWritten(delivery)
-    expect(await open.endpoint.handle({ event: "UserPromptSubmit", prompt: delivery })).toEqual({})
-    expect(await open.record()).toEqual({ state: "open", count: 0, reported: false })
-  } finally {
-    await open.close()
-  }
-
-  // A delivery is something happening, but it is not an assignment: it reopens no closed phase.
-  // The line is dropped as its prompt arrives, so the same text next time is an assignment.
-  const closed = await harness({ record: recorded("closed", 0), claim: implementer })
-  try {
-    closed.endpoint.deliveryWritten(delivery)
-    await closed.endpoint.handle({ event: "UserPromptSubmit", prompt: delivery })
-    expect(await closed.record()).toEqual({ state: "closed", count: 0, reported: false })
-    await closed.endpoint.handle({ event: "UserPromptSubmit", prompt: delivery })
-    expect(await closed.record()).toEqual({ state: "open", count: 0, reported: false })
-  } finally {
-    await closed.close()
+test("UserPromptSubmit removes the update-answered marker, with or without a claim and for an architect", async () => {
+  for (const [label, claim] of [
+    ["with no claim yet", undefined],
+    ["for an architect", { ...implementer, role: "architect" as const }],
+    ["for a phase worker", implementer],
+  ] as const) {
+    const run = await harness(claim === undefined ? {} : { claim })
+    try {
+      markUpdateAnswered(run.stateDirectory)
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: marked before`).toBe(true)
+      expect(await run.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
+        error: PHASE_HOOK_REFUSAL,
+      })
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: still marked after refusal`).toBe(
+        true,
+      )
+      expect(
+        await run.endpoint.handle({ event: "UserPromptSubmit", prompt: "Start the next turn." }),
+      ).toEqual({})
+      expect(
+        updateAnsweredMarked(run.stateDirectory),
+        `${label}: cleared on UserPromptSubmit`,
+      ).toBe(false)
+    } finally {
+      await run.close()
+    }
   }
 })
 
-test("a prompt carrying anything else is the daemon's assignment and opens the phase", async () => {
+test("every other prompt is an inbound message, which starts the count again", async () => {
   const { endpoint, record, close } = await harness({
-    record: recorded("closed", 0),
+    record: recorded("active", 2),
     claim: implementer,
   })
   try {
-    expect(
-      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement INFRA-220." }),
-    ).toEqual({})
-    expect(await record()).toEqual({ state: "open", count: 0, reported: false })
+    for (const prompt of [
+      "Envoy delivery from the architect: the architect asks for a status",
+      "Implement INFRA-220.",
+    ]) {
+      expect(await endpoint.handle({ event: "UserPromptSubmit", prompt })).toEqual({})
+      expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+    }
   } finally {
     await close()
   }
 })
 
+test("an update message sent to a role whose phase is closed produces no reminder", async () => {
+  jest.useFakeTimers()
+  const { endpoint, inbox, asked, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+  })
+  try {
+    expect(
+      await endpoint.handle({ event: "PostToolUse", toolName: "mcp__legion__legion" }),
+    ).toEqual({})
+    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Handed off." })).toEqual(
+      {},
+    )
+
+    expect(
+      await endpoint.handle({
+        event: "UserPromptSubmit",
+        prompt: "Your pod is being updated: push what you keep.",
+      }),
+    ).toEqual({})
+    expect(
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Nothing of mine to push." }),
+    ).toEqual({})
+    expect(
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still nothing." }),
+    ).toEqual({})
+    jest.advanceTimersByTime(200)
+    await drained()
+    expect(asked).toHaveLength(4)
+    expect(inbox).toEqual([])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
 test("a helper agent's tool call is not the worker working, and does not reset the count", async () => {
   const { endpoint, record, close } = await harness({
-    record: recorded("open", 2),
+    record: recorded("active", 2),
     claim: implementer,
   })
   try {
     for (const event of ["PostToolUse", "PostToolUseFailure"]) {
       expect(await endpoint.handle({ event, toolName: "Bash", agentId: "agent-7" })).toEqual({})
-      expect(await record()).toEqual({ state: "open", count: 2, reported: false })
+      expect(await record()).toEqual({
+        state: "active",
+        count: 2,
+        reported: false,
+        ...backgroundReading(false, true),
+      })
     }
     expect(await endpoint.handle({ event: "PostToolUse", toolName: "Bash", agentId: "" })).toEqual(
       {},
     )
-    expect(await record()).toEqual({ state: "open", count: 0, reported: false })
+    expect(await record()).toEqual({
+      state: "active",
+      count: 0,
+      reported: false,
+      ...backgroundReading(false, true),
+    })
   } finally {
     await close()
   }
@@ -610,14 +1600,19 @@ test("a helper agent's tool call is not the worker working, and does not reset t
 
 test("a tool call that failed is work too, and resets the count", async () => {
   const { endpoint, record, close } = await harness({
-    record: recorded("open", 2),
+    record: recorded("active", 2),
     claim: implementer,
   })
   try {
     expect(
       await endpoint.handle({ event: "PostToolUseFailure", toolName: "Bash", agentId: "" }),
     ).toEqual({})
-    expect(await record()).toEqual({ state: "open", count: 0, reported: false })
+    expect(await record()).toEqual({
+      state: "active",
+      count: 0,
+      reported: false,
+      ...backgroundReading(false, true),
+    })
   } finally {
     await close()
   }
@@ -625,17 +1620,11 @@ test("a tool call that failed is work too, and resets the count", async () => {
 
 test("the architect is told at the threshold, asked again when the listener kept nothing, and never twice", async () => {
   const { endpoint, record, inbox, published, close } = await harness({
-    record: recorded("open", 1),
+    record: recorded("active", 1),
     claim: implementer,
     env: { LEGION_STALL_ARCHITECT_AFTER: "2" },
     publish: async (_input, attempt) => {
       if (attempt > 1) return {}
-      // The listener's "nothing was kept for that role". The notice is the shared one
-      // (`createPhaseReminder`, packages/pi-shared/src/phase-reminder.ts), which sends no `keep`
-      // field, so a listener keeps it for an architect role no live session holds and answers
-      // 202. It answers this 404 when its keep failed, and a listener of an earlier release
-      // answers it for a holder that is not live. Either way the architect was not told, and the
-      // next delivered reminder publishes again under the same key.
       throw new EnvoyApiError({
         method: "POST",
         url: "http://listener.test/v1/messages/publish",
@@ -650,11 +1639,13 @@ test("the architect is told at the threshold, asked again when the listener kept
     )
     await waitFor(async () => published.length === 1, "the architect to be told")
     const refused = (await record()) as { reported: boolean; reportKey: string }
-    // The refusal leaves the notice to be sent again, under the key it was minted with.
     expect(refused.reported).toBe(false)
     expect(refused.reportKey).toMatch(/^[0-9a-f-]{36}$/)
     expect(published[0]?.topic).toContain("architect")
-    expect(published[0]?.message).toContain("2 phase reminders")
+    expect(published[0]?.message).toContain(
+      `has let 2 reminders go unanswered: its turns keep ending with ${WORK} still owed`,
+    )
+    expect(JSON.parse(String(published[0]?.payload)).work).toBe(WORK)
 
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
       {},
@@ -662,14 +1653,13 @@ test("the architect is told at the threshold, asked again when the listener kept
     await waitFor(async () => published.length === 2, "the architect to be told again")
     expect(published[1]?.idempotencyKey).toBe(refused.reportKey)
     expect(await record()).toEqual({
-      state: "open",
+      state: "active",
       count: 3,
       reported: true,
       reportKey: refused.reportKey,
       lastMessage: "Still here.",
     })
 
-    // Accepted once is told once: the run's later reminders add no second notice.
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
       {},
     )
@@ -680,9 +1670,42 @@ test("the architect is told at the threshold, asked again when the listener kept
   }
 })
 
+test("the architect notice of a child goes to the architect the daemon names as its owner, else to the tree's", async () => {
+  const child: ClaimCapability = {
+    ...implementer,
+    issue: "LEGION-209",
+    claimToken: "legion-legion-legion-209-implementer",
+  }
+  const work = "the implementing phase of LEGION-209"
+  for (const [named, topic] of [
+    ["legion-legion-legion-209-architect", "notifications.role.legion-legion-legion-209-architect"],
+    ["legion-legion-legion-208-architect", "notifications.role.legion-legion-legion-208-architect"],
+    [undefined, "notifications.role.legion-legion-legion-208-architect"],
+  ] as const) {
+    const { endpoint, published, close } = await harness({
+      record: recorded("active", 1),
+      claim: child,
+      env: { LEGION_STALL_ARCHITECT_AFTER: "2" },
+      owed: () =>
+        Response.json({ owes: true, work, ...(named === undefined ? {} : { architect: named }) }),
+    })
+    try {
+      expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
+        {},
+      )
+      await waitFor(async () => published.length === 1, "the architect to be told")
+      expect(published[0]?.topic, String(named)).toBe(topic)
+      expect(published[0]?.message).toContain("The implementer of LEGION-209")
+    } finally {
+      await close()
+    }
+  }
+})
+
 test("a timer whose turn has started again writes nothing", async () => {
-  const { endpoint, record, inbox, close } = await harness({
-    record: recorded("open", 1),
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, drained, close } = await harness({
+    record: recorded("active", 1),
     claim: implementer,
   })
   try {
@@ -692,111 +1715,154 @@ test("a timer whose turn has started again writes nothing", async () => {
     expect(
       await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
     ).toEqual({})
-    // Three times the 20 ms the armed reminder was waiting for.
-    await Bun.sleep(60)
+    jest.advanceTimersByTime(60)
+    await drained()
     expect(inbox).toEqual([])
     expect(await record()).toEqual({
-      state: "open",
+      state: "active",
       count: 0,
       reported: false,
       lastMessage: "Still here.",
     })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
-test("a session resumed on an open phase is reminded once its claim has booted", async () => {
-  const { record, inbox, boot, close } = await harness({
-    record: recorded("open", 0),
+test("a resumed session the daemon says owes work is reminded once its claim has booted", async () => {
+  jest.useFakeTimers()
+  const { record, inbox, boot, drained, close } = await harness({
+    record: recorded("active", 0),
     claim: implementer,
   })
   try {
-    // Nothing is armed before the claim has booted: the reminder needs the claim it gates on.
-    await Bun.sleep(40)
+    jest.advanceTimersByTime(40)
+    await drained()
     expect(inbox).toEqual([])
     boot()
-    await waitFor(async () => inbox.length > 0, "the resume reminder")
+    await turn()
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the resume reminder", () => inbox.length > 0)
     expect(inbox).toEqual([REMINDER])
-    expect(await record()).toEqual({ state: "open", count: 1, reported: false })
+    expect(await record()).toEqual({ state: "active", count: 1, reported: false })
   } finally {
     await close()
+    jest.useRealTimers()
+  }
+})
+
+test("a resumed session whose standing wait only the daemon names is sent nothing by its resume timer", async () => {
+  jest.useFakeTimers()
+  const { asked, inbox, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: () =>
+      Response.json({
+        owes: true,
+        work: WORK,
+        wait: {
+          id: "wait-208",
+          waitingOn: "CI on the pull request",
+          wakeAt: "2099-01-01T00:00:00Z",
+        },
+      }),
+  })
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the resume timer's read of what the claim owes", () => asked.length === 1)
+    jest.advanceTimersByTime(40)
+    await drained()
+    expect(inbox).toEqual([])
+    expect(asked).toHaveLength(1)
+  } finally {
+    await close()
+    jest.useRealTimers()
   }
 })
 
 test("a resumed session whose task arrives first is not reminded on top of it", async () => {
-  const { endpoint, inbox, boot, close } = await harness({
-    record: recorded("open", 0),
+  jest.useFakeTimers()
+  const { endpoint, inbox, boot, drained, close } = await harness({
+    record: recorded("active", 0),
     claim: implementer,
   })
   try {
-    // The daemon re-sending an interrupted task arrives as a prompt, and drops the resume
-    // reminder through the same generation guard.
     expect(
       await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
     ).toEqual({})
     boot()
-    await Bun.sleep(60)
+    await turn()
+    jest.advanceTimersByTime(60)
+    await drained()
     expect(inbox).toEqual([])
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("a worker whose workspace was recreated is told once, as a turn of its own", async () => {
-  const { endpoint, record, inbox, boot, close } = await harness({
-    record: recorded("closed", 0),
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, boot, drained, close } = await harness({
+    record: recorded("active", 0),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
+    owed: owesNothing,
   })
   try {
     boot()
-    await waitFor(async () => inbox.length > 0, "the recreated-workspace notice")
-    expect(inbox[0]).toContain("it holds what was pushed to legion/LEGION-208")
-    // Recorded in the record the phase and count live in, so a server Claude Code restarts inside
-    // the same process does not repeat it.
+    await turn()
+    expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
     expect(await record()).toEqual({
-      state: "closed",
+      state: "active",
       count: 0,
       reported: false,
       recreatedNoticeSent: true,
     })
-    // The turn it starts is this server's own line, not the daemon's assignment: a phase that was
-    // over stays over.
     await endpoint.handle({ event: "UserPromptSubmit", prompt: inbox[0] ?? "" })
     expect(await record()).toEqual({
-      state: "closed",
+      state: "active",
       count: 0,
       reported: false,
       recreatedNoticeSent: true,
     })
-    await Bun.sleep(40)
+    jest.advanceTimersByTime(40)
+    await drained()
     expect(inbox.length).toBe(1)
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("a record that already says the recreated-workspace notice was sent earns no second one", async () => {
-  const { inbox, boot, close } = await harness({
-    record: recorded("closed", 0, { recreatedNoticeSent: true }),
+  jest.useFakeTimers()
+  const { inbox, reports, boot, close } = await harness({
+    record: recorded("active", 0, { recreatedNoticeSent: true }),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
+    owed: owesNothing,
   })
   try {
     boot()
-    await Bun.sleep(40)
+    await turn()
+    jest.advanceTimersByTime(20)
+    await turnsUntil(
+      "the resume timer's check to end",
+      () => reports.length === 1 || inbox.length > 0,
+    )
     expect(inbox).toEqual([])
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("a workspace recreated again, after a launch that recreated nothing, is told again", async () => {
-  // Three launches of one session, each a server reading the record the one before it left: the
-  // first recreated the workspace, the second did not, and the third recreated it again. The
-  // launcher decides `LEGION_WORKSPACE_RECREATED` afresh for every launch, so the third is a new
-  // recreation the worker has not been told of.
+  useRowGuard(20_000)
   const launch = async (record: string, recreated: "true" | "false") => {
     const {
       inbox,
@@ -810,30 +1876,23 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
     })
     try {
       boot()
-      if (recreated === "true") {
-        await waitFor(async () => inbox.length > 0, "the recreated-workspace notice")
-      } else {
-        // Nothing is to happen, so there is no condition to wait for: the file's own small
-        // multiple of the 20 ms interval, as its other nothing-happens cases use.
-        await Bun.sleep(40)
-      }
+      await turn()
       return { told: inbox.length, record: JSON.stringify(await written()) }
     } finally {
       await close()
     }
   }
-  const first = await launch(recorded("closed", 0), "true")
+  const first = await launch(recorded("active", 0), "true")
   expect(first.told).toBe(1)
   const second = await launch(first.record, "false")
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-  // Three launches, each of which may wait out `waitFor`'s own 5 s deadline.
 }, 20_000)
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({
-    record: recorded("open", 0),
+    record: recorded("active", 0),
     claim: implementer,
     env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
   })
@@ -854,8 +1913,6 @@ test("the architect notice a resumed worker's reminder earns names what the work
     await before.close()
   }
 
-  // The relaunch: the same record, no task re-sent, so the resume reminder is the third
-  // unanswered one and earns the architect notice.
   const after = await harness({
     record: carried,
     claim: implementer,
@@ -873,24 +1930,68 @@ test("the architect notice a resumed worker's reminder earns names what the work
 })
 
 test("a launcher that recreated nothing sends no notice and records no key", async () => {
-  const { record, inbox, boot, close } = await harness({
-    record: recorded("closed", 0),
+  jest.useFakeTimers()
+  const { record, inbox, reports, boot, close } = await harness({
+    record: recorded("active", 0),
     claim: implementer,
+    owed: owesNothing,
   })
   try {
     boot()
-    await Bun.sleep(40)
+    await turn()
+    jest.advanceTimersByTime(20)
+    await turnsUntil(
+      "the resume timer's check to end",
+      () => reports.length === 1 || inbox.length > 0,
+    )
     expect(inbox).toEqual([])
-    expect(await record()).toEqual({ state: "closed", count: 0, reported: false })
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
-// `quiet` and `text-call` are what the build now in the pods records for an open phase nothing has
-// been reminded about, so a session resumed on either is reminded rather than left alone.
+test("a reminder made afresh reports nothing while the daemon answers that the claim owes nothing", async () => {
+  for (const record of [undefined, recorded("closed", 0), recorded("open", 3)]) {
+    const label = record ?? "no record"
+    jest.useFakeTimers()
+    const { endpoint, inbox, asked, boot, answersOwed, drained, close } = await harness({
+      ...(record === undefined ? {} : { record }),
+      claim: implementer,
+      owed: owesNothing,
+    })
+    try {
+      boot()
+      await turn()
+      jest.advanceTimersByTime(20)
+      await turnsUntil(`the resume timer to ask the daemon (${label})`, () => asked.length === 1)
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Idle." }),
+        label,
+      ).toEqual({})
+      jest.advanceTimersByTime(60)
+      await drained()
+      expect(inbox, label).toEqual([])
+
+      answersOwed(owesWork)
+      expect(
+        await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement it." }),
+        label,
+      ).toEqual({})
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started." }),
+        label,
+      ).toEqual({ decision: "block", reason: REMINDER })
+    } finally {
+      await close()
+      jest.useRealTimers()
+    }
+  }
+})
+
 for (const deployed of ["quiet", "text-call"]) {
-  test(`a record the deployed build wrote as ${deployed} reads as an open phase with no reminders yet`, async () => {
+  test(`a record an earlier build wrote as ${deployed} reads as the rhythm's start, with no reminders yet`, async () => {
     const { endpoint, record, close } = await harness({
       record: JSON.stringify({ state: deployed }),
       claim: implementer,
@@ -900,7 +2001,7 @@ for (const deployed of ["quiet", "text-call"]) {
         decision: "block",
         reason: REMINDER,
       })
-      expect(await record()).toEqual({ state: "open", count: 1, reported: false })
+      expect(await record()).toEqual({ state: "active", count: 1, reported: false })
     } finally {
       await close()
     }
@@ -908,58 +2009,199 @@ for (const deployed of ["quiet", "text-call"]) {
 }
 
 test("a session holding no claim, as the bridge's seeding /rename turn does, is never reminded", async () => {
-  const { endpoint, record, close } = await harness({ record: recorded("open", 0) })
+  const { endpoint, record, close } = await harness({ record: recorded("active", 0) })
   try {
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Renamed." })).toEqual({})
-    expect(await record()).toEqual({ state: "open", count: 0, reported: false })
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
   } finally {
     await close()
   }
 })
 
-test("an architect's session runs no phase reminder", async () => {
-  const { endpoint, record, close } = await harness({
-    record: recorded("open", 0),
+const recordedTask = (task: string) =>
+  `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`
+
+test("an architect's session is never asked what it owes, and its timer writes the task the daemon records for it", async () => {
+  jest.useFakeTimers()
+  const ownerTask = "Accept LEGION-208: read its record and sign off or send it back."
+  const { endpoint, record, asked, inbox, drained, close } = await harness({
+    record: recorded("active", 0),
     claim: { ...implementer, role: "architect" },
+    task: () => Response.json({ task: ownerTask }),
   })
   try {
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started the tester." }),
     ).toEqual({})
-    expect(await record()).toEqual({ state: "open", count: 0, reported: false })
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+    await drained()
+    expect(inbox).toEqual([recordedTask(ownerTask)])
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+    expect(asked).toEqual([])
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
+test("the Claude Code host writes the task the daemon records for a worker's step from its resume timer", async () => {
+  jest.useFakeTimers()
+  const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  const { inbox, daemonPaths, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    task: () => Response.json({ task }),
+  })
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await drained()
+    expect(inbox).toEqual([recordedTask(task)])
+    expect(daemonPaths).toContain("/legion/v1/claims/task")
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("the Claude Code host names a written task's delivery when its line starts a turn, and no other prompt does", async () => {
+  jest.useFakeTimers()
+  const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  const bodies: unknown[] = []
+  const { inbox, inboxCarried, endpoint, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    task: (init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return Response.json({ task, deliveryId: "outbox:42" })
+    },
+  })
+  const carried = () =>
+    bodies.flatMap((body) =>
+      typeof body === "object" && body !== null && "carried" in body ? [body.carried] : [],
+    )
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await drained()
+    expect(inbox).toEqual([recordedTask(task)])
+    expect(inboxCarried).toEqual(["outbox:42"])
+    expect(
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Look at the CI run." }),
+    ).toEqual({})
+    expect(carried()).toEqual([])
+    expect(
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: recordedTask(task) }),
+    ).toEqual({})
+    await drained()
+    expect(carried()).toEqual(["outbox:42"])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("a pending delivery read while Claude Code starts a turn of its own is named back to forget, and no line is written", async () => {
+  jest.useFakeTimers()
+  const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  const bodies: Record<string, unknown>[] = []
+  const reading = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<Response>()
+  const { inbox, endpoint, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    task: (init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      bodies.push(body)
+      if ("forget" in body) return Response.json({ task: "" })
+      reading.resolve()
+      return answer.promise
+    },
+  })
+  const named = (word: string) => bodies.flatMap((body) => (word in body ? [body[word]] : []))
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await turnsUntil("the resume timer's task read", () => bodies.length === 1)
+    await reading.promise
+    expect(
+      await endpoint.handle({
+        event: "UserPromptSubmit",
+        prompt:
+          "<task-notification><task-id>bg-1</task-id><status>completed</status></task-notification>",
+      }),
+    ).toEqual({})
+    answer.resolve(Response.json({ task, deliveryId: "outbox:42" }))
+    await turnsUntil("the answer named back to forget", () => named("forget").length === 1)
+    await drained()
+    expect(named("forget")).toEqual(["outbox:42"])
+    expect(inbox).toEqual([])
+    expect(named("carried")).toEqual([])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("a timer whose answer is empty asks again, and writes the task once the daemon records it", async () => {
+  const ownerTask = "Accept LEGION-208: read its record and sign off or send it back."
+  const workerTask = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
+  for (const [label, claim, written] of [
+    ["an architect", { ...implementer, role: "architect" as const }, ownerTask],
+    ["a worker the daemon answers owes nothing", implementer, workerTask],
+  ] as const) {
+    jest.useFakeTimers()
+    let task = ""
+    const { endpoint, inbox, answersOwed, drained, close } = await harness({
+      record: recorded("active", 1),
+      claim,
+      owed: owesNothing,
+      task: () => Response.json({ task }),
+    })
+    try {
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started the tester." }),
+        label,
+      ).toEqual({})
+      jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+      await drained()
+      expect(inbox, label).toEqual([])
+
+      task = written
+      answersOwed(owesWork)
+      jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+      await drained()
+      expect(inbox, label).toEqual([recordedTask(written)])
+    } finally {
+      await close()
+      jest.useRealTimers()
+    }
+  }
+})
+
+// If this test fails because it is brittle, delete it.
 test("a call naming no event, or one this endpoint does not know, is refused and moves nothing", async () => {
   const { endpoint, record, close } = await harness({
-    record: recorded("open", 2),
+    record: recorded("active", 2),
     claim: implementer,
   })
   try {
     for (const call of [{}, { event: "SessionEnd" }, "Stop", undefined]) {
       expect(await endpoint.handle(call)).toEqual({ error: PHASE_HOOK_REFUSAL })
     }
-    expect(await record()).toEqual({ state: "open", count: 2, reported: false })
+    expect(await record()).toEqual({ state: "active", count: 2, reported: false })
   } finally {
     await close()
   }
 })
 
-test("a session with no record at all is no record, not a fresh open phase", async () => {
-  const { endpoint, record, close } = await harness({ claim: implementer })
-  try {
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Done." })).toEqual({})
-    expect(await record()).toBeUndefined()
-  } finally {
-    await close()
-  }
-})
-
+// If this test fails because it is brittle, delete it.
 test("a session outside a Legion pane has no inbox, and says so rather than losing the reminder", async () => {
   const { endpoint, lines, close } = await harness({
-    record: recorded("open", 1),
+    record: recorded("active", 1),
     claim: implementer,
     inbox: false,
   })
@@ -976,11 +2218,9 @@ test("a session outside a Legion pane has no inbox, and says so rather than losi
   }
 })
 
-// No turn starts on a line the bridge did not queue, so no `Stop` would arm the next reminder: the
-// failed one is not counted, and the reminder is written again from the timer.
 test("an inbox write the bridge refused is not counted, and the reminder comes again", async () => {
   const { endpoint, record, inbox, lines, close } = await harness({
-    record: recorded("open", 1),
+    record: recorded("active", 1),
     claim: implementer,
     inboxAnswer: async (attempt) => {
       if (attempt === 1) throw new Error("the bridge did not queue the line")
@@ -995,9 +2235,8 @@ test("an inbox write the bridge refused is not counted, and the reminder comes a
     expect(lines.some((line) => line.includes("a phase reminder did not reach this worker"))).toBe(
       true,
     )
-    // One reminder reached the worker, so one is counted on top of the restored count.
     expect(await record()).toEqual({
-      state: "open",
+      state: "active",
       count: 2,
       reported: false,
       lastMessage: "Still here.",

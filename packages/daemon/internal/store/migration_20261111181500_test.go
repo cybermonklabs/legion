@@ -12,29 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// seenReleaseVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const seenReleaseVersion = 20261111181500
 
-// A resume records the release it was taken after, and the heal of a stuck resume reads that
-// column (ClosePodGoneResume). The rows a deployment is upgraded with were written before the
-// column existed, so what the backfill gives them decides, at the deploy, which of them the first
-// wake heals: it is the writer's own definition — the issue's newest release at that resume's own
-// moment — and not the newest release now, which would call every row fresh and leave a role
-// whose pod went away before the deploy refusing every workflow wake it is sent.
-//
-// The negative control is the column's absence, read before the migration: a write naming it is
-// refused, so no row could have carried one.
-//
-// The six rows are the readings a deployment's table holds. Three are what the backfill writes:
-// a resume a release of the issue came after, which is stale and is healed by its first wake;
-// one that saw every release there is, which is a pod on its way back and is left alone; and one
-// of an issue with no release at all, which keeps the default and waits for that issue's first
-// release to make it stale. Two pin the halves of the open-rows where clause, a resume with a
-// first turn and one already closed, each of which keeps the default because no wake heals it.
-// The sixth pins the floor: a wake whose own clock stands before the release it paired with,
-// which the `p.at <= r.at` proxy would stamp below its own release_id.
 func TestAResumeTakesTheReleaseItSawWith20261111181500(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, seenReleaseVersion-1)
@@ -78,32 +59,15 @@ func TestAResumeTakesTheReleaseItSawWith20261111181500(t *testing.T) {
 			err)
 	}
 
-	// LEGION-208's pod went away under its resume: the wake came, and a release of the issue
-	// followed it. LEGION-209's resume saw that issue's only release and is the pod coming back.
-	// LEGION-210 has no release at all.
 	stale := release("LEGION-208", at.Add(-3*time.Hour))
 	staleResume := resume("LEGION-208", stale, at.Add(-2*time.Hour))
-	// A second project holding the same issue key, which is the state a deployment of two projects
-	// is in: every table here is keyed by project as well as issue, and nothing else in the
-	// package writes two, so the project scoping is a predicate no row observes. This resume is
-	// stale within its own project and its anchor stands below legion's release below, so a heal
-	// that stopped asking which project a row is of would close it.
 	otherStale := releaseIn("widgets", "LEGION-208", at.Add(-3*time.Hour))
 	otherResume := resumeIn("widgets", "LEGION-208", claim.RoleImplementer, otherStale, at.Add(-2*time.Hour))
 	gone := release("LEGION-208", at.Add(-time.Hour))
-	// widgets' own later release of LEGION-208, which does two jobs. It makes otherResume stale
-	// within its own project, which is what the comment above says of it. And it is the newest
-	// LEGION-208 release of any project, so a reading that stopped asking which project it reads
-	// answers it rather than `gone` at "a release came after the wake" below: it is one of the two
-	// observers of newestPodRelease's project clause, beside the LEGION-209 release further down,
-	// and either one alone keeps that clause guarded.
 	releaseIn("widgets", "LEGION-208", at.Add(-time.Hour))
 	live := release("LEGION-209", at.Add(-3*time.Hour))
 	liveResume := resume("LEGION-209", live, at.Add(-2*time.Hour))
 	noRelease := resume("LEGION-210", 0, at.Add(-2*time.Hour))
-	// A resume no wake can heal is left alone by the backfill although a release of its issue came
-	// after it, which is what would stamp it otherwise. There are two such rows, one for each half
-	// of the where clause: a resume whose role took its turn, and one something closed.
 	turned := release("LEGION-211", at.Add(-3*time.Hour))
 	finished := resume("LEGION-211", turned, at.Add(-2*time.Hour))
 	if _, err := store.Pool().Exec(ctx, `update pod_resumes set first_turn_at = $2 where id = $1`,
@@ -119,24 +83,11 @@ func TestAResumeTakesTheReleaseItSawWith20261111181500(t *testing.T) {
 	}
 	release("LEGION-212", at.Add(-time.Hour))
 
-	// The row a daemon really writes when the wake is a listener's: pod_resumes.at carries the
-	// listener's clock at the report and pod_releases.at the daemon's at the teardown, so a wake
-	// consumed after a release committed can stand before it in the table. Its own release_id is
-	// the committed-order fact, and the floor is what keeps the backfill from stamping it below
-	// that and sending the first wake after the deploy at a pod already coming back.
 	listener := release("LEGION-213", at.Add(200*time.Millisecond))
 	listenerResume := resume("LEGION-213", listener, at)
 
-	// A second role of LEGION-208, whose resume is stale by the same reading as the implementer's:
-	// it saw the first release and another has been recorded since. A heal is one role's, so the
-	// implementer's leaves this row standing and the architect's own wake is what closes it. The
-	// row is what observes that: with the role filter dropped, the implementer's heal would close
-	// a resume the architect's pod is coming back for and cost it a duplicate start row.
 	architectResume := resumeOf("LEGION-208", claim.RoleArchitect, stale, at.Add(-90*time.Minute))
 
-	// The other project's release of the same key as legion's LEGION-209, recorded last so it is
-	// the newest row of that key anywhere: a reading that stopped asking which project it reads
-	// would make legion's own LEGION-209 resume, the pod coming back, look stale.
 	releaseIn("widgets", "LEGION-209", at)
 
 	if _, err := store.Migrate(ctx); err != nil {
@@ -172,9 +123,6 @@ func TestAResumeTakesTheReleaseItSawWith20261111181500(t *testing.T) {
 			got, listener)
 	}
 
-	// The invariant over every backfilled row, not the seeded cases alone: no row is stamped below
-	// the release it paired with, which is the release the writer read in the take's own
-	// transaction, so the heal reads nothing above a resume whose pod is coming back.
 	var below int64
 	if err := store.Pool().QueryRow(ctx, `select count(*) from pod_resumes
 		where first_turn_at is null and closed_at is null and seen_release < release_id`).Scan(&below); err != nil {
@@ -184,38 +132,31 @@ func TestAResumeTakesTheReleaseItSawWith20261111181500(t *testing.T) {
 		t.Fatalf("%d backfilled rows are stamped below their own release: every one must satisfy seen_release >= release_id, or the first wake after the deploy closes a live resume", below)
 	}
 
-	// What those anchors decide, driven through the heal itself rather than read off the column.
-	// The stale row is closed at its first wake, and every other shape survives it: the pod coming
-	// back, the issue with no release, the row the floor exists for, whose wake stands before the
-	// release it paired with, and the two rows no wake can heal, one whose role took its turn and
-	// one something has closed. Each is a predicate of the heal's own `where` with nothing else to
-	// observe it — ClosePodGoneResume has two callers, the workflow's wake and this test — and a
-	// value read off the column holds none of them: a heal whose predicate changed closes a live
-	// row with the stored number still right.
 	records := podRecords(t, store)
 	for _, tc := range []struct {
-		name   string
-		issue  string
-		id     int64
-		closed bool
-		gone   int64
+		name          string
+		issue         string
+		id            int64
+		heals, closed bool
+		gone          int64
 	}{
-		{"a release came after the wake", "LEGION-208", staleResume, true, gone},
-		{"the pod is coming back", "LEGION-209", liveResume, false, 0},
-		{"the issue has no release", "LEGION-210", noRelease, false, 0},
-		{"the wake stands before its own release", "LEGION-213", listenerResume, false, 0},
-		{"the role took its turn", "LEGION-211", finished, false, 0},
-		{"the resume is already closed", "LEGION-212", closedResume, true, 0},
+		{"a release came after the wake", "LEGION-208", staleResume, true, true, gone},
+		{"the pod is coming back", "LEGION-209", liveResume, false, false, 0},
+		{"the issue has no release", "LEGION-210", noRelease, false, false, 0},
+		{"the wake stands before its own release", "LEGION-213", listenerResume, false, false, 0},
+		{"the role took its turn", "LEGION-211", finished, false, false, 0},
+		{"the resume is already closed", "LEGION-212", closedResume, false, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, store, func(tx pgx.Tx) error {
-				answered, err := records.ClosePodGoneResume(ctx, tx, tc.issue, claim.RoleImplementer)
+				answered, healed, err := records.ClosePodGoneResume(ctx, tx, tc.issue,
+					claim.Token("legion-legion-"+strings.ToLower(tc.issue)+"-implementer"))
 				if err != nil {
 					t.Fatalf("the heal of %s: %v", tc.issue, err)
 				}
-				if answered != tc.gone {
-					t.Fatalf("the heal of %s answered release %d, want %d: it names the issue's newest release, which stands above the row it closed, and 0 where it closed none",
-						tc.issue, answered, tc.gone)
+				if healed != tc.heals || answered != tc.gone {
+					t.Fatalf("the heal of %s closed a resume = %t and answered release %d, want %t and %d: it closes the row a release came after and no other, and names the issue's newest release, which stands above the row it closed, and 0 where it closed none",
+						tc.issue, healed, answered, tc.heals, tc.gone)
 				}
 				return nil
 			})
@@ -229,8 +170,6 @@ func TestAResumeTakesTheReleaseItSawWith20261111181500(t *testing.T) {
 		})
 	}
 
-	// The implementer's heal of LEGION-208 above closed the implementer's row and left the
-	// architect's, which is as stale by the anchor and is the architect's own wake to close.
 	var architectClosed *time.Time
 	if err := store.Pool().QueryRow(ctx, `select closed_at from pod_resumes where id = $1`, architectResume).Scan(&architectClosed); err != nil {
 		t.Fatalf("read the architect's resume of LEGION-208: %v", err)
@@ -239,8 +178,6 @@ func TestAResumeTakesTheReleaseItSawWith20261111181500(t *testing.T) {
 		t.Fatalf("the architect's resume of LEGION-208 was closed by the implementer's heal: a heal is one role's, and closing another role's resume costs the pod coming back for it a second start row")
 	}
 
-	// The same of the second project: a heal is one project's, and the row of another project's
-	// issue of the same key is no row of this one's.
 	var otherClosed *time.Time
 	if err := store.Pool().QueryRow(ctx, `select closed_at from pod_resumes where id = $1`, otherResume).Scan(&otherClosed); err != nil {
 		t.Fatalf("read the other project's resume of LEGION-208: %v", err)

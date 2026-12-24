@@ -1,14 +1,16 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import type { ReplyBlock } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
-/** A user author, drawn as plain text, so a quote reads `Replying to Planner` with no registry
- *  read. */
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 const planner = { id: "Planner", kind: "user" } as const;
 
 const passage: ReplyBlock = {
@@ -19,7 +21,6 @@ const passage: ReplyBlock = {
   text: "Beta.",
 };
 
-/** Waits for the quote to read `text` whole once its Markdown has rendered. */
 async function expectQuote(props: ComponentProps<typeof ReplyQuote>, text: string): Promise<void> {
   const view = render(
     <MemoryRouter>
@@ -40,12 +41,10 @@ test("a reply that names a passage quotes the passage as its author's, not the w
     { author: planner, block: passage, excerpt: "Alpha.\n\nBeta." },
     "Replying to Planner's passage — Beta."
   );
-  // Without the parent loaded the author is unknown, and the quote still names a passage.
   await expectQuote(
     { author: undefined, block: passage, excerpt: "" },
     "Replying to a passage — Beta."
   );
-  // A reply that names no block quotes its parent as before.
   await expectQuote(
     { author: planner, block: null, excerpt: "Alpha." },
     "Replying to Planner — Alpha."
@@ -70,4 +69,39 @@ test("a passage belongs to the item its node names, which can be another reply i
   expect(passageItem(passage, [root, nested])).toBe(root);
   expect(passageItem({ ...passage, node: `comment/${nested.id}#b1` }, [root, nested])).toBe(nested);
   expect(passageItem({ ...passage, node: "message/elsewhere#b1" }, [root, nested])).toBeUndefined();
+});
+
+test("a quote of a deleted parent says so in place of the parent's text", async () => {
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <ReplyQuote
+          author={planner}
+          deleted={{ at: "2026-09-09T03:00:00Z", by: { id: "Planner", kind: "user" } }}
+          excerpt="Alpha."
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain("Deleted by Planner"));
+    expect(view.container.textContent).not.toContain("Alpha.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a quote of an edited parent says so after its author, and a parent nobody edited does not", async () => {
+  await expectQuote(
+    { author: planner, edited: "2026-09-09T02:00:00Z", excerpt: "Alpha." },
+    "Replying to Planner · edited — Alpha."
+  );
+  await expectQuote(
+    { author: planner, block: passage, edited: "2026-09-09T02:00:00Z", excerpt: "" },
+    "Replying to Planner's passage · edited — Beta."
+  );
+  await expectQuote(
+    { author: planner, edited: null, excerpt: "Alpha." },
+    "Replying to Planner — Alpha."
+  );
 });

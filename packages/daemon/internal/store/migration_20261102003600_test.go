@@ -7,28 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A status row's kind used to be read from three marks in its payload, and a row carrying none of
-// them read as the ordinary kind: the defect where a kind nobody gave a rule was judged by the
-// ordinary rule in silence. The kind is a stored field now and the payload no longer names the
-// marks, so a dispatch_status row the release before this one queued would fail both the new
-// validation, which refuses a row with no kind, and its decode, which refuses fields the type no
-// longer has — and a status row that cannot run holds every later write of its issue behind it.
-// The migration gives each pending row the kind the payload names and takes the three marks away
-// in the same statement, so none is left with the old shape or an empty kind.
-//
-// Two of the shapes that release queued carry no mark at all, and the rows seeded here are those
-// it really wrote: its re-assert of its own status over one a session wrote, told by the done,
-// backlog or icebox it observes, and its own close, told by the done it writes. Read as ordinary,
-// each would be dropped by the ordinary rule at its first retry — the re-assert for being at the
-// status it exists to undo, the close for having left the workflow it is closing.
-//
-// Each migrated row is decoded here the way the outbox decodes it (record.DecodeOutboxPayload,
-// which both validates the kind and refuses an unknown field), so the row this test reads is one
-// the daemon can run. That it then runs under the rule of its own kind is held by the daemon's
-// own TestEveryStatusRowKindHasAStillWantedRule and
-// TestAMigratedStatusRowRunsUnderItsOwnRule, which this package cannot call: the daemon imports
-// the store, so a test of this package importing the daemon would be an import cycle.
 func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
+	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, store, 20261029121200)
@@ -53,9 +33,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"backlog","personHandover":true}`},
 		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: record.CloseStatusRow,
 			payload: `{"status":"done","observedStatus":"in_progress","reason":"merged"}`},
-		// A write of done observed at done matches the re-assert arm and the close arm alike. The
-		// re-assert arm is first and wins, which is right for the row main queued in that shape:
-		// its sessionStatusWrite re-asserting the daemon's own done over a session's.
 		{name: "a write that matches the re-assert arm and the close arm", issue: "LEGION-216",
 			want:    record.ReassertStatusRow,
 			payload: `{"status":"done","observedStatus":"done"}`},
@@ -88,8 +65,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
 		}
 	}
-	// The hand-over's fence is the one thing beside the kind that decides whether its row may
-	// write, so the migration must leave it where it was.
 	var tree string
 	var linger int64
 	if err := store.Pool().QueryRow(ctx,

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/peer_test.go
 //go:build linux
 
 package helper
@@ -14,11 +13,21 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func childOutlives(t *testing.T) string {
+	deadline, ok := t.Deadline()
+	if !ok {
+		return "infinity"
+	}
+	return strconv.Itoa(int((time.Until(deadline) + time.Minute + time.Second - 1) / time.Second))
+}
 
 func sleeper(t *testing.T) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.Command("sleep", childOutlives(t))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -26,10 +35,6 @@ func sleeper(t *testing.T) *exec.Cmd {
 	return cmd
 }
 
-// ompTree starts a session launcher with no session — a process whose kernel comm is `omp`, as a
-// real launcher's is: sh started through a symlink of that name — and n `sleep` children of it,
-// and returns the launcher's pid and the children's. It fails, rather than going on, when the
-// launcher's comm does not read `omp`: a test of the launcher check needs a launcher it accepts.
 func ompTree(t *testing.T, n int) (int, []int) {
 	t.Helper()
 	sh, err := exec.LookPath("sh")
@@ -40,7 +45,7 @@ func ompTree(t *testing.T, n int) (int, []int) {
 	if err := os.Symlink(sh, launcher); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(launcher, "-c", `i=0; while [ "$i" -lt "$1" ]; do sleep 30 & echo "$!"; i=$((i + 1)); done; wait`, "omp", strconv.Itoa(n))
+	cmd := exec.Command(launcher, "-c", `i=0; while [ "$i" -lt "$1" ]; do sleep "$2" & echo "$!"; i=$((i + 1)); done; wait`, "omp", strconv.Itoa(n), childOutlives(t))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -68,15 +73,8 @@ func ompTree(t *testing.T, n int) (int, []int) {
 	return cmd.Process.Pid, children
 }
 
-// TestOpenAncestorPinsAStrictAncestorOfThePeer: the helper takes as a session root only a live,
-// strict ancestor of the calling process that this same user owns and that is a session
-// launcher (its comm is `omp`). The peer here is a child of a launcher; a sibling, the peer
-// itself, pid 1 and a pid that is not there are each refused, and so is an ancestor another login
-// owns — a `login` or `sudo` above this one would otherwise be pinnable as a session root by any
-// process under it — and an ancestor that is no launcher: this test process, above the
-// launcher, stands for a tmux server or a login shell, whose whole tree a caller would otherwise
-// make one session, every session started under it later included.
 func TestOpenAncestorPinsAStrictAncestorOfThePeer(t *testing.T) {
+	t.Parallel()
 	omp, children := ompTree(t, 1)
 	sibling := sleeper(t)
 	peer, err := PinPID(children[0])
@@ -121,10 +119,8 @@ func TestOpenAncestorPinsAStrictAncestorOfThePeer(t *testing.T) {
 	}
 }
 
-// TestDescendsFromRealProcesses: descendsFrom over /proc says a child descends from its parent and
-// a process from itself, never a parent from its child or pid 1 from anything, and every one of
-// those real walks reaches root or init without an error.
 func TestDescendsFromRealProcesses(t *testing.T) {
+	t.Parallel()
 	child := sleeper(t)
 	self := os.Getpid()
 	for _, tc := range []struct {
@@ -144,6 +140,7 @@ func TestDescendsFromRealProcesses(t *testing.T) {
 }
 
 func TestStartTicksNamesOneIncarnation(t *testing.T) {
+	t.Parallel()
 	child := sleeper(t)
 	ticks, err := StartTicks(child.Process.Pid)
 	if err != nil || ticks == 0 {
@@ -155,6 +152,7 @@ func TestStartTicksNamesOneIncarnation(t *testing.T) {
 }
 
 func TestPinnedPeerReportsExit(t *testing.T) {
+	t.Parallel()
 	child := sleeper(t)
 	peer, err := PinPID(child.Process.Pid)
 	if err != nil {
@@ -164,17 +162,13 @@ func TestPinnedPeerReportsExit(t *testing.T) {
 	if got := peer.PID(); got != child.Process.Pid {
 		t.Fatalf("pinned pid %d, want %d", got, child.Process.Pid)
 	}
+	stop := make(chan struct{})
 	exited := make(chan bool, 1)
-	go func() { exited <- peer.WaitExit(nil) }()
+	go func() { exited <- peer.WaitExit(stop) }()
 	_ = child.Process.Kill()
 	_ = child.Wait()
-	select {
-	case ok := <-exited:
-		if !ok {
-			t.Fatal("WaitExit returned false for an exited process")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("WaitExit did not observe the exit within 3 s")
+	if ok := testwait.Receive(t, "WaitExit to observe the exit", exited); !ok {
+		t.Fatal("WaitExit returned false for an exited process")
 	}
 	if got := peer.PID(); got != 0 {
 		t.Fatalf("a dead pinned process must read as pid 0, got %d", got)
@@ -182,6 +176,7 @@ func TestPinnedPeerReportsExit(t *testing.T) {
 }
 
 func TestWaitExitStops(t *testing.T) {
+	t.Parallel()
 	child := sleeper(t)
 	peer, err := PinPID(child.Process.Pid)
 	if err != nil {
@@ -192,17 +187,13 @@ func TestWaitExitStops(t *testing.T) {
 	done := make(chan bool, 1)
 	go func() { done <- peer.WaitExit(stop) }()
 	close(stop)
-	select {
-	case ok := <-done:
-		if ok {
-			t.Fatal("WaitExit must return false when stopped")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("WaitExit ignored stop")
+	if ok := testwait.Receive(t, "WaitExit to return once stopped", done); ok {
+		t.Fatal("WaitExit must return false when stopped")
 	}
 }
 
 func TestPeerOfUnixConnIsTheDialer(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
@@ -230,6 +221,7 @@ func TestPeerOfUnixConnIsTheDialer(t *testing.T) {
 }
 
 func TestCallRoundTrip(t *testing.T) {
+	t.Parallel()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {

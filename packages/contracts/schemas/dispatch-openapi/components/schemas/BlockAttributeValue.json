@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "value": {
+      "description": "the value as the block's opening line writes it, unescaped and unquoted, as a JSON string; a minutes attribute's value is the whole number of minutes it holds, as a JSON number",
+      "type": [
+        "string",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "value",
+    "kind"
+  ],
+  "type": "object"
+}

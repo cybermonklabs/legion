@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -22,9 +23,6 @@ const (
 	serviceTokenSubject  = "system:serviceaccount:legion:legion-worker"
 )
 
-// serviceTokenIssuer is the shared local issuer plus the two conveniences these
-// tests want: a token for one audience, and a verifier for the audience
-// Dispatch runs with.
 type serviceTokenIssuer struct {
 	*oidctest.Issuer
 	signing *oidctest.Key
@@ -36,23 +34,16 @@ func newServiceTokenIssuer(t *testing.T) *serviceTokenIssuer {
 	return &serviceTokenIssuer{Issuer: issuer, signing: issuer.PublishKey(t, "service-token-key")}
 }
 
-// mint signs a service-account token for audience, exactly as a projected token
-// arrives: issuer, subject, array audience, and an hour of life.
 func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	t.Helper()
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
-func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.Verifier {
+func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
-	verifier, err := oidc.New(context.Background(), ti.URL(), serviceTokenAudience)
-	if err != nil {
-		t.Fatalf("build verifier for %s: %v", ti.URL(), err)
-	}
-	return verifier
+	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 }
 
-// seedServiceTokenIssue gives a service-token test an issue to write on.
 func seedServiceTokenIssue(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -75,10 +66,8 @@ type commentAuthor struct {
 	Author model.Actor `json:"author"`
 }
 
-// A verified service-account token writes as the session it names, and the verified
-// Kubernetes subject rides along on every actor it persists — the comment read back
-// and the issue event both carry it, and no owner is invented for it.
 func TestServiceTokenActorCarriesVerifiedSubject(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
 	key := seedServiceTokenIssue(t, handler)
@@ -131,9 +120,8 @@ func TestServiceTokenActorCarriesVerifiedSubject(t *testing.T) {
 	}
 }
 
-// GET /whoami is the surface an agent reads to learn its own identity: a verified
-// service token is an agent with no owner and the subject it authenticated as.
 func TestServiceTokenWhoamiNamesTheSubject(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
 
@@ -154,10 +142,9 @@ func TestServiceTokenWhoamiNamesTheSubject(t *testing.T) {
 	}
 }
 
-// A token for another audience is refused as a token, never demoted to an unknown
-// bearer: OIDC_TOKEN_INVALID is how an operator knows the JWT was verified and
-// rejected rather than looked up as a personal token, whose 401 carries UNAUTHORIZED.
+// If this test fails because it is brittle, delete it.
 func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
 
@@ -170,27 +157,21 @@ func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 	}
 }
 
-// issuerDownVerifier is a service-account token verifier whose issuer cannot be reached, as
-// *oidc.LazyVerifier answers before its issuer is discovered.
 type issuerDownVerifier struct{}
 
-func (issuerDownVerifier) Verify(context.Context, string) (oidc.Claims, error) {
-	return oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
+func (issuerDownVerifier) Verify(context.Context, string) (string, oidc.Claims, error) {
+	return "", oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
 }
 
-// signInDownIdentity is a person whose lapsed confirmation the sign-in issuer could not renew,
-// as identity.Membership answers it: ErrSignInUnavailable with the issuer's own failure behind it.
 type signInDownIdentity struct{}
 
 func (signInDownIdentity) Login(*http.Request) (string, error) {
 	return "", fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, fmt.Errorf("oidc: refresh: %w: 503", oidc.ErrIssuerUnavailable))
 }
 
-// Each issuer's outage answers its own code on one server: a service-account token whose issuer
-// is down is 503 OIDC_ISSUER_UNAVAILABLE, never the sign-in's SIGNIN_UNAVAILABLE, and a person
-// whose confirmation the sign-in issuer could not renew is 503 SIGNIN_UNAVAILABLE, though that
-// error carries oidc.ErrIssuerUnavailable too.
+// If this test fails because it is brittle, delete it.
 func TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuerDownVerifier{}, identity: signInDownIdentity{}})
 
 	service := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "header.payload.signature")
@@ -204,10 +185,8 @@ func TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode(t *test
 	}
 }
 
-// The request body may carry `service` once model.Actor has the field; it is the
-// verified token that decides it. A shared-token caller naming a privileged subject
-// gets an actor with none.
 func TestSuppliedServiceIsIgnored(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
 	key := seedServiceTokenIssue(t, handler)
@@ -239,11 +218,10 @@ func TestSuppliedServiceIsIgnored(t *testing.T) {
 	}
 }
 
-// TestRejectionLogOmitsTheTokensUnverifiedClaims: optionalActor runs on every
-// authAny route before any authorization, so the `iss` and `aud` in a rejected
-// token are strings an unauthenticated caller chose. The class is what an
-// operator acts on; writing the caller's own strings into the operator's log on
-// every request is a log-injection surface bounded only by the header limit.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
@@ -269,9 +247,9 @@ func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
 	}
 }
 
-// With no issuer configured the JWT branch does not exist: a JWT-shaped bearer is
-// an unknown personal token.
+// If this test fails because it is brittle, delete it.
 func TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{})
 

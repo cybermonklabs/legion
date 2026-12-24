@@ -1,8 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's runtime.kubernetes.setup checks: the shared runtime starts every
-// role through a setup command, and a setup failure prevents the agent from starting. The rig is
-// live_test.go.
 package sandbox
 
 import (
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
-// setup-ran: the root's first setup record witnesses the same checks `awaitRunning` applies to
-// every successful role launch in this run.
 func (r *liveRig) checkSetupRan() error {
 	root := r.claim("root")
 	if err := r.ensureRunning(root); err != nil {
@@ -30,9 +25,6 @@ func (r *liveRig) checkSetupRan() error {
 	return r.checkSetupRecord(root)
 }
 
-// checkSetupRecord proves c's current setup ran before its current stub agent. awaitRunning calls
-// it after every successful launch or resume, so the proof covers every role the rig
-// starts, including each separately provisioned issue pod, instead of only the root architect.
 func (r *liveRig) checkSetupRecord(c *liveClaim) error {
 	out, err := r.exec(c, "cat", "--", c.marker)
 	if err != nil {
@@ -67,7 +59,6 @@ func (r *liveRig) checkSetupRecord(c *liveClaim) error {
 	if err := setupGitProblem(setup); err != nil {
 		return err
 	}
-	// The directory the ls-remote calls ran in is the setup's own, made fresh and removed on exit.
 	if left, err := r.exec(c, "sh", "-c", `if [ -e "$1" ]; then echo present; else echo absent; fi`, "gone", setup.gitFrom); err != nil {
 		return err
 	} else if left != "absent" {
@@ -113,17 +104,12 @@ func (r *liveRig) checkSetupRecord(c *liveClaim) error {
 	return nil
 }
 
-// setup-negative: a second runtime from the run's Options replaces setup with an argv that exits
-// 7. Its launcher resolves through the shared listener only for this throwaway Sandbox, so the
-// primary runtime's live role connections stay with their own runtime. A shim hello precedes its
-// child spawn by design; the absence of the stub marker and the launcher-reported exit prove that
-// the agent itself never started.
 func (r *liveRig) checkSetupNegative() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
 	}
 	c := r.claim("setup-negative")
-	r.mapRepository(r.env.repo)
+	r.cacheRepository(r.env.repo)
 	name := SandboxName(c.token)
 	if err := r.recordSandbox(name); err != nil {
 		return err
@@ -195,7 +181,6 @@ func (r *liveRig) checkSetupNegative() error {
 	}
 	note("runtime", "failing setup's shim registered generation %d, then %s — %s", reg.gen, last.Kind, oneLine(last.Detail))
 
-	// The roles container's log carries every role's lines, each prefixed with its role.
 	line := string(c.role) + ": legion setup: runtime.kubernetes.setup exited 7; not starting Oh My Pi"
 	log, err := r.kubectl("logs", name, "-c", runtime.IssuePodContainer)
 	if err != nil {
@@ -227,8 +212,6 @@ func (r *liveRig) checkSetupNegative() error {
 	return nil
 }
 
-// rolesContainerSettings are the user and working directory of an issue pod's one container, which
-// every role's agent runs as and starts in.
 func rolesContainerSettings(pod *corev1.Pod) (uid, workingDir string, err error) {
 	var container *corev1.Container
 	for i := range pod.Spec.Containers {

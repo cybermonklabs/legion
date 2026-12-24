@@ -1,14 +1,13 @@
 package bytelru
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
+	"runtime"
 	"testing"
 )
 
-// The count the cache keeps is the bytes the list actually holds, and it never passes the limit,
-// however many values of however many sizes are handed to it. The sizes below are the dashboard
-// assets' (routes/assets_test.go): a whole 8 MiB object, a byte, and several that fit a 64 MiB
-// cache unevenly, so eviction runs with the list in every shape.
 func TestTheCacheCountsWhatItHoldsAndNeverPassesItsLimit(t *testing.T) {
 	const limit int64 = 64 << 20
 	cache := New[string, []byte](limit)
@@ -28,7 +27,6 @@ func TestTheCacheCountsWhatItHoldsAndNeverPassesItsLimit(t *testing.T) {
 	}
 }
 
-// The value evicted is the one used least recently, and a read counts as a use.
 func TestTheCacheEvictsTheValueUsedLeastRecently(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("first", make([]byte, 32))
@@ -51,7 +49,6 @@ func TestTheCacheEvictsTheValueUsedLeastRecently(t *testing.T) {
 	}
 }
 
-// A value larger than the whole cache is never kept, and nothing already held is dropped for it.
 func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("kept", make([]byte, 32))
@@ -64,7 +61,6 @@ func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 	}
 }
 
-// A key already held is marked used again rather than counted twice.
 func TestPuttingAKeyTwiceCountsItOnce(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("same", make([]byte, 32))
@@ -77,11 +73,6 @@ func TestPuttingAKeyTwiceCountsItOnce(t *testing.T) {
 	}
 }
 
-// An entry is charged the size its caller gives it rather than the length of its value, and what
-// it is charged is what the cache counts, what it evicts by and what it gives back. This is the
-// cache a list answer of three bytes kept under a key of a megabyte goes in (api/list_answers.go):
-// counted by its value alone, a flood of them would fill the process's memory under a cache that
-// believed it held nothing.
 func TestTheCacheChargesAnEntryTheSizeItIsGiven(t *testing.T) {
 	const limit int64 = 64 << 10
 	const charged = limit / 8
@@ -112,8 +103,6 @@ func TestTheCacheChargesAnEntryTheSizeItIsGiven(t *testing.T) {
 	}
 }
 
-// An entry charged more than the whole cache is never kept, however short its value, and nothing
-// already held is dropped for it.
 func TestTheCacheKeepsNoEntryChargedMoreThanItself(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("kept", make([]byte, 32))
@@ -126,12 +115,50 @@ func TestTheCacheKeepsNoEntryChargedMoreThanItself(t *testing.T) {
 	}
 }
 
-// A charge under the value's own bytes is read as those bytes: the limit bounds the values the
-// cache holds whatever a caller counts.
 func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.PutSize("understated", make([]byte, 32), 1)
 	if held := cache.Held(); held != 32 {
 		t.Errorf("a 32-byte value charged 1 byte counts %d, want its own 32", held)
+	}
+}
+
+func TestAnEntryCostsNoMoreHeapAfterTheCacheTurnsOverForLong(t *testing.T) {
+	type key struct {
+		sum  [sha256.Size]byte
+		mode int
+	}
+	const charged = 256
+	const entries = 30_000
+	live := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	value := []byte{1}
+	before := live()
+	cache := New[key, []byte](entries * charged)
+	put := func(number int) {
+		var k key
+		binary.LittleEndian.PutUint64(k.sum[:], uint64(number))
+		k.sum = sha256.Sum256(k.sum[:8])
+		cache.PutSize(k, value, charged)
+	}
+	for number := range entries {
+		put(number)
+	}
+	full := live() - before
+	for number := entries; number < 41*entries; number++ {
+		put(number)
+	}
+	turned := live() - before
+	runtime.KeepAlive(cache)
+	t.Logf("%d entries hold %.1f bytes each when the cache is first full and %.1f after it has turned over 40 times",
+		entries, float64(full)/entries, float64(turned)/entries)
+	if grown := turned - full; grown > 64*entries {
+		t.Errorf("after 40 turnovers the cache's %d entries hold %d bytes more than when it was first full, %.1f an entry, want at most 64 an entry: its map grows the longer it evicts",
+			entries, grown, float64(grown)/entries)
 	}
 }

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// colorRunner runs every command through runner under a jj user configuration that colors all
-// output, as an operator's `ui.color = "always"` does.
 type colorRunner struct {
 	Runner
 	config string
@@ -33,11 +31,8 @@ func (r *colorRunner) Run(ctx context.Context, command Command) (Result, error) 
 	return r.Runner.Run(ctx, command)
 }
 
-// Every jj read provisioning and removal parse runs uncolored, whatever the jj configuration
-// asks: a commit id wrapped in color codes is not a commit id. Under `ui.color = "always"` the
-// issue's workspace is provisioned, removed, and provisioned again at its bookmark, and the second
-// provisioning writes no jj setting the first one already wrote.
 func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
+	t.Parallel()
 	local := newLocalRunner(t)
 	run := newColorRunner(t, local)
 	req := provisionRequest(t)
@@ -45,6 +40,7 @@ func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first provision: %v", err)
 	}
+	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	commit := strings.TrimSpace(runSetup(t, first.Clone, "jj", "log", "-r", first.Bookmark, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "--color=never"))
 	if err := Remove(context.Background(), run, first, nil); err != nil {
 		t.Fatalf("remove: %v", err)
@@ -64,8 +60,6 @@ func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	}
 }
 
-// pendingRunner changes a file in the shared clone's own working copy before every command once
-// the clone exists, so any command that snapshots that working copy records an operation.
 type pendingRunner struct {
 	*recordingRunner
 	clone string
@@ -82,11 +76,8 @@ func (r *pendingRunner) Run(ctx context.Context, command Command) (Result, error
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// Nothing provisioning or removal runs on the shared clone snapshots its working copy but `jj
-// workspace add`, which jj refuses --ignore-working-copy on: over a provision, remove and
-// provision again, with a change pending in the clone before every command, the clone's log holds
-// exactly one snapshot per add.
 func TestProvisioningSnapshotsTheSharedCloneOnlyInWorkspaceAdd(t *testing.T) {
+	t.Parallel()
 	req := provisionRequest(t)
 	location, err := Location(req.StateDir, req.Repo, req.Issue)
 	if err != nil {
@@ -117,24 +108,13 @@ func TestProvisioningSnapshotsTheSharedCloneOnlyInWorkspaceAdd(t *testing.T) {
 	}
 }
 
-// Provisioning from a feed, as `workspace-init provision` does in a pod, marks origin as gh's
-// default repository in the shared clone (configureCloneDefaultRepository) and turns git's
-// ambiguous-ref warning off there (configureCloneReads): the clone and the issue's workspace each
-// read one gh-resolved line, `remote.origin.gh-resolved base`, and core.warnAmbiguousRefs as
-// false. The feed is left as Fetch wrote it: it reads no core.warnAmbiguousRefs, and the next
-// Fetch keeps it, since its configuration still holds only feedConfigKeys, which name neither key.
-func TestProvisionFromAFeedMarksOriginAndTurnsOffTheAmbiguousRefWarningLeavingTheFeedAlone(t *testing.T) {
+func TestProvisionMarksOriginAndTurnsOffTheAmbiguousRefWarning(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
-	fetch := fetchRequest(t)
-	first, err := Fetch(context.Background(), run, fetch)
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
 	request := provisionRequest(t)
-	request.Source = FromFeed(fetch.Feed)
 	working, err := Provision(context.Background(), run, request)
 	if err != nil {
-		t.Fatalf("provision from the feed: %v", err)
+		t.Fatalf("Provision: %v", err)
 	}
 	for _, place := range []struct{ name, dir string }{
 		{"the shared clone", working.Clone},
@@ -147,23 +127,73 @@ func TestProvisionFromAFeedMarksOriginAndTurnsOffTheAmbiguousRefWarningLeavingTh
 			t.Errorf("%s %s reads its gh-resolved lines as %q (exit %d), want origin's base alone", place.name, place.dir, output, code)
 		}
 	}
-	// git exits 1, printing nothing, for a key no configuration sets.
-	if output, code := gitConfigRead(t, first.Feed, "--git-dir="+first.Feed, "config", "--get", "core.warnAmbiguousRefs"); output != "" || code != 1 {
-		t.Errorf("the feed %s reads core.warnAmbiguousRefs as %q (exit %d), want nothing and exit 1", first.Feed, output, code)
-	}
-	// Fetch removes a feed whose configuration holds a key outside feedConfigKeys and clones it
-	// again whole, so a kept feed is one that passed the check.
-	again, err := Fetch(context.Background(), run, fetch)
-	if err != nil {
-		t.Fatalf("Fetch after provisioning: %v", err)
-	}
-	if again.Cloned {
-		t.Errorf("Fetch after provisioning reported %+v: it cloned the feed again whole, want the feed kept", again)
-	}
 }
 
-// gitConfigRead runs `git <args>` in dir under the fixtures' environment and returns what it
-// printed and its exit code. A git that could not run fails the test.
+func TestProvisionKeepsTmuxCloneMaintenance(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	request := provisionRequest(t)
+	working, err := Provision(t.Context(), run, request)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	read := func() {
+		t.Helper()
+		for _, dir := range []string{working.Clone, working.Dir} {
+			for _, setting := range [][2]string{{"gc.auto", "1"}, {"maintenance.auto", "true"}} {
+				if output, code := gitConfigRead(t, dir, "config", "--show-scope", "--get-all", setting[0]); output != "local\t"+setting[1]+"\nlocal\t"+setting[1]+"\n" || code != 0 {
+					t.Errorf("git in %s reads %s as %q (exit %d), want both existing local values %s", dir, setting[0], output, code, setting[1])
+				}
+			}
+		}
+	}
+	for _, setting := range noAutoMaintenance {
+		if output, code := gitConfigRead(t, working.Clone, "config", "--local", "--get-all", setting[0]); output != "" || code != 1 {
+			t.Errorf("a fresh tmux clone reads %s as %q (exit %d), want no local setting", setting[0], output, code)
+		}
+	}
+	for _, setting := range [][2]string{{"gc.auto", "1"}, {"maintenance.auto", "true"}} {
+		runSetup(t, working.Clone, "git", "config", "--replace-all", setting[0], setting[1])
+		runSetup(t, working.Clone, "git", "config", "--add", setting[0], setting[1])
+	}
+	if _, err := Provision(t.Context(), run, request); err != nil {
+		t.Fatalf("provision the existing clone again: %v", err)
+	}
+	read()
+}
+
+var packWindows = [][2]string{
+	{"core.packedGitWindowSize", "32m"},
+	{"core.packedGitLimit", "256m"},
+	{"pack.windowMemory", "64m"},
+	{"core.deltaBaseCacheLimit", "64m"},
+}
+
+func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	request := provisionRequest(t)
+	readsAll := func(t *testing.T, working Workspace) {
+		t.Helper()
+		for _, setting := range packWindows {
+			if output, code := gitConfigRead(t, working.Dir, "config", "--show-scope", "--get", setting[0]); output != "local\t"+setting[1]+"\n" || code != 0 {
+				t.Errorf("the issue's workspace %s reads %s as %q (exit %d), want %s from the clone's own configuration", working.Dir, setting[0], output, code, setting[1])
+			}
+		}
+	}
+	working, err := Provision(context.Background(), run, request)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	readsAll(t, working)
+	runSetup(t, working.Clone, "git", "--git-dir="+filepath.Join(working.Clone, ".git"), "config", "core.packedGitLimit", "32g")
+	again, err := Provision(context.Background(), run, request)
+	if err != nil {
+		t.Fatalf("provision again: %v", err)
+	}
+	readsAll(t, again)
+}
+
 func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 	t.Helper()
 	output, err := fixturegit.Runner{TB: t, Env: setupEnvironment()}.Try(dir, append([]string{"git"}, args...)...)
@@ -177,50 +207,26 @@ func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 	return output, 0
 }
 
-// Every provision marks origin as gh's default repository in the shared clone
-// (configureCloneDefaultRepository), on both runtimes' paths: from GitHub, as the tmux daemon
-// does, and from a pod's feed, as `workspace-init provision` does, whose first provision
-// TestProvisionFromAFeedMarksOriginAndTurnsOffTheAmbiguousRefWarningLeavingTheFeedAlone reads.
-// The clone and the issue's workspace each read one gh-resolved line, `remote.origin.gh-resolved
-// base`. A clone that already holds a marker, here the one `gh repo fork --remote` leaves on the
-// remote it renames origin to, keeps it at its next provision and gets no origin line beside it.
 func TestProvisionMarksOriginAsGhsDefaultRepository(t *testing.T) {
-	// readsOnly fails the test unless the shared clone and the issue's workspace each print the
-	// one line want from `git config --get-regexp '^remote\..*\.gh-resolved$'`, the read gh makes
-	// of every remote's default marker (cli/cli git/client.go, populateResolvedRemotes). git exits
-	// 1, printing nothing, where no key matches.
-	readsOnly := func(t *testing.T, working Workspace, want string) {
-		t.Helper()
-		for _, place := range []struct{ name, dir string }{
-			{"the shared clone", working.Clone},
-			{"the issue's workspace", working.Dir},
-		} {
-			if output, code := gitConfigRead(t, place.dir, "config", "--get-regexp", `^remote\..*\.gh-resolved$`); output != want || code != 0 {
-				t.Errorf("%s %s reads its gh-resolved lines as %q (exit %d), want %q", place.name, place.dir, output, code, want)
-			}
+	t.Parallel()
+	run := newLocalRunner(t)
+	request := provisionRequest(t)
+	working, err := Provision(context.Background(), run, request)
+	if err != nil {
+		t.Fatalf("first provision: %v", err)
+	}
+	runSetup(t, working.Clone, "git", "config", "--unset", "remote.origin.gh-resolved")
+	runSetup(t, working.Clone, "git", "config", "remote.upstream.gh-resolved", "base")
+	if _, err := Provision(context.Background(), run, request); err != nil {
+		t.Fatalf("provision the existing workspace: %v", err)
+	}
+	const want = "remote.upstream.gh-resolved base\n"
+	for _, place := range []struct{ name, dir string }{
+		{"the shared clone", working.Clone},
+		{"the issue's workspace", working.Dir},
+	} {
+		if output, code := gitConfigRead(t, place.dir, "config", "--get-regexp", `^remote\..*\.gh-resolved$`); output != want || code != 0 {
+			t.Errorf("%s %s reads its gh-resolved lines as %q (exit %d), want %q", place.name, place.dir, output, code, want)
 		}
 	}
-	const marked = "remote.origin.gh-resolved base\n"
-	t.Run("from GitHub", func(t *testing.T) {
-		run := newLocalRunner(t)
-		working, err := Provision(context.Background(), run, provisionRequest(t))
-		if err != nil {
-			t.Fatalf("provision from GitHub: %v", err)
-		}
-		readsOnly(t, working, marked)
-	})
-	t.Run("over a marker the clone holds", func(t *testing.T) {
-		run := newLocalRunner(t)
-		request := feedRequest(t, run, provisionRequest(t))
-		working, err := Provision(context.Background(), run, request)
-		if err != nil {
-			t.Fatalf("first provision: %v", err)
-		}
-		runSetup(t, working.Clone, "git", "config", "--unset", "remote.origin.gh-resolved")
-		runSetup(t, working.Clone, "git", "config", "remote.upstream.gh-resolved", "base")
-		if _, err := Provision(context.Background(), run, request); err != nil {
-			t.Fatalf("provision the existing workspace: %v", err)
-		}
-		readsOnly(t, working, "remote.upstream.gh-resolved base\n")
-	})
 }

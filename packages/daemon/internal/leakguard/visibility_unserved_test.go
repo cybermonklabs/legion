@@ -12,27 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// ghAnswers is a stand-in gh whose every call appends a line to the file reads names, prints
-// lines to standard error and exits with exit: what `legion gh` does when it refuses a call before
-// any gh runs.
 func ghAnswers(reads string, exit int, lines ...string) string {
 	return "echo read >> " + shQuote(reads) + "\n" + printsToStderr(lines...) + fmt.Sprintf("exit %d\n", exit)
 }
 
-// A push to a repository of an owner the project does not serve: `legion gh` refuses the guard's
-// REST read, exit 2, because the gh bundle holds no directory for the owner, and so holds no token
-// that could read the repository. The guard then reads the visibility with git's ls-remote and no
-// credential, once, as it does for a spent rate limit: the credential helper, the extra headers
-// and http.proactiveAuth emptied after the package's pins, GIT_TERMINAL_PROMPT=0, and an empty
-// HOME. Where ls-remote lists the repository's refs, the repository is public and the push goes
-// on to the scan, which refuses this one's ref name. Where GitHub asks ls-remote for a credential,
-// as it does for a private repository and for a name no repository has, and where ls-remote
-// fails another way, the push is refused as a setup failure naming both reads. gh is asked once,
-// and never through GraphQL, and curl never runs: the guard makes no REST read with no credential,
-// whose budget every reader of GitHub from the address shares (readUnservedOwner).
 func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *testing.T) {
-	// owners is the bundle LEGION_GH_OWNERS_DIR names. Nothing reads it: Guard.unservedOwner
-	// compares that name, as text, with the one in `legion gh`'s refusal.
+	t.Parallel()
 	const owners = "/var/run/invented/gh"
 	scanned := func(t *testing.T, err error, sources []VisibilitySource) {
 		t.Helper()
@@ -57,10 +42,8 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// git is what the stand-in git does after it records its call.
-		git string
-		// check reads the push's answer and the sources the guard reported.
+		name  string
+		git   string
 		check func(t *testing.T, err error, sources []VisibilitySource)
 	}{
 		{name: "ls-remote lists the refs", git: answersTheRefs, check: scanned},
@@ -77,20 +60,16 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 			var sources []VisibilitySource
 			guard := New(Options{
 				Check:        leakguardtest.Write(t, t.TempDir(), passes),
+				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-				Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+owners),
+				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+owners)),
 			})
-			// The guard's curl is the stand-in, where the guard would otherwise run curlProgram:
-			// with curlProgram, a curl read would run a curl this test never counts, and the
-			// assertion below that curl never runs could not fail.
 			guard.curl = filepath.Join(bin, "curl")
-			// A ref the push deletes, named for a host the rules refuse: its name is the push's one
-			// record, so a scan refuses the push and no scan passes it, and no git reads a commit.
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     t.TempDir(),
 				Remote:  "origin",
 				URL:     theURL,
-				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + theHost, RemoteSHA: noSHA}},
+				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + leakguardtest.RulesHost, RemoteSHA: noSHA}},
 			})
 			tc.check(t, err, sources)
 			if got := countLines(t, reads); got != 1 {
@@ -117,34 +96,21 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 	}
 }
 
-// Only `legion gh`'s refusal of the repository's owner sends the read to ls-remote: exit 2, and
-// that one line for the owner of the repository read, lowercased as `legion gh` names it, and for
-// the bundle LEGION_GH_OWNERS_DIR names. An owner spelled in capitals is read with no credential
-// at the URL as it was spelled. Every other answer is refused, and git never runs, although the
-// stand-in git would answer public: another refusal of `legion gh`; the line for another owner,
-// for another bundle, under another exit status, beside another line or with no `legion gh: ` in
-// front; the refusal of a configured rename whose new owner the bundle holds no directory for,
-// which holds these words inside a longer line; the line where the guard's environment names no
-// bundle at all, each of these the setup failure it was; and GitHub's own 404 through gh, which
-// the refusal tells as GitHub's answer for the repository.
 func TestOnlyLegionGhsRefusalOfTheOwnerIsReadWithNoCredential(t *testing.T) {
+	t.Parallel()
 	const owners = "/var/run/invented/gh"
 	theRefusal := ownerNotServedLine("invented-org", owners)
 	renameRefusal := "legion gh: the configured rename invented-org/invented-repo -> moved-org/invented-repo serves invented-org/invented-repo " +
 		"from moved-org's gh directory, and " + (&OwnerNotServedError{Owner: "moved-org", OwnersDir: owners}).Error() +
 		"; GitHub holds the repository under the name it moved to, so no other token of this bundle reaches it"
-	notFound := []string{"HTTP/2.0 404 Not Found", "", `{"message":"Not Found","status":"404"}`, "gh: Not Found (HTTP 404)"}
+	notFound := printsResponse("HTTP/2.0 404 Not Found", nil, `{"message":"Not Found","status":"404"}`)
 	for _, tc := range []struct {
-		name string
-		// slug is the repository read, theRepo where it is empty; exit and lines are what the
-		// stand-in gh exits with and prints; env is what the guard's environment holds beyond the
-		// test's own, LEGION_GH_OWNERS_DIR=owners where it is nil.
-		slug  string
-		exit  int
-		lines []string
-		env   []string
-		// public is whether the read answers public through ls-remote; a read that does not fails
-		// saying `gh api repos/<slug> <fails>`, or says where it is set.
+		name   string
+		slug   string
+		exit   int
+		stdout string
+		lines  []string
+		env    []string
 		public bool
 		fails  string
 		says   string
@@ -169,7 +135,7 @@ func TestOnlyLegionGhsRefusalOfTheOwnerIsReadWithNoCredential(t *testing.T) {
 			name: "the refusal of a configured rename whose new owner has no directory", exit: 2,
 			lines: []string{renameRefusal}, fails: "exited 2: " + renameRefusal,
 		},
-		{name: "GitHub's own 404", exit: 1, lines: notFound, says: "GitHub answers 404 for " + maskPath(theRepo)},
+		{name: "GitHub's own 404", exit: 1, stdout: notFound, lines: []string{"gh: Not Found (HTTP 404)"}, says: "GitHub answers 404 for " + theRepo},
 		{name: "the refusal where no bundle is named", exit: 2, lines: []string{theRefusal}, env: []string{"LEGION_GH_OWNERS_DIR="}, fails: "exited 2: " + theRefusal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,10 +146,11 @@ func TestOnlyLegionGhsRefusalOfTheOwnerIsReadWithNoCredential(t *testing.T) {
 			}
 			bin, records := t.TempDir(), t.TempDir()
 			reads, record := filepath.Join(records, "reads"), filepath.Join(records, "git")
-			writeProgram(t, bin, "gh", ghAnswers(reads, tc.exit, tc.lines...))
+			writeProgram(t, bin, "gh", tc.stdout+ghAnswers(reads, tc.exit, tc.lines...))
 			writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
 			visibility, err := New(Options{
-				Env: append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), env...),
+				RoleState: t.TempDir(),
+				Env:       append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), env...),
 			}).Visibility(bound(t), slug)
 			calls := readCalls(t, record)
 			if tc.public {
@@ -209,9 +176,8 @@ func TestOnlyLegionGhsRefusalOfTheOwnerIsReadWithNoCredential(t *testing.T) {
 	}
 }
 
-// A push to a repository of an owner the project serves is read as before: gh's REST read answers
-// it with the repository's token, its public is scanned and its private is not, and git never runs.
 func TestTheVisibilityOfAnOwnerLegionGhServesIsReadAsBefore(t *testing.T) {
+	t.Parallel()
 	for _, visibility := range []Visibility{Public, Private} {
 		t.Run(string(visibility), func(t *testing.T) {
 			bin, records := t.TempDir(), t.TempDir()
@@ -222,14 +188,15 @@ func TestTheVisibilityOfAnOwnerLegionGhServesIsReadAsBefore(t *testing.T) {
 			var sources []VisibilitySource
 			guard := New(Options{
 				Check:        leakguardtest.Write(t, t.TempDir(), passes),
+				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-				Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+t.TempDir()),
+				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+t.TempDir())),
 			})
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     t.TempDir(),
 				Remote:  "origin",
 				URL:     theURL,
-				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + theHost, RemoteSHA: noSHA}},
+				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + leakguardtest.RulesHost, RemoteSHA: noSHA}},
 			})
 			if visibility == Public {
 				if refused := refusal(t, err); refused.By != byRules {

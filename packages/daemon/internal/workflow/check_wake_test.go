@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// checkWakeRows is issue's check_wake rows, oldest first, with the wake each carries.
 func checkWakeRows(t *testing.T, pool *pgxpool.Pool, issue string) []outboxRow {
 	t.Helper()
 	return issueOutboxOf(t, pool, issue, "check_wake")
 }
 
-// decodeWake is the wake a check_wake row carries.
 func decodeWake(t *testing.T, row outboxRow) record.CheckWakeDue {
 	t.Helper()
 	var due record.CheckWakeDue
@@ -32,7 +30,6 @@ func decodeWake(t *testing.T, row outboxRow) record.CheckWakeDue {
 	return due
 }
 
-// onlyWake is the one check_wake row issue has, failing the test where it has another count.
 func onlyWake(t *testing.T, pool *pgxpool.Pool, issue string) outboxRow {
 	t.Helper()
 	rows := checkWakeRows(t, pool, issue)
@@ -42,13 +39,8 @@ func onlyWake(t *testing.T, pool *pgxpool.Pool, issue string) outboxRow {
 	return rows[0]
 }
 
-// The checking agent names its own next look: a pending report carries the time, the check
-// records it, and one check_wake row is due at that moment and at no earlier one — the only other
-// row that could start a look is the check's own bound, two days out. The look ends as every
-// pending does: the tester suspended with its session kept and the issue's pod released
-// (issue_suspend). When the row's fact arrives the next look starts, woken by what the report
-// said. A wake three hours out and one an hour out each start their look at their own time.
 func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T) {
+	t.Parallel()
 	for _, ahead := range []time.Duration{3 * time.Hour, time.Hour} {
 		t.Run(ahead.String(), func(t *testing.T) {
 			rig := childCheckRig(t)
@@ -73,11 +65,11 @@ func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T)
 				t.Fatalf("check_bound rows = %+v, want the check's own bound, due after the named wake: nothing starts a look before it", bounds)
 			}
 			suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
-			if len(suspends) != 1 || suspends[0].Role != claim.RoleTester {
-				t.Fatalf("suspend rows = %+v, want the tester's alone, its session kept", suspends)
+			if len(suspends) != 0 {
+				t.Fatalf("suspend rows = %+v, want none: an inter-look wait stays messageable", suspends)
 			}
-			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 {
-				t.Fatalf("issue suspensions = %+v, want the one that releases the issue's pod", got)
+			if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
+				t.Fatalf("issue suspensions = %+v, want none: ordinary idle release decides the pod", got)
 			}
 
 			rig.clock.now = wake
@@ -98,10 +90,8 @@ func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T)
 	}
 }
 
-// A wake at or past the check's own bound names no row at all and leaves the record with none:
-// the bound row already stands and starts the check's last look, and a wake row beside it would
-// start an ordinary look after the last one.
 func TestAWakeAtOrPastTheBoundNamesNoRowAndTheBoundStartsTheLastLook(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   time.Time
@@ -132,10 +122,8 @@ func TestAWakeAtOrPastTheBoundNamesNoRowAndTheBoundStartsTheLastLook(t *testing.
 	}
 }
 
-// A wake under a minute out is moved to the floor: a look costs a pod launch and an agent turn,
-// so a report naming its own moment, or one already past, starts its next look a minute after the
-// report and no sooner.
 func TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   time.Time
@@ -166,11 +154,8 @@ func TestAWakeUnderAMinuteOutStartsTheNextLookAMinuteAfterTheReport(t *testing.T
 	}
 }
 
-// A look nobody reported — its bound came due, the outbox met an operator's hold on its start, or
-// the checking role's claim failed in it — names the next look a look bound out, with the retry
-// as its reason, and that row starts it. Nothing else would: no boot and no deploy event reads
-// production.
 func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		end  intake.Fact
@@ -212,9 +197,8 @@ func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) 
 	}
 }
 
-// The same three ends on the check's last look close the check as not run, as a pending of that
-// look does: no look follows the bound's, so no wake is named and no row is left behind.
 func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		end  intake.Fact
@@ -249,14 +233,10 @@ func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
 	}
 }
 
-// A pending on an issue back in the workflow — a root reopened inside its linger, whose
-// implementer works the new run — names the wake and suspends nobody: the claims and the pod are
-// the run's. The row, finding the issue in a phase when it comes due, starts no look and is
-// queued again a look bound later rather than dropped, so a check whose issue re-entered the
-// workflow and closed again on the same merge still holds its agent's wake.
 func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *testing.T) {
+	t.Parallel()
 	rig := rootCheckRig(t)
-	if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
+	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
 		t.Fatal(err)
 	}
 	suspends := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend"))
@@ -298,11 +278,8 @@ func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *test
 	}
 }
 
-// A wake row with no look to start changes nothing and is not queued again: a check closed since,
-// a check a later merge of the same issue replaced (its look 1 is not this row's), a row of a look
-// the check has left, and a row whose look is already open. Without these the queue a running
-// issue's wake takes would make an orphan row immortal.
 func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("a closed check", func(t *testing.T) {
 		rig := childCheckRig(t)
 		rig.apply("pass", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "driven in production"})
@@ -322,6 +299,7 @@ func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 			})
 		})
 		rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+		rig.closeChild()
 		rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge",
 			WakeAt: new(checkOpened.Add(time.Hour))})
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: first, Reason: "the first check's wake"})
@@ -336,15 +314,11 @@ func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 		if check := productionCheck(t, rig.pool, "LEGION-209"); check.Looks != 2 || !check.LookOpen {
 			t.Fatalf("the check at its bound = %+v, want look 2 open", check)
 		}
-		// Look 1's own wake row, left over when the bound started look 2.
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Reason: "the agent's own wake"})
-		// And a row of the look the check stands at, which is already open.
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 2, OpenedAt: checkOpened, Reason: "the agent's own wake"})
 	})
 }
 
-// assertWakeStartsNothing applies due to issue and holds the record to what it was: no look
-// started, and no wake row queued in its place.
 func assertWakeStartsNothing(t *testing.T, rig checkRig, issue string, due intake.CheckWakeDue) {
 	t.Helper()
 	before := productionCheck(t, rig.pool, issue)

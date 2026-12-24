@@ -1,6 +1,12 @@
 package pmdoc
 
 import (
+	"math/bits"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -12,35 +18,301 @@ import (
 	"golang.org/x/text/language"
 )
 
-// footnoteReferenceParser is goldmark's footnote reference parser, with a reference whose label
-// matches a definition's only up to case (footnoteLabelKey) resolved to that definition, as the
-// browser editor's parser resolves it: goldmark matches a label byte for byte, and read `[^A]` as
-// text beside `[^a]: `. Such a reference carries its label as written (referenceLabelAttr), which
-// the browser editor keeps on it.
-type footnoteReferenceParser struct{ parser.InlineParser }
-
-// footnoteLabelKey is a footnote label as the browser editor's parser compares it: with full case
-// mapping, lowered and then uppercased, so `ß` matches `SS` and `İ` matches `i̇`, which simple case
-// folding keeps apart.
-func footnoteLabelKey(label string) string {
-	return cases.Upper(language.Und).String(cases.Lower(language.Und).String(label))
+func CalledFootnoteLabels(block *Node) []string {
+	var (
+		called        []string
+		seen, defined map[string]struct{}
+		keyer         footnoteKeyer
+	)
+	Walk(block, func(node *Node) bool {
+		if node.Type != "footnote_reference" && node.Type != "footnote_definition" {
+			return true
+		}
+		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
+		switch {
+		case !ok:
+		case node.Type == "footnote_definition":
+			if defined == nil {
+				defined = map[string]struct{}{}
+			}
+			defined[keyer.key(label)] = struct{}{}
+		default:
+			if _, repeated := seen[label]; !repeated {
+				if seen == nil {
+					seen = map[string]struct{}{}
+				}
+				seen[label] = struct{}{}
+				called = append(called, label)
+			}
+		}
+		return true
+	})
+	if len(defined) == 0 {
+		return called
+	}
+	return slices.DeleteFunc(called, func(label string) bool {
+		_, own := defined[keyer.key(label)]
+		return own
+	})
 }
 
-// referenceLabelAttr is the label a reference resolved by footnoteReferenceParser is written with.
+func FootnoteDefinitionLabels(doc *Node) []string {
+	var defined []string
+	seen := map[string]struct{}{}
+	Walk(doc, func(node *Node) bool {
+		if node.Type != "footnote_definition" {
+			return true
+		}
+		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
+		if _, repeated := seen[label]; ok && !repeated {
+			seen[label] = struct{}{}
+			defined = append(defined, label)
+		}
+		return true
+	})
+	return defined
+}
+
+type FootnoteLabelKeys struct {
+	labels  []string
+	keys    []footnoteKey
+	byHash  map[footnoteKeyHash]int
+	longest int
+}
+
+type footnoteKey struct {
+	key      string
+	first    int
+	later    []int
+	sameHash int
+}
+
+type footnoteKeyHash struct {
+	length int
+	hash   uint64
+}
+
+const footnoteHashModulus = 1<<61 - 1
+
+var footnoteHashBase = 2 + rand.Uint64N(footnoteHashModulus-2)
+
+func footnoteHashStep(hash uint64, b byte) uint64 {
+	hi, lo := bits.Mul64(hash, footnoteHashBase)
+	hash = (hi<<3 | lo>>61) + lo&footnoteHashModulus + uint64(b)
+	for hash >= footnoteHashModulus {
+		hash -= footnoteHashModulus
+	}
+	return hash
+}
+
+func footnoteHash(key string) uint64 {
+	var hash uint64
+	for index := len(key) - 1; index >= 0; index-- {
+		hash = footnoteHashStep(hash, key[index])
+	}
+	return hash
+}
+
+func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
+	keys := FootnoteLabelKeys{
+		labels: labels,
+		keys:   make([]footnoteKey, 0, len(labels)),
+		byHash: make(map[footnoteKeyHash]int, len(labels)),
+	}
+	var keyer footnoteKeyer
+	for index, label := range labels {
+		key := keyer.key(escapeFootnoteLabel(label))
+		keys.longest = max(keys.longest, len(key))
+		at := footnoteKeyHash{length: len(key), hash: footnoteHash(key)}
+		last, ok := keys.byHash[at]
+		if !ok {
+			last = -1
+		}
+		held := last
+		for held >= 0 && keys.keys[held].key != key {
+			held = keys.keys[held].sameHash
+		}
+		if held >= 0 {
+			keys.keys[held].later = append(keys.keys[held].later, index)
+			continue
+		}
+		keys.byHash[at] = len(keys.keys)
+		keys.keys = append(keys.keys, footnoteKey{key: key, first: index, sameHash: last})
+	}
+	return keys
+}
+
+func (keys FootnoteLabelKeys) Written(markdown string) []string {
+	first := strings.Index(markdown, "[^")
+	if len(keys.labels) == 0 || first < 0 {
+		return nil
+	}
+	bound := 4 * keys.longest
+	calls := footnoteCalls{keys: &keys, folded: make([]byte, 0, min(bound, len(markdown)-first))}
+	var open []int
+	for index := first; index < len(markdown); index++ {
+		if markdown[index] == '\\' {
+			index++
+			if !strings.HasPrefix(markdown[index:], "[^") {
+				continue
+			}
+		}
+		switch {
+		case strings.HasPrefix(markdown[index:], "[^"):
+			open = append(open, index+2)
+			index++
+		case markdown[index] == ']':
+			oldest := len(open)
+			for oldest > 0 && index-open[oldest-1] <= bound {
+				oldest--
+			}
+			if oldest < len(open) {
+				calls.close(markdown, open[oldest:], index)
+			}
+			open = open[:0]
+		}
+	}
+	if len(calls.called) == 0 {
+		return nil
+	}
+	slices.Sort(calls.called)
+	labels := make([]string, len(calls.called))
+	for each, index := range calls.called {
+		labels[each] = keys.labels[index]
+	}
+	return labels
+}
+
+type footnoteCalls struct {
+	keys   *FootnoteLabelKeys
+	keyer  footnoteKeyer
+	folded []byte
+	taken  map[int]struct{}
+	called []int
+}
+
+func (calls *footnoteCalls) close(markdown string, starts []int, end int) {
+	keys := calls.keys
+	calls.folded = calls.folded[:0]
+	for each, start := range starts {
+		stop := end
+		if each+1 < len(starts) {
+			stop = starts[each+1]
+		}
+		starts[each] = len(calls.folded)
+		calls.folded = calls.keyer.appendKey(calls.folded, markdown[start:stop])
+	}
+	folded := calls.folded
+	var hash uint64
+	read := len(folded)
+	for each := len(starts) - 1; each >= 0 && len(folded)-starts[each] <= keys.longest; each-- {
+		start := starts[each]
+		for ; read > start; read-- {
+			hash = footnoteHashStep(hash, folded[read-1])
+		}
+		held, ok := keys.byHash[footnoteKeyHash{length: len(folded) - start, hash: hash}]
+		for ; ok && held >= 0; held = keys.keys[held].sameHash {
+			key := &keys.keys[held]
+			if _, done := calls.taken[held]; done || string(folded[start:]) != key.key {
+				continue
+			}
+			if calls.taken == nil {
+				calls.taken = map[int]struct{}{}
+			}
+			calls.taken[held] = struct{}{}
+			calls.called = append(append(calls.called, key.first), key.later...)
+			break
+		}
+	}
+}
+
+type footnoteKeyer struct {
+	lower, upper cases.Caser
+	made         bool
+}
+
+func (keyer *footnoteKeyer) key(label string) string {
+	if !allASCII(label) {
+		return keyer.caseKey(label)
+	}
+	return strings.ToUpper(label)
+}
+
+func (keyer *footnoteKeyer) appendKey(dst []byte, label string) []byte {
+	if !allASCII(label) {
+		return append(dst, keyer.caseKey(label)...)
+	}
+	for index := range len(label) {
+		char := label[index]
+		if 'a' <= char && char <= 'z' {
+			char -= 'a' - 'A'
+		}
+		dst = append(dst, char)
+	}
+	return dst
+}
+
+func (keyer *footnoteKeyer) caseKey(label string) string {
+	if !keyer.made {
+		keyer.lower, keyer.upper, keyer.made = cases.Lower(language.Und), cases.Upper(language.Und), true
+	}
+	return keyer.upper.String(keyer.lower.String(label))
+}
+
+func allASCII(value string) bool {
+	for index := range len(value) {
+		if value[index] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func WithStandInDefinitions(markdown string, labels []string) string {
+	if len(labels) == 0 {
+		return markdown
+	}
+	size := len(markdown)
+	for _, label := range labels {
+		size += len("\n\n[^]: ") + len(standInDefinitionText) + len(label)
+	}
+	var full strings.Builder
+	full.Grow(size)
+	full.WriteString(markdown)
+	for _, label := range labels {
+		full.WriteString("\n\n")
+		writeStandInDefinition(&full, label)
+	}
+	return full.String()
+}
+
+const standInDefinitionText = "x"
+
+func writeStandInDefinition(out *strings.Builder, label string) {
+	out.WriteString("[^")
+	out.WriteString(escapeFootnoteLabel(label))
+	out.WriteString("]: " + standInDefinitionText)
+}
+
+type footnoteReferenceParser struct{}
+
+func (footnoteReferenceParser) Trigger() []byte { return []byte{'!', '['} }
+
+func FootnoteLabelKey(label string) string {
+	var keyer footnoteKeyer
+	return keyer.key(label)
+}
+
 var referenceLabelAttr = []byte("pmdoc-reference-label")
 
-func (p footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
-	row, position := block.Position()
-	if node := p.InlineParser.Parse(parent, block, pc); node != nil {
-		return node
-	}
-	block.SetPosition(row, position)
+func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
 	line, segment := block.PeekLine()
-	start := 1
+	opener := 0
 	if len(line) > 0 && line[0] == '!' {
-		start++
+		opener++
 	}
-	if start+1 >= len(line) || line[start] != '^' {
+	start := opener + 1
+	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
 		return nil
 	}
 	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck
@@ -48,7 +320,12 @@ func (p footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc 
 		return nil
 	}
 	label := line[start+1 : start+1+closure]
-	definition := footnoteDefinitionsByKey(pc)[footnoteLabelKey(string(label))]
+	definitions := footnoteDefinitionsOf(pc)
+	written := block.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
+	definition, exact := definitions.byLabel[string(written)], true
+	if definition == nil {
+		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false
+	}
 	if definition == nil {
 		return nil
 	}
@@ -59,26 +336,30 @@ func (p footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc 
 	}
 	block.Advance(start + 1 + closure + 1)
 	link := extensionast.NewFootnoteLink(definition.Index)
-	link.SetAttribute(referenceLabelAttr, string(label))
+	if !exact {
+		link.SetAttribute(referenceLabelAttr, string(label))
+	}
 	if line[0] == '!' {
 		parent.AppendChild(parent, ast.NewTextSegment(gmtext.NewSegment(segment.Start, segment.Start+1)))
 	}
 	return link
 }
 
-// footnoteKeysKey holds a parse's footnoteDefinitionsByKey.
+type footnoteDefinitions struct {
+	byLabel, byKey map[string]*extensionast.Footnote
+}
+
 var footnoteKeysKey = parser.NewContextKey()
 
-// footnoteDefinitionsByKey is each footnote definition in goldmark's list by its label's key
-// (footnoteLabelKey), the first in the document where two share one. It is built once per parse,
-// on the first reference goldmark's parser leaves unresolved: inline text is parsed after every
-// block has closed, so each definition has its slot by then.
-func footnoteDefinitionsByKey(pc parser.Context) map[string]*extensionast.Footnote {
-	if byKey, ok := pc.Get(footnoteKeysKey).(map[string]*extensionast.Footnote); ok {
-		return byKey
+func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
+	if definitions, ok := pc.Get(footnoteKeysKey).(footnoteDefinitions); ok {
+		return definitions
 	}
 	slots, _ := pc.Get(footnoteSlotsKey).([]*footnoteSlot)
-	byKey := make(map[string]*extensionast.Footnote, len(slots))
+	definitions := footnoteDefinitions{
+		byLabel: make(map[string]*extensionast.Footnote, len(slots)),
+		byKey:   make(map[string]*extensionast.Footnote, len(slots)),
+	}
 	for _, slot := range slots {
 		definition, ok := slot.definition.(*extensionast.Footnote)
 		if !ok {
@@ -87,45 +368,33 @@ func footnoteDefinitionsByKey(pc parser.Context) map[string]*extensionast.Footno
 		if _, listed := definition.Parent().(*extensionast.FootnoteList); !listed {
 			continue
 		}
-		key := footnoteLabelKey(string(definition.Ref))
-		if _, first := byKey[key]; !first {
-			byKey[key] = definition
+		if _, seen := definitions.byLabel[string(definition.Ref)]; !seen {
+			definitions.byLabel[string(definition.Ref)] = definition
+		}
+		key := FootnoteLabelKey(string(definition.Ref))
+		if _, seen := definitions.byKey[key]; !seen {
+			definitions.byKey[key] = definition
 		}
 	}
-	pc.Set(footnoteKeysKey, byKey)
-	return byKey
+	pc.Set(footnoteKeysKey, definitions)
+	return definitions
 }
 
-// footnotes is goldmark's footnote extension with its definition parser taking every space and
-// tab after a definition's `]:` as part of its prefix, as the browser editor's parser does, so the
-// definition's first block starts at the column its later lines are measured from: goldmark left
-// them to that block, which read a fence opening the definition as indented by one (and dropped a
-// space from each code line) and a list's marker one column in (which put its item's later blocks
-// outside it).
 type footnotes struct{}
 
 func (footnotes) Extend(m goldmark.Markdown) {
 	m.Parser().AddOptions(footnoteParserOptions()...)
 }
 
-// footnoteParserOptions registers footnotes: the definition parser (footnoteDefinitionParser) and
-// goldmark's reference parser (footnoteReferenceParser), which numbers the definitions it refers
-// to. Goldmark's footnote transformer is left out: it only orders the definitions, drops those
-// nothing refers to and appends backlinks, and the parser keeps every definition where it is
-// written (definitionsInPlace) and writes no backlink.
 func footnoteParserOptions() []parser.Option {
 	return []parser.Option{
 		parser.WithBlockParsers(util.Prioritized(frontmatterAttempt{endsContainers{footnoteDefinitionParser{nestingGuard{BlockParser: extension.NewFootnoteBlockParser()}}}}, 999)),
-		parser.WithInlineParsers(util.Prioritized(footnoteReferenceParser{extension.NewFootnoteParser()}, 101)),
+		parser.WithInlineParsers(util.Prioritized(footnoteReferenceParser{}, 101)),
 	}
 }
 
 type footnoteDefinitionParser struct{ parser.BlockParser }
 
-// footnoteSlot stands where a footnote definition is written while the document parses:
-// goldmark's footnote extension moves each definition it closes into the list it gathers at the
-// document's end, and its transformer drops the ones nothing refers to. definitionsInPlace puts
-// each back in its slot, where the browser editor's parser keeps it.
 type footnoteSlot struct {
 	ast.BaseBlock
 	definition ast.Node
@@ -140,13 +409,6 @@ func (s *footnoteSlot) Kind() ast.NodeKind { return kindFootnoteSlot }
 
 func (s *footnoteSlot) Dump(source []byte, level int) { ast.DumpHelper(s, source, level, nil, nil) }
 
-// Close leaves a slot where the definition is written and hands goldmark the definition from the
-// document's level, where goldmark puts the list it gathers definitions in when it closes the first
-// one: a list put inside a definition would leave the document with the definition that holds it,
-// and goldmark reads no text in blocks outside the document. That list goes ahead of the blocks
-// written, where no check of the block before another (interruptsOpenBlock) meets it while the
-// document parses: goldmark put it at the document's end, between the blocks written before and
-// after the definition closed.
 func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc parser.Context) {
 	slot := &footnoteSlot{definition: node}
 	node.Parent().InsertBefore(node.Parent(), node, slot)
@@ -163,8 +425,6 @@ func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc 
 	}
 }
 
-// definitionsInPlace puts each footnote definition back where it is written, in place of its slot,
-// and removes the list goldmark gathered them in.
 func definitionsInPlace(root ast.Node, context parser.Context) {
 	slots, _ := context.Get(footnoteSlotsKey).([]*footnoteSlot)
 	for _, slot := range slots {
@@ -178,9 +438,6 @@ func definitionsInPlace(root ast.Node, context parser.Context) {
 	}
 }
 
-// Open reads the definition's opener without the padding a tab split by the containers' prefix
-// leaves ahead of it: goldmark's parser measures where the definition's text starts from the line
-// without that padding, so it would take the label's first characters as the text (`]: def`).
 func (p footnoteDefinitionParser) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
 	_, segment := reader.PeekLine()
 	offset := pc.BlockOffset()

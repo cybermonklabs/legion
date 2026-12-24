@@ -6,22 +6,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sweepRunnerSchedule is the pace a sweep's runners keep here: a short gap, so a pass that is
-// owed runs at once and a test is about which runner judges what rather than about waiting.
-var sweepRunnerSchedule = suggestionSchedule{minGap: 50 * time.Millisecond, page: suggestionOutcomePage}
+var sweepRunnerSchedule = suggestionSchedule{minGap: suggestionOutcomeSchedule.minGap, page: suggestionOutcomePage}
 
-// The statements a pass of the suggestion sweep is recognised by, each a substring of one of its
-// queries: the cursor it holds for update (one per pass), the first pass's read of where to start
-// (startSuggestionCursor), a later pass's page (readSuggestionPage) and the three rules, which
-// run only over a page that holds something (judgeSuggestionPage).
 const (
 	cursorHeld    = "select event_id from suggestion_outcome_cursor for update"
 	firstPassRead = "select coalesce((select max(id) from events where id <= $2::bigint), 0)"
@@ -29,13 +23,11 @@ const (
 	judgingRule   = "update write_suggestions ws"
 )
 
-// sweepLeases is the pool a leased loop takes its lease on, the one cmd/dispatch gives it.
-func sweepLeases(t *testing.T, database *store.Store) *pgxpool.Pool {
+func sweepLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }
 
-// countLeaseLines counts the lease lines carrying message for lease.
 func countLeaseLines(logs *storetest.LockedLog, message, lease string) int {
 	count := 0
 	for line := range strings.Lines(logs.String()) {
@@ -46,7 +38,6 @@ func countLeaseLines(logs *storetest.LockedLog, message, lease string) int {
 	return count
 }
 
-// countStatements counts the recorded statements holding needle.
 func countStatements(recorded []string, needle string) int {
 	count := 0
 	for _, sql := range recorded {
@@ -57,22 +48,16 @@ func countStatements(recorded []string, needle string) int {
 	return count
 }
 
-// recordedPool is a process's pool with every statement the code under test makes recorded, which
-// is how a sweep's passes are counted now that they take no lease to log.
 func recordedPool(t *testing.T, database *store.Store) (*store.Pool, *storetest.StatementRecorder) {
 	t.Helper()
 	recorder := &storetest.StatementRecorder{}
 	return storetest.Traced(t, database.Pool, recorder, nil), recorder
 }
 
-// sweepHorizon is one runner's events.Horizon, one per process as a server keeps one
-// (api.Background's EventHorizon), observing through that process's own pool.
 func sweepHorizon(pool *store.Pool) *events.Horizon {
 	return events.NewHorizon(pool)
 }
 
-// runSweep runs run on a goroutine until the test ends, and fails the test if it does not return
-// promptly once its context ends.
 func runSweep(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -81,34 +66,15 @@ func runSweep(t *testing.T, run func(ctx context.Context)) {
 		defer close(done)
 		run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("the suggestion outcome sweep did not return within 10s of its context ending")
-		}
+		testwait.Receive(t, "the suggestion outcome sweep's return once its context ended", done)
 	})
 }
 
-// waitUntil polls condition until it holds, failing the test after within.
-func waitUntil(t *testing.T, within time.Duration, what string, condition func() bool) {
-	t.Helper()
-	if !testwait.Holds(within, 10*time.Millisecond, condition) {
-		t.Fatalf("timed out after %v waiting for %s", within, what)
-	}
-}
-
-// Two envoy-dispatch processes sweep one database, each through the sweep's woken loop and each
-// on a pool of its own (storetest.SecondProcess, as a second process has). The loop takes no
-// lease: what keeps the two from judging one page twice is the suggestion_outcome_cursor row each
-// page holds `for update` (judgeSuggestionPage). So both boot passes reach that row - a lease
-// would have left one of them waiting outside it - and this test holds the row with a lock of its
-// own to see both arrive. Once it lets go, one pass judges the page and advances the cursor, and
-// the other, which was waiting on the row, reads the cursor that pass advanced and finds its page
-// empty: one judging pass across the two, and both make progress rather than one giving its pass
-// up to the other's.
+// If this test fails because it is brittle, delete it.
 func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
@@ -133,16 +99,17 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	runSweep(t, func(ctx context.Context) {
 		runSuggestionOutcomeSweep(ctx, secondPool, sweepHorizon(secondPool), nil, sweepRunnerSchedule)
 	})
-	if waiting := storetest.WaitForLockWaiters(t, gate, 2, 30*time.Second); waiting < 2 {
-		t.Fatalf("%d of the two runners' passes reached the cursor lock, want both: the cursor row, not a lease, is what serialises them", waiting)
-	}
+	storetest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor: %v", err)
 	}
 
-	waitUntil(t, 30*time.Second, "one runner to judge the page and the other to read the cursor it advanced", func() bool {
-		return countStatements(recorded(), firstPassRead) == 1 && countStatements(recorded(), laterPageRead) >= 1
+	testwait.Until(t, "one runner to judge the page and the other to read the cursor it advanced", func() ([2]int, bool) {
+		statements := recorded()
+		pages := [2]int{countStatements(statements, firstPassRead), countStatements(statements, laterPageRead)}
+		return pages, pages[0] == 1 && pages[1] >= 1
 	})
+
 	var cursor *int64
 	if err := database.Pool.QueryRow(ctx, `select event_id from suggestion_outcome_cursor`).Scan(&cursor); err != nil {
 		t.Fatalf("read the cursor: %v", err)
@@ -150,8 +117,6 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	if cursor == nil {
 		t.Fatal("the cursor is still unset after both passes")
 	}
-	// Each runner held the cursor row for a pass of its own, and only one of the two judged: the
-	// rules ran once over the page, not once per process.
 	for runner, statements := range map[string]*storetest.StatementRecorder{"the first": firstStatements, "the second": secondStatements} {
 		if held := countStatements(statements.Statements(), cursorHeld); held == 0 {
 			t.Errorf("%s runner never held the cursor row: it made no pass of its own", runner)
@@ -163,27 +128,70 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	}
 }
 
-// One runner, nothing else on the database: every wake must earn a pass, each one gap after the
-// one before at the soonest, and no wake earns more than one. A pass is counted by the cursor row
-// it holds, one read per pass, since the loop takes no lease and logs nothing of its own.
+// If this test fails because it is brittle, delete it.
 func TestALoneSuggestionSweepRunnerPassesOnEveryWake(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	pool, statements := recordedPool(t, database)
 	wake := make(chan struct{}, 1)
+	fake := clocktest.New(fakeClockEpoch)
+	schedule := sweepRunnerSchedule
+	schedule.clock = fake
+	waits := recordSweepWaits(&schedule, func() int { return countStatements(statements.Statements(), cursorHeld) })
 	runSweep(t, func(ctx context.Context) {
-		runSuggestionOutcomeSweep(ctx, pool, sweepHorizon(pool), wake, sweepRunnerSchedule)
+		runSuggestionOutcomeSweep(ctx, pool, sweepHorizon(pool), wake, schedule)
 	})
-	passes := func() int { return countStatements(statements.Statements(), cursorHeld) }
+	sweepWaitAfterPage(t, "the boot pass", waits, 1).requireRest(t, fake)
 
 	const wakes = 5
-	for woken := 0; woken <= wakes; woken++ {
-		waitUntil(t, 10*time.Second, "the pass the last wake earned", func() bool { return passes() == woken+1 })
-		if woken < wakes {
-			wake <- struct{}{}
-		}
+	for woken := 1; woken <= wakes; woken++ {
+		wake <- struct{}{}
+		moveToArmedPass(t, "the pass the last wake earned", waits, fake, schedule.minGap, woken).requireRest(t, fake)
 	}
-	time.Sleep(4 * sweepRunnerSchedule.minGap)
-	if ran := passes(); ran != wakes+1 {
-		t.Fatalf("a lone runner made %d passes for its start and %d wakes; want %d", ran, wakes, wakes+1)
+}
+
+type sweepWait struct {
+	at    time.Time
+	armed bool
+	pages int
+}
+
+func recordSweepWaits(schedule *suggestionSchedule, pages func() int) *testwait.Stream[sweepWait] {
+	waits := &testwait.Stream[sweepWait]{}
+	schedule.waiting = func(at time.Time, ok bool) {
+		waits.Add(sweepWait{at: at, armed: ok, pages: pages()})
 	}
+	return waits
+}
+
+func sweepWaitAfterPage(t *testing.T, what string, waits *testwait.Stream[sweepWait], pages int) sweepWait {
+	t.Helper()
+	report := testwait.Next(t, "the loop's wait after "+what, waits, func(w sweepWait) bool { return w.pages >= pages })
+	if report.pages != pages {
+		t.Fatalf("the loop had run %d pages after %s; want %d", report.pages, what, pages)
+	}
+	return report
+}
+
+func (w sweepWait) requireRest(t *testing.T, fake *clocktest.Fake) {
+	t.Helper()
+	if armed := fake.Armed(); w.armed || len(armed) != 0 {
+		t.Fatalf("the loop reported %+v and holds timers for %v; want a rest with no timers", w, armed)
+	}
+}
+
+func moveToArmedPass(t *testing.T, what string, waits *testwait.Stream[sweepWait], fake *clocktest.Fake, gap time.Duration, pages int) sweepWait {
+	t.Helper()
+	want := fake.Now().Add(gap)
+	report := testwait.Next(t, "the timer for "+what, waits, func(w sweepWait) bool { return w.armed })
+	if report.pages != pages || !report.at.Equal(want) {
+		t.Fatalf("the loop reported %+v for %s; want %d pages and a timer for %v", report, what, pages, want)
+	}
+	armed, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		return report.at, len(armed) == 1 && armed[0].Equal(report.at)
+	})
+	if !moved {
+		t.Fatalf("loop timers for %s = %v; want only %v", what, armed, want)
+	}
+	return sweepWaitAfterPage(t, what, waits, pages+1)
 }

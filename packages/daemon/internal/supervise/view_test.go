@@ -1,17 +1,19 @@
 package supervise
 
 import (
+	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// View never waits on a decision in flight, where Claim does: while a relaunch waits in the
-// runtime it reports the claim as the relaunch last wrote it — launching at the next generation,
-// with no process yet — and once the decision ends, as the decision left it. A reader of every
-// claim reads it, so one claim's relaunch never holds the others' answer (LEGION-650).
 func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
@@ -44,7 +46,7 @@ func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	}
 
 	close(gated.release)
-	if err := <-died; err != nil {
+	if err := testwait.Receive(t, "the relaunch decision", died); err != nil {
 		t.Fatalf("handle the death: %v", err)
 	}
 	if c := h.m.View(); c.State != StateLaunching || c.Generation != 2 || c.Locator == nil || *c.Locator == dead {
@@ -53,15 +55,8 @@ func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	}
 }
 
-// HoldsItsSession never waits on a decision in flight, as View does not (review round 14 of
-// #4220): the outbox asks it before each publish to a claim's role, and a publish that waited out a
-// relaunch in the runtime would hold its issue's lane behind it (LEGION-650). It answers both from
-// the session the store last admitted for the claim and, with that forgotten, from the store
-// itself, while the relaunch holds the machine's lock.
-//
-// The control (the pull request records the run): HoldsItsSession under the machine's lock, as
-// round 14 first wrote it; the read waits for the relaunch, and the test fails.
 func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
@@ -100,17 +95,13 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 		}
 	}
 	close(gated.release)
-	if err := <-died; err != nil {
+	if err := testwait.Receive(t, "the relaunch decision", died); err != nil {
 		t.Fatalf("handle the death: %v", err)
 	}
 }
 
-// View says a claim's process is being stopped (ClaimView.Stopping) only while the decision that
-// stops it ends the claim's run, as the operator's suspension does. A process the registration
-// deadline retires is relaunched in the same decision, so its claim keeps its role throughout and
-// View does not say it is stopping: notice routing reads Stopping, and a sub-architect being
-// relaunched would otherwise lose its notices to the architect above it (LEGION-650).
 func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reach    ClaimState
@@ -146,11 +137,109 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 				t.Errorf("while the runtime stops the process View says stopping %t, want %t", v.Stopping, tc.stopping)
 			}
 			close(gated.release)
-			<-stopped
-			h.m.Wait()
+			testwait.Receive(t, "the stop's decision", stopped)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if h.m.View().Stopping {
 				t.Error("once the decision returned View still says the process is stopping")
 			}
 		})
+	}
+}
+
+func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	reached := make(chan string, 2)
+	held := &stepHeldStore{memStore: h.store, reached: reached, release: make(chan struct{})}
+	h.deps.Store = held
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+
+	held.armed.Store(true)
+	var (
+		started     error
+		decided     = make(chan struct{})
+		releaseOnce sync.Once
+	)
+	release := func() { releaseOnce.Do(func() { close(held.release) }) }
+	t.Cleanup(func() {
+		release()
+		testwait.Receive(t, "the held turn start's decision", decided)
+	})
+	go func() {
+		defer close(decided)
+		started = h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+		reached <- "returned"
+	}()
+	if first := testwait.Receive(t, "the turn's start to write its step record", reached); first != "held" {
+		t.Fatalf("the turn's start returned (%v) before it wrote its step record", started)
+	}
+	if stored := h.store.load(h.token); stored.State != StateWorking {
+		t.Fatalf("the store holds the claim %s while the turn's step is written, want %s", stored.State, StateWorking)
+	}
+	if published := h.m.Published(); published.State != StateWorking {
+		t.Fatalf("the claim is published %s while the store holds it %s, want it published as written", published.State, StateWorking)
+	}
+	release()
+	testwait.Receive(t, "the held turn start's decision", decided)
+	if started != nil {
+		t.Fatalf("the turn's start: %v", started)
+	}
+	if c := h.m.View(); c.State != StateWorking {
+		t.Fatalf("the claim reads %s once the turn's start ended, want %s", c.State, StateWorking)
+	}
+}
+
+type stepHeldStore struct {
+	*memStore
+	armed   atomic.Bool
+	reached chan<- string
+	release chan struct{}
+}
+
+func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		s.reached <- "held"
+		<-s.release
+	}
+	return s.memStore.PutClaimStep(ctx, token, step)
+}
+
+func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+
+	h.m.mu.Lock()
+	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByOperator, true
+	err := h.m.putClaimAndPending(h.ctx)
+	published := h.m.Published()
+	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatalf("the joint write of the claim and its task: %v", err)
+	}
+	stored := h.store.load(h.token)
+	for _, held := range []struct {
+		what             string
+		published, store bool
+	}{
+		{"a suspension source", published.SuspendedBy != "", stored.SuspendedBy != ""},
+		{"a death charged", published.DeathCharged, stored.DeathCharged},
+	} {
+		if held.store {
+			t.Fatalf("the store holds %s for a ready claim recording no process: the write normalizes the claim it takes", held.what)
+		}
+		if held.published {
+			t.Errorf("the claim is published holding %s where the store holds none: the publish is of the claim the write takes", held.what)
+		}
 	}
 }

@@ -1,17 +1,15 @@
 import { expect, test } from "bun:test";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
-import { transcriptPictures, withDeliveredPictures } from "./delivery-pictures";
+import { liveContext, transcriptPictures, withDeliveredPictures } from "./delivery-pictures";
 
 const session = "01a1058e-f14f-7684-87eb-3dc885955551";
 const address = `dispatch://agent/${session}/artifact/shot-png@v1`;
-/** A picture Dispatch no longer serves. */
 const gone = `dispatch://agent/${session}/artifact/gone-png@v1`;
-/** A picture whose read never answers: the delivery's timeout, or Dispatch unreachable. */
 const unreachable = `dispatch://agent/${session}/artifact/slow-png@v1`;
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 
-function client(): DispatchClient {
+async function client(): Promise<DispatchClient> {
   const fetchImpl = async (url: string | URL | Request): Promise<Response> => {
     const { pathname } = new URL(String(url));
     if (pathname === `/api/v1/agents/${session}/artifacts/shot-png`) {
@@ -69,6 +67,7 @@ test("a person's own turn keeps their text exactly, with their pictures beside i
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("a picture Dispatch cannot serve is named and costs the delivery neither its text nor its other pictures", async () => {
   const { content, shown } = await withDeliveredPictures(
     "envoy: card",
@@ -92,14 +91,13 @@ test("a picture Dispatch cannot serve is named and costs the delivery neither it
     `- not shown: ${gone}`,
     `- not shown: ${unreachable}`,
   ]);
-  // Every picture unavailable: the delivery goes out as its text alone.
   expect(
     await withDeliveredPictures("plain", [gone, unreachable], client, true, new Set())
   ).toEqual({ content: "plain", shown: [] });
 });
 
 test("a Dispatch configuration that cannot be read leaves the delivery its text", async () => {
-  const broken = (): DispatchClient | undefined => {
+  const broken = async (): Promise<DispatchClient | undefined> => {
     throw new Error("dispatch config: DISPATCH_TOKEN_FILE cannot be read");
   };
   expect(await withDeliveredPictures("envoy: card", [address], broken, true, new Set())).toEqual({
@@ -111,20 +109,18 @@ test("a Dispatch configuration that cannot be read leaves the delivery its text"
 test("a delivery with no pictures, or no Dispatch to read them from, stays text", async () => {
   const plain = { content: "plain", shown: [] };
   expect(await withDeliveredPictures("plain", [], client, true, new Set())).toEqual(plain);
-  expect(await withDeliveredPictures("plain", [address], () => undefined, true, new Set())).toEqual(
-    plain
-  );
+  expect(
+    await withDeliveredPictures("plain", [address], async () => undefined, true, new Set())
+  ).toEqual(plain);
 });
 
 test("a delivery leaves the session's pictures as they were: the caller adds what it showed once the host took it", async () => {
   const shown = new Set<string>();
   const first = await withDeliveredPictures("envoy: first", [address], client, true, shown);
-  // The host refused the first send: nothing was added, so the retry shows the picture again.
   const retried = await withDeliveredPictures("envoy: first", [address], client, true, shown);
   expect(shown.size).toBe(0);
   expect(retried).toEqual(first);
 
-  // The host took the retry, so its picture joins the session's.
   for (const picture of retried.shown) shown.add(picture);
   const second = await withDeliveredPictures("envoy: second", [address], client, true, shown);
   const body = `Again:\n\n![shot.png](${address})`;
@@ -144,7 +140,6 @@ test("a delivery leaves the session's pictures as they were: the caller adds wha
     content: `envoy: second\n\nPictures:\n- not shown: ${address} (shown earlier this session; dispatch doc-read shows it again)`,
     shown: [],
   });
-  // A person's own turn keeps their text exactly as they sent it.
   expect(turn).toEqual({ content: body, shown: [] });
 });
 
@@ -166,7 +161,6 @@ test("a transcript's pictures are those its results and cards name as shown and 
       },
       image,
     ]),
-    // dispatch doc-read names the one picture it shows the same way.
     message("toolResult", [
       {
         type: "text",
@@ -186,17 +180,14 @@ test("a transcript's pictures are those its results and cards name as shown and 
       ],
       display: true,
     },
-    // A person's turn whose every picture was shown beside it.
     message("user", [
       { type: "text", text: `Look:\n\n![a.png](${picture("turn")})\n![a.png](${picture("turn")})` },
       image,
     ]),
-    // One picture shown of two: which one is not written down, so neither counts.
     message("user", [
       { type: "text", text: `![b.png](${picture("one")})\n![c.png](${picture("other")})` },
       image,
     ]),
-    // Text that quotes a picture line without starting a line with it, and a turn with no image.
     message("assistant", [
       { type: "text", text: `See "- image 1: ${picture("quoted")} (q.png)".` },
     ]),
@@ -210,4 +201,143 @@ test("a transcript's pictures are those its results and cards name as shown and 
     picture("card"),
     picture("turn"),
   ]);
+});
+
+const CUT_FIELDS: ReadonlySet<PropertyKey> = new Set(["type", "id", "firstKeptEntryId"]);
+
+function beforeCut(entry: object): object {
+  const refuse = (key: PropertyKey): never => {
+    throw new Error(`${String(key)} of an entry before the cut was read`);
+  };
+  return new Proxy(entry, {
+    get: (target, key, receiver) =>
+      CUT_FIELDS.has(key) ? Reflect.get(target, key, receiver) : refuse(key),
+    has: (target, key) => (CUT_FIELDS.has(key) ? Reflect.has(target, key) : refuse(key)),
+  });
+}
+
+const live = (slug: string) => `dispatch://LEGION-1/artifact/live-${slug}-png@v1`;
+const turnShowing = (id: string, slug: string) => ({
+  type: "message",
+  id,
+  message: {
+    role: "user",
+    content: [{ type: "text", text: `Look:\n\n![${slug}.png](${live(slug)})` }, image],
+  },
+});
+const cardShowing = (id: string, slug: string) => ({
+  type: "custom_message",
+  id,
+  customType: "envoy-message",
+  content: [
+    {
+      type: "text",
+      text: `envoy: card\n\nPictures:\n- image 1: ${live(slug)} (${slug}.png, image/png, 10 bytes)`,
+    },
+    image,
+  ],
+  display: true,
+});
+const reply = (id: string) => ({
+  type: "message",
+  id,
+  message: { role: "assistant", content: [{ type: "text", text: "Seen." }] },
+});
+const compaction = (id: string, firstKeptEntryId: string) => ({
+  type: "compaction",
+  id,
+  summary: "The session so far.",
+  firstKeptEntryId,
+  tokensBefore: 150_000,
+});
+const resetBoundary = (id: string) => ({ type: "reset_boundary", id });
+const positions = (branch: readonly unknown[], context: readonly unknown[]) =>
+  context.map((entry) => branch.indexOf(entry));
+
+test("a branch's live context starts at the latest compaction's first kept entry and reads nothing else of an entry before it", () => {
+  const branch = [
+    beforeCut(turnShowing("e0", "early")),
+    beforeCut(compaction("e1", "e0")),
+    beforeCut(reply("e2")),
+    reply("e3"),
+    cardShowing("e4", "kept"),
+    compaction("e5", "e3"),
+    turnShowing("e6", "late"),
+  ];
+
+  const context = liveContext(branch);
+
+  expect(positions(branch, context)).toEqual([3, 4, 5, 6]);
+  expect(transcriptPictures(context)).toEqual([live("kept"), live("late")]);
+});
+
+test("a /clear after the latest compaction starts the live context after its boundary", () => {
+  const branch = [
+    beforeCut(turnShowing("e0", "early")),
+    beforeCut(cardShowing("e1", "kept")),
+    beforeCut(compaction("e2", "e1")),
+    beforeCut(turnShowing("e3", "compacted")),
+    beforeCut(resetBoundary("e4")),
+    turnShowing("e5", "late"),
+  ];
+
+  const context = liveContext(branch);
+
+  expect(positions(branch, context)).toEqual([5]);
+  expect(transcriptPictures(context)).toEqual([live("late")]);
+});
+
+test("a /clear before the latest compaction leaves the live context to the compaction", () => {
+  const branch = [
+    beforeCut(turnShowing("e0", "early")),
+    beforeCut(resetBoundary("e1")),
+    beforeCut(turnShowing("e2", "cleared")),
+    cardShowing("e3", "kept"),
+    compaction("e4", "e3"),
+    turnShowing("e5", "late"),
+  ];
+
+  const context = liveContext(branch);
+
+  expect(positions(branch, context)).toEqual([3, 4, 5]);
+  expect(transcriptPictures(context)).toEqual([live("kept"), live("late")]);
+});
+
+test("a /clear on a branch with no compaction starts the live context after its boundary", () => {
+  const branch = [
+    beforeCut(turnShowing("e0", "early")),
+    beforeCut(cardShowing("e1", "carded")),
+    beforeCut(resetBoundary("e2")),
+    turnShowing("e3", "late"),
+  ];
+
+  const context = liveContext(branch);
+
+  expect(positions(branch, context)).toEqual([3]);
+  expect(transcriptPictures(context)).toEqual([live("late")]);
+});
+
+test("a compaction whose first kept entry does not stand before it on the branch starts the live context at the compaction", () => {
+  for (const firstKept of ["e9-on-another-branch", "", "e3"]) {
+    const branch = [
+      beforeCut(turnShowing("e0", "early")),
+      beforeCut(reply("e1")),
+      compaction("e2", firstKept),
+      turnShowing("e3", "late"),
+    ];
+
+    const context = liveContext(branch);
+
+    expect(positions(branch, context)).toEqual([2, 3]);
+    expect(transcriptPictures(context)).toEqual([live("late")]);
+  }
+});
+
+test("with neither a compaction nor a /clear the live context is the whole branch", () => {
+  const branch = [turnShowing("e0", "early"), reply("e1"), cardShowing("e2", "late")];
+
+  const context = liveContext(branch);
+
+  expect(context).toBe(branch);
+  expect(transcriptPictures(context)).toEqual([live("early"), live("late")]);
 });

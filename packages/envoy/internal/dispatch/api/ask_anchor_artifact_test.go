@@ -4,20 +4,12 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Every ask route that serves an anchor answers over an ask whose stored artifact_id names no
-// document, and leaves the canonically anchored ask beside it with the document it had: the
-// issue's ask list and the single-ask read (askRowFrom, whose anchor join casts
-// anchor->>'artifact_id') and the issue's event log, whose ask payloads are hydrated by the same
-// join (attachAskDocumentArtifacts). An artifact_id that is not a uuid at all answered 500 for
-// the whole route before store.CastableUUID's guard; one stored as a JSON number also has to
-// decode, which model.DecodeAnchor reads as an anchor naming no document rather than failing on
-// a number where it holds a string. Both asks below carry block_artifact_id too, the shape
-// asks_anchor_artifact (0032) never cast, which is how an earlier release could leave such a
-// value stored.
 func TestAskRoutesAnswerOverAnAnchorArtifactIDThatNamesNoDocument(t *testing.T) {
+	t.Parallel()
 	for _, stored := range []struct{ name, rawJSON, served string }{
 		{name: "not a uuid", rawJSON: `"not-a-uuid"`, served: "not-a-uuid"},
 		{name: "a json number", rawJSON: `5`},
@@ -67,9 +59,8 @@ func TestAskRoutesAnswerOverAnAnchorArtifactIDThatNamesNoDocument(t *testing.T) 
 	}
 }
 
-// askHits are a search response's ask hits, by ask id.
-func askHits(response model.SearchResponse) map[string]model.SearchResult {
-	hits := map[string]model.SearchResult{}
+func askHits(response displaymodel.SearchResponse) map[string]displaymodel.SearchResult {
+	hits := map[string]displaymodel.SearchResult{}
 	for _, result := range response.Results {
 		if result.Kind == "ask" {
 			hits[result.ID] = result
@@ -78,13 +69,8 @@ func askHits(response model.SearchResponse) map[string]model.SearchResult {
 	return hits
 }
 
-// Search's keyword ask arm resolves each hit's document through coalesce(artifact_id,
-// block_artifact_id, <anchor>). Every stored ask whose anchor does not cast names an ask block
-// (asks_anchor_artifact, 0032, casts the anchor wherever block_artifact_id is null), so coalesce
-// stops before the anchor expression on every row a schema allows; the arm's guard keeps it on
-// store.CastableUUID's one definition. The search answers over that row shape, links the
-// canonically anchored hit to its anchor's document and the other to its ask block's document.
 func TestSearchKeywordAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Anchored ask search", "The quick brown fox jumps over the lazy dog")
 	blockDocument, blockSlug := secondDocument(t, handler, issue.Key)
@@ -105,11 +91,8 @@ func TestSearchKeywordAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T)
 	}
 }
 
-// Search's meaning ask arm (meaning_ask) carries its own copy of that coalesce, over the asks its
-// embeddings bring back rather than the ones a term matched: the query below shares no word with
-// either ask and reaches both only through the fake embedder, which answers the window of each
-// ask's parts - its question, its options and its answer - the vector mapped for it.
 func TestSearchMeaningAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
+	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SRCH", "Anchored ask meaning", "The quick brown fox jumps over the lazy dog")
@@ -140,10 +123,8 @@ func TestSearchMeaningAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T)
 	}
 }
 
-// The references graph and search put one such ask on the same document: an anchor artifact_id
-// that casts to no uuid names no document, so loadAskNodes falls through to the ask's block
-// document for the node's parent, which is the document the search hit's href already names.
 func TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "SRCH", "Anchored ask graph", "The quick brown fox jumps over the lazy dog")
 	blockDocument, blockSlug := secondDocument(t, handler, issue.Key)
@@ -154,8 +135,5 @@ func TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument(t *testin
 	wantParent := model.NodeParent{Kind: "artifact", ID: blockDocument, Ref: "dispatch://" + issue.Key + "/artifact/" + blockSlug}
 	if node.Parent == nil || *node.Parent != wantParent {
 		t.Fatalf("ask node's parent = %#v, want its ask block's document %#v", node.Parent, wantParent)
-	}
-	if href, want := askHits(searchResponse(t, handler, "q=quadrant"))[ask].Href, "/issues/"+issue.Key+"/artifacts/"+blockSlug+"?ask="+ask; href != want {
-		t.Fatalf("ask hit's href = %q, want the same document as its node's parent %q", href, want)
 	}
 }

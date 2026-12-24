@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,20 +10,20 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// roleFiles are role_config_files for the tester and the daemon-launched controller, each a file
-// the operator's creds Secret volume holds (operatorPod).
 var roleFiles = map[claim.Role][]string{
 	claim.RoleTester:     {"/etc/legion-operator/creds/fallback.yml", "/etc/legion-operator/creds/tester.yml"},
 	claim.RoleController: {"/etc/legion-operator/creds/fallback.yml"},
 }
 
-// runtimeWithRoleFiles is the test runtime over the operator's pod, given files as role_config_files.
 func runtimeWithRoleFiles(t *testing.T, files map[claim.Role][]string) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -35,12 +36,8 @@ func runtimeWithRoleFiles(t *testing.T, files map[claim.Role][]string) *Runtime 
 	return r
 }
 
-// A role role_config_files names is told its own overlays after the operator's in PI_CONFIG_FILES,
-// in order — the tester in its issue pod and the daemon-launched controller in its own — and the
-// shim's pod baseline hands that value to Oh My Pi untouched, as it does the operator's alone. A
-// role it does not name runs exactly the process, in exactly the pod, a daemon without the key
-// gives it, and so does a named role's pod: its overlays ride the start command.
 func TestARoleIsToldItsOwnOverlaysAfterTheOperators(t *testing.T) {
+	t.Parallel()
 	with, without := runtimeWithRoleFiles(t, roleFiles), runtimeWithRoleFiles(t, nil)
 	operator := operatorPod().Env["PI_CONFIG_FILES"]
 	for _, tc := range []struct {
@@ -78,9 +75,8 @@ func TestARoleIsToldItsOwnOverlaysAfterTheOperators(t *testing.T) {
 	}
 }
 
-// With no overlay in the operator's pod env, a named role's PI_CONFIG_FILES is its own overlays
-// alone.
 func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
+	t.Parallel()
 	opts := testOptions()
 	opts.Pod = operatorPod()
 	opts.Pod.Env = nil
@@ -94,10 +90,51 @@ func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	}
 }
 
-// The image probe is told each named role's overlays, one --role-config-files per role in the
-// workflow's order, so it reads them in the mounts every pod carries; a deployment that names none
-// probes with the command it always had.
+const implementerOverlay = "/etc/legion-operator/creds/implementer.yml"
+
+func withImplementerOverlay(o *Options) {
+	o.Pod = operatorPod()
+	o.RoleApps.Plan = planOfTheRigsIssue
+	o.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		if role == "coder" {
+			role = claim.RoleImplementer
+		}
+		return staticCredential(ctx, issue, role, repo)
+	}, o.RoleApps)
+	o.RoleConfigFiles = map[claim.Role][]string{claim.RoleImplementer: {implementerOverlay}}
+}
+
+func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfItsSlotsOverlays(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(withImplementerOverlay))
+	operator := operatorPod().Env["PI_CONFIG_FILES"]
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	if got := startEnv(lastStart(t, g, deploymentImplementer))["PI_CONFIG_FILES"]; got != operator+":"+implementerOverlay {
+		t.Fatalf("the implementer started with PI_CONFIG_FILES = %q, want %q: the pod must hold the overlay, or this case proves nothing",
+			got, operator+":"+implementerOverlay)
+	}
+
+	planned := testSpec(t, deploymentImplementer, "coder", testTree)
+	planned.PlanRole = true
+	planned.Generation, planned.BootToken, planned.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
+	kept, err := g.r.Resume(g.ctx, &loc, planned)
+	if err != nil {
+		t.Fatalf("Resume the plan's coder: %v", err)
+	}
+	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume replaced the pod %s; this case is about the pod a launch keeps", loc.Sandbox.PodUID)
+	}
+	start := lastStart(t, g, deploymentImplementer)
+	if start.Generation != 2 {
+		t.Fatalf("the implementer's launcher last received generation %d's start command, want generation 2's", start.Generation)
+	}
+	if got := startEnv(start)["PI_CONFIG_FILES"]; got != operator {
+		t.Errorf("the plan's coder in the kept pod started with PI_CONFIG_FILES = %q, want the operator's %q alone", got, operator)
+	}
+}
+
 func TestTheImageProbeIsToldEachRolesOwnOverlays(t *testing.T) {
+	t.Parallel()
 	command := func(r *Runtime) []string {
 		return containerNamed(t, r.probeManifest("legion-probe", ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
 	}
@@ -113,15 +150,14 @@ func TestTheImageProbeIsToldEachRolesOwnOverlays(t *testing.T) {
 	}
 }
 
-// The probe pod's refusal line is the daemon's refusal, naming the role, the file and what to fix,
-// not the image's.
 func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
+	t.Parallel()
 	r := runtimeWithRoleFiles(t, roleFiles)
 	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
 		Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
 	}}}}
 	line := bootprobe.RoleOverlaysRefusedLine("tester", "/etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory")
-	outcome := r.judge("legion-probe", "sha256:00", pod, line+"\n", nil, 5)
+	outcome := r.judge("legion-probe", "sha256:00", pod, line+"\n", nil, 5, true)
 	want := "the probe pod legion-probe refused role tester's Oh My Pi overlays: /etc/legion-operator/creds/tester.yml cannot be read: stat /etc/legion-operator/creds/tester.yml: no such file or directory; " +
 		"the probe pod mounts runtime.kubernetes.pod's volumes as every pod does, so the tester's Oh My Pi would not start: add the file to the ConfigMap its mount serves, or correct role_config_files.tester — log tail: " + line + "\n"
 	if outcome.Refusal == nil || outcome.Refusal.Error() != want {
@@ -129,14 +165,14 @@ func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 	}
 }
 
-// New refuses role overlays no Legion role or PI_CONFIG_FILES could carry.
 func TestNewRefusesRoleOverlaysNoRoleCouldCarry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		files map[claim.Role][]string
 		want  string
 	}{
-		{"an unknown role", map[claim.Role][]string{"coder": {"/etc/a.yml"}}, `sandbox runtime: Oh My Pi overlays for "coder", which is not a Legion role`},
+		{"an unknown role", map[claim.Role][]string{"coder": {"/etc/a.yml"}}, `sandbox runtime: Oh My Pi overlays for "coder", which is no role of an issue pod or the controller`},
 		{"a relative file", map[claim.Role][]string{claim.RoleMerger: {"a.yml"}}, `sandbox runtime: merger's Oh My Pi overlay "a.yml" is not an absolute path PI_CONFIG_FILES can name`},
 		{"the separator", map[claim.Role][]string{claim.RoleMerger: {"/etc/a:b.yml"}}, `sandbox runtime: merger's Oh My Pi overlay "/etc/a:b.yml" is not an absolute path PI_CONFIG_FILES can name`},
 	} {
@@ -150,16 +186,8 @@ func TestNewRefusesRoleOverlaysNoRoleCouldCarry(t *testing.T) {
 	}
 }
 
-// Adding a role's overlay to a running deployment — the operator's volume and mount holding it, and
-// role_config_files naming it — leaves every issue pod created before without that mount, while the
-// role's next generation is started with the file in its PI_CONFIG_FILES, on which its Oh My Pi
-// would refuse to start. The pod has drifted, and a drifted pod is replaced by its update round
-// and never under the roles working in it: the role is reported Alive, PodDrift names the file and
-// the volume the pod lacks, and its relaunch keeps the pod. Once the round has ended and
-// ReplacePod has ended the pod, the next launch makes one that mounts the volume, holds nothing a
-// pod created now is not handed and has drifted from nothing, and a sibling the key does not name
-// resumes into that same new pod.
 func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	tester, reviewer := workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
@@ -183,7 +211,7 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 		t.Fatalf("%s at %+v, want the tester alive at its recorded locator until its round ends: %s", obs.Kind, obs.Locator, obs.Detail)
 	}
 	want := (movedAddress{"role_config_files.tester " + file, "(unset)", "volume operator-roles from ConfigMap legion-operator-roles items []"}).String()
-	drifted := driftOf(t, g.ctx, r2, testerLoc)
+	drifted := driftOf(t, g, r2, testerLoc)
 	if !slices.Contains(drifted, want) {
 		t.Errorf("PodDrift = %q, want %q among it", drifted, want)
 	}
@@ -212,7 +240,7 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 	if held := heldInPod(r2, pod, claim.Roles); len(held) > 0 {
 		t.Fatalf("the replaced pod holds %+v, which a pod created now is not handed", held)
 	}
-	if drifted := driftOf(t, g.ctx, r2, newTester); len(drifted) > 0 {
+	if drifted := driftOf(t, g, r2, newTester); len(drifted) > 0 {
 		t.Fatalf("the replaced pod has drifted: %q", drifted)
 	}
 	if !slices.ContainsFunc(containerNamed(t, pod.Spec, workerContainer).VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == roles.Name }) {
@@ -232,12 +260,8 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 	}
 }
 
-// Moving the overlay volume to another mount path (same volume, role_config_files pointed at the
-// new path) is a move too: the old pod mounts the volume where the role's file is not, so the role
-// is StaleAddress naming the new file. Restarting on the same configuration, a mount of the file's
-// parent directory, and a mount under the image's home (which an issue pod's roles container holds
-// at its HomeMountsDir view) are no move, for an issue pod and the controller's pod alike.
 func TestMovingARoleOverlaysMountPathIsAMove(t *testing.T) {
+	t.Parallel()
 	roles := corev1.Volume{Name: "operator-roles", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
 	}}}
@@ -275,7 +299,6 @@ func TestMovingARoleOverlaysMountPathIsAMove(t *testing.T) {
 	}
 }
 
-// runtimeWithOptions is the test runtime over the operator's pod, changed by change.
 func runtimeWithOptions(t *testing.T, change func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -288,13 +311,8 @@ func runtimeWithOptions(t *testing.T, change func(*Options)) *Runtime {
 	return r
 }
 
-// A pod that lacks the mount of any named role's file has drifted for every role of it, as a
-// broker enrollment has: the tester whose own file the pod holds, and the architect the key does
-// not name, read the implementer's missing mount too, so one update round over the whole pod
-// replaces it for all of them, rather than the implementer's later launch replacing it under the
-// roles working in it. The controller's pod is its own: an issue role's missing mount is no drift
-// for it.
 func TestAMissingRoleOverlayMountIsDriftForEveryRoleOfThePod(t *testing.T) {
+	t.Parallel()
 	vol := func(name string) corev1.Volume {
 		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}}
 	}
@@ -323,11 +341,8 @@ func TestAMissingRoleOverlayMountIsDriftForEveryRoleOfThePod(t *testing.T) {
 	}
 }
 
-// A mount that hid the file in the old pod is a move once the configuration drops it: the old pod
-// mounts volume Y at /etc/a/roles over volume X at /etc/a, and the configuration now serves
-// /etc/a/roles/fallback.yml from X alone, so the old pod's deepest mount at the file is Y, not the
-// configured holder X — for an issue pod and the controller's pod alike.
 func TestADroppedMountThatHidTheFileIsAMove(t *testing.T) {
+	t.Parallel()
 	vol := func(name string) corev1.Volume {
 		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}}
 	}

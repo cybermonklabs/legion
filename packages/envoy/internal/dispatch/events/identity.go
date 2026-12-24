@@ -4,35 +4,17 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Queryer is the pgx surface shared by *pgxpool.Pool and pgx.Tx, so one query
-// serves both the plain-read and in-transaction paths.
-type Queryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-// OpenedEventIDs resolves each ask's identity-establishing event id: its
-// ask.opened event, falling back to the earliest ask.answered/ask.resolved/
-// ask.edited event for a legacy row whose opening event has since been
-// pruned. This is the one place an ask's identity event is resolved, shared
-// by the read API (api.attachOpenedEventIDs, and api.queueAskDetails through
-// QueueOpenedEventIDs) and the anchor-refresh cascade
-// (docs.refreshAnchors) — a second, stricter fallback ladder here would make
-// a legacy ask readable but unrefreshable, aborting an unrelated document
-// write for reasons the read API already tolerates.
-//
-// It is the sequential half of the one read: QueueOpenedEventIDs queues the same statement and
-// reads it with the same scan, for a caller that resolves the ids beside its other reads
-// (api.queueAskDetails, for the issue read's batch and every list of asks), so the two paths
-// cannot drift.
-func OpenedEventIDs(ctx context.Context, q Queryer, askIDs []string) (map[string]int64, error) {
+func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(askIDs))
 	if len(askIDs) == 0 {
 		return result, nil
 	}
-	rows, err := q.Query(ctx, openedEventIDsStatement, askIDs)
+	rows, err := q.Query(ctx, openedEventIDsQuery(ctx), askIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -43,30 +25,57 @@ func OpenedEventIDs(ctx context.Context, q Queryer, askIDs []string) (map[string
 	return result, nil
 }
 
-// QueueOpenedEventIDs is the batched half: it queues OpenedEventIDs's statement in b and reads its
-// rows into into, keyed by ask id. No ask queues nothing and leaves into as it is, so a caller
-// need not ask whether it has any.
-func QueueOpenedEventIDs(b *pgx.Batch, askIDs []string, into map[string]int64) {
+func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, into map[string]int64) {
 	if len(askIDs) == 0 {
 		return
 	}
-	b.Queue(openedEventIDsStatement, askIDs).Query(func(rows pgx.Rows) error {
+	b.Queue(openedEventIDsQuery(ctx), askIDs).Query(func(rows pgx.Rows) error {
 		return scanOpenedEventIDs(rows, into)
 	})
 }
 
-// openedEventIDsStatement is the query both halves run, $1 the ask ids. The partial index
-// events_ask_payload_id (migration 0030) serves it, and that index's `type in (...)` list
-// mirrors this one.
+const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
+
+func AskOpenedEventIDSQL(ctx context.Context) string {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		return `(select min(e.id)
+			from ` + asof.AskEventsAtCut("array[a.id::text]", cut.Literal()) + `
+			where e.type in ` + openedEventTypes + `
+			group by e.payload->>'id')`
+	}
+	return `(select min(e.id)
+		from events e
+		where e.type in ` + openedEventTypes + `
+		  and e.payload->>'id' = a.id::text
+		group by e.payload->>'id')`
+}
+
+const AskOpenedEventExistsSQL = `exists (select 1
+		from events e
+		where e.type in ` + openedEventTypes + `
+		  and e.payload->>'id' = a.id::text)`
+
 const openedEventIDsStatement = `
-		select payload->>'id', min(id)
-		from events
-		where type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
-		  and payload->>'id' = any($1)
-		group by payload->>'id'
+		select e.payload->>'id', min(e.id)
+		from events e
+		where e.type in ` + openedEventTypes + `
+		  and e.payload->>'id' = any($1)
+		group by e.payload->>'id'
 	`
 
-// scanOpenedEventIDs reads the rows openedEventIDsStatement returns into result, keyed by ask id.
+func openedEventIDsQuery(ctx context.Context) string {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return openedEventIDsStatement
+	}
+	return `
+		select e.payload->>'id', min(e.id)
+		from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal()) + `
+		where e.type in ` + openedEventTypes + `
+		group by e.payload->>'id'
+	`
+}
+
 func scanOpenedEventIDs(rows pgx.Rows, result map[string]int64) error {
 	for rows.Next() {
 		var askID string

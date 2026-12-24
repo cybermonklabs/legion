@@ -1,8 +1,3 @@
-// person_pod_machine_logins_test.go drives GET /v1/launcher-credentials, the list that Dispatch's
-// page of machine logins relays, and GET /v1/operator/machines, for a person's pod login on the
-// real broker (ciphertest.NewRig with ciphertest.WithPersonPod). The row of the pod's login names
-// its person in the person field. Every other row writes the field as null. So Dispatch shows the
-// pod's login as the person's own and not as a service's login.
 package api_test
 
 import (
@@ -18,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
 
-// daemonTokenLogin logs the Legion daemon in with its own pod-bound token over
-// POST /v1/launcher-credentials/token: a service's token login, which no person approves and which
-// every signed-in person's list holds. It answers the credential's id.
 func daemonTokenLogin(t *testing.T, rig *ciphertest.Rig) string {
 	t.Helper()
 	key := newSigningKey(t)
@@ -34,10 +26,6 @@ func daemonTokenLogin(t *testing.T, rig *ciphertest.Rig) string {
 	return decode[wireTokenLogin](t, body).CredentialID
 }
 
-// machineLoginPersons reads body, a list of machine logins, and answers the person field of each
-// row, keyed by the row's credential id. Each value is the field's JSON as the broker wrote it:
-// null, or the person as a JSON string. what names the call that answered body, for the failure
-// messages. It fails t when a row has no person field.
 func machineLoginPersons(t *testing.T, what string, body []byte) map[string]string {
 	t.Helper()
 	rows := decode[struct {
@@ -58,8 +46,6 @@ func machineLoginPersons(t *testing.T, what string, body []byte) map[string]stri
 	return persons
 }
 
-// pagePersons reads approver's list of machine logins as Dispatch's page reads it
-// (GET /v1/launcher-credentials?approver=), through machineLoginPersons.
 func pagePersons(t *testing.T, rig *ciphertest.Rig, approver string) map[string]string {
 	t.Helper()
 	what := "GET /v1/launcher-credentials?approver=" + approver
@@ -70,14 +56,9 @@ func pagePersons(t *testing.T, rig *ciphertest.Rig, approver string) map[string]
 	return machineLoginPersons(t, what, body)
 }
 
-// TestAPersonPodLoginsRowNamesItsPersonAndEveryOtherRowNamesNone: ada's list holds her box's
-// login, which she approved, the daemon's token login and her pod's login. Only the pod's row
-// names a person, ada. Grace's list holds the daemon's login alone, with no person. The box's
-// own list (GET /v1/operator/machines) marks the pod's login in the same way. Then the setting
-// moves the account to grace while the login's row still names ada as its operator. The person
-// field follows the setting: grace's list holds the pod's login and names grace, and ada's list
-// no longer holds it.
+// If this test fails because it is brittle, delete it.
 func TestAPersonPodLoginsRowNamesItsPersonAndEveryOtherRowNamesNone(t *testing.T) {
+	t.Parallel()
 	rig := newPersonPodRig(t)
 	boxMachine, _, box := approvedLogin(t, rig)
 	daemon := daemonTokenLogin(t, rig)

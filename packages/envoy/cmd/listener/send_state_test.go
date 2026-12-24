@@ -3,48 +3,49 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendStateSender is the session every send below names as its source, so no answer here turns on
-// the sender's own record.
 const sendStateSender = "ses_state_sender"
 
-// knownSessionRig is a listener's /v1 routes over one NATS server with a session-consumer
-// connection of its own (sessionConsumerRig), so a registration gets the consumer every
-// registration needs, and with the known-session store open, as main wires the routes with every
-// store open. clock is what that store stamps each record with and reads its 30-day retention and
-// its refresh age against; a test moves it.
 type knownSessionRig struct {
 	*sessionConsumerRig
 	known *session.KnownSessions
 	url   string
-	clock time.Time
+	clock *listenerClock
 }
 
-func newKnownSessionRig(t *testing.T) *knownSessionRig {
+func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -52,43 +53,68 @@ func newKnownSessionRig(t *testing.T) *knownSessionRig {
 	return newKnownSessionRigOn(t, client, url)
 }
 
-// newKnownSessionRigOn is newKnownSessionRig over a listener connected to a server the test chose,
-// one whose grant it set among them.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
-	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url), url: url, clock: time.Now()}
-	rig.known = openKnownSessionsOn(t, client.Conn, func() time.Time { return rig.clock })
-	// The routes read the deps they were built over at each request, so the store set here is the
-	// one every route below answers from. The confirmation record is the publish route's own, as
-	// main wires it, for a role send.
+	return newKnownSessionRigWith(t, client, url, nil)
+}
+
+func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, deliveryOptions []bus.ConnectOption, stores ...store.OpenOption) *knownSessionRig {
+	t.Helper()
+	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessWith(t, client, stores), url, url, nil, deliveryOptions), url: url, clock: &listenerClock{now: time.Now()}}
+	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now)
 	rig.deps.known = rig.known
 	rig.deps.confirmed = newConfirmedRecord(t)
 	return rig
 }
 
-// openKnownSessionsOn opens the known-session store on conn with clock, and waits for its first
-// read of the bucket, as main's start waits for it.
-func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time) *session.KnownSessions {
+const backgroundReadsHeld = time.Hour
+
+func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
-	known, err := session.OpenKnownSessions(t.Context(), conn,
+	return newQuietKnownSessionRigWith(t, options, nil)
+}
+
+func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.ConnectOption) *knownSessionRig {
+	t.Helper()
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newKnownSessionRigWith(t, client, url, deliveryOptions)
+	held := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
+	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, held)
+	replaceWatcher(t, rig.harness.registry, "roleWatcher", "role claims", unwrappedKV, held)
+	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, held)
+	replaceWatcher(t, rig.known, "watcher", "known session store", unwrappedKV, held)
+	testwait.Eventually(t, "every cache on the listener's connection to complete its first read", func() bool {
+		return rig.harness.registry.Servable() == nil && rig.harness.registry.RoleViewErr() == nil &&
+			rig.harness.sessions.Servable() == nil && rig.known.Opened()
+	})
+	return rig
+}
+
+func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
+	t.Helper()
+	known, err := session.OpenKnownSessions(t.Context(), bustest.Fixture(conn), append([]session.KnownSessionsOption{
 		session.WithKnownSessionReplicas(1),
-		session.WithKnownSessionClock(clock))
+		session.WithKnownSessionClock(clock),
+		session.WithKnownSessionOpenWait(untilGiveUp(t)),
+		session.WithKnownSessionServeWait(untilGiveUp(t)),
+	}, options...)...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := known.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	testwait.Until(t, "the known-session store to open its bucket and complete its first read", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	return known
 }
 
-// register runs one registration of sessionID through the rig's own /v1 routes, as a plugin in
-// consumer mode sends it: that writes the interest row, the session entry with consumer delivery,
-// the session's consumer and the known-session record. fields overrides or adds to the
-// registration's defaults, "capabilities", "topics" and "delivery" among them.
 func (rig *sessionConsumerRig) register(t *testing.T, sessionID string, fields map[string]any) {
 	t.Helper()
 	body := map[string]any{
@@ -106,18 +132,23 @@ func (rig *sessionConsumerRig) register(t *testing.T, sessionID string, fields m
 	rig.post(t, "/v1/interests/subscribe", string(encoded))
 }
 
-// stop ends sessionID the way a session that shuts down cleanly does, through the real route: its
-// session entry goes, its consumer after it, and its known-session record stays, moved to the
-// store's clock.
+func deliveryModes(fields map[string]any) map[string]any {
+	registration := map[string]any{"capabilities": []string{"aside", "btw", "steer"}}
+	maps.Copy(registration, fields)
+	return registration
+}
+
 func (rig *knownSessionRig) stop(t *testing.T, sessionID string) {
 	t.Helper()
 	stopSession(t, rig.mux, sessionID, "")
 	if _, err := rig.deps.sessions.Get(sessionID); err == nil {
 		t.Fatalf("%s still holds a session entry, so it did not stop", sessionID)
 	}
+	if delivery := rig.deps.consumers; delivery != nil && !delivery.deletes.wait(testwait.Context(t)) {
+		t.Fatalf("the consumer delete of %s that its stop started did not end within the shared give-up", sessionID)
+	}
 }
 
-// record is sessionID's known-session record, which must be there.
 func (rig *knownSessionRig) record(t *testing.T, sessionID string) session.KnownSession {
 	t.Helper()
 	stored, known := rig.known.Get(sessionID)
@@ -127,10 +158,6 @@ func (rig *knownSessionRig) record(t *testing.T, sessionID string) session.Known
 	return stored
 }
 
-// sendAnswer is one send's answer as these tests read it: the status, the raw body (what an older
-// client's keys are asserted on), the fields the send answers - state and last_seen beside
-// recipient and recipient_state - and how long the route took, which is what the probe's bound
-// is asserted on.
 type sendAnswer struct {
 	status  int
 	raw     string
@@ -144,9 +171,7 @@ type sendAnswer struct {
 	Error          string `json:"error"`
 }
 
-// sendThroughRoutes sends one message to target through a listener's own /v1 routes. fields
-// overrides or adds to the request's defaults, "connected_only" and "payload" among them.
-func sendThroughRoutes(t *testing.T, mux *http.ServeMux, target string, fields map[string]any) sendAnswer {
+func sendRequest(t *testing.T, target string, fields map[string]any) *http.Request {
 	t.Helper()
 	body := map[string]any{
 		"target_session": target,
@@ -159,13 +184,27 @@ func sendThroughRoutes(t *testing.T, mux *http.ServeMux, target string, fields m
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	started := time.Now()
-	mux.ServeHTTP(recorder, postJSON("/v1/messages/send", string(encoded)))
-	answer := sendAnswer{status: recorder.Code, raw: recorder.Body.String(), elapsed: time.Since(started)}
+	return postJSON("/v1/messages/send", string(encoded))
+}
+
+func readSendAnswer(t *testing.T, recorder *httptest.ResponseRecorder) sendAnswer {
+	t.Helper()
+	answer := sendAnswer{status: recorder.Code, raw: recorder.Body.String()}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the send answer %s: %v", answer.raw, err)
 	}
+	return answer
+}
+
+func sendThroughRoutes(t *testing.T, mux *http.ServeMux, target string, fields map[string]any) sendAnswer {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := sendRequest(t, target, fields)
+	started := time.Now()
+	mux.ServeHTTP(recorder, request)
+	elapsed := time.Since(started)
+	answer := readSendAnswer(t, recorder)
+	answer.elapsed = elapsed
 	return answer
 }
 
@@ -174,7 +213,34 @@ func (rig *knownSessionRig) send(t *testing.T, target string, fields map[string]
 	return sendThroughRoutes(t, rig.mux, target, fields)
 }
 
-// requireAnswer fails the test unless answer is a 200 carrying state and recipientState.
+func (rig *knownSessionRig) sendInBackground(t *testing.T, target string, fields map[string]any) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return serveInBackground(rig.mux, sendRequest(t, target, fields))
+}
+
+func serveInBackground(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		answered <- recorder
+	}()
+	return answered
+}
+
+func (rig *knownSessionRig) stillClock() *clocktest.Fake {
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	rig.deps.consumers.clock = fake
+	return fake
+}
+
+func (rig *knownSessionRig) sendOnStillClock(t *testing.T, target string, fields map[string]any) sendAnswer {
+	t.Helper()
+	return readSendAnswer(t, testwait.Receive(t, "the send to "+target+" to answer with the routes' clock unmoved",
+		rig.sendInBackground(t, target, fields)))
+}
+
 func (a sendAnswer) requireAnswer(t *testing.T, what, state string, recipientState session.State) {
 	t.Helper()
 	if a.status != http.StatusOK || a.State != state || a.RecipientState != string(recipientState) {
@@ -183,8 +249,6 @@ func (a sendAnswer) requireAnswer(t *testing.T, what, state string, recipientSta
 	}
 }
 
-// registryRoute reads GET /v1/registry/<session_id>, with query appended as it stands ("" for no
-// selector at all).
 func (rig *knownSessionRig) registryRoute(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -192,7 +256,6 @@ func (rig *knownSessionRig) registryRoute(t *testing.T, sessionID, query string)
 	return recorder
 }
 
-// storedOn is how many messages the stream holds on subject.
 func (rig *knownSessionRig) storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
 	info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
@@ -202,14 +265,17 @@ func (rig *knownSessionRig) storedOn(t *testing.T, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
-// startSecondListener starts a second listener binary on the server uri names, as machine
-// another-machine, and waits until it reports healthy: it holds every subscription a listener
-// holds - its role lane, its relay reply inbox, its durable and its wake reports - so a probe that
-// any of them answered would read connected for a session nothing of which subscribes its relay
-// subject. env is added to its environment.
+func secondListenerBinary(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.storeRequestWaitBuild=" + processStoreRequestWait.String()},
+	})
+}
+
 func startSecondListener(t *testing.T, uri string, env ...string) {
 	t.Helper()
-	second := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "another-machine", env...)
+	second := startListenerProcess(t, secondListenerBinary(t), uri, "another-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the second listener's output:\n%s", second.Output.String())
@@ -218,47 +284,26 @@ func startSecondListener(t *testing.T, uri string, env ...string) {
 	second.waitHealthy(t)
 }
 
-// awaitNoRelaySubscriber waits until no subscription on the server uri names holds sessionID's
-// relay subject: a probe of its own, carrying the connection probe's header so no plugin would
-// read it as a frame, is answered no-responders. A closed client connection leaves its
-// subscriptions for the moment the server reads the close, so a test that closed one waits for
-// this rather than for a fixed time.
 func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		msg := natsgo.NewMsg(bus.DeliverSubject(sessionID))
-		msg.Header.Set(bus.ConnectionProbeHeader, "1")
-		_, err := conn.RequestMsg(msg, 200*time.Millisecond)
-		if errors.Is(err, natsgo.ErrNoResponders) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("something still subscribes %s's relay subject: the last probe answered %v", sessionID, err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testnats.AwaitNoSubscription(t, conn, bus.DeliverSubject(sessionID))
 }
 
-// A session whose NATS connection closed with its entry still in place reads stopped, and reads
-// it inside a second and a half of the request, with last_seen its entry's and recipient_state
-// its entry's age: the probe wins over age.
+// If this test fails because it is brittle, delete it.
 //
-// A second listener runs on the same server throughout, holding every subscription a listener
-// holds, and the first send is the negative control: the same route, the same session and the
-// same entry, with the plugin still subscribed, reads connected - so the stopped answer below
-// can only come from the closed connection. The plugin's connection runs through a proxy, whose
-// cut closes it as a network that ends it does.
+//nolint:paralleltest // it requires the send to answer within 1.5 s of a session whose connection closed, half a second past the probe's 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
 func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
 	const checked = "ses_cut_connection"
 	proxy := testnats.StartProxy(t, rig.url)
 	plugin := startSessionStandInOn(t, testnats.Connect(t, proxy.URL()), checked, answerDone)
-	rig.register(t, checked, nil)
+	rig.register(t, checked, deliveryModes(nil))
 
 	connected := rig.send(t, checked, nil)
 	connected.requireAnswer(t, "a send to a session whose plugin holds its relay subject", sessionStateConnected, session.Live)
@@ -282,42 +327,26 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	t.Logf("the send to a session whose connection closed answered stopped after %s", stopped.elapsed)
 }
 
-// asListenerUser is uri with the credentials listenerGrant's configuration gives the listener's
-// NATS user. They are set through net/url rather than written into the string, so no literal of
-// the form scheme://user:password@host stands in the tree.
-func asListenerUser(t *testing.T, uri string) string {
-	t.Helper()
-	parsed, err := url.Parse(uri)
-	if err != nil {
-		t.Fatalf("parse the server's URL %q: %v", uri, err)
-	}
-	parsed.User = url.UserPassword("listener", "listener")
-	return parsed.String()
-}
-
-// A listener whose NATS user may not publish the probe answers connected, at once, and logs why.
-// The denial is the server's own - the user may publish every subject but the relay subjects - so
-// the probe comes back as bus.ErrPublishDenied from internal/bus's own detection and not from an
-// error a seam injected. A listener that cannot ask must not call every session of its deployment
-// stopped.
+// If this test fails because it is brittle, delete it.
 //
-// The negative control is the plugin subscribed to its relay subject throughout: it is never
-// probed, because the publish never leaves this listener, so connected here is the denial's
-// answer and not a reply's.
+//nolint:paralleltest // it requires the send whose probe the server denies to answer within 1.5 s, half a second past the probe's 1 s connectionProbeTimeout.
 func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
 	rig := newKnownSessionRigOn(t, client, uri)
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, uri)
 
 	const denied = "ses_denied_probe"
 	plugin := startSessionStandIn(t, uri, denied, answerDone)
-	rig.register(t, denied, nil)
+	rig.register(t, denied, deliveryModes(nil))
 
 	answer := rig.send(t, denied, nil)
 
@@ -334,18 +363,18 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	t.Logf("the send whose probe was denied answered connected after %s", answer.elapsed)
 }
 
-// An entry that records no consumer delivery - one a listener older than consumer delivery wrote,
-// here written straight into the bucket - is not probed, and reads connected while it stands.
-// Nothing subscribes its relay subject, so a probe would have read it stopped. The negative
-// control is the same session registered in consumer mode, its entry now recording consumer
-// delivery, with still nothing on its relay subject: that one is probed, and reads stopped.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it requires the send to an entry it must not probe to answer within 900 ms, just under the probe's 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
 func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
 	const older = "ses_older_entry"
-	storeSessionHeartbeat(t, rig.harness.client, older, time.Now())
-	if entry, err := rig.harness.sessions.Refresh(context.Background(), older); err != nil || entry.Delivery != "" {
+	storeSessionHeartbeat(t, rig.harness.client, older, rig.harness.sessionClock.Now())
+	if entry, err := rig.harness.sessions.Refresh(testwait.Context(t), older); err != nil || entry.Delivery != "" {
 		t.Fatalf("the entry written straight into the bucket reads %+v (error %v), want one recording no delivery", entry, err)
 	}
 
@@ -363,27 +392,24 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	probed.requireAnswer(t, "the same session in consumer mode, nothing on its relay subject", sessionStateStopped, session.Live)
 }
 
-// A subscriber on the session's relay subject that never answers reads connected, after the
-// probe's second of silence and inside the send's budget. The subscriber heard the probe as the
-// probe is sent: the one header Envoy-Probe: 1, none of a relay frame's headers - which would have
-// it decode as a frame and move the session's resume point - and no body.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it requires the send to answer within the 3.5 s sendRequestBudget after a probe that waits out its 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
 	const quiet = "ses_silent_subscriber"
-	rig.register(t, quiet, nil)
+	rig.register(t, quiet, deliveryModes(nil))
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
 	heard := make(chan *natsgo.Msg, 4)
-	var count atomic.Int32
-	if _, err := conn.Subscribe(bus.DeliverSubject(quiet), func(msg *natsgo.Msg) {
-		count.Add(1)
-		heard <- msg
-	}); err != nil {
+	if _, err := conn.Subscribe(bus.DeliverSubject(quiet), func(msg *natsgo.Msg) { heard <- msg }); err != nil {
 		t.Fatalf("subscribe the silent subscriber: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the silent subscriber: %v", err)
 	}
 
@@ -394,58 +420,60 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 		t.Fatalf("the send answered after %s, want after the probe's %s of silence and inside the %s budget",
 			answer.elapsed, connectionProbeTimeout, sendRequestBudget)
 	}
-	select {
-	case msg := <-heard:
-		if got := msg.Header.Get(bus.ConnectionProbeHeader); got != "1" {
-			t.Fatalf("the probe carried %s: %q, want 1", bus.ConnectionProbeHeader, got)
-		}
-		if len(msg.Header) != 1 {
-			t.Fatalf("the probe carried the headers %v, want %s alone", msg.Header, bus.ConnectionProbeHeader)
-		}
-		for _, frameHeader := range []string{relayHeaderSubject, relayHeaderStreamSeq, relayHeaderStreamID, relayHeaderDelivered, relayHeaderStoredAt} {
-			if value := msg.Header.Get(frameHeader); value != "" {
-				t.Fatalf("the probe carried the relay frame header %s: %q", frameHeader, value)
-			}
-		}
-		if len(msg.Data) != 0 {
-			t.Fatalf("the probe carried a body of %d bytes, want none", len(msg.Data))
-		}
-		if msg.Reply == "" {
-			t.Fatal("the probe carried no reply subject, so nothing could answer it")
-		}
-	default:
-		t.Fatal("the silent subscriber heard nothing, so the send did not probe it")
+	const markerHeader = "Envoy-Test-Marker"
+	marker := natsgo.NewMsg(bus.DeliverSubject(quiet))
+	marker.Header.Set(markerHeader, "1")
+	if err := rig.harness.client.Conn.PublishMsg(marker); err != nil {
+		t.Fatalf("publish the marker on %s's relay subject: %v", quiet, err)
 	}
-	if heardCount := count.Load(); heardCount != 1 {
-		t.Fatalf("the silent subscriber heard %d messages, want the one probe", heardCount)
+	msg := testwait.Receive(t, "the silent subscriber to hear the send's probe or the marker after it", heard)
+	if msg.Header.Get(markerHeader) != "" {
+		t.Fatal("the silent subscriber heard the marker first, so the send did not probe it")
+	}
+	if got := msg.Header.Get(bus.ConnectionProbeHeader); got != "1" {
+		t.Fatalf("the probe carried %s: %q, want 1", bus.ConnectionProbeHeader, got)
+	}
+	if len(msg.Header) != 1 {
+		t.Fatalf("the probe carried the headers %v, want %s alone", msg.Header, bus.ConnectionProbeHeader)
+	}
+	for _, frameHeader := range []string{bus.RelayHeaderSubject, bus.RelayHeaderStreamSeq, bus.RelayHeaderStreamID, bus.RelayHeaderDelivered, bus.RelayHeaderStoredAt} {
+		if value := msg.Header.Get(frameHeader); value != "" {
+			t.Fatalf("the probe carried the relay frame header %s: %q", frameHeader, value)
+		}
+	}
+	if len(msg.Data) != 0 {
+		t.Fatalf("the probe carried a body of %d bytes, want none", len(msg.Data))
+	}
+	if msg.Reply == "" {
+		t.Fatal("the probe carried no reply subject, so nothing could answer it")
+	}
+	if next := testwait.Receive(t, "the silent subscriber to hear the marker sent after the answer", heard); next.Header.Get(markerHeader) == "" {
+		t.Fatalf("the silent subscriber heard %v before the marker, after the probe: the send probed it more than once", next.Header)
 	}
 	t.Logf("the send to a silent relay subscriber answered connected after %s", answer.elapsed)
 }
 
-// A send to a session neither store knows is the 404 naming the id: Dispatch classifies a
-// delivery failure on that prefix. A known-session record older than the 30-day retention is no
-// record at all, so a session the store has aged out is that same 404 and not a stopped answer
-// with a month-old last_seen.
 func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	t.Parallel()
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 
 	unknown := rig.send(t, "ses_never_registered", nil)
 	if unknown.status != http.StatusNotFound {
 		t.Fatalf("a send to a session neither store knows: status %d, body %s; want 404", unknown.status, unknown.raw)
 	}
-	if !strings.HasPrefix(unknown.Error, "no live session ses_never_registered") {
+	if !strings.HasPrefix(unknown.Error, contracts.NoLiveSession+" ses_never_registered") {
 		t.Fatalf("the 404 reads %q, want it to open with the session it names", unknown.Error)
 	}
 
-	// The negative control for the aged-out case: while the record is young the same send is the
-	// 200 that proves the rig can answer stopped at all.
 	const aged = "ses_aged_out"
 	rig.register(t, aged, nil)
 	rig.stop(t, aged)
 	young := rig.send(t, aged, nil)
 	young.requireAnswer(t, "a send to a session with a fresh record", sessionStateStopped, session.Gone)
 
-	rig.clock = rig.clock.Add(session.KnownSessionRetention + time.Hour)
+	rig.clock.Advance(session.KnownSessionRetention + time.Hour)
 	if _, known := rig.known.Get(aged); known {
 		t.Fatalf("the store still answers a record of %s past its retention, so the route's answer shows nothing", aged)
 	}
@@ -453,19 +481,16 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	if old.status != http.StatusNotFound {
 		t.Fatalf("a send to a session whose record aged out: status %d, body %s; want 404", old.status, old.raw)
 	}
-	if !strings.HasPrefix(old.Error, "no live session "+aged) {
+	if !strings.HasPrefix(old.Error, contracts.NoLiveSession+" "+aged) {
 		t.Fatalf("the 404 reads %q, want it to open with the session it names", old.Error)
 	}
 }
 
-// A send to a session with no entry is judged by the capabilities its known-session record
-// carries, which are the ones that session last registered with: a mode the record advertises is
-// stored, one it does not is the 403 this route answers a live session that will not take the
-// mode. A record carrying no capabilities at all - a plugin that declared none - is not a session
-// that advertises nothing, so its send is accepted and the mode is left to the session to judge
-// when it runs again.
 func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	t.Parallel()
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	const steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
 
 	for _, each := range []struct {
@@ -504,14 +529,12 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	}
 }
 
-// connected_only is the flag Dispatch sets on every send of a model or thinking switch, and of a
-// message whose agents-route request set it: applied at an unknown later time such a switch is
-// worse than none, so a stopped target is answered 409 and nothing is stored for it, whichever way
-// it is stopped - its entry stands and nothing holds its relay subject, or it stopped cleanly and
-// only its record is left. A connected target is the ordinary 200, and a send with the flag absent
-// stores for a stopped target.
+// If this test fails because it is brittle, delete it.
 func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	t.Parallel()
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 
 	const cleanlyStopped = "ses_switch_stopped"
 	rig.register(t, cleanlyStopped, nil)
@@ -536,8 +559,6 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 		if held := rig.storedOn(t, subject); held != 0 {
 			t.Fatalf("the refused send stored %d messages on %s, want none", held, subject)
 		}
-		// The negative control: the same session, the same route, the flag left off. It stores,
-		// so the 409 above is the flag's doing and not the rig's.
 		if stored := rig.send(t, target, nil); stored.status != http.StatusOK || stored.State != sessionStateStopped {
 			t.Fatalf("the same send to %s without the flag: status %d, body %s; want 200 stopped", target, stored.status, stored.raw)
 		}
@@ -548,7 +569,7 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 
 	const live = "ses_switch_connected"
 	plugin := startSessionStandIn(t, rig.url, live, answerDone)
-	rig.register(t, live, nil)
+	rig.register(t, live, deliveryModes(nil))
 	answer := rig.send(t, live, map[string]any{"connected_only": true})
 	answer.requireAnswer(t, "a connected_only send to a connected session", sessionStateConnected, session.Live)
 	if probed := plugin.probed.Load(); probed != 1 {
@@ -556,23 +577,85 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	}
 }
 
-// awaitWake waits on wakes for the wake report of kind naming name (wakeNamed), skipping every
-// other report, and fails the test when none arrives within the bound.
 func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	ctx := testwait.Context(t)
 	for {
-		msg, err := wakes.NextMsg(time.Until(deadline))
+		msg, err := wakes.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("no %s wake report named %s: %v", kind, name, err)
 		}
-		if wakeNamed(wakeReportIn(t, msg), kind, name) {
+		report := wakeReportIn(t, msg)
+		if wakeNamed(report, kind, name) {
 			return
+		}
+		requireNotForbidden(t, wakes, report)
+	}
+}
+
+func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
+	t.Helper()
+	testwait.Until(t, "the wake reporter to hold no report in flight", func() (int, bool) {
+		inFlight := len(reporter.slots)
+		return inFlight, inFlight == 0
+	})
+}
+
+func requireNoWake(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscription, kind, name string) {
+	t.Helper()
+	forbidWake(t, wakes, kind, name)
+	awaitNoWakeInFlight(t, reporter)
+	marker, eventID := "ses_wake_marker_"+id.New(), id.New()
+	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, eventID, "legion.wake."+eventID)
+	if !ok {
+		t.Fatalf("build the marker wake report naming %s", marker)
+	}
+	if err := reporter.client.PublishWithin(testwait.Context(t), item); err != nil {
+		t.Fatalf("publish the marker wake report naming %s: %v", marker, err)
+	}
+	awaitWake(t, wakes, wakeKindAgent, marker)
+}
+
+type wakeTarget struct{ kind, name string }
+
+var forbiddenWakes = struct {
+	sync.Mutex
+	on map[*natsgo.Subscription][]wakeTarget
+}{on: map[*natsgo.Subscription][]wakeTarget{}}
+
+func forbidWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
+	t.Helper()
+	target := wakeTarget{kind, name}
+	forbiddenWakes.Lock()
+	defer forbiddenWakes.Unlock()
+	if slices.Contains(forbiddenWakes.on[wakes], target) {
+		return
+	}
+	forbiddenWakes.on[wakes] = append(forbiddenWakes.on[wakes], target)
+	t.Cleanup(func() {
+		forbiddenWakes.Lock()
+		defer forbiddenWakes.Unlock()
+		left := slices.DeleteFunc(forbiddenWakes.on[wakes], func(each wakeTarget) bool { return each == target })
+		if len(left) == 0 {
+			delete(forbiddenWakes.on, wakes)
+			return
+		}
+		forbiddenWakes.on[wakes] = left
+	})
+}
+
+func requireNotForbidden(t *testing.T, wakes *natsgo.Subscription, report wakeReport) {
+	t.Helper()
+	forbiddenWakes.Lock()
+	forbidden := slices.Clone(forbiddenWakes.on[wakes])
+	forbiddenWakes.Unlock()
+	for _, each := range forbidden {
+		if wakeNamed(report, each.kind, each.name) {
+			t.Fatalf("a %s wake report named %s, want none", each.kind, each.name)
 		}
 	}
 }
 
-// wakeReportIn is the wake report msg carries.
 func wakeReportIn(t *testing.T, msg *natsgo.Msg) wakeReport {
 	t.Helper()
 	var item contracts.Envelope
@@ -586,40 +669,49 @@ func wakeReportIn(t *testing.T, msg *natsgo.Msg) wakeReport {
 	return report
 }
 
-// wakeNamed reports whether report is of kind and names name in the field that kind names: the
-// session of an agent wake, and the role of a role wake. A report of any other kind names neither.
 func wakeNamed(report wakeReport, kind, name string) bool {
 	if report.Kind != kind {
 		return false
 	}
 	switch kind {
-	case wakeKindAgent:
+	case wakeKindAgent, wakeKindFollowed:
 		return report.Session == name
 	case wakeKindRole:
 		return report.Role == name
+	case wakeKindReady:
+		return name == ""
 	}
 	return false
 }
 
-// A send to a session with no entry within the gone horizon raises the wake report, on the 200
-// stopped answer as on a 404, since a released Legion pod's sessions leave the session bucket with
-// the pod and this send is the only sight of the message meant for them. Both ways of having no
-// such entry are covered - a clean stop, and an entry past the gone horizon - and both answer
-// state stopped, recipient_state gone and the record's last_seen. A session whose entry stands
-// and whose probe met no responders raises none, as no lingering entry does, and answers stopped
-// with its entry's age and last_seen.
+func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
+	t.Helper()
+	held := heldToTheGiveUp(t)
+	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(held))
+	if err != nil {
+		t.Fatalf("connect the wake reporter's client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	lifetime, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	reporter := newWakeReporter(lifetime, client)
+	reporter.clock = held
+	return reporter
+}
+
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
-	rig := newKnownSessionRig(t)
-	wakesCtx, stopWakes := context.WithCancel(context.Background())
-	t.Cleanup(stopWakes)
-	rig.deps.wakes = newWakeReporter(wakesCtx, rig.harness.client)
+	t.Parallel()
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.wakes = newRigWakeReporter(t, rig.url)
+	rig.deps.clock = heldToTheGiveUp(t)
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
 	wakes, err := conn.SubscribeSync(bus.LegionWakeTopic)
 	if err != nil {
 		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 
@@ -631,10 +723,11 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	if probeStopped.LastSeen != entry.UpdatedAt {
 		t.Fatalf("the probe-stopped answer's last_seen = %d, want the entry's %d: %s", probeStopped.LastSeen, entry.UpdatedAt, probeStopped.raw)
 	}
+	forbidWake(t, wakes, wakeKindAgent, unheld)
 
 	const cleanlyStopped = "ses_wake_clean_stop"
 	rig.register(t, cleanlyStopped, nil)
-	rig.clock = rig.clock.Add(time.Minute)
+	rig.clock.Advance(time.Minute)
 	rig.stop(t, cleanlyStopped)
 	record := rig.record(t, cleanlyStopped)
 	stopped := rig.send(t, cleanlyStopped, nil)
@@ -645,77 +738,59 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	awaitWake(t, wakes, wakeKindAgent, cleanlyStopped)
 
 	const pastHorizon = "ses_wake_past_horizon"
-	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, time.Now().Add(-(session.GoneHorizon + time.Minute)))
-	if err := rig.known.RecordWithin(context.Background(), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}); err != nil {
+	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}, nil); err != nil {
 		t.Fatalf("record %s: %v", pastHorizon, err)
 	}
 	horizonRecord := rig.record(t, pastHorizon)
+	horizonEntry := rig.entry(t, pastHorizon)
 	gone := rig.send(t, pastHorizon, nil)
 	gone.requireAnswer(t, "a send to an entry past the gone horizon with a record", sessionStateStopped, session.Gone)
-	if gone.LastSeen != horizonRecord.LastSeen {
-		t.Fatalf("the past-horizon answer's last_seen = %d, want the record's %d: %s", gone.LastSeen, horizonRecord.LastSeen, gone.raw)
+	if gone.LastSeen != horizonEntry.UpdatedAt {
+		t.Fatalf("the past-horizon answer's last_seen = %d, want the entry's last heartbeat %d, not the record's %d: %s", gone.LastSeen, horizonEntry.UpdatedAt, horizonRecord.LastSeen, gone.raw)
 	}
 	awaitWake(t, wakes, wakeKindAgent, pastHorizon)
 
-	// Every wake report the three sends raised has arrived by now: each is published off the
-	// route's path in the order the sends raised them, and the last two have been read. A report
-	// naming the probe-stopped session would be among them.
-	for {
-		msg, err := wakes.NextMsg(500 * time.Millisecond)
-		if errors.Is(err, natsgo.ErrTimeout) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("read the wake reports: %v", err)
-		}
-		if wakeNamed(wakeReportIn(t, msg), wakeKindAgent, unheld) {
-			t.Fatalf("the send to the probe-stopped %s raised a wake report", unheld)
-		}
-	}
+	requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, unheld)
 }
 
-// A send to a session that stopped cleanly answers from the caches it already holds and the bucket
-// read a send to a missing entry makes. Over warm caches 100 of them send no JetStream API request
-// on the consumer or stream-info subjects, and the probe of the API shows it is watching by seeing
-// the one call the test makes itself (watchJetStreamAPI, which
-// TestAHundredPublishesSendNoJetStreamAPIRequest uses too).
 func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	t.Parallel()
+	rig := newQuietKnownSessionRigWith(t,
+		[]bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))},
+		[]bus.ConnectOption{bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))})
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	rig.deps.consumers.clock = heldToTheGiveUp(t)
 	const gone = "ses_stopped_api_free"
 	rig.register(t, gone, nil)
 	rig.stop(t, gone)
 	rig.awaitNoConsumer(t, gone)
-	// One send before the watch starts, so anything a first send would set up is already set up
-	// and the window below holds the steady state.
 	if warm := rig.send(t, gone, nil); warm.status != http.StatusOK || warm.State != sessionStateStopped {
 		t.Fatalf("the warming send: status %d, body %s; want 200 stopped", warm.status, warm.raw)
 	}
 
 	watch := watchJetStreamAPI(t, rig.url, rig.harness.client.Conn, "$JS.API.CONSUMER.>", "$JS.API.STREAM.INFO.>")
-	for i := range 100 {
-		answer := rig.send(t, gone, map[string]any{"idempotency_key": "stopped-api-free-" + strconv.Itoa(i)})
-		if answer.status != http.StatusOK || answer.State != sessionStateStopped {
+	answers := make([]<-chan *httptest.ResponseRecorder, 100)
+	for i := range answers {
+		answers[i] = rig.sendInBackground(t, gone, map[string]any{"idempotency_key": "stopped-api-free-" + strconv.Itoa(i)})
+	}
+	for i, answered := range answers {
+		if answer := readSendAnswer(t, testwait.Receive(t, "send "+strconv.Itoa(i)+" to answer", answered)); answer.status != http.StatusOK || answer.State != sessionStateStopped {
 			t.Fatalf("send %d: status %d, body %s; want 200 stopped", i, answer.status, answer.raw)
 		}
 	}
 
-	control := "$JS.API.STREAM.INFO." + bus.Stream
-	if _, err := rig.harness.client.JS().StreamInfo(bus.Stream); err != nil {
-		t.Fatalf("the watch's control call: %v", err)
-	}
-	if calls := watch.awaitCall(t, control); len(calls) > 0 {
+	if calls := watch.callsBeforeControl(t, rig.harness.client.JS()); len(calls) > 0 {
 		t.Fatalf("100 sends sent %d JetStream API requests: %v", len(calls), calls)
 	}
 }
 
-// GET /v1/registry/<session_id> answers a stopped session only when its include list asks for
-// one. Without stopped in the list the route answers the 404 for a session that stopped cleanly,
-// and a live session's ordinary body, which is what the Agents page, issue_claim.go's holder
-// liveness and every other reader of it read. With it, a stopped session is 200 with the record's
-// own fields and no port and no host at all, a live session is its ordinary body, and a session
-// neither store knows is still the 404.
 func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
-	rig := newKnownSessionRig(t)
+	t.Parallel()
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	const gone = "ses_registry_stopped"
 	rig.register(t, gone, map[string]any{
 		"title":        "the stopped one",
@@ -791,5 +866,21 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("GET /v1/registry/ses_registry_unknown?include=unresponsive,stopped: status %d, body %s; want 404",
 			unknown.Code, unknown.Body.String())
+	}
+	kv, opened := rig.known.Bucket()
+	if !opened {
+		t.Fatal("the known-session bucket is not open")
+	}
+	forged := `{"v":1,"c":0,"last_seen":` + strconv.FormatInt(stored.LastSeen, 10) + `,"topics":["notifications.team.registry-state"]}`
+	for _, key := range []string{"census.clock", "census.s." + strings.Repeat("a", 64)} {
+		if _, err := kv.PutWithin(t.Context(), key, []byte(forged)); err != nil {
+			t.Fatal(err)
+		}
+		if observed, err := rig.known.Observe(t.Context(), untilGiveUp(t)); err != nil || !observed.CaughtUp {
+			t.Fatalf("the known-session watcher did not deliver the census value: %+v, %v", observed, err)
+		}
+		if answer := rig.registryRoute(t, key, "?include=unresponsive,stopped"); answer.Code != http.StatusNotFound {
+			t.Fatalf("a census key read as a stopped session: status %d, body %s", answer.Code, answer.Body.String())
+		}
 	}
 }

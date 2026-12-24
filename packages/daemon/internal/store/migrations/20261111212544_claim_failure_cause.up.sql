@@ -66,6 +66,8 @@
 -- until the roll forward.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back: rolling the image back needs no restore of the schema.
 alter table claims add column failure_cause text not null default '';
 alter table claims add column failed_at timestamptz;
 alter table claims add column pending_cause text not null default '';

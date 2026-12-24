@@ -4,11 +4,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -18,27 +21,37 @@ import (
 // so does every person a machine login's login_hint names and every account a verified token login
 // proves (PerLogin). A token login spends its address's bucket before its token is verified, since
 // a refused token signature makes the verifier fetch the issuer's keys again, and its account's
-// only after; a device login spends its address's bucket before the provider does any work, then
-// verifies its request object locally to read the person its bucket is keyed on and spends that.
-// So a flood from one address cannot keep the broker verifying tokens or writing machine logins, a
-// flood naming one operator cannot bury that operator's pending machine logins, and one account
-// cannot log in faster than its bucket allows. A token login whose token verified and that the
-// broker then could not complete (5xx, such as one the database was away for) spends neither
-// bucket: the Legion daemon retries such a login every few seconds through a database outage, and
-// the broker decided nothing about its request, so there is nothing to slow, while a refused
-// credential (any 4xx) still spends every bucket it reached, since the limit exists to slow
-// guessing, and a token that does not verify always keeps its address's request, since that bucket
-// guards the verifier's fetches of the issuer's keys. A daemon behind an address others
-// share is held to that address's bucket too: BROKER_TRUSTED_PROXY_HEADER keys the bucket on the
-// caller's own address behind a proxy, and the daemon renews its credential halfway through its
-// life, which carries it through brief contention for that bucket, not through a caller that keeps
-// it drained until the credential expires.
+// only after; a device login spends its address's bucket before the provider does any work, and
+// the bucket of the person its request object names only once the broker has verified the request
+// and opened the login, so a request it refuses costs that person nothing.
+// So a flood from one address cannot keep the broker verifying tokens or writing machine logins,
+// a flood naming one operator on the broker's own address cannot bury that operator's pending
+// machine logins, and one account cannot log in faster than its bucket allows. At the edge a
+// person's bucket is keyed per caller address (server.loginKeyByAddress), so a caller with N
+// addresses can open up to N times PerLogin's burst of logins naming one outside person, capped
+// for every caller together by the edge's shared device bucket (DefaultEdgeDeviceLimit); the
+// approval still needs the user code each login shows its own machine. A token login whose token
+// verified and that the broker then could not complete (5xx, such as one the database was away
+// for) spends neither bucket, and one whose token check reached no verdict because the issuer's
+// discovery document or key set could not be read (503 ISSUER_UNAVAILABLE) spends no address
+// request, the one bucket it reached: the Legion daemon retries such a login through the outage,
+// and the broker decided nothing about its request, so there is nothing to slow, and a key set
+// that cannot be read is read at most once per its FailureSpacing however many tokens arrive
+// (oidc.Keys), so the request given back costs the issuer no extra read. Every other token login
+// spends every bucket it reached: a refused credential (any 4xx), since the limit exists to slow
+// guessing, and any other 5xx before the token verified, since the address's bucket guards the
+// verifier's fetches of the issuer's keys. A daemon behind an address
+// others share is held to that address's bucket too: BROKER_TRUSTED_PROXY_HEADER keys the bucket
+// on the caller's own address behind a proxy, and the daemon renews its credential halfway through
+// its life, which carries it through brief contention for that bucket, not through a caller that
+// keeps it drained until the credential expires.
 //
 // The per-login bucket, keyed on the request object's own claims rather than the caller's
-// address, is unaffected by trustedProxyHeader and remains a smaller, accepted risk. A person's
-// machine login spends its own person:<login> bucket, so an attacker naming a specific victim
-// operator repeatedly can lock out that operator's machine logins at a low rate. This is inherent
-// to a per-login limit on an unauthenticated route.
+// address, is unaffected by trustedProxyHeader and remains a smaller, accepted risk on the
+// broker's own address, which only callers on the private network reach: a caller there naming a
+// specific operator repeatedly can lock out that operator's machine logins at a low rate. At the
+// edge, where anyone on the internet can name a person, the bucket is the person's at the caller's
+// address (server.loginKeyByAddress), so such a caller spends its own address's bucket alone.
 type LauncherLimits struct {
 	PerAddress ratelimit.Limit
 	PerLogin   ratelimit.Limit
@@ -62,34 +75,23 @@ var DefaultLauncherLimits = LauncherLimits{
 // refused before the provider does any work.
 var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60}
 
-// DefaultAccountLimit bounds, per source address, every route a caller's ServiceAccount token
-// authenticates, the approval page's own routes and the public GET /signin/status, in one bucket
-// they all share: the twelve Dispatch's server relays a person's pages and decisions through,
-// POST /v1/oauth/revoke and the two decide routes among them, POST /v1/oauth/introspect, the
-// page's routes a sign-in authenticates, which spend it in authenticate's authSignIn case, and
-// GET /signin/status, which spends it in its own handler. It is a burst of 200 and fifty a second,
-// per process, so a fleet of N broker pods allows N times it. Each request spends it before the
-// caller's token is verified, as a token login spends its address's bucket, since a token signed
-// under a key the broker does not hold makes the verifier fetch the issuer's keys again, and the
-// issuer and audience a forged token has to name are configuration, not secrets. So a flood from
-// one address makes the broker verify, and fetch the issuer's keys for, 200 tokens at once and
-// fifty a second after that, rather than one for every request it can send; the rest are refused
-// 429 with Retry-After, before any work. Each of the three classes answers that refusal in its
-// own shape: RATE_LIMITED JSON naming the ServiceAccount token for a caller that sent one
-// (refuseAccountAddress), the page's own HTML naming the address for a browser
-// (approval.Page.WriteRateLimited), and RATE_LIMITED JSON naming the address on GET
-// /signin/status, which takes no credential at all.
+// DefaultAccountLimit bounds non-introspection account routes, the service, operator and
+// edge-listener classes, the approval page's routes and public GET /signin/status.
+// They share one bucket per source address and process: burst 200, refilled at fifty a second.
+// The spend precedes token verification or a page's first read, so refused requests cause
+// neither verification nor issuer-key fetches.
 //
-// A listed caller spends it once a request whatever the route; introspection spends nothing more
-// inside its handler. Most of what the class carries is introspection — a resource server asks
-// about one token per request it serves, with its own short cache in front, and fifty a second is
-// well past what one such server asks and far below what would keep the broker's storage busy —
-// while Dispatch's relaying runs at the pace of the people reading its pages, a few requests for
-// each page or decision, a few a second on top at most. A caller behind an address others share
-// is held to that address's bucket: BROKER_TRUSTED_PROXY_HEADER keys it on the caller's own
-// address behind a proxy, and without it every caller the proxy forwards shares one bucket, which
-// a flood through the same proxy drains for Dispatch too.
+// Each caller refuses in its own shape: RATE_LIMITED JSON for bearer traffic, the page's
+// own HTML for browser traffic, and RATE_LIMITED JSON naming the address on /signin/status.
+// The trusted proxy header selects the source address for this bucket and introspection's.
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
+
+// DefaultIntrospectionLimit bounds routes declaring readsTokensBack, independently of
+// DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
+// A request spends once before caller verification, even with a forged token.
+// The burst is eight seconds of refill. The rate covers twice the projected per-process
+// demand when 21,700 live tokens are checked once every eight seconds across two processes.
+var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
 
 // DefaultRereadBurst is the depth of every per-address bucket on POST
 // /v1/secrets/{name}/reread: a person's write burst passes; a flood cannot make the broker
@@ -117,13 +119,13 @@ const perAddressFactor = 2
 // times slower than the bucket this process actually mounts.
 //
 // It is a derivation rather than a constant because the two deployments do not mount the same
-// shared bucket: cmd/cipherd divides GCPRereadFleetBudget only under gcp-secret-manager and
-// DefaultRereadFleetBudget otherwise, and each pod divides whichever it has by the pods it
-// counts, so no single constant serves both. One derived from the
-// Google figure tightens every AWS deployment fourfold - at two pods, one write every eight
-// seconds against a shared bucket of its own that refills every second - for a Secret Manager
-// quota that deployment never touches. One derived from the default figure leaves a single
-// address on Secret Manager able to hold that fleet's whole reread budget at zero.
+// shared bucket: cmd/cipherd divides the fleet budget of the store it mounts (its registry entry's
+// RereadBudget: Secret Manager's own, and secretstore.DefaultRereadBudget for every other store),
+// and each pod divides whichever it has by the pods it counts, so no single constant serves both.
+// One derived from the Google figure tightens every AWS deployment fourfold - at two pods, one
+// write every eight seconds against a shared bucket of its own that refills every second - for a
+// Secret Manager quota that deployment never touches. One derived from the default figure leaves a
+// single address on Secret Manager able to hold that fleet's whole reread budget at zero.
 //
 // What the ordering buys is the fan-out itself. This route takes no credential at all, and
 // ratelimit.Keyed.AllowBothAt charges a refusal to neither bucket, so a caller that never
@@ -168,22 +170,14 @@ const MinReplicas = 2
 // (replicas² × burst store reads), which dividing the rate does not hold down.
 const MaxSupportedReplicas = 4
 
-// DefaultRereadFleetBudget and GCPRereadFleetBudget are the whole fleet's reread budget on each
-// store, written as the rate one pod alone could take: four rereads a second on the default
-// store and one a second on Google Secret Manager. RereadOverallFor divides a budget among the
-// pods, so at MinReplicas these are DefaultRereadOverallLimit and GCPRereadOverallLimit, the two
-// figures the comments below size. The burst is the fleet's and is divided by nothing, for the
-// reason DefaultRereadOverallLimit gives.
-var (
-	DefaultRereadFleetBudget = ratelimit.Limit{Every: 250 * time.Millisecond, Burst: 10}
-	GCPRereadFleetBudget     = ratelimit.Limit{Every: time.Second, Burst: 10}
-)
-
 // RereadOverallFor is one pod's share of budget when replicas pods serve: the shared reread
 // bucket a process of that fleet mounts. Every reread a pod accepts costs a store read on every
 // pod (the fan-out, Deps.NotifyReread), so the fleet spends replicas² × this rate, and the
 // budget is divided by that square. A count below MinReplicas is counted as MinReplicas. The
 // burst is the budget's own, undivided.
+// A peer adopts an equal complete reread candidate without listing. An unequal candidate costs
+// that peer one catch-up full listing as well, plus the describes needed to rebuild it; the
+// per-name cost above, which the rate and burst are set from, leaves that rarer path out.
 func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 	n := max(replicas, MinReplicas)
 	return ratelimit.Limit{Every: budget.Every * time.Duration(n*n), Burst: budget.Burst}
@@ -192,19 +186,19 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // DefaultRereadOverallLimit is the default store's whole fleet budget divided among MinReplicas
 // pods: the bucket a process of that fleet mounts to bound POST /v1/secrets/{name}/reread
 // across every caller at once, whatever address each comes from. A process that counts more
-// pods runs at RereadOverallFor(DefaultRereadFleetBudget, n) instead, which RereadRate moves it
-// to at each count the serving clock gives. Every reread takes the policy's writer lock for one
-// DescribeSecret, so a per-address limit alone bounds nothing a flood spread over addresses
-// cannot pass: with no cap of its own it could keep that lock busy and hold up the five-minute
-// reload and the miss-path rereads a session's own request waits on.
+// pods runs at RereadOverallFor(secretstore.DefaultRereadBudget, n) instead, which RereadRate
+// moves it to at each count the serving clock gives. Every reread takes the policy's writer lock
+// for one DescribeSecret, so a per-address limit alone bounds nothing a flood spread over
+// addresses cannot pass: with no cap of its own it could keep that lock busy and hold up the
+// five-minute reload and the miss-path rereads a session's own request waits on.
 //
 // This bucket is per process, and every reread it accepts costs the fleet one read of the secret
 // store per pod rather than one in total: the pod that served the call reads the store, and the
 // fan-out (Deps.NotifyReread) makes every peer read it too. So the fleet's sustained store
 // traffic is replicas × this rate × replicas - replicas² × this rate - and RereadOverallFor
 // divides the whole fleet's budget by the replica count squared. The budget it divides is
-// DefaultRereadFleetBudget, four rereads a second. It is not the provider's quota: AWS Secrets
-// Manager serves DescribeSecret at 40,000 requests a second per Region
+// secretstore.DefaultRereadBudget, four rereads a second. It is not the provider's quota: AWS
+// Secrets Manager serves DescribeSecret at 40,000 requests a second per Region
 // (docs.aws.amazon.com/general/latest/gr/asm.html), which nothing this route could do would
 // approach. What four a second is, is the policy writer lock above - one pod's worth of reread
 // traffic that still leaves that lock free for the five-minute reload and the miss-path
@@ -229,7 +223,7 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // the replica count depend on it.
 //
 // That floor is four, and it is measured rather than argued.
-// cmd/cipher/secret_e2e_test.go's TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce
+// cmd/cipher/secret_e2e_test.go's TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce
 // drives the real client through one person's own sequence and sends four rereads: the delete,
 // the restore, the retag, and the NO_VALUE_KEY retag that expects the broker's no-current-value
 // refusal and meets RATE_LIMITED instead once this bucket is spent. An overlay changing only
@@ -242,8 +236,8 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // fleet accept replicas × burst rereads, and each accepted reread costs a store read on every
 // pod, so the fleet's momentary store cost is replicas² × burst: at a burst of ten that is 20
 // accepted and 40 store reads at two pods, 30 and 90 at three, 40 and 160 at four. On Secret
-// Manager (GCPRereadOverallLimit) each store read is two metadata reads, so those store figures
-// double to 80, 180 and 320 metadata reads against the 600 a minute that comment cites - 8, 18
+// Manager (its store's RereadBudget) each store read is two metadata reads, so those store figures
+// double to 80, 180 and 320 metadata reads against the 600 a minute that budget's comment cites - 8, 18
 // and 32 seconds of that quota, which is the form to judge them in. The protection belongs
 // beside the cost rather than a paragraph away from it: 320 is a transient, spent once, and the
 // sustained rate re-bounds the traffic the instant the burst is gone, which is the half of the
@@ -267,32 +261,7 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // two pods (Retry-After follows Every, ratelimit.RetryAfterSeconds, and SetReplicas moves Every
 // with the count) - and its write stands in the store either way; only the narrowing of who may
 // read it waits for the next token.
-var DefaultRereadOverallLimit = RereadOverallFor(DefaultRereadFleetBudget, MinReplicas)
-
-// GCPRereadOverallLimit is DefaultRereadOverallLimit for the Google Secret Manager store, which
-// unlike the default store does bound this route by a provider's quota: Secret Manager serves
-// 600 read requests a minute per project (cloud.google.com/secret-manager/quotas, "Read
-// request"), the whole project shares them, and one reread spends two of them (the secret and
-// its version). The budget it divides is GCPRereadFleetBudget, a fifth of that quota - 120
-// metadata reads a minute, one reread a second - which is what one pod alone was allowed; the
-// other four fifths are what every pod's five-minute namespace reload, its miss-path rereads
-// and its releases spend. Those are multiplied by running more pods, not by the fan-out: each
-// pod spends its own, and none of them notifies - only this route's reread does, while a
-// miss-path reread, a reload and a release send nothing - so they too grow with the replica
-// count, and this route's share is not the place to find more room.
-// Its rate is divided by the replica count squared for the same reason as the default bucket's
-// - each accepted reread costs a store read on every pod, so the fleet spends replicas² × this
-// rate - which for two pods is 2 pods × 0.25 reread/s × 2 store reads × 2 metadata reads =
-// 2 metadata reads a second, the same 120 a minute. Three pods divide that budget by nine
-// rather than by four, one reread every 9 s each, and four by sixteen, one every 16 s.
-//
-// Its burst is the default bucket's ten, undivided by the replica count for the reason given
-// there: the depth a burst admits is one person's write burst, which the replica count does not
-// change, and what the depth guards is this pod's own writer lock rather than the project's
-// quota. The whole fleet's transient at that depth is 2 pods × 10 rereads × 2 store reads × 2
-// metadata reads = 80 metadata reads, eight seconds of the shared 600 a minute, after which the
-// rate above holds the traffic down again.
-var GCPRereadOverallLimit = RereadOverallFor(GCPRereadFleetBudget, MinReplicas)
+var DefaultRereadOverallLimit = RereadOverallFor(secretstore.DefaultRereadBudget, MinReplicas)
 
 // RereadRate derives this process's two reread buckets from the replica count it can see, and
 // moves them whenever that count changes. The count comes from the serving clock, which counts
@@ -320,7 +289,7 @@ type RereadRate struct {
 }
 
 // NewRereadRate is the reread rate of a process whose store's whole fleet budget is budget
-// (DefaultRereadFleetBudget or GCPRereadFleetBudget). Its two buckets are built here at
+// (its store's registry entry's RereadBudget). Its two buckets are built here at
 // MinReplicas, which is the sizing the process serves at until its first beat counts the fleet.
 // It logs each rate it derives to log, which is required.
 func NewRereadRate(budget ratelimit.Limit, log *slog.Logger) *RereadRate {
@@ -368,19 +337,45 @@ func (r *RereadRate) SetReplicas(n int) {
 
 type launcherLimiter struct {
 	perAddress, perLogin *ratelimit.Keyed
-	// trustedProxyHeader is BROKER_TRUSTED_PROXY_HEADER: empty means every caller reaches the
-	// broker directly, so perAddress keys on r.RemoteAddr. Set only behind a trusted reverse
-	// proxy that itself sets this header on every forwarded request (see clientAddress).
-	trustedProxyHeader string
+	// address is the source address perAddress keys on: the server's own (server.address), so
+	// that every per-address bucket of one listener keys on the one rule that listener reads a
+	// caller's address by (clientAddress on the broker's own address, edgeClientAddress at its
+	// edge).
+	address func(*http.Request) string
+	// overall is the one bucket every caller of a device authorization shares beside its own
+	// address's (DefaultEdgeDeviceLimit), at the edge alone, under the one key overallKey; nil on
+	// the broker's own address. Who spends it, and when, is deviceAuthorization's.
+	overall *ratelimit.Keyed
 }
 
-func newLauncherLimiter(limits LauncherLimits, trustedProxyHeader string) *launcherLimiter {
+func newLauncherLimiter(limits LauncherLimits, address func(*http.Request) string) *launcherLimiter {
 	return &launcherLimiter{
-		perAddress:         ratelimit.NewKeyed(limits.PerAddress),
-		perLogin:           ratelimit.NewKeyed(limits.PerLogin),
-		trustedProxyHeader: trustedProxyHeader,
+		perAddress: ratelimit.NewKeyed(limits.PerAddress),
+		perLogin:   ratelimit.NewKeyed(limits.PerLogin),
+		address:    address,
 	}
 }
+
+// overallKey is the one key of launcherLimiter.overall.
+const overallKey = "edge"
+
+// DefaultEdgeDeviceLimit bounds the device authorizations the broker's edge takes from every
+// caller together, per process, beside each address's own bucket: a burst of 30 and one every
+// two seconds. Each login the edge opens writes a device code, a machine login and the jti of its
+// request object, and each stays until the login's PendingTTL (15 minutes by default), so one pod
+// holds at most about 30 + 900/2 = 480 pending edge logins, three rows each, whatever the number of
+// addresses a flood comes from. An outside collaborator opens a few logins a day, so the limit is
+// far above any real use. Who spends it, and when, is deviceAuthorization's.
+//
+// Its cost: it caps new device logins at the edge for every outside person together. A caller
+// who sends valid device authorizations from about 15 addresses (each within its own address
+// bucket, two a minute) holds the bucket empty on every pod, and every outside person's new
+// device login at the edge is refused 429 until the flood stops; the burst refills in a minute
+// after that. Refresh, device-code polls and trades at the edge, and everything on the broker's
+// own address, do not spend it. It is a constant: cmd/cipherd passes no api.Edge.DeviceLimit, so
+// changing it takes a release. Per-address rules in front of the load balancer, once the
+// deployment applies them, refuse a single address's flood before it reaches a pod.
+var DefaultEdgeDeviceLimit = ratelimit.Limit{Every: 2 * time.Second, Burst: 30}
 
 // clientAddress resolves the source address every per-address bucket keys on. With no trusted
 // proxy header configured (the default, e.g. local/dev use or a broker reached directly) it is
@@ -391,10 +386,21 @@ func newLauncherLimiter(limits LauncherLimits, trustedProxyHeader string) *launc
 // forwarding header (e.g. X-Forwarded-For) lets this read the last entry — the hop the trusted
 // proxy itself appended — rather than an earlier, client-supplied entry a caller could forge to
 // pick its own bucket.
+//
+// The entry read is the last of the header's last line. That is the proxy's own entry for a proxy
+// that folds every line the client sent into one line ending in its own (Go's
+// httputil.ReverseProxy joins them so), appends its entry to the last line, or adds a line of its
+// own after the client's. It is not for a proxy that appends to the first line and passes a line
+// the client sent after it: there the last line is the client's own text, and the caller picks its
+// bucket. BROKER_TRUSTED_PROXY_HEADER assumes the proxy is not of that kind; one that sends a
+// single line, as a proxy that folds or overwrites the header does, is never. Reading the first
+// line, as this did before, let a caller that sent a line of its own before the proxy's pick its
+// bucket by that line's last entry. A last line holding no entry keys on r.RemoteAddr, as a request
+// with no header does.
 func clientAddress(r *http.Request, trustedProxyHeader string) string {
 	if trustedProxyHeader != "" {
-		if raw := r.Header.Get(trustedProxyHeader); raw != "" {
-			hops := strings.Split(raw, ",")
+		if lines := r.Header.Values(trustedProxyHeader); len(lines) > 0 {
+			hops := strings.Split(lines[len(lines)-1], ",")
 			if candidate := strings.TrimSpace(hops[len(hops)-1]); candidate != "" {
 				return candidate
 			}
@@ -407,13 +413,65 @@ func clientAddress(r *http.Request, trustedProxyHeader string) string {
 	return address
 }
 
+// edgeForwardedFor is the header the public load balancer in front of the broker's edge appends
+// to: Google's external Application Load Balancer writes X-Forwarded-For as
+// [<what the client sent>,]<client address>,<load balancer address>.
+const edgeForwardedFor = "X-Forwarded-For"
+
+// edgeClientAddress is the source address every bucket of the broker's edge keys on, and whether
+// r carries one: the second-to-last entry of the one X-Forwarded-For line, which is the client
+// address the load balancer appends before its own. A request carrying the header as more than
+// one line answers false: Google documents the header as one line, and which of several lines it
+// appends to is not documented, so a balancer that appends to the first line and passes a line the
+// client sent after it would hand the client the line read here, and with it the choice of its
+// bucket. The last entry is the balancer's own address, the same for every caller, so keying on it
+// as clientAddress does would put every internet caller in one bucket; anything before the
+// second-to-last is the caller's own text, which it could change to pick a bucket of its choice.
+// An entry that is no IP address, or a line of fewer than two entries, is a request that did not
+// come through the balancer as it writes the header, and answers false too. The address answered
+// is its bucket key (edgeAddressKey): an IPv4 address, or the /64 an IPv6 address is in.
+func edgeClientAddress(r *http.Request) (string, bool) {
+	lines := r.Header.Values(edgeForwardedFor)
+	if len(lines) != 1 {
+		return "", false
+	}
+	hops := strings.Split(lines[0], ",")
+	if len(hops) < 2 {
+		return "", false
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(hops[len(hops)-2]))
+	if err != nil {
+		return "", false
+	}
+	return edgeAddressKey(addr), true
+}
+
+// edgeAddressKey is the bucket key of a caller the edge reads at addr: the IPv4 address it is, an
+// IPv4 address written as IPv6 (::ffff:a.b.c.d) included, and for IPv6 the /64 holding it
+// (2001:db8:1:2::/64), since one host or one site holds a whole /64 and could take a fresh bucket
+// from each of its addresses otherwise.
+func edgeAddressKey(addr netip.Addr) string {
+	addr = netaddr.Canonical(addr)
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
 // refuseAddress writes 429 RATE_LIMITED and reports refused when r's source address has no request
 // left in its bucket: POST /v1/launcher-credentials/token's first limit, spent before the token is
 // verified. Otherwise it answers giveBack, which returns the request to the bucket at the time it
-// is called: tokenLogin calls it only for a login whose token verified and that the broker then
-// could not complete (5xx); a token that does not verify always keeps the request it spent.
+// is called. tokenLogin calls it for a login whose token verified and that the broker then could
+// not complete (5xx), and for one whose token check reached no verdict about the login: the
+// issuer's discovery document or key set could not be read (503 ISSUER_UNAVAILABLE), the person
+// pods' cluster did not answer (503 CLUSTER_UNAVAILABLE), or the roster group of a person's pod's
+// namespace has no fresh read (503 ROSTER_UNAVAILABLE). Each of those three says nothing about
+// the login, and the caller sends it again through the outage; a key set that cannot be read is
+// read at most once per oidc.Keys' FailureSpacing however many tokens arrive, so the give-back
+// costs the issuer no extra read. Every other failure before the token verified, a refusal or any
+// other 5xx, keeps the request it spent.
 func (l *launcherLimiter) refuseAddress(w http.ResponseWriter, r *http.Request) (giveBack func(), refused bool) {
-	giveBackAt, ok := l.perAddress.TakeAt(clientAddress(r, l.trustedProxyHeader), time.Now())
+	giveBackAt, ok := l.perAddress.TakeAt(l.address(r), time.Now())
 	if ok {
 		return func() { giveBackAt(time.Now()) }, false
 	}
@@ -440,35 +498,40 @@ func (l *launcherLimiter) refuseAccount(w http.ResponseWriter, subject string) (
 
 // addressAllows spends one request of r's source address's bucket, reporting whether it had one.
 func (l *launcherLimiter) addressAllows(r *http.Request) bool {
-	return l.perAddress.AllowAt(clientAddress(r, l.trustedProxyHeader), time.Now())
+	return l.perAddress.AllowAt(l.address(r), time.Now())
+}
+
+// overallAllows spends one request of the bucket every caller shares (overall), reporting whether
+// it had one; true where there is none (the broker's own address).
+func (l *launcherLimiter) overallAllows() bool {
+	return l.overall == nil || l.overall.AllowAt(overallKey, time.Now())
 }
 
 // tokenAllows spends one request of r's source address's token-endpoint bucket, reporting
 // whether it had one.
 func (s *server) tokenAllows(r *http.Request) bool {
-	return s.tokenLimiter.AllowAt(clientAddress(r, s.deps.TrustedProxyHeader), time.Now())
+	return s.tokenLimiter.AllowAt(s.address(r), time.Now())
 }
 
-// accountAddressAllows spends one request of r's source address's bucket, the one the routes a
-// ServiceAccount token authenticates, the approval page's routes and GET /signin/status all
-// share (DefaultAccountLimit), reporting whether it had one. The spend is here and the refusal
-// is each caller's own, so the three classes answer one bucket's refusal in three shapes.
+// accountAddressAllows spends one request of the source address's DefaultAccountLimit bucket.
+// Browser routes and public sign-in status use it and write their own refusal shapes.
 func (s *server) accountAddressAllows(r *http.Request) bool {
-	return s.accountLimiter.AllowAt(clientAddress(r, s.deps.TrustedProxyHeader), time.Now())
+	return s.accountLimiter.AllowAt(s.address(r), time.Now())
 }
 
-// refuseAccountAddress writes 429 RATE_LIMITED and reports true when r's source address has no
-// request left in the bucket (DefaultAccountLimit): authenticate's first step for the
-// accountAuth class and the service class, spent before the caller's token is verified. Its words
-// name the ServiceAccount token those callers really send. The approval page's routes and GET
-// /signin/status spend the same bucket and answer their own refusals, since no browser and no
-// caller of a public route sent a token to be told about (approval.Page.WriteRateLimited,
-// signInStatus).
-func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request) bool {
-	if s.accountAddressAllows(r) {
+// refuseAccountAddress spends the pre-verification bucket selected by the route's declared
+// power. Token-reading routes share introspection's bucket, not the approval bucket.
+// Every bearer class answers the same JSON refusal. Browser routes use accountAddressAllows
+// and write their own HTML refusal, while public sign-in status writes address-only JSON.
+func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
+	limiter := s.accountLimiter
+	if needs == readsTokensBack {
+		limiter = s.introspectionLimiter
+	}
+	if limiter.AllowAt(s.address(r), time.Now()) {
 		return false
 	}
-	refuseWithRetryAfter(w, s.accountLimiter.Every(), "too many requests with a ServiceAccount token; try again later")
+	refuseWithRetryAfter(w, limiter.Every(), "too many requests with a ServiceAccount token; try again later")
 	return true
 }
 
@@ -479,7 +542,7 @@ func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request) bo
 // caller, and a reread the broker-wide bucket refuses spends nothing of its address's own, so a
 // caller retrying through a flood is not then refused by its own limit after the flood stops.
 func (s *server) refuseReread(w http.ResponseWriter, r *http.Request) bool {
-	refused, ok := s.rereadLimiter.AllowBothAt(clientAddress(r, s.deps.TrustedProxyHeader), s.rereadOverall, time.Now())
+	refused, ok := s.rereadLimiter.AllowBothAt(s.address(r), s.rereadOverall, time.Now())
 	if ok {
 		return false
 	}

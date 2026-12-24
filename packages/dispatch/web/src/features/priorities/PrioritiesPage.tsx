@@ -1,82 +1,118 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
+import { EmptyState } from "../../components/EmptyState";
+import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { armBarFor } from "../../components/narrow-bar";
 import { QueryError } from "../../components/QueryError";
-import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/classes";
+import { Tabs, tabButtonId } from "../../components/Tabs";
+import { useIsHuman } from "../../hooks/useIsHuman";
+import {
+  addressWithParam,
+  useAddressNavigate,
+  useAddressParams,
+  useAddressUpdate,
+  usePageAddress,
+} from "../../lib/page-address";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
-import type { ShownColumnId } from "../project/issues-table-columns";
 import type { IssueListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
-import { NewPriority } from "./NewPriority";
+import { useKeymapScope } from "../shell/keymap";
+import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PrioritiesTable } from "./PrioritiesTable";
-import { PARKED_STATUSES } from "./priorities-model";
+import { BACKLOG_STATUSES, usePriorityTitles } from "./priorities-model";
 
-/** What each fault is, in the words a reader judges it by. Neither is a judgement: both are
- *  true or false of an issue as it stands now. */
-const NO_PRIORITY_RULE =
-  "Work in progress, testing, review or retro that advances no priority, its own or one it inherits.";
-const PARKED_RULE =
-  "Work that advances a priority and stands in the backlog or the icebox, with the time it was moved there and whoever moved it. No reason is recorded for a move yet.";
+type PrioritiesTab = "order" | "none" | "backlog";
+const TAB_PARAM = "tab";
+const TABS_ID = "priorities";
 
-/** The two faults, as the issue listing answers each: the work being done under no priority,
- *  in the statuses an issue is worked in, and the work under a priority standing in backlog or
- *  icebox, with the move that put it there. */
 const NO_PRIORITY: IssueListing = { advances: "none", statuses: runningIssueStatuses };
-const PARKED: IssueListing = { advances: "any", statuses: PARKED_STATUSES, moved: true };
+const BACKLOG: IssueListing = {
+  advances: "any",
+  own: true,
+  statuses: BACKLOG_STATUSES,
+  moved: true,
+};
 
-/** Each fault list's own stored layout and the columns it opens with shown. Both name each row's
- *  project, since neither stands on one, and when the issue last changed, which is how long it
- *  has stood as it is (R6); the parked list names what the work advances, when it was moved
- *  there and why besides, the why being, on every row, that nothing records it yet. The list
- *  under no priority has no Advances column at all: every row of it advances nothing. */
+const FAULT_OPENS = ["key", "title", "status", "claim", "updated", "project"] as const;
+
+const FAULT_WIDTHS = {
+  key: { fit: true },
+  project: { fit: true },
+  status: { fit: true },
+  updated: { fit: true },
+} as const;
+
+const FAULT_PINS = ["select", "key", "title"] as const;
+
 const NO_PRIORITY_LAYOUT = {
   key: "priorities-no-priority",
-  shown: ["project", "updated"] satisfies ShownColumnId[],
-};
-const PARKED_LAYOUT = {
+  opens: FAULT_OPENS,
+  pins: FAULT_PINS,
+  widths: {
+    ...FAULT_WIDTHS,
+    claim: { leaves: 260, min: 107, size: 208 },
+  },
+  wrapTitles: true,
+} as const;
+const BACKLOG_LAYOUT = {
   key: "priorities-parked",
-  shown: ["project", "advances", "moved", "reason", "updated"] satisfies ShownColumnId[],
+  opens: [...FAULT_OPENS.filter((id) => id !== "updated"), "advances", "moved"],
+  pins: FAULT_PINS,
+  widths: {
+    ...FAULT_WIDTHS,
+    claim: { leaves: 200, min: 107, size: 132 },
+    advances: { fit: true, leaves: 200, most: 160 },
+    moved: { fit: true, most: 96 },
+  },
+  wrapTitles: true,
+} as const;
+
+const TAB_LABELS: Record<PrioritiesTab, string> = {
+  order: "Priorities",
+  none: "Active under no priority",
+  backlog: "Priority work in backlog or icebox",
 };
 
-/** The per-project or per-priority counts under a fault's rule, in plain words: `CORE 12 ·
- *  OPS 7`, greatest first, which is what says where the fault is. */
-function countsLine(by: Readonly<Record<string, number>> | null): string {
-  return Object.entries(by ?? {})
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([name, count]) => `${name} ${count}`)
-    .join(" · ");
-}
+const isTab = (value: string): value is PrioritiesTab => Object.hasOwn(TAB_LABELS, value);
 
-/**
- * `/priorities`: the priorities themselves, in their one order, and under them the two faults.
- * A priority belongs to no project, so this page names none: every count, every row and both
- * fault lists are the whole deployment's. Each fault list is the one Issues table, over the
- * issue listing the server narrows for it, under its own prefix in the address.
- */
 export function PrioritiesPage(): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  // What the page draws of one read, built once that read answers rather than once a render:
-  // the titles are what the parked list's columns are declared over, so a map built afresh
-  // would rebuild that table's columns on every refetch of anything.
-  //
-  // Every column and every count line of this page names a priority by the title a person
-  // wrote, never by the id, which is a slug of that title and no name at all to a reader.
-  const { parkedByPriority, rows, titles } = useMemo(() => {
-    const read = priorities.data;
-    const priorityRows = read?.priorities ?? [];
-    const byId = new Map(priorityRows.map((row) => [row.id, row.title]));
-    return {
-      rows: priorityRows,
-      titles: byId,
-      parkedByPriority: Object.fromEntries(
-        Object.entries(read?.priority_work_parked.by_priority ?? {}).map(([id, count]) => [
-          byId.get(id) ?? id,
-          count,
-        ])
-      ),
-    };
-  }, [priorities.data]);
+  const params = useAddressParams();
+  const update = useAddressUpdate();
+  const address = usePageAddress();
+  const navigate = useAddressNavigate();
+  const asked = params.get(TAB_PARAM);
+  const tab: PrioritiesTab = asked !== null && isTab(asked) ? asked : "order";
+  const unknownTab = asked !== null && asked !== tab;
+  useEffect(() => {
+    if (unknownTab)
+      update((changed) => {
+        changed.delete(TAB_PARAM);
+        return changed;
+      });
+  }, [unknownTab, update]);
+  useKeymapScope("project");
+  const titles = usePriorityTitles(priorities.data?.priorities);
+  const canWrite = useIsHuman();
+  const owedLandings = useRef(0);
+  const landingDrops = useRef(0);
+  const emptyHeldFocus = useRef(false);
+  const orderPanel = useRef<HTMLDivElement>(null);
+  const written = (priorities.data?.priorities?.length ?? 0) > 0;
+  const writtenNow = useRef(written);
+  writtenNow.current = written;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `written` is the trigger, not a read; a change to false finds no share owed, since the change to true ended them all and the table's New priority adds none
+  useEffect(() => {
+    if (owedLandings.current === 0) return;
+    owedLandings.current = 0;
+    landingDrops.current += 1;
+    if (!emptyHeldFocus.current || !focusLost()) return;
+    const opener = newPriorityActionIn(orderPanel.current);
+    if (opener !== null && landWhole(opener)) armBarFor(opener);
+  }, [written]);
   if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   if (priorities.isError)
     return (
@@ -88,67 +124,96 @@ export function PrioritiesPage(): ReactNode {
       />
     );
   const body = priorities.data;
-  const unpriorited = body.work_under_no_priority;
-  const parked = body.priority_work_parked;
-  const unprioritedCounts = countsLine(unpriorited.by_project);
-  const parkedCounts = countsLine(parkedByPriority);
+  const rows = body.priorities ?? [];
+  const panel = (id: PrioritiesTab, content: ReactNode) => (
+    <div
+      aria-labelledby={tabButtonId(TABS_ID, id)}
+      className="mt-3"
+      hidden={tab !== id}
+      id={`${TABS_ID}-${id}-panel`}
+      ref={id === "order" ? orderPanel : undefined}
+      role="tabpanel"
+    >
+      {tab === id ? content : null}
+    </div>
+  );
   return (
-    <div className="space-y-8">
-      <header className="space-y-1">
-        <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Priorities</h1>
-        <p className={textSecondaryOnCanvas}>
-          Every project, read now. The order is the one their owner drags.
-        </p>
-      </header>
-
-      {rows.length === 0 ? (
-        <div className="space-y-3">
-          <p className={textSecondaryOnCanvas}>
-            {body.empty ?? "No priority has been written yet."}
-          </p>
-          {/* The page with no priority is where the first is written. */}
-          <div className="flex flex-wrap items-center gap-2">
-            <NewPriority />
-          </div>
+    <section>
+      <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:flex-nowrap">
+        <h1 className={`shrink-0 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+          Priorities
+        </h1>
+        <div className="min-w-0 max-w-full">
+          <Tabs
+            activeTab={tab}
+            ariaLabel="Priorities page"
+            compact
+            idPrefix={TABS_ID}
+            onSelect={(next) => {
+              if (next !== tab)
+                navigate(addressWithParam(address, TAB_PARAM, next), { replace: false });
+            }}
+            tabs={[
+              { id: "order", label: TAB_LABELS.order, count: rows.length },
+              { id: "none", label: TAB_LABELS.none, count: body.work_under_no_priority.count },
+              { id: "backlog", label: TAB_LABELS.backlog, count: body.priority_work_parked.count },
+            ]}
+          />
         </div>
-      ) : (
-        <PrioritiesTable rows={rows} titles={titles} />
+      </header>
+      {panel(
+        "order",
+        rows.length === 0 ? (
+          <EmptyState
+            action={
+              canWrite ? (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <NewPriority
+                    onAdd={(landed) => {
+                      owedLandings.current += 1;
+                      const since = landingDrops.current;
+                      void landed.then((took) => {
+                        if (!took && landingDrops.current === since) owedLandings.current -= 1;
+                      });
+                    }}
+                    onGone={(heldFocus) => {
+                      emptyHeldFocus.current = heldFocus;
+                      if (writtenNow.current) return;
+                      owedLandings.current = 0;
+                      landingDrops.current += 1;
+                    }}
+                  />
+                </div>
+              ) : undefined
+            }
+            label="Priorities empty state"
+            message={body.empty ?? "No priority has been written yet."}
+          />
+        ) : (
+          <PrioritiesTable rows={rows} />
+        )
       )}
-
-      <section aria-label="In flight under no priority" className="space-y-2">
-        <h2 className={`text-lg font-semibold ${textPrimaryOnCanvas}`}>
-          In flight under no priority
-        </h2>
-        <p className={textSecondaryOnCanvas}>{NO_PRIORITY_RULE}</p>
-        <p className={textSecondaryOnCanvas}>
-          {unpriorited.count} {unpriorited.count === 1 ? "issue" : "issues"}
-          {unprioritedCounts === "" ? "" : ` · ${unprioritedCounts}`}
-        </p>
+      {panel(
+        "none",
         <IssuesTable
-          label="Issues in flight under no priority"
+          empty="No issue is in flight under no priority."
+          label={TAB_LABELS.none}
           layout={NO_PRIORITY_LAYOUT}
           listing={NO_PRIORITY}
           stateKey="n"
         />
-      </section>
-
-      <section aria-label="Priority work in backlog or icebox" className="space-y-2">
-        <h2 className={`text-lg font-semibold ${textPrimaryOnCanvas}`}>
-          Priority work in backlog or icebox
-        </h2>
-        <p className={textSecondaryOnCanvas}>{PARKED_RULE}</p>
-        <p className={textSecondaryOnCanvas}>
-          {parked.count} {parked.count === 1 ? "issue" : "issues"}
-          {parkedCounts === "" ? "" : ` · ${parkedCounts}`}
-        </p>
+      )}
+      {panel(
+        "backlog",
         <IssuesTable
-          label="Priority issues in backlog or icebox"
-          layout={PARKED_LAYOUT}
-          listing={PARKED}
+          empty="No priority work is in backlog or icebox."
+          label={TAB_LABELS.backlog}
+          layout={BACKLOG_LAYOUT}
+          listing={BACKLOG}
           priorityTitles={titles}
           stateKey="k"
         />
-      </section>
-    </div>
+      )}
+    </section>
   );
 }

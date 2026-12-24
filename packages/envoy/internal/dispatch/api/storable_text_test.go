@@ -12,27 +12,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// nulText is caller text with U+0000 as its second character, which PostgreSQL's text and jsonb
-// cannot hold: a statement that stores it fails.
 const nulText = "a\x00b"
 
-// nulPath is nulText as a URL path segment or query value.
 const nulPath = "a%00b"
 
-// nulRequest is one request a refusal row sends: a JSON body, or a multipart upload of form and a
-// file, as a human (alice) or as a bearer session.
 type nulRequest struct {
-	method string
-	target string
-	bearer bool
-	// body is the JSON body; nil sends none.
-	body any
-	// form, when set, sends a multipart upload of these fields and file instead, the file part's
-	// Content-Type fileType, text/markdown when empty.
+	method   string
+	target   string
+	bearer   bool
+	body     any
 	form     map[string]string
 	file     []byte
 	fileType string
@@ -60,9 +55,6 @@ func (request nulRequest) send(t *testing.T, handler http.Handler) *httptest.Res
 	}
 }
 
-// nulFixture is one of everything a storing route writes to: an issue whose spec holds the quote a
-// suggestion anchors on, a project document, an ask, a comment, and a comment mention and a
-// targeted message, both delivered to the live session s1.
 type nulFixture struct {
 	issue       string
 	spec        string
@@ -123,7 +115,6 @@ func newNulFixture(t *testing.T, handler http.Handler) nulFixture {
 	return fixture
 }
 
-// nulListener is a live Envoy listener holding the one session the fixture's targeted writes go to.
 func nulListener(t *testing.T) *httptest.Server {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[{"session_id":"s1","title":"planner","capabilities":["btw","aside","steer"],"last_seen":1}]`)
@@ -136,18 +127,21 @@ func nulListener(t *testing.T) *httptest.Server {
 // member name, a multipart upload's every field and its markdown file, and every path and query
 // parameter, so each row below is a route and one of its text fields.
 func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: nulListener(t).URL, settle: time.Hour})
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: nulListener(t).URL, settle: time.Hour,
+	})
 	f := newNulFixture(t, handler)
-	// The mention's send runs after its response (mentionSender) and writes its comment.delivery
-	// event then; it must land before the rows below compare the tables around each refusal.
 	settledCommentDeliveries(t, database, f.mention)
 	awaitBackgroundWrites(t, served)
+	awaitRelayAndOutboxIdle(t, database)
 	session := func(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 	issue := "/api/v1/issues/" + f.issue
 	spec := "/api/v1/artifacts/" + f.spec
 	projectDoc := "/api/v1/artifacts/" + f.projectDoc
 	ask := "/api/v1/asks/" + f.ask
 	cutoff := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	before := databaseFingerprint(t, database)
 
 	for _, row := range []struct {
 		name    string
@@ -156,7 +150,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	}{
 		{"create project: name", nulRequest{method: http.MethodPost, target: "/api/v1/projects", body: map[string]any{"key": "NUL", "name": nulText}}, "name"},
 		{"mint agent token: name", nulRequest{method: http.MethodPost, target: "/api/v1/me/agent-tokens", body: map[string]any{"name": nulText}}, "name"},
-		{"map repository: owner", nulRequest{method: http.MethodPut, target: "/api/v1/settings/repo-projects/" + nulPath + "/widgets", body: map[string]any{"project": "TEST"}}, "path parameter owner"},
+		{"set default repository: repo", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/default-repository", body: map[string]any{"repo": nulText}}, "repo"},
 		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
 
 		{"create issue: title", nulRequest{method: http.MethodPost, target: "/api/v1/issues", body: map[string]any{"project": "TEST", "title": nulText}}, "title"},
@@ -231,10 +225,11 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.request.method + " " + row.request.target
-			before := databaseFingerprint(t, database)
 			response := row.request.send(t, handler)
 			assertRefusal(t, request, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
-			assertUnchanged(t, request, before, databaseFingerprint(t, database))
+			after := databaseFingerprint(t, database)
+			assertUnchanged(t, request, before, after)
+			before = after
 		})
 	}
 }
@@ -242,6 +237,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 // A path or query parameter reaches a query as a read's text too, where PostgreSQL refuses a NUL as
 // it refuses one written, so a read refuses it the same way.
 func TestAReadRefusesANulInItsParameters(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "NUL reads", "before\n")
 	for _, row := range []struct {
@@ -268,6 +264,7 @@ func TestAReadRefusesANulInItsParameters(t *testing.T) {
 // type. Each failed with a 500 or, for the markdown file, panicked the document writer and dropped
 // the connection. A markdown file stores no part header, so its Content-Type is not checked.
 func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Not UTF-8", "before\n")
 	awaitBackgroundWrites(t, served)
@@ -301,6 +298,7 @@ func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 // whose own name spells one (RFC 2231's name* form, x%00y) is named with the six characters
 // \u0000, as a JSON member name or a query parameter name holding one is.
 func TestARefusalSendsBackNoNul(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Field name NUL", "before\n")
 	var body bytes.Buffer
@@ -330,7 +328,6 @@ func TestARefusalSendsBackNoNul(t *testing.T) {
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	// The field is named with the six characters \u0000, so the message holds no U+0000.
 	assertRefusal(t, "upload with a field named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `x\u0000y`)
 }
 
@@ -338,6 +335,7 @@ func TestARefusalSendsBackNoNul(t *testing.T) {
 // against its own PostgreSQL, and Dispatch is the only caller of those routes: a code holding a NUL
 // is refused here and never relayed.
 func TestTheCredentialRelayRefusesANulBeforeTheBroker(t *testing.T) {
+	t.Parallel()
 	rig := newFakeBrokerRig(t)
 	handler := newCredentialTestHandler(t, rig.server.URL)
 	for _, target := range []string{
@@ -364,10 +362,10 @@ func TestTheCredentialRelayRefusesANulBeforeTheBroker(t *testing.T) {
 // is, the character fails settlement every time it runs, and every edit or named version of the
 // document with it.
 func TestABrowsersNulLeavesTheDocumentVersionable(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
-		name string
-		spec string
-		// anchor is a quote a comment anchors on before the browser edits.
+		name   string
+		spec   string
 		anchor string
 		edit   func(tree *pmdoc.Node)
 	}{
@@ -453,6 +451,7 @@ func TestABrowsersNulLeavesTheDocumentVersionable(t *testing.T) {
 // store. Settlement mints such an id again as it mints a missing one, so the document settles: the
 // ask is indexed under the new id and the version holds no NUL.
 func TestABlockIDHoldingANulIsMintedAgain(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		spec string
@@ -465,7 +464,7 @@ func TestABlockIDHoldingANulIsMintedAgain(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "TEST", "Crafted block id", test.spec)
 			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 			peer.edit(t, func(tree *pmdoc.Node) error {
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
+				tree.Children[1].Attrs.BlockID = pmdoc.Some("x" + nulText)
 				return nil
 			})
 			peer.barrier(t)
@@ -505,6 +504,7 @@ func TestABlockIDHoldingANulIsMintedAgain(t *testing.T) {
 // such an id again would leave the answered row behind and index the block as a fresh open ask, the
 // question the human already answered back in their inbox.
 func TestABlockIDTheEditorKeepsFromAPasteSurvivesSettlement(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"q:1", "décision"} {
 		t.Run(id, func(t *testing.T) {
 			documentService, handler, database := browserDocumentService(t)
@@ -513,7 +513,7 @@ func TestABlockIDTheEditorKeepsFromAPasteSurvivesSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pasted.Children[0].Attrs[pmdoc.BlockIDAttr] = id
+			pasted.Children[0].Attrs.BlockID = pmdoc.Some(id)
 			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 			peer.edit(t, func(tree *pmdoc.Node) error {
 				tree.Children = append(tree.Children, pasted.Children...)
@@ -552,6 +552,73 @@ func TestABlockIDTheEditorKeepsFromAPasteSurvivesSettlement(t *testing.T) {
 	}
 }
 
+// The browser editor gives a server attribute no default (proof-editor's writtenDefault), so an
+// ask block it pastes holds each of them as undefined, and y-prosemirror writes every attribute a
+// new node holds into the live document, an undefined one too, which the room reads as null: the
+// pasted block arrives with `state` null although the schema's default for it is `open`. The
+// server writes a server attribute into a block or nobody does, so such
+// a null reads as the block not holding the attribute: the room takes the paste, every read serves
+// the block with none of the server's attributes, and settlement opens its ask and stores a version
+// holding none of them either.
+func TestAnAskBlockPastedWithNullServerAttributesIsTaken(t *testing.T) {
+	t.Parallel()
+	documentService, handler, database := browserDocumentService(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Pasted ask", "before\n")
+	pasted, err := pmdoc.Parse(":::ask{#pasted urgency=\"med\" multiple=\"false\"}\nWhich one?\n\n- A\n- B\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes, _ := pmdoc.BlockTypeAttributes("ask")
+	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+	peer.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		tree, err := pmdoc.ReadInTransaction(txn, fragment)
+		if err != nil {
+			return err
+		}
+		tree.Children = append(tree.Children, pasted.Children...)
+		if err := pmdoc.Update(txn, fragment, tree); err != nil {
+			return err
+		}
+		children := fragment.Children()
+		ask, ok := children[len(children)-1].(*crdt.YXmlElement)
+		if !ok || ask.NodeName != "ask" {
+			return fmt.Errorf("the pasted block is %T, want the ask element", children[len(children)-1])
+		}
+		for _, attribute := range attributes {
+			if attribute.Server {
+				ask.SetAttributeValue(txn, attribute.Name, nil)
+			}
+		}
+		return nil
+	})
+	peer.barrier(t)
+	const opener = `:::ask{#pasted urgency="med" multiple="false"}`
+	artifact := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	for _, read := range []string{"/text", "/blocks"} {
+		if response := dispatchRequest(t, handler, http.MethodGet, artifact+read, nil, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("GET %s of the pasted document = %d %s, want 200", read, response.Code, response.Body.String())
+		}
+	}
+	requireLiveText(t, handler, issue.PrimaryArtifactID, opener+"\nWhich one?")
+
+	peer.closeAndWait(t)
+	asks := decodeBody[[]model.Ask](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice"))
+	if len(asks) != 1 || asks[0].BlockID == nil || *asks[0].BlockID != "pasted" || asks[0].State != "open" {
+		t.Fatalf("after the paste's settlement, asks = %s; want one open ask under %q", describeAsks(asks), "pasted")
+	}
+	requireLiveText(t, handler, issue.PrimaryArtifactID, `#pasted state="open"`)
+	var markdown string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, issue.PrimaryArtifactID).Scan(&markdown); err != nil {
+		t.Fatalf("read the latest version: %v", err)
+	}
+	if !strings.Contains(markdown, opener+"\n") {
+		t.Fatalf("latest version = %q, want the pasted block with none of the server's attributes", markdown)
+	}
+	requireNoAnswerAttributes(t, "the version the paste's settlement stored", markdown)
+}
+
 func describeAsks(asks []model.Ask) string {
 	described := make([]string, 0, len(asks))
 	for _, ask := range asks {
@@ -568,12 +635,13 @@ func describeAsks(asks []model.Ask) string {
 // a comment or an ask anchored inside that block is pinned to no block, as one spanning top-level
 // blocks is, rather than storing an id its row cannot hold.
 func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
+	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unsettled NUL id", "before\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children[0].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
+		tree.Children[0].Attrs.BlockID = pmdoc.Some("x" + nulText)
 		return nil
 	})
 	peer.barrier(t)
@@ -602,7 +670,9 @@ func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
 // While a browser's block id holding a U+0000 is live, before settlement mints it again, every read
 // serves it as U+FFFD, as it serves the character in text, and a named version is stored with it
 // so. A typed block writes its id bare, `#` and the id, beside the attributes it writes quoted.
+// If this test fails because it is brittle, delete it.
 func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		spec  string
@@ -615,9 +685,9 @@ func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testi
 			documentService, handler, _ := browserDocumentService(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Unsettled NUL id", test.spec)
 			peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-			t.Cleanup(peer.close)
+			testcleanup.Add(t, peer.close)
 			peer.edit(t, func(tree *pmdoc.Node) error {
-				tree.Children[test.block].Attrs[pmdoc.BlockIDAttr] = "x" + nulText
+				tree.Children[test.block].Attrs.BlockID = pmdoc.Some("x" + nulText)
 				return nil
 			})
 			peer.barrier(t)
@@ -646,6 +716,7 @@ func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testi
 // replace's target, and a `# Title` quote and a `heading:` anchor find their heading. Text holding
 // the U+0000 itself is refused at the input layer.
 func TestAQuoteMatchesABrowsersNulAsEveryReadServesIt(t *testing.T) {
+	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Quote over a NUL", "# Plan\n\nbefore\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)

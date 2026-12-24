@@ -3,17 +3,18 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// stopSettlementShort makes each settlement of room that writes a version stop short before its
-// commit, while stop answers true: its transaction rolls back having written nothing into the
-// room, so the document still owes the settlement (settleRoomWithin).
 func stopSettlementShort(service *Service, room string, stop func() bool) {
 	service.afterSettleVersionWrite = func(settled string) error {
 		if settled == room && stop() {
@@ -23,17 +24,50 @@ func stopSettlementShort(service *Service, room string, stop func() bool) {
 	}
 }
 
-// A settlement that stops short is run again by SettleIssueDocuments: the block written within the
-// settle delay is an ask, credited to its writer, when it returns, for the close that called it to
-// withdraw. Settled once and given up on, the block would be no ask when the close committed.
+func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Clock = time.Hour, fake
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
+	service.compactions.pause(context.Background())
+	return service, artifactID
+}
+
+func settleInBackground(t *testing.T, service *Service) <-chan error {
+	settled := make(chan error, 1)
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	go func() {
+		settled <- service.SettleIssueDocuments(ctx, "DOC-1")
+	}()
+	return settled
+}
+
+func passRetryPause(t *testing.T, fake *clocktest.Fake, attempt int, settled <-chan error) {
+	t.Helper()
+	due := fake.Now().Add(issueSettleRetryPause)
+	testwait.Until(t, fmt.Sprintf("the pause after attempt %d, and nothing else, to be armed on the service's clock at %v", attempt, due), func() ([]time.Time, bool) {
+		select {
+		case err := <-settled:
+			t.Fatalf("SettleIssueDocuments returned (%v) before its pause after attempt %d was armed", err, attempt)
+		default:
+		}
+		armed := fake.Armed()
+		return armed, len(armed) == 1 && armed[0].Equal(due)
+	})
+	fake.Advance(issueSettleRetryPause)
+}
+
 func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.T) {
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	service, artifactID := newSettleRetryService(t, fake)
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	actor := model.Actor{Kind: "session", ID: "retried-asking-session"}
 	writeThroughLedger(t, service, artifactID, actor, freshBlock, withoutVersion)
 
-	// The first attempt stops short before its commit; the next commits.
 	var attempts atomic.Int32
 	service.afterSettleWarm = func(room string) {
 		if room == artifactID {
@@ -41,7 +75,9 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 		}
 	}
 	stopSettlementShort(service, artifactID, func() bool { return attempts.Load() == 1 })
-	err := service.SettleIssueDocuments(store.WithTransactionTracking(context.Background()), "DOC-1")
+	settled := settleInBackground(t, service)
+	passRetryPause(t, fake, 1, settled)
+	err := testwait.Receive(t, "settling the issue's documents to return after its second attempt", settled)
 	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
 	if err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
@@ -56,12 +92,11 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 	requireSettledAtLatestVersion(t, service, artifactID)
 }
 
-// A settlement that stops short every time is given up after issueSettleAttempts attempts, well
-// within issueSettleBudget, so the close waiting on it goes ahead; the document keeps its debt
-// for the room's next load or the resumption, and its block is no ask yet.
+// If this test fails because it is brittle, delete it.
 func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.T) {
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	service, artifactID := newSettleRetryService(t, fake)
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "stalled-session"}, freshBlock, withoutVersion)
 
@@ -72,9 +107,11 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 		}
 	}
 	stopSettlementShort(service, artifactID, func() bool { return true })
-	started := time.Now()
-	err := service.SettleIssueDocuments(store.WithTransactionTracking(context.Background()), "DOC-1")
-	elapsed := time.Since(started)
+	settled := settleInBackground(t, service)
+	for attempt := 1; attempt < issueSettleAttempts; attempt++ {
+		passRetryPause(t, fake, attempt, settled)
+	}
+	err := testwait.Receive(t, "settling the issue's documents to give up after its last attempt", settled)
 	service.afterSettleVersionWrite, service.afterSettleWarm = nil, nil
 	if err == nil {
 		t.Fatal("settling a document whose settlement never lands succeeded")
@@ -82,8 +119,8 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 	if got := attempts.Load(); got != issueSettleAttempts {
 		t.Fatalf("the document's settlement ran %d times, want %d", got, issueSettleAttempts)
 	}
-	if limit := issueSettleBudget + 500*time.Millisecond; elapsed >= limit {
-		t.Fatalf("settling the issue's documents took %v, want less than %v", elapsed, limit)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("settling the issue's documents returned leaving %v armed on the service's clock", armed)
 	}
 	owed, pendingErr := settlementPending(context.Background(), service.store.Pool, artifactID)
 	if pendingErr != nil || !owed {

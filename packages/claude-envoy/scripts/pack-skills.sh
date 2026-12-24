@@ -1,29 +1,4 @@
 #!/usr/bin/env bash
-# The `prepack` and `postpack` of @sjawhar/claude-envoy, and the one place that makes the packed
-# tarball carry the plugin's skills.
-#
-# skills/<name> is a symlink into the repository's skills/, and those eight links are the
-# statement of which skills this plugin ships. `bun pm pack` packs a link as nothing at all —
-# measured on bun 1.4.4: with `skills/**` in `files` and the links in place, the tarball held no
-# package/skills member whatever — so an install got no skill, and the SessionStart and
-# SubagentStart hook hooks/hooks.json runs on every session, `session-hook.js dispatch-first`,
-# threw on the SKILL.md it reads under the plugin root. prepack replaces each link with the
-# directory it points at, which `files` then packs as real files; postpack puts the links back, so
-# the checkout is as the pack found it.
-#
-# This is what the two Oh My Pi plugins do (scripts/pi-plugin-prepack.sh, their prepack, stages
-# each one's skills into dist/skills and their postpack removes them again). The difference is
-# that this package's links are tracked files, not a staging directory, so postpack restores them
-# rather than deleting them, and the list of skills is read off the links rather than written out
-# a second time here.
-#
-# Where no postpack runs — bun runs none when a pack fails — `--restore` puts the links back.
-#
-# npm and bun both run these with the package root as the working directory, as that script's
-# header says, so the package is $PWD and the repository $PWD/../..:
-#
-#   scripts/pack-skills.sh            as prepack: each skills/<name> link -> the skill's files
-#   scripts/pack-skills.sh --restore  as postpack: each skills/<name> directory -> the link
 set -euo pipefail
 
 me=pack-skills
@@ -33,14 +8,6 @@ refuse() {
   exit 1
 }
 
-# link_back <name>...: make each skills/<name> the tracked link again, whatever is there now.
-# Each link is rebuilt from the name alone, so a restore needs nothing a prepack left behind and
-# a postpack that runs without a prepack writes the same links the checkout already holds.
-#
-# It rm -rf's each entry and judges none, so only a caller that has already judged them may call
-# it: the swap loop's EXIT trap below, which puts back the links that loop itself replaced — the
-# half-written cp -R among them, which a check here would keep and leave the working copy broken
-# — and --restore, which judges every entry before it calls this at all.
 link_back() {
   local name
   for name in "$@"; do
@@ -49,11 +16,6 @@ link_back() {
   done
 }
 
-# staged_copy <name>: true where skills/<name> is the repository's own skill copied into place,
-# which a pack staged and which holds nothing of its own, so replacing it deletes no work. The
-# directory under $repo_skills must be there for the comparison to say anything, so a missing one
-# is refused for what it is rather than left to `diff`, which exits 2 over it as it does over a
-# difference.
 staged_copy() {
   [ -d "$repo_skills/$1" ] || refuse "skills/$1 names no directory under $repo_skills"
   diff -r -q "$repo_skills/$1" "skills/$1" > /dev/null 2>&1
@@ -76,10 +38,6 @@ entries=(skills/*)
 names=("${entries[@]#skills/}")
 
 if $restore; then
-  # link_back rm -rf's every entry, so every entry is judged here, before the first deletion: a
-  # directory a developer wrote themselves is their own work, which this script deletes none of,
-  # and a refusal partway through the rebuild would have deleted the entries before it already.
-  # A link is safe whatever it points at, since it holds nothing of its own.
   own=()
   for name in "${names[@]}"; do
     [ -L "skills/$name" ] || staged_copy "$name" || own+=("$name")
@@ -95,13 +53,6 @@ if $restore; then
   exit 0
 fi
 
-# Every entry's conditions, all of them before the first swap below: a refusal on a later entry
-# would otherwise leave the entries before it staged as copied directories. Every entry that is
-# no link is classified here too, and only then refused, because --restore rebuilds every entry:
-# it is advice only where each of them is a staged copy of the repository's skill and holds
-# nothing of its own. A directory a developer wrote themselves is their own work, which --restore
-# would delete, so one of those anywhere in the list is refused on its own terms and the refusal
-# names no --restore at all.
 staged=()
 own=()
 for name in "${names[@]}"; do
@@ -131,11 +82,24 @@ if [ ${#staged[@]} -gt 0 ]; then
   refuse "bash scripts/pack-skills.sh --restore puts those links back"
 fi
 
-# The swap, under a trap that puts back every link it has replaced. What is left to fail here is
-# the filesystem rather than an entry, and a failure between the first swap and the last would
-# leave tracked links as copied directories. The trap is disarmed the moment the loop finishes,
-# and nowhere earlier: the pack this prepack runs for needs the real directories, and the
-# postpack puts the links back after it.
+command -v jq > /dev/null 2>&1 || refuse "jq is required to set the shipped files' modes"
+files_list=$(jq -r '.files | if type == "array" then .[] else empty end' package.json) ||
+  refuse "package.json could not be read for its files list"
+[ -n "$files_list" ] || refuse "package.json has no files list, or an empty one, to set the shipped files' modes from"
+shopt -s nullglob nocaseglob
+shipped=(package.json README* LICENSE* LICENCE*)
+shopt -u nocaseglob
+while IFS= read -r entry; do
+  case $entry in
+    */\*\*) root=${entry%/\*\*} ;;
+    *[*?[]*) refuse "files entry \"$entry\" is a pattern whose paths this prepack cannot set the modes of; list a path, or a directory as <dir>/**" ;;
+    *) root=$entry ;;
+  esac
+  if [ -e "$root" ]; then
+    shipped+=("$root")
+  fi
+done <<< "$files_list"
+
 swapped=()
 trap '[ ${#swapped[@]} -eq 0 ] || link_back "${swapped[@]}"' EXIT
 for name in "${names[@]}"; do
@@ -143,4 +107,5 @@ for name in "${names[@]}"; do
   swapped+=("$name")
   cp -R "$repo_skills/$name" "skills/$name"
 done
+chmod -R go-w,a+rX -- "${shipped[@]}"
 trap - EXIT

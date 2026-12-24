@@ -1,5 +1,4 @@
-import { DELIVERY_CAPABILITIES } from "@legion/contracts";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -13,171 +12,118 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
-import {
-  agentMessagesQuery,
-  inboxQuery,
-  userAgentStateQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
+  AgentPodRow,
   MessageDeliveryMode,
   MessageRead,
   MessageWithTrees,
-  UserAgentStates,
 } from "../../api/types";
+import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
+import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
+import type { FilterChip } from "../../components/filter-chips";
+import {
+  ARM_ON_PRESS,
+  controlsLikeRow,
+  focusNoScroll,
+  inSightWhole,
+  pressOfWrite,
+  useFocusPlace,
+  type WritePress,
+} from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
+import { TruncatedText } from "../../components/TruncatedText";
+import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
+import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
+import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  checkboxAccent,
   dangerText,
   disclosureButtonText,
   focusVisibleRing,
-  inputClasses,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedHoverToSecondary,
-  textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
+import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { broadcastDelivery, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
-import { waitingOnYou } from "../inbox/BlockedOnYou";
-import {
-  AgentName,
-  type AgentPart,
-  AgentParts,
-  AgentUnresponsiveNote,
-  useAgentText,
-} from "../refs/AgentName";
-import { MarkdownBody } from "../refs/MarkdownBody";
-import { buildInboxPath, buildIssuePath, buildMachinePath } from "../refs/routes";
+import { placeInView } from "../doc/readers-place";
+import { buildInboxPath } from "../inbox/inbox-route";
+import { useSessionAskCounts } from "../inbox/useInboxCount";
+import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
+import { PostBody } from "../refs/PostBody";
+import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
+import { postDeletion } from "../refs/post-marks";
+import { buildMachinePath } from "../refs/routes";
+import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { quoteInto } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
-import { AGENT_GROUP_LABELS, AGENT_GROUPS, type AgentGroup, agentGroup } from "./agent-groups";
+import { AgentPodLine } from "./AgentPodLine";
+import {
+  AGENT_GROUP_LABELS,
+  AGENT_GROUPS,
+  type AgentGroup,
+  everyGroupOpen,
+  GROUP_FILTER_LABELS,
+  groupAgents,
+} from "./agent-groups";
 import {
   type AgentFilters,
   filterOptions,
   matchesFilters,
   searchWords,
-  sessionIssueKeys,
-  useAgentMachines,
-  useAgentSearch,
+  useAgentFilters,
 } from "./agent-search";
-import { type NeedsYouBySession, tallyBySession } from "./ask-tally";
-import { deliveryAttempts } from "./attempts";
+import { type NeedsYouBySession, sessionTallies } from "./ask-tally";
+import { deliveryAttempts, replyRetry } from "./attempts";
+import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
-import { useBroadcastComposition } from "./broadcast-composition";
-import { broadcastSendState, type ComposedBroadcast, composedBroadcast } from "./broadcast-plan";
-import type { BroadcastSend } from "./broadcast-queue";
+import { compositionDelivery, useBroadcastComposition } from "./broadcast-composition";
+import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
 import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
-import { groupCountLabel, matchingSelection, selectionSummary, toggleMatching } from "./selection";
+import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
+import { BroadcastFoot } from "./ui/BroadcastFoot";
+import { GroupHeading } from "./ui/GroupHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
-
-/** The composer's one notice slot: the recipient limit, the exclusions, or the mode the selection
- *  sends in, one at a time. In the compact grid it is one line that scrolls sideways like the
- *  chips: between the mode and Send on a narrow screen, adding no height, and the third and last
- *  row on a short one. A refusal or an exclusion reads as a warning; the mode alone does not. */
-const composerLineLayout =
-  "mt-2 text-sm narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:min-w-0 narrow-or-short:overflow-x-auto narrow-or-short:text-xs narrow-or-short:whitespace-nowrap short:order-3 short:col-span-4 short:col-start-1";
-const composerLine = `${composerLineLayout} ${dangerText}`;
-
-/**
- * Pinned sessions first, in pin order; then whoever needs the viewer, then the most open asks,
- * then the newest Dispatch activity (sessions Dispatch never heard from last), then the title.
- */
-export function orderAgents(
-  agents: readonly Agent[],
-  pinned: readonly string[],
-  needsYou: NeedsYouBySession
-): Agent[] {
-  const pinOrder = new Map(pinned.map((sessionID, index) => [sessionID, index]));
-  return [...agents].sort((left, right) => {
-    const leftPin = pinOrder.get(left.session_id);
-    const rightPin = pinOrder.get(right.session_id);
-    if (leftPin !== undefined || rightPin !== undefined) {
-      if (leftPin === undefined) return 1;
-      if (rightPin === undefined) return -1;
-      return leftPin - rightPin;
-    }
-    const byNeedsYou = (needsYou.get(right.session_id) ?? 0) - (needsYou.get(left.session_id) ?? 0);
-    if (byNeedsYou !== 0) return byNeedsYou;
-    if (left.open_asks !== right.open_asks) return right.open_asks - left.open_asks;
-    if (left.last_activity === null || right.last_activity === null) {
-      if (left.last_activity === null && right.last_activity !== null) return 1;
-      if (left.last_activity !== null && right.last_activity === null) return -1;
-    } else {
-      const byActivity = compareTimestamps(right.last_activity, left.last_activity);
-      if (byActivity !== 0) return byActivity;
-    }
-    return left.title.localeCompare(right.title) || left.session_id.localeCompare(right.session_id);
-  });
-}
-
-/**
- * Every listed session in its group (`agent-groups.ts`), each group in `orderAgents` order. The
- * pin orders a group's rows and no longer moves a row between groups (INFRA-812's D3): a pinned
- * session Dispatch has not heard from for ten minutes is first among the Quiet rows, not lifted
- * out of them.
- */
-function groupAgents(
-  agents: readonly Agent[],
-  pinned: readonly string[],
-  needsYou: NeedsYouBySession,
-  states: UserAgentStates,
-  now: number
-): Record<AgentGroup, Agent[]> {
-  const grouped: Record<AgentGroup, Agent[]> = {
-    active: [],
-    idle: [],
-    "needs-you": [],
-    quiet: [],
-  };
-  for (const agent of agents) {
-    const unread = states[agent.session_id]?.unread_replies ?? 0;
-    grouped[agentGroup(agent, needsYou.get(agent.session_id) ?? 0, unread, now)].push(agent);
-  }
-  for (const group of AGENT_GROUPS) {
-    grouped[group] = orderAgents(grouped[group], pinned, needsYou);
-  }
-  return grouped;
-}
-
-/** Every group open, which is how each load finds them and what a search goes back to. A fresh
- *  object each time, because it becomes state the toggles then change. */
-function everyGroupOpen(): Record<AgentGroup, boolean> {
-  return { active: true, idle: true, "needs-you": true, quiet: true };
-}
+import { useAgentPods } from "./useAgentPods";
 
 /** Who a row's messages go to, as the delivery lines draw it: the row's own session, through
  *  `AgentName`, which names it by its current registry title. */
@@ -185,34 +131,54 @@ function rowTarget(agent: Agent): AgentPart {
   return { sessionId: agent.session_id, storedTitle: agent.title };
 }
 
+/** Quote reply on a message of a row's conversation (`threads/quote-reply.ts`): the row's composer
+ *  answers that message, and the selected words' Markdown goes at the end of what it holds.
+ *  Absent while the row takes no message: its session advertises no mode, or a send is out. */
+type AgentQuoteReply = (reply: AgentReply, blocks: readonly string[]) => void;
+
+/** The shared reply, retry and quote inputs for a message and its exchange replies. */
+interface AgentExchangeProps {
+  agent: Agent;
+  /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
+   *  under. */
+  holdThroughRead: (press: WritePress) => Promise<void>;
+  liveAgents: readonly Agent[] | undefined;
+  onQuoteReply: AgentQuoteReply | undefined;
+  onReply: (reply: AgentReply) => void;
+  read: MessageRead;
+  replyDisabled: boolean;
+}
+
+/** A delivery retry stays held until the conversation read draws its new attempt, or the read
+ *  deadline releases it (`useReadBound`). Root messages and replies keep the same press. */
+function useAgentDeliveryRetry(
+  agent: Agent,
+  messageId: string,
+  holdThroughRead: AgentExchangeProps["holdThroughRead"]
+) {
+  const text = useAgentText(agent.session_id);
+  const label = text.sessionText(agent.session_id, agent.title);
+  return useKeyedWrite({
+    label: (delivery: MessageDeliveryMode) =>
+      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
+    method: "POST",
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+  });
+}
+
 function AgentExchangeReply({
   agent,
+  holdThroughRead,
   liveAgents,
+  onQuoteReply,
   onReply,
   read,
   reply,
   replyDisabled,
-}: {
-  agent: Agent;
-  liveAgents: readonly Agent[] | undefined;
-  onReply: (reply: AgentReply) => void;
-  read: MessageRead;
-  reply: MessageWithTrees;
-  replyDisabled: boolean;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () =>
-      void queryClient.invalidateQueries({
-        queryKey: agentMessagesQuery(agent.session_id).queryKey,
-      }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
+}: AgentExchangeProps & { reply: MessageWithTrees }): ReactNode {
+  const retry = useAgentDeliveryRetry(agent, reply.id, holdThroughRead);
   const replies = read.replies ?? [];
   const parent = [read.message, ...replies].find((item) => item.id === reply.in_reply_to);
   const answer = replies.find(
@@ -224,26 +190,38 @@ function AgentExchangeReply({
       at={reply.created_at}
       author={reply.author}
       body={
-        <div className={textPrimaryOnCanvas}>
-          <MarkdownBody markdown={reply.body} tree={reply.body_tree} />
-        </div>
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(reply) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+          }
+        >
+          <div className={textPrimaryOnCanvas}>
+            <PostBody
+              taskComments={WHOLE_TEXT}
+              deleted={postDeletion(reply)}
+              markdown={reply.body}
+              source={textSourceOf("message", reply.id, reply.issue_key)}
+              surface="agents-row-reply"
+              tree={reply.body_tree}
+              wholeText
+            />
+          </div>
+        </QuotableText>
       }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent)),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
+              retry: replyRetry({ judged: capabilities }, retry),
               targetName: rowTarget(agent),
             }
       }
+      deleted={postDeletion(reply)}
+      edited={reply.edited_at}
       onReply={() => onReply(agentReplyTo(agent, read, reply))}
       quote={
         parent === undefined
@@ -251,7 +229,11 @@ function AgentExchangeReply({
           : {
               author: parent.author,
               block: reply.reply_block,
+              deleted: postDeletion(parent),
+              edited: parent.edited_at,
               excerpt: parent.body,
+              excerptTree: parent.body_tree,
+              source: textSourceOf("message", parent.id, parent.issue_key),
               ...(parent.issue_key === null
                 ? {}
                 : {
@@ -267,30 +249,14 @@ function AgentExchangeReply({
 
 function AgentTargetedMessage({
   agent,
+  holdThroughRead,
   liveAgents,
+  onQuoteReply,
   onReply,
   read,
   replyDisabled,
-}: {
-  agent: Agent;
-  liveAgents: readonly Agent[] | undefined;
-  onReply: (reply: AgentReply) => void;
-  read: MessageRead;
-  replyDisabled: boolean;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () =>
-      void queryClient.invalidateQueries({
-        queryKey: agentMessagesQuery(agent.session_id).queryKey,
-      }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(read.message.id, delivery, bounds),
-  });
+}: AgentExchangeProps): ReactNode {
+  const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
@@ -300,17 +266,39 @@ function AgentTargetedMessage({
         <>
           <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnCanvas}`}>
             <AgentName actor={read.message.author} className="font-semibold" inline />
-            <Timestamp at={read.message.created_at} />
+            <span>
+              <Timestamp at={read.message.created_at} />
+              <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+            </span>
           </p>
-          <div className={textPrimaryOnCanvas}>
-            <MarkdownBody markdown={read.message.body} tree={read.message.body_tree} />
-          </div>
+          <QuotableText
+            onQuote={
+              onQuoteReply === undefined || postDeletion(read.message) !== null
+                ? undefined
+                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+            }
+          >
+            <div className={textPrimaryOnCanvas}>
+              <PostBody
+                taskComments={WHOLE_TEXT}
+                deleted={postDeletion(read.message)}
+                markdown={read.message.body}
+                source={textSourceOf("message", read.message.id, read.message.issue_key)}
+                surface="agents-row-message"
+                tree={read.message.body_tree}
+                wholeText
+              />
+            </div>
+          </QuotableText>
         </>
       }
-      canAside={capabilitiesForTarget(read.message.target, liveAgents)?.includes("aside") !== false}
-      canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
-      canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
-      deliveries={deliveryAttempts(read.message.deliveries ?? [], rowTarget(agent))}
+      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
+      deleted={postDeletion(read.message)}
+      deliveries={deliveryAttempts(
+        read.message.deliveries ?? [],
+        rowTarget(agent),
+        read.message.target
+      )}
       header={null}
       onReply={() => onReply(agentReplyTo(agent, read, read.message))}
       onRetry={retry.mutate}
@@ -323,8 +311,10 @@ function AgentTargetedMessage({
             {replies.map((reply) => (
               <AgentExchangeReply
                 agent={agent}
+                holdThroughRead={holdThroughRead}
                 key={reply.id}
                 liveAgents={liveAgents}
+                onQuoteReply={onQuoteReply}
                 onReply={onReply}
                 read={read}
                 reply={reply}
@@ -357,15 +347,20 @@ function exchangesAfter(
   return exchanges.filter((read) => compareTimestamps(exchangeActivityAt(read), clearedBefore) > 0);
 }
 
+/** What a conversation says when its read failed, and before why its read has not settled. */
+const CONVERSATION_NOT_LOADED = "Could not load this conversation.";
+
 function AgentMessageList({
   agent,
   liveAgents,
+  onQuoteReply,
   onReply,
   open,
   replyDisabled,
 }: {
   agent: Agent;
   liveAgents: readonly Agent[] | undefined;
+  onQuoteReply: AgentQuoteReply | undefined;
   onReply: (reply: AgentReply) => void;
   /** Whether the row is open. Its list stays mounted while it is collapsed, and marks nothing read
    *  there: a reply is read once it is on screen. */
@@ -378,6 +373,12 @@ function AgentMessageList({
   const agentState = useQuery(userAgentStateQuery());
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
+  // A retry's hold through this conversation's read, and why that read has not settled once the
+  // hold ran out, which every caller of the read shares (`useReadBound`).
+  const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
+  const [unsettled, holdThrough] = useReadBound(messagesKey);
+  const holdThroughRead = (press: WritePress) =>
+    holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
   const clearedBefore = agentState.data?.[agent.session_id]?.cleared_before;
   const all = messages.data ?? [];
   const unread = exchangesAfter(all, clearedBefore);
@@ -396,7 +397,7 @@ function AgentMessageList({
     agent.session_id,
     !open || messages.isPending || agentState.isPending ? undefined : rendered
   );
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
   // The cutoff is the newest visible message's own timestamp, not the browser clock: both are
   // compared against `created_at` (the server's clock), so a slow browser clock would otherwise
@@ -414,14 +415,16 @@ function AgentMessageList({
   });
   if (messages.isPending || agentState.isPending) return null;
   if (messages.isError || agentState.isError) {
-    return <p className={`mt-3 text-sm ${dangerText}`}>Could not load this conversation.</p>;
+    return <p className={`mt-3 text-sm ${dangerText}`}>{CONVERSATION_NOT_LOADED}</p>;
   }
   if (all.length === 0) return null;
   const row = (read: MessageRead) => (
     <AgentTargetedMessage
       agent={agent}
+      holdThroughRead={holdThroughRead}
       key={read.message.id}
       liveAgents={liveAgents}
+      onQuoteReply={onQuoteReply}
       onReply={onReply}
       read={read}
       replyDisabled={replyDisabled}
@@ -429,6 +432,13 @@ function AgentMessageList({
   );
   return (
     <div className={`mt-3 border-t pt-3 ${borderDefault}`}>
+      {/* A read of the conversation that has not settled is said as this list says one that
+          failed, in the same line. */}
+      {unsettled === undefined ? null : (
+        <p className={`mt-3 text-sm ${dangerText}`}>
+          {CONVERSATION_NOT_LOADED} {unsettled}.
+        </p>
+      )}
       {newest === undefined ? null : (
         <ol aria-label={`Conversation with ${label}`} className="space-y-2">
           {row(newest)}
@@ -462,17 +472,18 @@ function AgentMessageList({
             </button>
           </p>
         )}
+        {/* Held while its write is out (`heldPress`), not disabled: the button keeps the focus
+            the reader's press left on it, and a press of it then sends nothing. */}
         {visible.length === 0 ? null : (
           <button
             className={`ml-auto inline-flex min-h-11 items-center text-sm md:min-h-8 ${textMutedHoverToSecondary}`}
-            disabled={clear.isPending}
-            onClick={() =>
+            {...heldPress(clear.isPending, () =>
               clear.mutate(
                 visible
                   .map(exchangeActivityAt)
                   .reduce((latest, at) => (compareTimestamps(at, latest) > 0 ? at : latest))
               )
-            }
+            )}
             type="button"
           >
             Clear conversation
@@ -485,15 +496,16 @@ function AgentMessageList({
 
 /** A whose-turn pill: a non-zero ask count linking to the Inbox narrowed to this agent's asks.
  *  `assignees` is the list's own filter: absent leaves the Inbox's default, the reader's own,
- *  which is what the `Needs you` pill counts and, with `section`, exactly what it opens; an
- *  empty array clears it, which is what the `Waiting on agent` pill needs, since the questions
+ *  which is what the `Needs you` pill counts and opens, the agent's asks on the reader's work;
+ *  an empty array clears it, which is what the `Waiting on agent` pill needs, since the questions
  *  it counts sit on anybody's issue - that list is this session's whole open list, both turns,
- *  rather than the counted part alone. */
+ *  rather than the counted part alone. Neither link names the Inbox's `section`: an agent
+ *  narrowing is drawn beside no Blocked on you switch, and the Inbox drops `section` from an
+ *  address that holds an agent (`inbox-route.ts`). */
 function AskCountPill({
   agent,
   assignees,
   count,
-  section,
   selected = false,
   title,
   wording,
@@ -501,7 +513,6 @@ function AskCountPill({
   agent: Agent;
   assignees?: readonly string[];
   count: number;
-  section?: "needs-you";
   selected?: boolean;
   title: string;
   wording: string;
@@ -510,7 +521,7 @@ function AskCountPill({
     <Link
       className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
       title={title}
-      to={buildInboxPath({ agent: agent.session_id, assignees, section })}
+      to={buildInboxPath({ agent: agent.session_id, assignees })}
     >
       <LabelPill selected={selected}>
         {wording} {count}
@@ -529,10 +540,22 @@ function lastPathSegment(dir: string): string {
 
 /** A row's machine name, the one link in its directory line. It sits inside that line's
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
- *  the 44 px touch floor every other link below 1280 px takes, which would make every row on a
- *  phone a line taller; its padding reaches the hit size instead. */
+ *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
+ *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
 const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
+/**
+ * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
+ * its live link, and the copy buttons of its session ID and title, which stay in the name's
+ * group, after it), Place (the machine and the directory), Roles (at most ten, then a "+N" that
+ * shows the rest) and State (unresponsive, last activity, the unread and ask counts, the pin).
+ * Each is one flex item, so a row too narrow for all of them moves the last group that does not
+ * fit to the next line whole, and nothing is cut or scrolls sideways; on a phone Who wraps its
+ * live link and copy buttons under the name before the name is cut. From `md` the directory
+ * stays on the line while 160 px are left there and shortens to an ellipsis, with the whole path
+ * one hover away, and the name shortens past 256 px. Below `md` the directory takes a line of its
+ * own under the others and shows its whole path, since a phone has no hover.
+ */
 function AgentRow({
   agent,
   expanded,
@@ -544,7 +567,10 @@ function AgentRow({
   onPin,
   onSelect,
   opened,
+  onRolesOpen,
   pinned,
+  pod,
+  rolesOpen,
   section,
   selected,
   unreadReplies,
@@ -579,9 +605,12 @@ function AgentRow({
    *  no more discards than a pin does. A send and its refusal are the held-send store's. */
   opened: boolean;
   pinned: boolean;
+  rolesOpen: boolean;
+  onRolesOpen: (open: boolean) => void;
   /** The group the row is listed under, which `keyboard.ts` reads to find that group's
    *  heading (`data-agent-section`). */
   section: AgentGroup;
+  pod: AgentPodRow | undefined;
   selected: boolean;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
    *  reads that state once for its grouping and hands each row its own number: a query of the
@@ -591,10 +620,11 @@ function AgentRow({
    *  rather than as what is left of `open_asks`. */
   waitingOnAgent: number;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(agent.session_id);
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
-  const machineAndDir = `${agent.host} · ${agent.dir}`;
+  const machine = sessionMachine(agent);
+  const machineAndDir = `${sessionMachineAndHost(agent)} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
   // work and the whole path is the hover its `title` is. Below `md` it has a line of its own
   // under the name and a phone has no hover to ask that `title` with, so it shows the path
@@ -626,95 +656,101 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      {/* One line from `md`: with six hundred rows a second line is six hundred lines, and the
-          window's saving (R7) is paid back in paint. The name and the directory are what give
-          way, each to an ellipsis with its whole text one hover away. Below `md` the directory
-          wraps to a line of its own (the span below), which is the shape the row had before
-          this change and what keeps the name a box wide enough to tap on a phone. */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 overflow-hidden px-3 py-1.5 md:flex-nowrap">
-        <input
-          aria-label={`Select ${label} for broadcast`}
-          checked={selected}
-          className={`size-4 shrink-0 ${checkboxAccent}`}
-          data-agent-select=""
-          onChange={(event) => onSelect(event.target.checked)}
-          type="checkbox"
-        />
-        {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
-            the live link after it, outside the heading, so the heading's text is the name
-            alone. `contents` keeps each of them a flex item of the row, as the heading is. The
-            name takes what it needs up to a ceiling, so a long one shortens rather than
-            squeezing the directory beside it to nothing. */}
-        <AgentName
-          className="contents"
-          control={(name) => (
-            <h2 className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}>
-              <button
-                aria-controls={detailsId}
-                aria-expanded={expanded}
-                className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
-                data-agent-toggle=""
-                onClick={() => onExpand(!expanded)}
-                title={label}
-                type="button"
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
+          <input
+            aria-label={`Select ${label} for broadcast`}
+            checked={selected}
+            className={`size-4 shrink-0 ${checkboxAccent}`}
+            data-agent-select=""
+            onChange={(event) => onSelect(event.target.checked)}
+            type="checkbox"
+          />
+          {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
+              the live link after it, outside the heading, so the heading's text is the name
+              alone. `contents` keeps each of them a flex item of the group, as the heading is.
+              The name takes what it needs up to a ceiling, so a long one shortens rather than
+              squeezing the directory beside it to nothing. */}
+          <AgentName
+            className="contents"
+            control={(name) => (
+              <h2
+                className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
               >
-                <span className="truncate">{name}</span>
-                <span className={`shrink-0 ${disclosureButtonText}`}>
-                  <ChevronIcon expanded={expanded} />
-                </span>
-              </button>
-            </h2>
-          )}
-          kind="control"
-          sessionId={agent.session_id}
-          storedTitle={agent.title}
-        />
-        <CopyButton value={agent.session_id} what="session ID">
-          ID
-        </CopyButton>
-        {agent.title.trim() === "" ? null : (
-          <CopyButton value={agent.title} what="session title">
-            title
-          </CopyButton>
-        )}
-        {/* The directory. From `md` it takes the width the rest of the line leaves and keeps
-            the segment that names the session's work, with the machine before it and the whole
-            path one hover away. Below `md` it takes a line of its own under the name
-            (`order-last basis-full`, the shape the page drew before INFRA-812) and shows the
-            whole path: a phone has no hover to ask with, and on one line a 390 px row squeezed
-            both this and the name button to nothing, which left the name untappable - the live
-            link beside it took the press - and the directory unpainted. It is the row's one
-            stretching item from `md`, so a row with little else in it still reads its directory
-            in full. */}
+                <button
+                  aria-controls={detailsId}
+                  aria-expanded={expanded}
+                  className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
+                  data-agent-toggle=""
+                  onClick={() => onExpand(!expanded)}
+                  title={label}
+                  type="button"
+                >
+                  <TruncatedText>{name}</TruncatedText>
+                  <span className={`shrink-0 ${disclosureButtonText}`}>
+                    <ChevronIcon expanded={expanded} />
+                  </span>
+                </button>
+              </h2>
+            )}
+            kind="control"
+            sessionId={agent.session_id}
+            storedTitle={agent.title}
+          />
+          <span className="flex items-center gap-x-2">
+            <CopyButton value={agent.session_id} what="session ID">
+              ID
+            </CopyButton>
+            {agent.title.trim() === "" ? null : (
+              <CopyButton value={agent.title} what="session title">
+                title
+              </CopyButton>
+            )}
+          </span>
+        </span>
+        {/* Place. From `md` it takes the width the rest of the line leaves and keeps the
+            segment that names the session's work, with the machine before it and the whole
+            path one hover away; it stays on the line while 160 px are left there
+            (`md:basis-40`). Below `md` it takes a line of its own under the others
+            (`order-last basis-full`) and shows the whole path: a phone has no hover to ask
+            with, and on one line a 390 px row squeezed both this and the name button to
+            nothing, which left the name untappable - the live link beside it took the press -
+            and the directory unpainted. */}
         <span
-          className={`order-last basis-full text-xs [overflow-wrap:anywhere] md:order-none md:min-w-0 md:flex-1 md:basis-auto md:truncate ${textMutedOnCanvas}`}
+          className={`order-last basis-full text-xs [overflow-wrap:anywhere] md:order-none md:min-w-0 md:flex-1 md:basis-40 md:truncate ${textMutedOnCanvas}`}
           data-agent-dir=""
           title={machineAndDir}
         >
-          {/* Only the machine is a link: the span still reads `<machine> · <directory>` whole,
-              and the machine's own page is one click from a row that names it. */}
-          <Link
-            className={machineLink}
-            data-agent-machine={agent.host}
-            to={buildMachinePath(agent.host)}
-          >
-            {agent.host}
+          <Link className={machineLink} data-agent-machine={machine} to={buildMachinePath(machine)}>
+            {machine}
           </Link>
           {` · ${shownDir}`}
         </span>
-        {(agent.roles ?? []).map((role) => (
-          <span className="shrink-0" key={role}>
-            <LabelPill>{role}</LabelPill>
-          </span>
-        ))}
+        {(agent.roles ?? []).length === 0 ? null : (
+          <CappedGroup
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
+            label="roles"
+            name="roles"
+            onOpenChange={onRolesOpen}
+            open={rolesOpen}
+          >
+            {(agent.roles ?? []).map((role) => (
+              <LabelPill key={role}>
+                <TruncatedText className="min-w-0" title={role}>
+                  {role}
+                </TruncatedText>
+              </LabelPill>
+            ))}
+          </CappedGroup>
+        )}
         {/* A session that has missed its heartbeats is still listed and still worth
             messaging, so the row says which it is rather than looking like any other: its
             name's mark alone is a ring a reader would have to hover. */}
-        <AgentUnresponsiveNote
-          lastSeen={agent.last_seen}
-          state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-        />
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <AgentUnresponsiveNote
+            lastSeen={agent.last_seen}
+            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+          />
           <span className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}>
             {agent.last_activity === null ? (
               "No Dispatch activity"
@@ -723,14 +759,15 @@ function AgentRow({
             )}
           </span>
           {unreadReplies === 0 ? null : (
-            // Opening the conversation is what reads it, so the badge opens it.
+            // Opening the conversation is what reads it, so the badge opens it. It is held while
+            // the row is open, where its press, which only opens the row, does nothing.
             <button
               // The pill's own words first, so the name contains the visible text and a voice
               // user can press what they read (WCAG 2.5.3, axe's
               // `label-content-name-mismatch`); the session's name says whose replies they are.
               aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
               className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
-              onClick={() => onExpand(true)}
+              {...heldPress(expanded, () => onExpand(true))}
               title={`Replies from ${label} you have not read`}
               type="button"
             >
@@ -741,7 +778,6 @@ function AgentRow({
             <AskCountPill
               agent={agent}
               count={needsYou}
-              section="needs-you"
               selected
               title={`Open asks from ${label} waiting on your answer`}
               wording="Needs you"
@@ -754,8 +790,7 @@ function AgentRow({
               // own, so the link clears the filter: left at the default it would hide the ones
               // on issues the reader does not hold, and show none at all when no question of
               // this session's sits on one of theirs. What it opens is this session's whole
-              // open list, both turns, of which this number is the agent-turn part; only the
-              // `Needs you` pill above has a `section` to narrow by.
+              // open list, both turns, of which this number is the agent-turn part.
               assignees={[]}
               count={waitingOnAgent}
               title={`Open asks from ${label} whose next move is ${label}'s`}
@@ -773,6 +808,7 @@ function AgentRow({
           </span>
         </div>
       </div>
+      {pod === undefined ? null : <AgentPodLine pod={pod} />}
       {opened ? (
         <AgentRowDetails
           agent={agent}
@@ -816,14 +852,23 @@ function AgentRowDetails({
   // The session's conversation as the row's list reads it (`AgentMessageList`), the same read,
   // whatever a fold or a Clear shows of it: a draft the composer keeps for one of its messages
   // goes back by that message's Reply, and one kept for a message the read no longer holds is
-  // drawn itself (`ListedReplies`). Until the read answers, every kept reply is as it was.
+  // drawn itself (`ListedReplies`). Until the read answers, every kept reply is as it was. The
+  // message a reply quotes is looked up there too, so a draft open when its author deletes or
+  // edits that message quotes what became of it.
   const messages = useQuery(agentMessagesQuery(agent.session_id));
   const listed = useMemo(
     () => (messages.data === undefined ? undefined : listedReplies(messages.data)),
     [messages.data]
   );
+  // The conversation grows above the composer inside the same absolutely positioned row.
+  // Exclude this box from window anchoring so an anchor below the inserted content cannot move
+  // the window when a send lands after a loss the reader did not cause.
   return (
-    <div className={`border-t px-4 pb-4 ${borderDefault}`} hidden={!expanded} id={id}>
+    <div
+      className={`border-t px-4 pb-4 [overflow-anchor:none] ${borderDefault}`}
+      hidden={!expanded}
+      id={id}
+    >
       <div
         className={`mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${textMutedOnCanvas}`}
       >
@@ -841,6 +886,16 @@ function AgentRowDetails({
       <AgentMessageList
         agent={agent}
         liveAgents={liveAgents}
+        // The composer answers the quoted message, with the quote at the end of what it holds.
+        onQuoteReply={
+          modes.length === 0 || hold.sending
+            ? undefined
+            : (next, blocks) => {
+                if (hold.sendingNow()) return;
+                setReplyTo(next);
+                quoteInto(sendKey, blocks);
+              }
+        }
         onReply={(next) => {
           if (!hold.sendingNow()) setReplyTo(next);
         }}
@@ -857,6 +912,7 @@ function AgentRowDetails({
           listed={listed}
           onCancelReply={() => setReplyTo(null)}
           onClose={leaveAgentComposer}
+          replyParent={replyParentOf(replyTo?.target ?? null, [], messages.data ?? [])}
           replyTo={replyTo}
           sendKey={sendKey}
         />
@@ -865,60 +921,27 @@ function AgentRowDetails({
   );
 }
 
+/** Which of the three narrowings has its popover open, so the panel keeps one at a time rather
+ *  than a row of them; each is portalled over the page, and two would cover each other. */
+type OpenFilter = "group" | "machine" | "role";
+
+/** The two lists whose picks can take the address past what it keeps: a machine's name and a
+ *  role are any length, while the four groups are short words of the page's own. */
+type BoundedFilter = Exclude<OpenFilter, "group">;
+
 /**
- * A group's heading: an item in the one list, between the rows above it and its own, saying
- * what the group is and how many rows it holds, and collapsing them. Every group has one,
- * empty or not, so the four states are always on the page and the browser check can read each
- * one's count. A block item rather than a bare button, so the heading keeps its own width, and
- * `keyboard.ts` has a handle on it (`data-agent-fold`): the pin's focus hand-off lands on it,
- * and `j`/`k` step on from it.
+ * The control bar the page's controls sit in (`ControlRow`), handed each control as its props:
+ * the search box, **Filter** over the three narrowings that are no column of a table here -
+ * group, machine and role - and the chips of the values that are on, which the trigger's panel
+ * lists at its top too. Each narrowing is still a multi-select whose panel holds a text box that
+ * narrows its own options, because forty machines cannot be read in a list that does not search;
+ * all three sit behind one trigger rather than three of their own. The page has no **Clear
+ * filters**: each chip takes its own value off.
+ * A pick that would take the machine or the role list past what the address keeps is refused, in
+ * words under that list (`boundedList`).
+ *
+ * Use the short placeholder `Search agents` so it stays legible in the phone bar.
  */
-function GroupHeading({
-  agents,
-  expanded,
-  group,
-  onToggle,
-  selected,
-}: {
-  /** The group's rows the filters match: what the count counts, and what the heading hides. */
-  agents: readonly Agent[];
-  expanded: boolean;
-  group: AgentGroup;
-  onToggle: () => void;
-  selected: ReadonlySet<string>;
-}): ReactNode {
-  return (
-    <div data-agent-fold={group} data-testid={`agents-group-${group}`}>
-      <button
-        aria-expanded={expanded}
-        className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textSecondaryOnCanvas}`}
-        data-testid={`agents-group-toggle-${group}`}
-        onClick={onToggle}
-        type="button"
-      >
-        <span data-testid={`agents-group-name-${group}`}>{AGENT_GROUP_LABELS[group]}</span>
-        <span className="tabular-nums" data-testid={`agents-group-count-${group}`}>
-          {groupCountLabel(agents, selected)}
-        </span>
-        <span className={disclosureButtonText}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
-    </div>
-  );
-}
-
-/** Which filter panel is open; one at a time, since each is a popover over the page. */
-type OpenFilter = "group" | "machine" | "role" | null;
-
-/** The role control's options, with anything picked that is no longer among them: a role whose
- *  last session left is still a row, so the reader sees what they are filtering by and can
- *  untick it. The machine control needs no such pass, because `filterOptions` already seeds its
- *  host set with every picked machine. */
-function withPicked(options: readonly string[], picked: readonly string[]): string[] {
-  return [...options, ...picked.filter((value) => !options.includes(value))];
-}
-
 function AgentFilterBar({
   agents,
   filters,
@@ -927,112 +950,180 @@ function AgentFilterBar({
 }: {
   agents: readonly Agent[];
   filters: AgentFilters;
-  onFilters: (filters: AgentFilters) => void;
+  /** Writes the fields it is handed and no other (`useAgentFilters`). */
+  onFilters: (changed: Partial<AgentFilters>) => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
 }): ReactNode {
-  // The options carry every machine the filter names even when no live session reports it, so
-  // the control shows the filter in force and its row can be unticked (`filterOptions`).
-  const { machines, roles } = filterOptions(agents, filters.machines);
-  // One panel open at a time: each is a portalled popover, and two of them over one row would
-  // cover each other.
-  const [open, setOpen] = useState<OpenFilter>(null);
-  const field = `min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`;
+  // The options carry every machine and every role the filter names even when no live session
+  // reports them, so the control shows the filter in force and its row can be unticked
+  // (`filterOptions`).
+  const { machines, roles } = filterOptions(agents, filters.machines, filters.roles);
+  /** Whether the one **Filter** panel stands open. */
+  const [filterOpen, setFilterOpen] = useState(false);
+  /** Which of its three controls has its popover open: one at a time, and none once it shuts. */
+  const filterPanel = useNestedPanels<OpenFilter>(filterOpen);
+  /** The page's refusal of the reader's last pick in the machine or the role list, in words, and
+   *  the list it was in; null while it refused none. */
+  const [refusal, setRefusal] = useState<{ list: BoundedFilter; words: string } | null>(null);
+  /** The machine or the role list's props beyond its own words: the panel it opens in and its
+   *  pick. The address writes a list whole (`commaListParam`), so a pick that would take the
+   *  list's text there (`commaListText`) past `SEARCH_QUERY_MAX` characters is refused, in words
+   *  under the list, and the address keeps the list it had; any other change is written, an
+   *  untick or a Clear of a longer list a link carried among them. The refusal goes with the
+   *  next change written, a search typed in the list, or the list opened again. */
+  const boundedList = (list: BoundedFilter, current: readonly string[]) => {
+    const panel = filterPanel(list);
+    return {
+      error: refusal?.list === list ? refusal.words : null,
+      onChange: (next: string[]) => {
+        const length = commaListText(next).length;
+        if (next.length > current.length && length > SEARCH_QUERY_MAX) {
+          const count = (value: number) => value.toLocaleString("en-US");
+          setRefusal({
+            list,
+            words: `Not added: the address keeps at most ${count(SEARCH_QUERY_MAX)} characters of ${list}s, and this pick would make ${count(length)}.`,
+          });
+          return;
+        }
+        setRefusal(null);
+        onFilters(list === "machine" ? { machines: next } : { roles: next });
+      },
+      onOpenChange: (open: boolean) => {
+        if (open) setRefusal(null);
+        panel.onOpenChange(open);
+      },
+      onQueryChange: () => setRefusal(null),
+      open: panel.open,
+      selected: current,
+    };
+  };
+  // One chip per value the reader has ticked, in the order the panel lists the three controls;
+  // a press takes that one value off and leaves the rest of the narrowing alone.
+  const chosen: FilterChip[] = [
+    ...filters.groups.map((value) => ({
+      key: `group:${value}`,
+      label: `Group: ${AGENT_GROUP_LABELS[value]}`,
+      remove: () => onFilters({ groups: filters.groups.filter((one) => one !== value) }),
+    })),
+    ...filters.machines.map((value) => ({
+      key: `machine:${value}`,
+      label: `Machine: ${value}`,
+      remove: () => onFilters({ machines: filters.machines.filter((one) => one !== value) }),
+    })),
+    ...filters.roles.map((value) => ({
+      key: `role:${value}`,
+      label: `Role: ${value}`,
+      remove: () => onFilters({ roles: filters.roles.filter((one) => one !== value) }),
+    })),
+  ];
   return (
-    <fieldset className="mb-3 flex flex-wrap items-center gap-2" data-testid="agents-filters">
-      <legend className="sr-only">Agent filters</legend>
-      {/* No dropdown on this page (R7): each filter is a multi-select whose panel holds a text
-          box that narrows its own options, because forty machines cannot be read in a list that
-          does not search. */}
-      <span className="contents" data-testid="agents-filter-group">
-        <MultiSelect
-          emptyMessage="No group matches that."
-          label="Group"
-          // The control picks strings; these are the four group keys, read back in the one
-          // order the page draws them in, whatever order they were ticked in.
-          onChange={(next) =>
-            onFilters({ ...filters, groups: AGENT_GROUPS.filter((group) => next.includes(group)) })
-          }
-          onOpenChange={(next) => setOpen(next ? "group" : null)}
-          open={open === "group"}
-          optionLabel={(value) => AGENT_GROUP_LABELS[value as AgentGroup]}
-          options={AGENT_GROUPS}
-          searchLabel="Search groups"
-          selected={filters.groups}
-          triggerAriaLabel="Filter by group"
-        />
-      </span>
-      <span className="contents" data-testid="agents-filter-machine">
-        <MultiSelect
-          emptyMessage="No machine matches that."
-          label="Machine"
-          onChange={(next) => onFilters({ ...filters, machines: next })}
-          onOpenChange={(next) => setOpen(next ? "machine" : null)}
-          open={open === "machine"}
-          options={machines}
-          searchLabel="Search machines"
-          selected={filters.machines}
-          triggerAriaLabel="Filter by machine"
-        />
-      </span>
-      <span className="contents" data-testid="agents-filter-role">
-        <MultiSelect
-          emptyMessage="No role matches that."
-          label="Role"
-          onChange={(next) => onFilters({ ...filters, roles: next })}
-          onOpenChange={(next) => setOpen(next ? "role" : null)}
-          open={open === "role"}
-          options={withPicked(roles, filters.roles)}
-          searchLabel="Search roles"
-          selected={filters.roles}
-          triggerAriaLabel="Filter by role"
-        />
-      </span>
-      {/* It takes the rest of the row, and a row of its own on a phone, so the fields it searches
-          stay readable in the placeholder. */}
-      <input
-        aria-label="Search agents"
-        className={`${field} min-w-0 flex-1 basis-64`}
-        data-testid="agents-filter-search"
-        maxLength={SEARCH_QUERY_MAX}
-        onChange={(event) => onFilters({ ...filters, search: event.target.value })}
-        placeholder="Title, directory, machine, session or open issue"
-        ref={searchInputRef}
-        title={`At most ${SEARCH_QUERY_MAX} characters`}
-        type="search"
-        value={filters.search}
-      />
-    </fieldset>
+    <ControlRow
+      chips={chosen}
+      className="mb-3"
+      search={{
+        "data-testid": "agents-filter-search",
+        label: "Search agents",
+        onChange: (value) => onFilters({ search: value }),
+        placeholder: "Search agents",
+        ref: searchInputRef,
+        value: filters.search,
+      }}
+      trigger={{
+        children: () => (
+          <>
+            <MultiSelect
+              {...filterPanel("group")}
+              emptyMessage="No group matches that."
+              label="Group"
+              // The control picks strings; these are the four group keys, read back in the one
+              // order the page draws them in, whatever order they were ticked in.
+              onChange={(next) =>
+                onFilters({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) })
+              }
+              optionLabel={(value) => GROUP_FILTER_LABELS.get(value)}
+              options={AGENT_GROUPS}
+              searchLabel="Search groups"
+              selected={filters.groups}
+              triggerAriaLabel="Filter by group"
+            />
+            <MultiSelect
+              {...boundedList("machine", filters.machines)}
+              emptyMessage="No machine matches that."
+              label="Machine"
+              options={machines}
+              searchLabel="Search machines"
+              triggerAriaLabel="Filter by machine"
+            />
+            <MultiSelect
+              {...boundedList("role", filters.roles)}
+              emptyMessage="No role matches that."
+              label="Role"
+              options={roles}
+              searchLabel="Search roles"
+              triggerAriaLabel="Filter by role"
+            />
+          </>
+        ),
+        count: chosen.length,
+        onOpenChange: setFilterOpen,
+        open: filterOpen,
+        stacked: true,
+      }}
+    />
   );
 }
 
 /**
  * The list's select-all checkbox. Its 13 px inset lines it up with the rows' checkboxes (their
  * 1 px border plus 12 px padding). Matching means every row the filters match, folded sections
- * included, and `Clear selection` also empties the selected rows the filters hide.
+ * included, and `Clear selection` also empties the selected rows the filters hide. A selected
+ * session missing from a list that is not `current` is counted as of unknown state, not as gone,
+ * as the composer's chip names it. Clear selection goes with the selection it empties, and the
+ * focus it held goes to the select-all checkbox before it while the reader can see it
+ * (`useFocusPlace`). While no row matches, that checkbox is disabled and the header holds no
+ * other control, so the header's own hand-off walks back over the main content to the nearest
+ * control before the header that the reader can see and that takes no typed text: the Filter
+ * button. The header arms its own hand-off at a press inside it (`armOnPress`).
  */
 function SelectionHeader({
+  current,
   listed,
   matching,
   onClear,
   onToggle,
   selected,
 }: {
+  /** Whether the latest read of `listed` succeeded, so that it says who is absent (`useAgentRows`). */
+  current: boolean;
   listed: readonly Agent[];
   matching: readonly Agent[];
   onClear: () => void;
   onToggle: () => void;
   selected: ReadonlySet<string>;
 }): ReactNode {
-  const selection = matchingSelection(listed, matching, selected);
+  const selection = matchingSelection(listed, matching, selected, current);
   const { state } = selection;
   const checkbox = useRef<HTMLInputElement>(null);
+  const header = useRef<HTMLDivElement>(null);
   const countId = useId();
   // `indeterminate` is a DOM property with no attribute, so React cannot render it.
   useLayoutEffect(() => {
     if (checkbox.current !== null) checkbox.current.indeterminate = state === "some";
   }, [state]);
+  const noteFocus = useFocusPlace(
+    () => header.current,
+    () => null
+  );
   return (
-    <div className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8">
+    // Reserve 44 px for Clear selection on touch below 1280 px so selecting a row does not
+    // move the list. With a mouse alone, the header stays 32 px from 768 px.
+    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
+    <div
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
+      {...ARM_ON_PRESS}
+      onFocus={noteFocus}
+      ref={header}
+    >
       <input
         aria-describedby={countId}
         aria-label="Select all matching agents"
@@ -1059,179 +1150,6 @@ function SelectionHeader({
   );
 }
 
-/**
- * The broadcast a selection is waiting to become: one body, one mode, and one message per
- * recipient. Selection is what the human ticked, so a recipient that a later filter hides is
- * still listed here rather than silently dropped; every selected session is named, including
- * the ones this mode leaves out. It follows the list and sticks to the viewport's bottom, so
- * appearing costs no layout above the rows: the checkbox that summoned it stays under the
- * pointer. A long recipient list scrolls inside it rather than growing it past half the screen.
- * Send hands the request to the page's queue (`onSend`) at the press: `composed`, which
- * `composedBroadcast` decides - the restored request word for word while one is kept, else the
- * live plan under the composition's key - with the plan the composer shows for it, so a session
- * that has come back since a refused send is shown as not in the request being re-sent. A
- * selected session the agent list could not vouch for (`unchecked`: missing from a list that is
- * not current) keeps its place in the send, and its chip says its state is unknown, not gone.
- */
-function BroadcastComposer({
-  agents,
-  body,
-  composed,
-  defaulted,
-  delivery,
-  onBody,
-  onDelivery,
-  onSend,
-  selected,
-  onDeselect,
-}: {
-  agents: readonly Agent[];
-  body: string;
-  composed: ComposedBroadcast;
-  /** Whether `delivery` is the selection's own mode rather than one the sender picked. */
-  defaulted: boolean;
-  delivery: MessageDeliveryMode;
-  onBody: (body: string) => void;
-  onDelivery: (delivery: MessageDeliveryMode) => void;
-  onDeselect: (sessionID: string) => void;
-  onSend: (send: BroadcastSend) => void;
-  selected: ReadonlySet<string>;
-}): ReactNode {
-  const { plan } = composed;
-  const { excluded, recipients, unchecked } = plan;
-  // The selection's own mode, named when it is not the broadcast's usual BTW, so the reader knows
-  // what their words become: an Aside, because a selected session takes Aside and not BTW.
-  const asideOnly =
-    defaulted && delivery === "aside"
-      ? agents.filter((agent) => {
-          const capabilities = agent.capabilities ?? [];
-          return (
-            selected.has(agent.session_id) &&
-            capabilities.includes("aside") &&
-            !capabilities.includes("btw")
-          );
-        })
-      : [];
-  const asideLine: AgentPart[] = [
-    "Sending as Aside: ",
-    ...asideOnly.flatMap((agent, index): AgentPart[] => [
-      ...(index === 0 ? [] : [" and "]),
-      { sessionId: agent.session_id, storedTitle: agent.title },
-    ]),
-    ` ${asideOnly.length > 1 ? "do" : "does"} not advertise BTW.`,
-  ];
-  const text = useAgentText();
-  // The server counts the `session_ids` it is sent - these recipients - against the shared limit
-  // and refuses a send over it; saying so before Send saves the round trip. The notice line is
-  // Send's reason when it refuses for the limit or for nobody to reach; otherwise it still bears
-  // on the send, so Send is described by it.
-  const sendState = broadcastSendState(plan, delivery, body);
-  // The button carries its refusal as text (its `title`, and its own hidden reason line where no
-  // line on screen shows it), so a refusal naming agents names them as `AgentName` does.
-  const refusal = sendState.refusal === null ? null : sendState.refusal.map(text.part).join("");
-  const noticeId = useId();
-
-  // On a narrow or short screen (`narrow-or-short`, styles.css) the composer is a compact grid,
-  // so it takes about a third of a phone screen: the heading on one line, the recipients in one
-  // sideways-scrolling line, the message sized to its text (`field-sizing`) from two rows up to
-  // `max-h-32`, and the mode beside Send. A short screen (a phone in landscape) folds that into
-  // two lines - heading beside the recipients, then the message beside the mode and Send - with
-  // the message held at two rows. `min-h-16` is important because styles.css's unlayered
-  // below-1280 touch floor (`min-height: 44px`) would otherwise override it and shrink the
-  // message box on its first character. Elsewhere none of these classes apply.
-  return (
-    <section
-      aria-label="Broadcast"
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
-    >
-      <h2
-        className={`text-sm font-semibold narrow-or-short:col-span-full narrow-or-short:truncate short:col-span-1 ${textPrimaryOnCanvas}`}
-      >
-        Broadcast to {recipients.length} of {selected.size} selected
-      </h2>
-      <ul
-        aria-label="Selected agents"
-        className="mt-2 flex flex-wrap gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 narrow-or-short:flex-nowrap narrow-or-short:overflow-x-auto short:col-span-3"
-      >
-        {[...selected].map((sessionID) => {
-          const agent = agents.find((candidate) => candidate.session_id === sessionID);
-          const left = excluded.find((item) => item.sessionID === sessionID);
-          const note = left ?? unchecked.find((item) => item.sessionID === sessionID);
-          return (
-            <li className="narrow-or-short:shrink-0" key={sessionID}>
-              {/* The deselect button keeps the name; the agent's live link sits beside it. */}
-              <AgentName
-                className="flex items-center"
-                control={(name) => (
-                  <button
-                    className={`min-h-8 rounded-full border px-2 py-1 text-xs narrow-or-short:min-h-11 narrow-or-short:whitespace-nowrap ${secondaryButtonBorder} ${left === undefined ? secondaryButtonText : dangerText} ${secondaryButtonHoverBorder}`}
-                    onClick={() => onDeselect(sessionID)}
-                    title={`Remove ${text.sessionText(sessionID, agent?.title)} from this broadcast`}
-                    type="button"
-                  >
-                    {name}
-                    {note === undefined ? "" : ` · ${note.reason}`} ✕
-                  </button>
-                )}
-                kind="control"
-                sessionId={sessionID}
-                storedTitle={agent?.title}
-              />
-            </li>
-          );
-        })}
-      </ul>
-      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:mt-0">
-        <select
-          aria-label="Delivery mode"
-          className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-          onChange={(event) => onDelivery(event.target.value as MessageDeliveryMode)}
-          value={delivery}
-        >
-          {DELIVERY_CAPABILITIES.map((mode) => (
-            <option key={mode} value={mode}>
-              {MODE_LABELS[mode]}
-            </option>
-          ))}
-        </select>
-      </div>
-      <textarea
-        aria-label="Broadcast message"
-        className={`mt-2 block w-full rounded-lg border px-3 py-2 text-sm narrow-or-short:order-1 narrow-or-short:col-span-full narrow-or-short:mt-0 narrow-or-short:max-h-32 short:col-span-2 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16 ${inputClasses(true)}`}
-        onChange={(event) => onBody(event.target.value)}
-        placeholder="One message, sent to each selected agent"
-        rows={3}
-        value={body}
-      />
-      {sendState.notice !== null ? (
-        <p className={composerLine} id={noticeId}>
-          <AgentParts parts={sendState.notice} />
-        </p>
-      ) : asideOnly.length > 0 ? (
-        <p className={`${composerLineLayout} ${textMutedOnSurface}`}>
-          <AgentParts parts={asideLine} />
-        </p>
-      ) : null}
-      <RefusableButton
-        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
-        describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={() =>
-          onSend({
-            input: composed.input,
-            key: composed.key,
-            picked: !defaulted,
-            selected: [...selected],
-          })
-        }
-        refusal={refusal}
-        refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
-      >
-        {sendState.label}
-      </RefusableButton>
-    </section>
-  );
-}
-
 /** One item of the page's list: a group's heading, or a session's row under it. */
 type ListItem =
   | { kind: "group"; key: string; group: AgentGroup }
@@ -1254,9 +1172,17 @@ function rowNode(list: HTMLElement | null, sessionID: string): HTMLElement | nul
   );
 }
 
+/** The rows `list` draws now, in the order the page shows them: a row kept mounted but hidden in
+ *  a collapsed group is none of them. */
+function drawnRows(list: HTMLElement | null): HTMLElement[] {
+  return [...(list?.querySelectorAll<HTMLElement>(AGENT_ROW_SELECTOR) ?? [])].filter(
+    (node) => !node.hidden
+  );
+}
+
 /** What the page draws its list from: which items, where each sits, and how tall the list is. */
 interface ListWindow {
-  containerRef: RefObject<HTMLDivElement | null>;
+  containerRef: RefObject<HTMLUListElement | null>;
   /** Every item the list draws, as indices into the keys it was given, ascending. */
   drawn: readonly number[];
   /** Where each item starts, in pixels from the list's own top. */
@@ -1277,7 +1203,7 @@ interface ListWindow {
  * arriving inside an open row - with a height that has not changed costing no render.
  */
 function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): ListWindow {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLUListElement>(null);
   const [view, setView] = useState(() => ({ scrollTop: 0, viewportHeight: window.innerHeight }));
   const [measured, setMeasured] = useState<MeasuredHeights>(() => new Map());
   /** Every item the list has drawn, each carrying the key its height is cached under. Queried
@@ -1361,6 +1287,11 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
  * sorts and filters every listed session on each of its own renders; here a scroll re-renders
  * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and `renderItem` -
  * is untouched by it.
+ *
+ * The box is a list, and each drawn item - a group's heading or a session's card - is one of its
+ * items that says how many the whole list holds (`aria-setsize`) and its own place among them
+ * (`aria-posinset`), so a screen reader hears the whole list and where it is in it rather than
+ * the drawn items alone. A kept row it no longer holds is a hidden item, which it does not count.
  */
 function WindowedList({
   items,
@@ -1384,7 +1315,7 @@ function WindowedList({
     kept
   );
   return (
-    <div
+    <ul
       className="relative"
       data-agents-list=""
       ref={list.containerRef}
@@ -1395,32 +1326,120 @@ function WindowedList({
           const item = items[index];
           if (item === undefined) return [];
           return [
-            <div
+            <li
+              aria-posinset={index + 1}
+              aria-setsize={items.length}
               className="absolute inset-x-0 pb-3"
               data-row-key={item.key}
               key={item.key}
               style={{ top: `${list.tops[index] ?? 0}px` }}
             >
               {renderItem(item)}
-            </div>,
+            </li>,
           ];
         }),
         ...keptAside,
       ]}
-    </div>
+    </ul>
   );
 }
 
+/** How long after the Agents page mounts the reads that place a row in its group may hold its
+ *  list: a first screen has 2.5 s, and this leaves the rows' own draw the rest. A read that fails
+ *  and is tried again twice, 500 ms apart, usually ends inside it, so on that path too each row is
+ *  first drawn in the group the answer gives it. */
+export const GROUPING_HOLD_MS = 2_000;
+
+/** What puts a session in Needs you while either read that places a row in its group has not
+ *  answered: nothing. */
+const NO_NEEDS_YOU: NeedsYouBySession = new Map();
+
+/** Whether `read`, one of the reads that place a row in its group, has its first fetch since the
+ *  page mounted out, retries included: a fetch is running (`isFetching`), and the read has neither
+ *  answered nor failed for good on this mount (`isFetchedAfterMount`). That fetch is the read's
+ *  first load, or the refetch of an answer the cache kept from an earlier visit that an event or
+ *  its age has made stale: the new answer can move a row out of the group the kept one gives it.
+ *  A later fetch of a read that failed is also out, but TanStack keeps the count of that failure,
+ *  so it is not a first fetch. A read the page does not ask, one whose kept answer is fresh, so
+ *  that the mount fetches nothing, and one whose fetch the network has paused are not fetching,
+ *  so they are not out either. */
+function firstFetchOut(read: {
+  readonly isFetchedAfterMount: boolean;
+  readonly isFetching: boolean;
+}): boolean {
+  return read.isFetching && !read.isFetchedAfterMount;
+}
+
+/** What the page draws of each read that places a row in its group while its hold may still be
+ *  on: the answer, and the fetch state the hold reads (`firstFetchOut`). */
+const GROUPING_PROPS_IN_HOLD: ("data" | "isFetchedAfterMount" | "isFetching")[] = [
+  "data",
+  "isFetchedAfterMount",
+  "isFetching",
+];
+
+/** What the page draws of each such read once its hold has ended: the answer alone. */
+const GROUPING_PROPS_AFTER_HOLD: "data"[] = ["data"];
+
+/**
+ * Whether the list's first draw waits for the reads that place a row in its group, given whether
+ * either of them has its first fetch since the mount out (`firstFetchOut`). A row drawn before
+ * their answers is drawn in a group an answer can move it out of, and a press on it as it moves
+ * reaches no row. A return to the page is no different: the refetch of an answer the cache kept
+ * can move a row as far as a first answer can. So the list waits from the page's mount until no
+ * such fetch is out - each read has answered, failed for good, had its fetch paused by the
+ * network, or fetched nothing because its kept answer is fresh - or until `GROUPING_HOLD_MS` has
+ * passed, whichever comes first. After that time the rows are drawn from what the cache holds - a
+ * kept answer, or with none, as after a read that failed - and the answer can still move them
+ * when it comes. Once the hold ends, it does not start again while the page stays mounted: a
+ * later fetch, or a paused fetch that goes on, would put the loading state in place of rows that
+ * hold the reader's draft, selection or focus. The timer starts at the mount, and is cleared when
+ * the hold ends, so a grouping that answered in time causes no render when the time runs out.
+ */
+function useGroupingHold(out: boolean): boolean {
+  const [ended, setEnded] = useState(!out);
+  if (!ended && !out) setEnded(true);
+  useEffect(() => {
+    if (ended) return;
+    const timer = window.setTimeout(() => setEnded(true), GROUPING_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [ended]);
+  return !ended && out;
+}
+
+/**
+ * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
+ * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
+ * list's state (refilling, or a refresh that failed), Filter (`AgentFilterBar`), Selection
+ * (`SelectionHeader`), the list (one `AgentRow` per session, in its groups, drawn in a window),
+ * Foot (the sends, then the composer, `BroadcastComposer`) and the ended agents with replies.
+ * Each lays out its own entries; the Foot sticks to the bottom of the screen. Which rows the
+ * reader opened, and whose roles they opened past "+N", are the page's, since a row the window
+ * stops drawing loses its own state.
+ */
 export function AgentsPage(): ReactNode {
   useDocumentTitle("Agents · Dispatch");
-  const { agents, current, error, isError, isPending, refilling } = useAgents(true, true);
+  const { agents, current, error, isError, isPending, refilling } = useAgentRows();
   // Which side of Tailwind's `md` the page is on, read once for the list rather than once per
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  const inbox = useQuery(inboxQuery());
-  // Until `/auth/whoami` answers, no question is counted as the reader's.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const sessions = useMemo(() => agents.map((agent) => agent.session_id), [agents]);
+  const pods = useAgentPods(sessions);
+  // The page reads the fetch state of the two reads that place a row in its group for its hold
+  // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
+  // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
+  // hears only of each read's answer, and a read asked again that answers what it holds draws it
+  // no more.
+  const holdEnded = useRef(false);
+  const groupingProps = useCallback(
+    () => (holdEnded.current ? GROUPING_PROPS_AFTER_HOLD : GROUPING_PROPS_IN_HOLD),
+    []
+  );
+  // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys
+  // (`useSessionAskCounts`). The page reads the read's state as well as its data (`firstFetchOut`).
+  const sessionCountsRead = useSessionAskCounts(groupingProps);
+  const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
   // in the person's other browsers at once.
@@ -1429,44 +1448,44 @@ export function AgentsPage(): ReactNode {
   // The viewer's own state for each session, which the rows already read for their unread
   // badges: one query, one answer, and the replies they have not read are what put a session in
   // Needs you beside the asks that wait on them.
-  const agentStates = useQuery(userAgentStateQuery()).data ?? {};
-  // The first card number: the reader's own work with this session - a question whose next move
-  // is a person's and which waits on them. One meaning for every count of what waits on
-  // the reader, wherever it is shown.
-  const needsYouBySession = useMemo(
-    () => tallyBySession(waitingOnYou(inbox.data ?? [], viewer)),
-    [inbox.data, viewer]
+  const agentStateRead = useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: groupingProps });
+  const agentStates = agentStateRead.data ?? {};
+  // Whether the grouping is the answered one. Until the session counts and the agent state have
+  // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
+  // without its count rather than with one taken from a read that has not come in (or whose first
+  // read failed). Every row pill is absent at zero, so none of them draws a number from such a read
+  // either. The rows themselves wait for both reads while `useGroupingHold` holds them
+  // (`groupingHeld`), so a row is first drawn in the group their answers put it in. A row drawn
+  // before the grouping is answered is placed in Active, Idle or Quiet by its own activity.
+  const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
+  const groupingHeld = useGroupingHold(
+    firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)
   );
-  // The second card number, counted in its own right rather than as what is left of `open_asks`:
-  // questions whose next move is the session's, on anybody's issue, snoozes ignored. A snooze is
-  // the reader deferring a question, not a change of whose move it is, so a snoozed agent-turn
-  // question is counted here and the list this pill opens holds it folded under `Later`. What
-  // the subtraction this replaces got wrong is the other direction: it charged this session with
-  // every question of the reader's they had snoozed, and with every other person's.
-  const waitingOnAgentBySession = useMemo(
-    () => tallyBySession(inbox.data ?? [], (ask) => ask.waiting_on === "agent"),
-    [inbox.data]
-  );
-  // Every issue key an OPEN ask by each session names (`sessionIssueKeys`), for the search box's
-  // "issue key" field.
-  const issueKeysBySession = useMemo(() => sessionIssueKeys(inbox.data ?? []), [inbox.data]);
-  // The free-text query and the machines are the page's own `?q=` and `?machine=`, both owned
-  // by `agent-search.ts`; the group and role selections stay plain component state, as the
-  // machine and role did before this box. A link in from the machines page of
+  // The hold ends once on a mount (`useGroupingHold`), so from the commit it ends in, the reads
+  // tell the page of their answers alone (`groupingProps`).
+  useEffect(() => {
+    if (!groupingHeld) holdEnded.current = true;
+  }, [groupingHeld]);
+  // Count agent-turn asks independently: subtracting from open_asks would charge the reader's
+  // questions to the agent. Snoozing defers the reader's work, not whose turn it is.
+  const tallies = useMemo(() => sessionTallies(sessionCounts ?? []), [sessionCounts]);
+  const needsYouBySession = tallies.waitingOnYou;
+  const waitingOnAgentBySession = tallies.waitingOnAgent;
+  const issueKeysBySession = tallies.issueKeys;
+  // The whole narrowing is the page's address, owned by `agent-search.ts`: the free-text query
+  // (`?q=`), the groups (`?group=`), the machines (`?machine=`) and the roles (`?role=`), each
+  // absent until the reader picks something. A link in from the machines page of
   // dispatch://INFRA-883 names one machine in `?machine=`, which is this filter with that one
-  // host ticked.
-  const [search, setSearch] = useAgentSearch();
-  const [machines, setMachines] = useAgentMachines();
-  const [fieldFilters, setFieldFilters] = useState<Omit<AgentFilters, "machines" | "search">>({
-    groups: [],
-    roles: [],
-  });
-  const filters: AgentFilters = { ...fieldFilters, machines, search };
-  const setFilters = (next: AgentFilters) => {
-    setFieldFilters({ groups: next.groups, roles: next.roles });
-    if (next.machines !== machines) setMachines(next.machines);
-    if (next.search !== search) setSearch(next.search);
-  };
+  // host ticked, and `/agents?role=<token>` is the page a `dispatch://role/<token>` reference
+  // opens, which is that filter with one role ticked.
+  const [filters, setFilters] = useAgentFilters();
+  const search = filters.search;
+  // The picked roles no live session carries, which the empty state names rather than letting
+  // the reader read this list as every role there is: a role is here only while a session
+  // holds it.
+  const unheldRoles = filters.roles.filter(
+    (role) => !agents.some((agent) => (agent.roles ?? []).includes(role))
+  );
   const searchInputRef = useRef<HTMLInputElement>(null);
   // Selection is what the human ticked, not what the filters currently show: narrowing the
   // list after ticking a row must not quietly drop that row from the send. Every selected
@@ -1478,24 +1497,26 @@ export function AgentsPage(): ReactNode {
   // while another is begun.
   const composition = useBroadcastComposition();
   const { draft, selected, setSelected } = composition;
-  // Until the sender picks a mode, the broadcast goes in the one its selection takes: BTW, or
-  // Aside when a selected session takes Aside and not BTW.
-  const defaultDelivery = broadcastDelivery(
-    agents.flatMap((agent) => (selected.has(agent.session_id) ? [agent.capabilities ?? []] : []))
-  );
-  // A restored request is re-sent word for word until an edit drops it, so its own mode is the one
-  // the page shows and sends while it is held.
-  const delivery = composition.restored?.input.delivery ?? composition.delivery ?? defaultDelivery;
+  const delivery = compositionDelivery(composition, agents);
   const composing = draft.trim() !== "" || selected.size > 0;
   const queue = useBroadcastQueue(composing);
   const restoreRefusal = composing
     ? "Restore draft would replace the broadcast you have started. Send it, or clear its message and selection, first."
     : null;
   const showComposer = selected.size > 0 && agents.length > 0;
+  // Whether the reader opened the composer's recipients past their "+N". The page holds it, not
+  // the composer, which an empty agent list unmounts while the selection stands; a selection the
+  // reader empties (a Send, Clear, the last chip's ✕) starts the next one closed.
+  const [chosenOpen, setChosenOpen] = useState(false);
+  if (selected.size === 0 && chosenOpen) setChosenOpen(false);
   // Not memoised: the grouping is a function of the clock, and is recomputed on every render of
   // this page. Every listed session is grouped, the ones the filters exclude included: their
-  // rows stay mounted, hidden, like a collapsed group's.
-  const grouped = groupAgents(agents, pinned, needsYouBySession, agentStates, Date.now());
+  // rows stay mounted, hidden, like a collapsed group's. Needs you takes both reads: while either
+  // has not answered, neither puts a session there, so no row is drawn there from half of what
+  // places it.
+  const grouped = groupingAnswered
+    ? groupAgents(agents, pinned, needsYouBySession, agentStates, Date.now())
+    : groupAgents(agents, pinned, NO_NEEDS_YOU, {}, Date.now());
   const words = searchWords(filters.search);
   const matches = (agent: Agent, group: AgentGroup) =>
     matchesFilters(agent, group, filters, words, issueKeysBySession.get(agent.session_id) ?? []);
@@ -1511,20 +1532,27 @@ export function AgentsPage(): ReactNode {
   // any other way (the registry's own, say) would name the recipients in an order the reader
   // never sees, and send them in it.
   const matching = AGENT_GROUPS.flatMap((group) => matchingIn[group]);
-  /** The row a pin was made from while it held focus, until the render that moves it. A pin no
-   *  longer moves a row out of its group (D3), but it does move it within one - pinned rows
-   *  come first - and React moves its node, which can drop focus to the document. Focus follows
-   *  the row to where it lands, or to its group's heading when the row is hidden there, as
-   *  `IssueBoard`'s `focusAfterMove` lands on a collapsed rail, so the next `j`/`k` go on from
-   *  the reader's place rather than from the top (`useAgentsKeymap` steps from a heading too). */
-  const focusAfterPin = useRef<string | null>(null);
+  /** The row a pin was made from while it held focus, and where that row stood among the rows the
+   *  list drew, until the render that moves it. A pin no longer moves a row out of its group
+   *  (D3), but it does move it within one - pinned rows come first - and React moves its node,
+   *  which can drop focus to the document. Focus follows the row to where it lands, or to its
+   *  group's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
+   *  collapsed rail, so the next `j`/`k` go on from the reader's place rather than from the top
+   *  (`useAgentsKeymap` steps from a heading too). The place is the one the row after it moves
+   *  into, which takes the focus where the moved row's own control ends out of the reader's
+   *  sight. Null while no pin is waiting. */
+  const focusAfterPin = useRef<{ readonly place: number; readonly sessionID: string } | null>(null);
   const togglePin = (sessionID: string) => {
     if (
       closestMatching(document.activeElement, AGENT_ROW_SELECTOR)?.dataset.agentRow === sessionID
     ) {
-      focusAfterPin.current = sessionID;
+      focusAfterPin.current = {
+        place: drawnRows(listRef.current).findIndex((node) => node.dataset.agentRow === sessionID),
+        sessionID,
+      };
     }
-    writePin(sessionID, !pinned.includes(sessionID));
+    // The write never rejects and answers only for the shell's migration (`useAgentPinWrite`).
+    void writePin(sessionID, !pinned.includes(sessionID));
   };
   const select = (sessionID: string, next: boolean) => {
     setSelected((current) => {
@@ -1558,6 +1586,7 @@ export function AgentsPage(): ReactNode {
   // that kept its own answer would have nothing to tell the window.
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(() => new Set());
   const [openedRows, setOpenedRows] = useState<ReadonlySet<string>>(() => new Set());
+  const openedRoles = useOpenedGroups();
   const expandRow = (sessionID: string, open: boolean) => {
     setExpandedRows((current) => {
       const next = new Set(current);
@@ -1575,8 +1604,11 @@ export function AgentsPage(): ReactNode {
    *  row unmounted under the reader drops focus to the document body, which silently turns off
    *  every binding that acts on the row in hand (`keyboard.ts`). */
   const [focusedRow, setFocusedRow] = useState<string | null>(null);
-  /** A row `j` or `k` has asked for, until the render that draws it puts focus there. */
-  const focusWhenDrawn = useRef<string | null>(null);
+  /** The row `j` or `k` last asked for, until the render that draws it puts focus there: a fresh
+   *  object each ask, so the ask renders and the focus lands even when the row it names is the
+   *  one `focusedRow` already holds - a focus inside that row named it, and a focus outside the
+   *  list since left the name standing. */
+  const [focusAsked, setFocusAsked] = useState<{ readonly sessionID: string } | null>(null);
   // One list, keyed by session, with each group's heading as an item between the rows - the
   // Inbox's pattern (`Inbox.tsx`) - of which the window draws a part. A row that moves from one
   // group to another moves within the one parent, so React moves its node instead of remounting
@@ -1597,8 +1629,8 @@ export function AgentsPage(): ReactNode {
   useAgentsKeymap(
     {
       focusRow: (sessionID) => {
-        focusWhenDrawn.current = sessionID;
         setFocusedRow(sessionID);
+        setFocusAsked({ sessionID });
       },
       items: items.map((item) =>
         item.kind === "group"
@@ -1610,21 +1642,19 @@ export function AgentsPage(): ReactNode {
   );
   // A layout effect, so the frame that paints the row the keys moved to already has focus on it.
   // The row is drawn because `kept` holds it, and it stays drawn because `focusedRow` does.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `focusedRow` is the trigger, not a read
   useLayoutEffect(() => {
-    const sessionID = focusWhenDrawn.current;
-    if (sessionID === null) return;
-    focusWhenDrawn.current = null;
-    const row = rowNode(listRef.current, sessionID);
-    row?.scrollIntoView({ block: "nearest" });
+    if (focusAsked === null) return;
+    const row = rowNode(listRef.current, focusAsked.sessionID);
+    if (row !== null) placeInView(row, { block: "nearest" });
     row?.focus();
-  }, [focusedRow]);
+  }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `pinned` is the trigger, not a read
   useLayoutEffect(() => {
-    const sessionID = focusAfterPin.current;
-    if (sessionID === null) return;
+    const pin = focusAfterPin.current;
+    if (pin === null) return;
     focusAfterPin.current = null;
+    const { place, sessionID } = pin;
     const row = rowNode(listRef.current, sessionID);
     if (row === null) return;
     // A row the pin leaves hidden is in a collapsed group: it held focus, so the filters match
@@ -1633,6 +1663,22 @@ export function AgentsPage(): ReactNode {
     // Only the focus the move took is the page's to give back: still on the row, now hidden, or
     // dropped to the document.
     const focused = document.activeElement;
+    // The move can leave the focus on a control of the row itself, which the browser puts back
+    // where the row now stands: measured in WebKit at 390x664, Unpin on the first of three
+    // pinned agents left the focus on that row's Pin at 816 px in a 664 px window. A landing is
+    // one the reader can see, and nothing scrolls to reach it, so the focus goes with no scroll
+    // to the control standing where this one does in the row now at the moved row's place
+    // (`controlsLikeRow`), else that row's first control. A control the reader can see whole
+    // keeps the focus, so the page still follows the row wherever it stays in sight.
+    if (focused instanceof HTMLElement && focused !== row && row.contains(focused)) {
+      if (inSightWhole(focused, new Map())) return;
+      const at = drawnRows(listRef.current)[place];
+      if (at === undefined || at === row) return;
+      for (const control of controlsLikeRow(at, focused, row)) {
+        if (focusNoScroll(control)) return;
+      }
+      return;
+    }
     if (focused !== row && !focusOnDocument()) return;
     if (focused !== target) target?.focus();
   }, [pinned]);
@@ -1649,23 +1695,28 @@ export function AgentsPage(): ReactNode {
       onPin={() => togglePin(agent.session_id)}
       onSelect={(next) => select(agent.session_id, next)}
       opened={openedRows.has(agent.session_id)}
+      onRolesOpen={openedRoles.stateFor(agent.session_id).onOpenChange}
       pinned={pinned.includes(agent.session_id)}
+      rolesOpen={openedRoles.stateFor(agent.session_id).open}
       section={group}
       selected={selected.has(agent.session_id)}
+      pod={pods.rows.get(agent.session_id)}
       unreadReplies={agentStates[agent.session_id]?.unread_replies ?? 0}
       waitingOnAgent={waitingOnAgentBySession.get(agent.session_id) ?? 0}
     />
   );
   // A row the reader has opened that the list no longer holds - its group is closed, or the
   // filters exclude it - stays mounted and hidden among the drawn items, in the same parent and
-  // under the same key, so a fold and a filter discard no draft, as a scroll discards none.
+  // under the same key, so a fold and a filter discard no draft, as a scroll discards none. Its
+  // item is the same element a drawn one is, so a row moving between the two is moved rather
+  // than remounted, and hidden with its row, so it is no item a screen reader counts.
   const keptAside = AGENT_GROUPS.flatMap((group) =>
     grouped[group]
       .filter((agent) => kept.has(agent.session_id) && !(shown[group] && matches(agent, group)))
       .map((agent) => (
-        <div className="absolute inset-x-0" key={agent.session_id}>
+        <li className="absolute inset-x-0" hidden key={agent.session_id}>
           {agentRow(agent, group, true)}
-        </div>
+        </li>
       ))
   );
   // A heading or a row, which the windowed box draws at the place it measured for it.
@@ -1673,6 +1724,7 @@ export function AgentsPage(): ReactNode {
     item.kind === "group" ? (
       <GroupHeading
         agents={matchingIn[item.group]}
+        counted={groupingAnswered}
         expanded={shown[item.group]}
         group={item.group}
         onToggle={() => toggleGroup(item.group)}
@@ -1682,7 +1734,10 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  if (isPending) return <LoadingSkeleton label="Loading agents" />;
+  // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
+  // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
+  // keeps the page the last read settled, its header, its rows and its note of a failure.
+  if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list
   // that is refilling is no failure to report, and the page says so in its place.
@@ -1721,6 +1776,12 @@ export function AgentsPage(): ReactNode {
           Could not refresh agents: {error}
         </p>
       ) : null}
+      {pods.error === undefined ? null : (
+        <p className={`mb-3 text-sm ${dangerText}`} data-testid="agent-pods-error" role="alert">
+          Could not read the pods' state, use, spend and logs: {pods.error}
+          {pods.rows.size === 0 ? "" : " The pod lines below are from an earlier read."}
+        </p>
+      )}
       {/* Only a current list says nobody is connected: one that failed or is refilling keeps
           the rows it had, and an empty one it had says nothing about now. */}
       {agents.length === 0 ? (
@@ -1736,6 +1797,7 @@ export function AgentsPage(): ReactNode {
             searchInputRef={searchInputRef}
           />
           <SelectionHeader
+            current={current}
             listed={agents}
             matching={matching}
             onClear={() => setSelected(() => new Set())}
@@ -1745,7 +1807,15 @@ export function AgentsPage(): ReactNode {
           {matching.length === 0 && current ? (
             <EmptyState
               label="Agents filtered empty state"
-              message="No agent matches these filters."
+              // A role nothing live holds is not a role Dispatch can show as stopped: the
+              // registry lists sessions, and a role is here only while a session carries it.
+              // The words say so, rather than letting the reader read the list as every role
+              // there is.
+              message={
+                unheldRoles.length > 0 && unheldRoles.length === filters.roles.length
+                  ? `No live session holds ${unheldRoles.join(", ")}. Outside an issue, this list holds only the roles a live session carries; Dispatch keeps no list of every role.`
+                  : "No agent matches these filters."
+              }
             />
           ) : null}
           <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
@@ -1756,7 +1826,7 @@ export function AgentsPage(): ReactNode {
           narrow or short screen only the composer sticks (the wrapper is `contents`), and the
           strip stays at the end of the list: the composer alone fills the screen's budget. */}
       {queue.rows.length === 0 && !showComposer ? null : (
-        <div className="sticky bottom-0 z-10 mt-3 space-y-2 narrow-or-short:contents">
+        <BroadcastFoot>
           {queue.rows.length === 0 ? null : (
             <BroadcastSends
               className="narrow-or-short:mt-3"
@@ -1775,23 +1845,30 @@ export function AgentsPage(): ReactNode {
             <BroadcastComposer
               agents={agents}
               body={draft}
-              composed={composedBroadcast(
-                { ...composition, delivery },
-                { agents, current, refilling }
-              )}
-              defaulted={composition.delivery === null}
+              chosenOpen={chosenOpen}
               delivery={delivery}
+              fieldRef={composition.field}
+              mode={{
+                composed: composedBroadcast(
+                  { ...composition, delivery },
+                  { agents, current, refilling }
+                ),
+                defaulted: composition.delivery === null,
+                kind: "broadcast",
+                onSend: (send) => {
+                  queue.enqueue(send);
+                  composition.sent();
+                },
+              }}
               onBody={composition.setDraft}
               onDelivery={composition.setDelivery}
+              onChosenOpen={setChosenOpen}
               onDeselect={(sessionID) => select(sessionID, false)}
-              onSend={(send) => {
-                queue.enqueue(send);
-                composition.sent();
-              }}
+              pageFoot
               selected={selected}
             />
           ) : null}
-        </div>
+        </BroadcastFoot>
       )}
       {/* A session the list does not hold has ended only when the list is current. */}
       {current ? <EndedAgentsWithReplies live={agents} /> : null}

@@ -1,16 +1,6 @@
 package pmdoc
 
-// The operations below have one production form, the method on ValidDocument: their callers hold
-// a tree validated once (ValidateDocument, ReadUnshared) and read it through that value, so an
-// edit pays for one validation of a tree rather than one for each read of it. These helpers are
-// that validation in front of the method, for a test that has only a tree - the shape those
-// operations' exported functions had before their callers moved. They are test-only on purpose: a
-// second production entry point for an operation already cut over is what that cutover removed.
-
 func splice(doc *Node, r Range, with *Node) (*Node, error) {
-	// The shape is read before the document is validated, as Splice reads it, so a splice whose
-	// shape cannot be read is refused with that error rather than the document's. Splice reads the
-	// shape again, which costs this test-only helper one more read of three fields.
 	if err := spliceShape(doc, r, with); err != nil {
 		return nil, err
 	}
@@ -26,26 +16,25 @@ func blockBoundary(doc *Node, target Range, after bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return valid.BlockBoundary(target, after)
+	boundary, err := valid.BlockBoundary(target, after)
+	return boundary.Position, err
 }
 
-func listBoundary(doc *Node, target Range, after bool) (int, bool, error) {
+func listBoundary(doc *Node, target Range, after bool) (int, error) {
 	valid, err := ValidateDocument(doc, "ListBoundary")
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
-	return valid.ListBoundary(target, after)
+	boundary, err := valid.ListBoundary(target, after)
+	return boundary.Position, err
 }
 
-// blockIndex is the index of the document-level block holding target, the answer
-// ValidDocument.BlockIndexes gives for a range whose endpoints lie in one block, found the way
-// documentBlock finds it. The tests that hold BlockIndexes to its rule read it from here.
 func blockIndex(doc *Node, target Range) (int, error) {
 	valid, err := ValidateDocument(doc, "BlockIndexes")
 	if err != nil {
 		return 0, err
 	}
-	index, _, _, err := documentBlock(valid.Node(), target)
+	index, _, _, err := childBlock(valid.Node(), 0, target)
 	return index, err
 }
 

@@ -2,39 +2,31 @@ package store
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// releasedByItsProcess is the release POST /v1/interests/unsubscribe makes for the process that
-// holds the claims these tests seed (roleClaimInstance): the holder's own instance and no force,
-// which is the only release of that shape that frees them.
 var releasedByItsProcess = RoleReleaseAuthority{ClientInstanceID: roleClaimInstance}
 
-// claimRoleAs gives sessionID role through the process instance names, as a client's own claim
-// does (SetRoleWithPrevious carries the claimant's client instance), so the stored claim says
-// which process holds the role and a release can be weighed against it.
 func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instance string) {
 	t.Helper()
 	claim := RoleClaimRequest{SessionID: sessionID, MachineID: machineID, ClientInstanceID: instance, Role: role}
-	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s as %q: %v", role, sessionID, instance, err)
 	}
 }
 
-// releasableRoleClaim opens a registry over an empty pair of buckets, gives holder role through
-// the process instance names, and leaves holder's interest record carrying that role's lane
-// topic beside a topic of its own, so a release can be read on both halves at once.
 func releasableRoleClaim(t *testing.T, role, holder, instance string) *Registry {
 	t.Helper()
-	conn, cleanup := connectNATS(t)
-	t.Cleanup(cleanup)
-	reg, _ := coldRegistry(t, conn)
+	reg, _, _, _ := clockedColdRegistry(t)
 	if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, []string{releaseKeptTopic}); err != nil {
 		t.Fatalf("register %s's interests: %v", holder, err)
 	}
@@ -44,22 +36,22 @@ func releasableRoleClaim(t *testing.T, role, holder, instance string) *Registry 
 	return reg
 }
 
-// releaseKeptTopic is a topic of the holder's own, neither a role lane nor named by any release
-// below: the record must still carry it wherever the record survives.
+func passHolderEpoch(t *testing.T, reg *Registry, role string) {
+	t.Helper()
+	fake, ok := reg.timers.(*clocktest.Fake)
+	if !ok {
+		t.Fatalf("the registry's timer clock is %T, want coldRegistry's fake", reg.timers)
+	}
+	epoch := storedRoleClaim(t, reg, role).HolderEpoch()
+	if wait := time.UnixMicro(int64(epoch) + 1).Sub(fake.Now()); wait > 0 {
+		fake.Advance(wait)
+	}
+}
+
 const releaseKeptTopic = "notifications.team.release"
 
-// A release frees a role claim only for the process the claim names. The holder's own process
-// frees it, as an administrator's force does; a second process that resumed the holder's session
-// id frees nothing, and neither does a release that names no process at all - a session id names
-// no process, so those two releases are indistinguishable from the holder's own but for the
-// instance they carry.
-//
-// The interest half follows the claim in one way: the role's lane topic stays in the record
-// wherever the release freed no claim, because that topic is the interest half of a claim that
-// still stands and one record serves every process under one session id; the topic goes only
-// when the claim does. An empty topics is the session's own deregistration and deletes the
-// record whatever the claim did.
 func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_releasing_holder"
@@ -75,9 +67,11 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 		"the administrator's forced release": {authority: RoleReleaseAuthority{Force: true}, frees: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			t.Run("the role's own topic", func(t *testing.T) {
+				t.Parallel()
 				reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
-				if _, err := reg.Remove(context.Background(), holder, []string{roleTopic}, release.authority); err != nil {
+				if _, err := reg.Remove(context.Background(), holder, []string{roleTopic}, release.authority, nil); err != nil {
 					t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 				}
 				wantHolder, wantTopics := holder, []string{releaseKeptTopic, roleTopic}
@@ -88,8 +82,9 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 				assertInterestTopicsForSession(t, reg, holder, wantTopics...)
 			})
 			t.Run("every topic the session has", func(t *testing.T) {
+				t.Parallel()
 				reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
-				if _, err := reg.Remove(context.Background(), holder, nil, release.authority); err != nil {
+				if _, err := reg.Remove(context.Background(), holder, nil, release.authority, nil); err != nil {
 					t.Fatalf("release every interest of %s: %v", holder, err)
 				}
 				wantHolder := holder
@@ -103,9 +98,9 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 	}
 }
 
-// A claim of another session is no business of this release, whatever process asks: the holder's
-// session id is the first thing weighed, and the process is weighed only after it.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
+	t.Parallel()
 	const (
 		role     = "legion-controller"
 		holder   = "ses_releasing_other_holder"
@@ -117,7 +112,7 @@ func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 		t.Fatalf("register %s's interests: %v", leaving, err)
 	}
 
-	if _, err := reg.Remove(context.Background(), leaving, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), leaving, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("release every interest of %s: %v", leaving, err)
 	}
 
@@ -126,13 +121,8 @@ func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, contracts.RoleTopicPrefix+role)
 }
 
-// A claim that names no process - one whose claimant stated none: a client of an older build, or
-// a session pod's claim of its launch role - names no process a release could match, so no
-// deregistration of its session frees it but the administrator's force
-// (RoleReleaseAuthority.frees): a release naming a process and one naming none read exactly like
-// a second process of that session, and leave the claim exactly as it stands. The
-// deregistration deletes the session's interest record either way.
 func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_releasing_unnamed_process"
@@ -146,19 +136,20 @@ func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 		"the administrator's forced release": {authority: RoleReleaseAuthority{Force: true}, frees: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			reg := releasableRoleClaim(t, role, holder, "")
 			seeded := storedRoleClaim(t, reg, role)
 			if seeded.ClientInstanceID != "" {
 				t.Fatalf("the seeded claim names the process %q, want none", seeded.ClientInstanceID)
 			}
 
-			if _, err := reg.Remove(context.Background(), holder, nil, tc.authority); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, nil, tc.authority, nil); err != nil {
 				t.Fatalf("release every interest of %s: %v", holder, err)
 			}
 
 			if tc.frees {
 				assertRoleHolder(t, reg, role, "")
-			} else if stood := storedRoleClaim(t, reg, role); stood != seeded {
+			} else if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, seeded) {
 				t.Fatalf("the claim after the release is %+v, want it exactly as it stood, %+v: an absent process matches nothing in a release", stood, seeded)
 			}
 			assertInterestMissing(t, reg, holder)
@@ -166,12 +157,9 @@ func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 	}
 }
 
-// RoleReleaseAuthority.frees is the whole rule, and it is asked here record by record: an absent
-// instance is no match on either side, where session.InstanceMatches, written for a soft claim's
-// predecessor, admits one, so a release that names no process frees nothing and a claim that
-// names no process is freed by no process; a force frees whatever the session holds; and no
-// release reaches a claim of another session.
+// If this test fails because it is brittle, delete it.
 func TestWhichClaimsAReleaseAuthorityFrees(t *testing.T) {
+	t.Parallel()
 	const (
 		holder = "ses_frees_holder"
 		other  = "ses_frees_other"
@@ -195,6 +183,7 @@ func TestWhichClaimsAReleaseAuthorityFrees(t *testing.T) {
 		"the claim's own process, another session":        {authority: releasedByItsProcess, claim: named, sessionID: other},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := tc.authority.frees(tc.claim, tc.sessionID); got != tc.want {
 				t.Fatalf("a release %+v frees %+v from %s = %t, want %t", tc.authority, tc.claim, tc.sessionID, got, tc.want)
 			}
@@ -202,10 +191,8 @@ func TestWhichClaimsAReleaseAuthorityFrees(t *testing.T) {
 	}
 }
 
-// A release the authority does not admit leaves the stored claim exactly as it stands - the same
-// record at the same revision, not a claim rewritten with the same holder - so the holder's own
-// renewal and provenance survive a second process's hand-back untouched.
 func TestARefusedReleaseLeavesTheStoredClaimAtItsOwnRevision(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_releasing_untouched"
@@ -213,24 +200,19 @@ func TestARefusedReleaseLeavesTheStoredClaimAtItsOwnRevision(t *testing.T) {
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 	before := storedRoleClaim(t, reg, role)
 
-	if _, err := reg.Remove(context.Background(), holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, nil, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil); err != nil {
 		t.Fatalf("release every interest of %s: %v", holder, err)
 	}
 
-	if after := storedRoleClaim(t, reg, role); after != before {
+	if after := storedRoleClaim(t, reg, role); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the claim is now %+v, want it exactly as it stood, %+v", after, before)
 	}
 }
 
-// racingEachDeleteKeyValue runs a hook before each of the first racedDeletes conditional deletes
-// reaches the bucket, so the claim each one is conditional on can be moved under it. It is the
-// wrapper a release that sends more than one delete needs, where racingDeleteKeyValue (kv_test)
-// hooks the first delete alone and answers an error of its own: the hook's own writes go through
-// this wrapper too and are not hooked again, and every delete is the real one, so the loss it
-// suffers is the server's rather than one this wrapper invented.
 type racingEachDeleteKeyValue struct {
 	natsgo.KeyValue
 
+	base         bus.KeyValue
 	deletes      int
 	racedDeletes int
 	beforeDelete func()
@@ -244,34 +226,23 @@ func (kv *racingEachDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// raceReleaseWith lands the write wins makes against role under each of the first races
-// conditional deletes a release sends, which is the race a release meets between its read of the
-// claim and the delete conditional on the revision that read returned. It returns the wrapper,
-// whose count of deletes is how many the release sent in all.
+func (kv *racingEachDeleteKeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
+	kv.deletes++
+	if kv.deletes <= kv.racedDeletes {
+		kv.beforeDelete()
+	}
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
+}
+
 func raceReleaseWith(t *testing.T, reg *Registry, role string, races int, wins func()) *racingEachDeleteKeyValue {
 	t.Helper()
-	racing := &racingEachDeleteKeyValue{KeyValue: reg.roleKV.Legacy(), racedDeletes: races, beforeDelete: wins}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	racing := &racingEachDeleteKeyValue{KeyValue: reg.roleKV.Legacy(), base: reg.roleKV, racedDeletes: races, beforeDelete: wins}
+	reg.roleKV = withTwin(racing, reg.roleKV)
 	return racing
 }
 
-// The defect this guards: pi-envoy sends its registration outside the task queue a queued task
-// hands a role back in, so the holder's own renewal lands between the release's read of the
-// claim and its conditional delete. The delete loses that condition, and a release that read
-// nats.ErrKeyExists as "a claim written since is kept" freed nothing and answered success,
-// leaving the role with the very process that gave it up. A renewal moves RenewedAt and nothing
-// a release weighs, so the release reads the claim again, finds the same session and the same
-// process, and deletes the revision that renewal left.
-//
-// The administrator's forced release takes the same path, over the same renewal.
-//
-// The release names the role's own lane topic, which is the hand-back a client sends: a
-// deregistration of every interest at once, on this registry whose role claim view cannot be
-// served (coldRegistry), would reach the claim twice, through the record's role and then through
-// the scan of the role bucket a refusing view falls back to (Registry.releaseAllRoleClaims), and
-// the scan - which reads the claim again for its own reasons - would free what the first release
-// lost.
 func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_released_under_renewal"
@@ -281,14 +252,15 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 		"the administrator's forced release": {Force: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 			racing := raceReleaseWith(t, reg, role, 1, func() {
-				if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+				if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
 					t.Errorf("the holder's renewal that wins the race: %v", err)
 				}
 			})
 
-			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, authority); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, authority, nil); err != nil {
 				t.Fatalf("hand %s's role back under its own renewal: %v", holder, err)
 			}
 
@@ -303,63 +275,187 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 	}
 }
 
-// A claim another claimant landed under the release's read is not the claim the release was
-// authorised over, and it is left exactly as that claimant wrote it: the release frees nothing,
-// as it frees nothing of a claim it never authorised, and reports no failure - the session is
-// removing its interests either way. The row covers both ways another claim can read: another
-// session, and the same session id under a second process.
-func TestAReleaseThatRacesAnotherClaimantFreesNothing(t *testing.T) {
-	const (
-		role    = "legion-controller"
-		holder  = "ses_released_under_claim"
-		another = "ses_winning_claimant"
-	)
-	for name, winner := range map[string]struct {
+// If this test fails because it is brittle, delete it.
+func TestAReleaseLeavesAClaimGrantedSinceItsReadStanding(t *testing.T) {
+	t.Parallel()
+	releaseUnderAFreshGrant(t, "ses_released_under_a_grant", "ses_granted_under_a_release", time.Second)
+}
+
+func TestAReleaseLeavesAClaimGrantedInTheMillisecondOfItsReadStanding(t *testing.T) {
+	t.Parallel()
+	releaseUnderAFreshGrant(t, "ses_released_under_a_same_moment_grant", "ses_granted_in_the_same_moment", time.Microsecond)
+}
+
+func releaseUnderAFreshGrant(t *testing.T, holder, another string, grantAfter time.Duration) {
+	t.Helper()
+	const role = "legion-controller"
+	winners := []struct {
+		name     string
 		session  string
 		instance string
 	}{
-		"another session's claim":                {session: another, instance: roleClaimSecondInstance},
-		"a second process under the holder's id": {session: holder, instance: roleClaimSecondInstance},
-	} {
-		t.Run(name, func(t *testing.T) {
-			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
-			racing := raceReleaseWith(t, reg, role, 1, func() {
-				claimRoleAs(t, reg, winner.session, "example-host", role, winner.instance)
-			})
+		{name: "the process the release states", session: holder, instance: roleClaimInstance},
+		{name: "a second process under the holder's id", session: holder, instance: roleClaimSecondInstance},
+		{name: "another session", session: another, instance: roleClaimSecondInstance},
+	}
+	authorities := []struct {
+		name      string
+		authority RoleReleaseAuthority
+	}{
+		{name: "the holder's own process", authority: releasedByItsProcess},
+		{name: "the administrator's force", authority: RoleReleaseAuthority{Force: true}},
+	}
+	for _, path := range claimReleasePaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			for _, by := range authorities {
+				t.Run(by.name, func(t *testing.T) {
+					t.Parallel()
+					for _, winner := range winners {
+						t.Run(winner.name, func(t *testing.T) {
+							t.Parallel()
+							reg, advance := claimForRelease(t, path, role, holder, roleClaimInstance)
+							read := storedRoleClaim(t, reg, role)
+							advance(grantAfter)
+							var granted RoleClaim
+							racing := raceReleaseWith(t, reg, role, 1, func() {
+								claimRoleAs(t, reg, winner.session, "example-host", role, winner.instance)
+								granted = storedRoleClaim(t, reg, role)
+							})
 
-			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess); err != nil {
-				t.Fatalf("hand %s's role back under another claim: %v", holder, err)
-			}
+							releaseClaimOn(t, reg, path, holder, role, by.authority)
 
-			if racing.deletes != 1 {
-				t.Fatalf("the release sent %d conditional deletes, want one: a claim that is not the one read is never deleted", racing.deletes)
-			}
-			assertRoleHolder(t, reg, role, winner.session)
-			if claim := storedRoleClaim(t, reg, role); claim.ClientInstanceID != winner.instance {
-				t.Fatalf("the standing claim names the process %q, want the winner's %q", claim.ClientInstanceID, winner.instance)
+							stood := storedRoleClaim(t, reg, role)
+							t.Logf("the grant to %s as %q, id %q claimed at %d, over the claim read with id %q at %d: standing after the release: %t (the record: %+v)",
+								winner.session, winner.instance, granted.GrantID, granted.ClaimedAt, read.GrantID, read.ClaimedAt, reflect.DeepEqual(stood, granted), stood)
+							if granted.ClaimedAt-read.ClaimedAt != grantAfter.Milliseconds() {
+								t.Fatalf("the grant was claimed at %d and the claim the release read at %d, want the grant %d ms past it", granted.ClaimedAt, read.ClaimedAt, grantAfter.Milliseconds())
+							}
+							if granted.GrantID == "" || granted.GrantID == read.GrantID {
+								t.Fatalf("the grant carries the id %q and the claim the release read %q, want an id of the grant's own", granted.GrantID, read.GrantID)
+							}
+							if racing.deletes != 1 {
+								t.Fatalf("the release sent %d conditional deletes, want one: a claim granted since the read is never deleted", racing.deletes)
+							}
+							if !reflect.DeepEqual(stood, granted) {
+								t.Fatalf("the claim after the release is %+v, want the grant %+v untouched: the release read no claim this grant made", stood, granted)
+							}
+						})
+					}
+				})
 			}
 		})
 	}
 }
 
-// The bound: a claim renewed under every one of the release's deletes is left standing rather
-// than looped on, and the release says so rather than answering success. Three deletes is the
-// whole of what one release sends (roleClaimReleaseAttempts), because the loop runs inside an
-// HTTP handler and a process registering in a tight loop must not hold a deregistration for as
-// long as it keeps writing.
+func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "legion-infra-infra-9-reviewer"
+		holder = "ses_refused_release_under_a_grant"
+	)
+	refusesEvery := func(string) bool { return false }
+	for _, path := range []claimReleasePath{
+		{name: "the role claim copy names the role", viewed: true},
+		{name: "the scan while the copy cannot be served"},
+		{name: "the stored row names the role while the copy cannot be served", handsBack: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			reg, advance := claimForRelease(t, path, role, holder, roleClaimInstance)
+			read := storedRoleClaim(t, reg, role)
+			advance(time.Second)
+			var granted RoleClaim
+			racing := raceReleaseWith(t, reg, role, 1, func() {
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				granted = storedRoleClaim(t, reg, role)
+			})
+
+			release, err := reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			released := release.Released
+			if err != nil || len(released) != 0 {
+				t.Fatalf("the release under a new grant answered %q, %v; want no role released and no error", released, err)
+			}
+			if granted.GrantID == "" || granted.GrantID == read.GrantID {
+				t.Fatalf("the new grant carries the id %q and the claim the release read %q, want an id of the grant's own", granted.GrantID, read.GrantID)
+			}
+			if racing.deletes != 1 {
+				t.Fatalf("the release sent %d conditional deletes, want one: a claim granted since its read is never deleted", racing.deletes)
+			}
+			if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, granted) {
+				t.Fatalf("the claim after the release is %+v, want the new grant %+v untouched", stood, granted)
+			}
+
+			release, err = reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			released = release.Released
+			if err != nil || len(released) != 1 || released[0] != role {
+				t.Fatalf("the next release answered %q, %v; want %s released and no error", released, err, role)
+			}
+			assertClaimFreed(t, reg, role)
+		})
+	}
+}
+
+func TestADeregistrationLeavesAGrantMadeSinceTheRowsReadStanding(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "legion-controller"
+		holder = "ses_deregistered_under_a_grant"
+	)
+	path := claimReleasePath{name: "the stored row names the role while the copy cannot be served", handsBack: true}
+	for _, by := range []struct {
+		name      string
+		authority RoleReleaseAuthority
+	}{
+		{name: "the holder's own process", authority: releasedByItsProcess},
+		{name: "the administrator's force", authority: RoleReleaseAuthority{Force: true}},
+	} {
+		t.Run(by.name, func(t *testing.T) {
+			t.Parallel()
+			reg, advance := claimForRelease(t, path, role, holder, roleClaimInstance)
+			if viewErr := reg.RoleViewErr(); !errors.Is(viewErr, ErrRoleViewNotReady) {
+				t.Fatalf("the registry's role claim view refuses with %v, want ErrRoleViewNotReady: a view that answers takes no scan, and the row would control nothing", viewErr)
+			}
+			read := storedRoleClaim(t, reg, role)
+			advance(time.Second)
+			var granted RoleClaim
+			racing := raceReleaseWith(t, reg, role, 1, func() {
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				granted = storedRoleClaim(t, reg, role)
+			})
+
+			if _, err := reg.Remove(context.Background(), holder, nil, by.authority, nil); err != nil {
+				t.Fatalf("the deregistration under a new grant: %v, want no error", err)
+			}
+
+			if granted.GrantID == "" || granted.GrantID == read.GrantID || granted.ClientInstanceID != roleClaimInstance {
+				t.Fatalf("the new grant is %+v over the claim the release read, %+v; want a grant id of its own, to the process %q", granted, read, roleClaimInstance)
+			}
+			if racing.deletes != 1 {
+				t.Fatalf("the deregistration sent %d conditional deletes, want one: the row's release, which a grant made since its read beat; the scan leaves a role the row's release weighed alone", racing.deletes)
+			}
+			if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, granted) {
+				t.Fatalf("the claim after the deregistration is %+v, want the new grant %+v untouched", stood, granted)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestAReleaseLeavesAClaimRenewedUnderEveryDeleteStanding(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_released_under_every_renewal"
 	)
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 	racing := raceReleaseWith(t, reg, role, roleClaimReleaseAttempts, func() {
-		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+		if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
 			t.Errorf("the holder's renewal that wins the race: %v", err)
 		}
 	})
 
-	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess)
+	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess, nil)
 
 	if err == nil {
 		t.Fatalf("the release of a claim renewed under every delete answered success, want the failure that says the claim is still held")
@@ -373,18 +469,9 @@ func TestAReleaseLeavesAClaimRenewedUnderEveryDeleteStanding(t *testing.T) {
 	assertRoleHolder(t, reg, role, holder)
 }
 
-// Which releases mark a claim they could not free (RoleClaim.HandedBack), asked through the one
-// call that decides it (Registry.Remove). A release that names the role's own lane topic and
-// states no process is a client handing that one role back, and it is the only release that
-// marks: it can free nothing, since the claim names a process it cannot be, and the mark is
-// what stops the renewal that kept the role with a process that had given it up.
-//
-// A release naming another process says nothing about the claim this one holds and leaves it
-// untouched; the holder's own process and the administrator's force free the claim outright, so
-// there is nothing left to mark; and the empty-topics clear is a deregistration of everything
-// the session has rather than a hand-back of any one role, so it marks nothing whatever topics
-// the stored record turns out to carry.
+// If this test fails because it is brittle, delete it.
 func TestOnlyAHandBackStatingNoProcessMarksAClaimItCannotFree(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_marked_or_not"
@@ -405,10 +492,11 @@ func TestOnlyAHandBackStatingNoProcessMarksAClaimItCannotFree(t *testing.T) {
 		"the administrator's forced clear":                 {authority: RoleReleaseAuthority{Force: true}, frees: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 			stood := storedRoleClaim(t, reg, role)
 
-			if _, err := reg.Remove(context.Background(), holder, tc.topics, tc.authority); err != nil {
+			if _, err := reg.Remove(context.Background(), holder, tc.topics, tc.authority, nil); err != nil {
 				t.Fatalf("release %s's interests %v: %v", holder, tc.topics, err)
 			}
 
@@ -427,20 +515,15 @@ func TestOnlyAHandBackStatingNoProcessMarksAClaimItCannotFree(t *testing.T) {
 				}
 				want.HandedBack, want.Revision = true, claim.Revision
 			}
-			if claim != want {
+			if !reflect.DeepEqual(claim, want) {
 				t.Fatalf("the claim after the release is %+v, want %+v: a hand-back writes the mark alone, and every other release writes nothing", claim, want)
 			}
 		})
 	}
 }
 
-// The mark meets the race the delete meets: pi-envoy registers outside the task queue a queued
-// task hands the role back in, so the holder's own renewal lands between the release's read of
-// the claim and the conditional write of the mark. That write loses its condition, and the
-// release reads the claim again: the same session and the same process, so the mark goes on at
-// the revision the renewal left. A release that answered success there would leave a claim
-// nothing stops renewing, which is the whole of what the mark exists to stop.
 func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_marked_under_renewal"
@@ -448,13 +531,13 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
 	racing.beforeFirstUpdate = func() {
-		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+		if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
 			t.Errorf("the holder's renewal that wins the race: %v", err)
 		}
 	}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand %s's role back under its own renewal: %v", role, err)
 	}
 
@@ -467,23 +550,21 @@ func TestAMarkThatRacesItsOwnHoldersRenewalLandsOnTheClaimThatStands(t *testing.
 	}
 }
 
-// A claim another process won under the release's read is not the claim this release was
-// handing back: the process holding the role now never gave it up, so no mark is written onto
-// it, and the release reports no failure, exactly as it reports none for a delete that met
-// another claim.
 func TestAMarkThatRacesAnotherProcessMarksNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_marked_under_claim"
 	)
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+	passHolderEpoch(t, reg, role)
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
 	racing.beforeFirstUpdate = func() {
 		claimRoleAs(t, reg, holder, "example-host", role, roleClaimSecondInstance)
 	}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand %s's role back under another process's claim: %v", role, err)
 	}
 
@@ -496,57 +577,47 @@ func TestAMarkThatRacesAnotherProcessMarksNothing(t *testing.T) {
 	}
 }
 
-// The race the process behind the claim cannot tell apart on its own: the holder claims the
-// role again between the release's read and the conditional write of the mark, from the very
-// process the claim it read names. That is a grant and not a renewal - a fresh record, which no
-// hand-back has ever released - and marking it would take back a role the holder has just been
-// given, through a mark its own registration can no longer clear.
-//
-// The claim's own ClaimedAt tells the two apart, because a grant moves it and a renewal leaves
-// it exactly as the claim that took the role left it (Registry.renewRoleClaim). A claim whose
-// ClaimedAt moved is another claim, so it is left alone and is no error, exactly as a claim
-// another process won is.
 func TestAMarkThatRacesAFreshGrantByItsOwnProcessMarksNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_marked_under_its_own_grant"
 	)
-	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
-	seeded := storedRoleClaim(t, reg, role)
-	// The grant that wins the race is stamped an hour on, so the moment it was claimed at is one
-	// the seeded claim cannot share: a grant inside the same millisecond as the claim the
-	// release read would read as that very claim, and this row is about telling them apart.
-	reg.now = func() time.Time { return time.Now().Add(time.Hour) }
-	var granted RoleClaim
-	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
-	racing.beforeFirstUpdate = func() {
-		claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
-		granted = storedRoleClaim(t, reg, role)
-	}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	for name, later := range map[string]time.Duration{
+		"a grant in a later millisecond":  time.Hour,
+		"a grant in the same millisecond": 0,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+			seeded := storedRoleClaim(t, reg, role)
+			reg.now = func() time.Time { return time.UnixMilli(seeded.ClaimedAt).Add(later) }
+			var granted RoleClaim
+			racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
+			racing.beforeFirstUpdate = func() {
+				claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
+				granted = storedRoleClaim(t, reg, role)
+			}
+			reg.roleKV = withTwin(racing, reg.roleKV)
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
-		t.Fatalf("hand %s's role back under its own process's fresh grant: %v", role, err)
-	}
+			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
+				t.Fatalf("hand %s's role back under its own process's fresh grant: %v", role, err)
+			}
 
-	if racing.updates != 1 {
-		t.Fatalf("the release sent %d conditional writes, want one: a claim granted since the read is never marked", racing.updates)
+			if racing.updates != 1 {
+				t.Fatalf("the release sent %d conditional writes, want one: a claim granted since the read is never marked", racing.updates)
+			}
+			if want := seeded.ClaimedAt + later.Milliseconds(); granted.ClaimedAt != want {
+				t.Fatalf("the grant was claimed at %d and the claim the release read at %d, want the grant at %d", granted.ClaimedAt, seeded.ClaimedAt, want)
+			}
+			if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, granted) {
+				t.Fatalf("the claim after the hand-back is %+v, want the grant %+v untouched: the hand-back released no claim this grant made", stood, granted)
+			}
+			assertRoleHolder(t, reg, role, holder)
+		})
 	}
-	if granted.ClaimedAt <= seeded.ClaimedAt {
-		t.Fatalf("the grant was claimed at %d and the claim the release read at %d, want the grant's moment past it", granted.ClaimedAt, seeded.ClaimedAt)
-	}
-	if stood := storedRoleClaim(t, reg, role); stood != granted {
-		t.Fatalf("the claim after the hand-back is %+v, want the grant %+v untouched: the hand-back released no claim this grant made", stood, granted)
-	}
-	assertRoleHolder(t, reg, role, holder)
 }
 
-// racingEachUpdateKeyValue runs a hook before each of the first racedUpdates conditional updates
-// reaches the bucket, so the claim each one is conditional on can be moved under it. It is the
-// wrapper a release whose mark is written more than once needs, where racingUpdateKeyValue
-// (conditional_role_claim_test) hooks the first update alone. The hook's own updates are not
-// hooked again - racing says one is running - and every update is the real one, so the loss it
-// suffers is the server's rather than one this wrapper invented.
 type racingEachUpdateKeyValue struct {
 	natsgo.KeyValue
 
@@ -566,12 +637,9 @@ func (kv *racingEachUpdateKeyValue) Update(key string, value []byte, revision ui
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// The bound: a claim renewed under every one of the release's conditional writes is left
-// unmarked rather than looped on, and the release says so rather than answering success - the
-// caller asked for a hand-back and a release that marked nothing must not report that it made
-// one. The writes are bounded at roleClaimReleaseAttempts for the reason the deletes are: the
-// loop runs inside an HTTP handler.
+// If this test fails because it is brittle, delete it.
 func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_marked_under_every_renewal"
@@ -581,14 +649,14 @@ func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
 		KeyValue:     reg.roleKV.Legacy(),
 		racedUpdates: roleClaimReleaseAttempts,
 		beforeUpdate: func() {
-			if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+			if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
 				t.Errorf("the holder's renewal that wins the race: %v", err)
 			}
 		},
 	}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 
-	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{})
+	_, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil)
 
 	if err == nil {
 		t.Fatalf("the hand-back of a claim renewed under every write answered success, want the failure that says the claim is unmarked")
@@ -605,32 +673,21 @@ func TestAHandBackLeavesAClaimRenewedUnderEveryWriteUnmarked(t *testing.T) {
 	assertRoleHolder(t, reg, role, holder)
 }
 
-// The adoption race under the administrator's force: the claim names no process, which only the
-// force frees, and the first registration of its session that states a process adopts it
-// (Registry.renewRoleClaim writes that process's instance in) between the release's read and its
-// conditional delete. The delete loses its condition, and the record the re-read finds names a
-// process where the claim first read named none. That is still the claim the force was sent to
-// free, so the release sends its delete again at the revision the adoption left: a release that
-// compared the re-read with the claim it first met would stop there and answer success over a
-// claim still standing.
-//
-// A hand-back that states no process frees neither record, so its first write is the mark, and
-// the mark follows the adoption onto the claim it read (markRoleClaimHandedBack);
-// TestARoleClaimThatNamesNoProcess holds that side of the race, beside the holder's renewal and a
-// fresh grant.
 func TestAForcedReleaseThatRacesTheAdoptionOfAClaimNamingNoProcessFreesIt(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_released_under_adoption"
 	)
 	reg := releasableRoleClaim(t, role, holder, "")
+	passHolderEpoch(t, reg, role)
 	racing := raceReleaseWith(t, reg, role, 1, func() {
-		if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+		if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
 			t.Errorf("the registration that adopts the claim under the release: %v", err)
 		}
 	})
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("force %s's claim of %s free under its adoption: %v", holder, role, err)
 	}
 

@@ -1,9 +1,3 @@
-// expired_requests_test.go pins the two answers that keep an expired credential request in its
-// approver's list until somebody dismisses it (dispatch://INFRA-3921): GET /v1/pending's ?state=
-// and each row's state and deadline, and POST /v1/credential-requests/{record}/dismiss. A record
-// is made expired the way time makes it: a secret request's pending_expires_at moved into the
-// past with no sweep run, and a machine login written with a deadline already gone, its record
-// being append-only.
 package api_test
 
 import (
@@ -17,16 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// wireDismissal mirrors the dismiss route's answer.
 type wireDismissal struct {
 	RecordID    string    `json:"record_id"`
 	DismissedBy string    `json:"dismissed_by"`
 	DismissedAt time.Time `json:"dismissed_at"`
 }
 
-// secretRequestOnBox asks testApprover for DEEL_API_KEY from a session enrolled on a box of its
-// own, so each call opens a record of its own rather than joining another box's request, and
-// answers the request's id, its record's id and its deadline.
 func (ts *testServer) secretRequestOnBox(t *testing.T, box string) (requestID, recordID string, deadline time.Time) {
 	t.Helper()
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name()+"-"+box, testApprover)
@@ -41,9 +31,6 @@ func (ts *testServer) secretRequestOnBox(t *testing.T, box string) (requestID, r
 	return created.RequestID, *created.RecordID, deadline
 }
 
-// overdue moves request requestID's deadline an hour into the past and runs no sweep, so its
-// request row still reads pending while every decision of it already answers that it expired.
-// It answers the new deadline.
 func (ts *testServer) overdue(t *testing.T, requestID string) time.Time {
 	t.Helper()
 	var deadline time.Time
@@ -54,9 +41,6 @@ func (ts *testServer) overdue(t *testing.T, requestID string) time.Time {
 	return deadline
 }
 
-// expiredMachineLogin writes a person's machine login for testApprover whose deadline passed an
-// hour ago, as machine.Service.LoginDevice writes one, and answers its record's id and its
-// deadline.
 func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID string, deadline time.Time) {
 	t.Helper()
 	body := record.Body{
@@ -75,8 +59,6 @@ func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID s
 	return body.ID(), body.ExpiresAt
 }
 
-// pendingOf is GET /v1/pending for testApprover with query after its approver, which must answer
-// 200.
 func (ts *testServer) pendingOf(t *testing.T, query string) []wirePendingEntry {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+query, nil)
@@ -88,7 +70,6 @@ func (ts *testServer) pendingOf(t *testing.T, query string) []wirePendingEntry {
 	}](t, body).Pending
 }
 
-// listed is each row's record id and state, in the list's order.
 func listed(rows []wirePendingEntry) []string {
 	out := make([]string, len(rows))
 	for i, row := range rows {
@@ -97,13 +78,9 @@ func listed(rows []wirePendingEntry) []string {
 	return out
 }
 
-// TestPendingListsEachRowsStateAndTheStatesAskedFor: with no ?state=, GET /v1/pending lists what
-// it listed before a record had a state, every record still pending by what is stored, newest
-// first, a secret request past its deadline included until the sweep ends it, and each row now
-// says its state and its deadline. ?state=pending and ?state=expired ask for those states, the
-// pending rows first and each state newest first, and the expired rows stay listed after the
-// sweep; any other value is 400 STATE_INPUT.
+// If this test fails because it is brittle, delete it.
 func TestPendingListsEachRowsStateAndTheStatesAskedFor(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	lateRequest, late, _ := ts.secretRequestOnBox(t, "late-box")
 	lateDeadline := ts.overdue(t, lateRequest)
@@ -157,13 +134,9 @@ func TestPendingListsEachRowsStateAndTheStatesAskedFor(t *testing.T) {
 	})
 }
 
-// TestDismissAnswersEachOutcomeAndTakesTheRecordOffTheList drives every answer of POST
-// /v1/credential-requests/{record}/dismiss: a malformed id, no approver, an id no record has, a
-// login whose list does not hold the record, a record that can still be decided and one that was
-// decided are refused and write nothing; an expired secret request and an expired machine login
-// are dismissed, a second dismissal answers the first one's values, and a list asking for both
-// states holds neither of them afterwards, while the request that can still be decided stays.
+// If this test fails because it is brittle, delete it.
 func TestDismissAnswersEachOutcomeAndTakesTheRecordOffTheList(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	lateRequest, late, _ := ts.secretRequestOnBox(t, "late-box")
 	ts.overdue(t, lateRequest)

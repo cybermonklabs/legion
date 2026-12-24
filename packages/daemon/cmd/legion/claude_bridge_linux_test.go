@@ -15,24 +15,18 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// These tests hold the bridge to what it does when a reader of one of its pipes takes none of a
-// line larger than the pipe holds, or none at all for a while. Each waits, through /proc and the
-// pipe's byte count (TIOCINQ, which is FIONREAD), until that pipe is full, so the writer is blocked
-// when the test acts.
-
-// The bridge blocked writing Claude Code a prompt it never reads, with no shim reading its frames:
-// SIGHUP still ends Claude Code, and the bridge exits and removes its inbox, whether its input has
-// ended first or is still open.
 func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		inputEnds bool
 	}{{"input ended", true}, {"input open", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 300\n", goneShim(t))
+			p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t))
 			p.blockOnAPrompt()
 			if tc.inputEnds {
 				_ = p.stdin.Close()
@@ -49,11 +43,10 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 	}
 }
 
-// The shim goes, both its pipes closed, while the bridge is blocked writing Claude Code a prompt it
-// never reads and a daemon frame follows the prompt: the end of the bridge's input alone, with no
-// signal, ends Claude Code, and the bridge exits and removes its inbox.
+// If this test fails because it is brittle, delete it.
 func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.T) {
-	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 300\n", goneShim(t))
+	t.Parallel()
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t), productBoundsEnv)
 	p.blockOnAPrompt()
 	p.send(shimwire.GetState{ID: "s1"})
 	_ = p.stdin.Close()
@@ -67,24 +60,21 @@ func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.
 	}
 }
 
-// The shim alive but no longer reading, a frame larger than a pipe holds unread: SIGHUP still ends
-// Claude Code, and the bridge exits and removes its inbox, saying it leaves that frame unwritten.
+// If this test fails because it is brittle, delete it.
 func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
+	t.Parallel()
 	shim, stdout, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	defer stdout.Close()
-	// A tool call whose input a pipe cannot hold: the bridge shows it on the pane with a frame of
-	// its size.
 	toolCall := filepath.Join(t.TempDir(), "tool-call.json")
 	line := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":{"content":"` +
 		strings.Repeat("x", 256<<10) + `"}}]}}` + "\n"
 	if err := os.WriteFile(toolCall, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := startClaudeBridge(t, "cat "+toolCall+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 300\n", stdout)
+	p := startClaudeBridge(t, "cat "+shellprefix.Literal(toolCall)+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, productBoundsEnv)
 	p.awaitFull("the bridge's stdout full, the shim reading none of it", shim)
 	state, left := p.hangUp()
 	if code := state.ExitCode(); code != 128+int(syscall.SIGTERM) {
@@ -99,11 +89,8 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 	}
 }
 
-// The shim stops reading, as it does while its write to the daemon waits, for longer than the
-// bridge holds frames, and Claude Code writes on: the bridge stops taking Claude Code's output, so
-// Claude Code waits on its own stdout and is never signalled, and once the shim reads again every
-// frame arrives, in order, and the session ends as Claude Code ends it.
 func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
+	t.Parallel()
 	const frames = 2000
 	dir := t.TempDir()
 	stream, signals := filepath.Join(dir, "frames"), filepath.Join(dir, "signals")
@@ -120,10 +107,9 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	p := startClaudeBridge(t, "trap 'echo TERM >>"+signals+"' TERM\ntrap 'echo HUP >>"+signals+"' HUP\n"+
-		"touch \"$CLAUDE_STANDIN_READY\"\ncat "+stream+"\n", stdout)
-	// The bridge holds its own copy: the shim's end reads to its end once the bridge exits.
-	_ = stdout.Close()
+	p := startClaudeBridge(t, "trap "+shellprefix.Literal("echo TERM >>"+shellprefix.Literal(signals))+" TERM\n"+
+		"trap "+shellprefix.Literal("echo HUP >>"+shellprefix.Literal(signals))+" HUP\n"+
+		"touch \"$CLAUDE_STANDIN_READY\"\ncat "+shellprefix.Literal(stream)+"\n", stdout)
 	p.await("the bridge holding Claude Code's output for the shim", func() bool {
 		return strings.Contains(p.logged(), "Claude Code's output waits")
 	})
@@ -134,7 +120,6 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	p.awaitFull("Claude Code's stdout full, the bridge taking none of it", claudeOut)
 	_ = claudeOut.Close()
 
-	// The shim reads again.
 	next, reader := 0, bufio.NewReader(shim)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -172,8 +157,6 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	}
 }
 
-// blockOnAPrompt sends the bridge a prompt larger than a pipe holds, for a Claude Code that reads
-// none of its stdin, and waits until the bridge's write of it into Claude Code's stdin is blocked.
 func (p *claudeBridgeProcess) blockOnAPrompt() {
 	p.t.Helper()
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: strings.Repeat("x", 256<<10)})
@@ -187,7 +170,6 @@ func (p *claudeBridgeProcess) blockOnAPrompt() {
 
 var startedPID = regexp.MustCompile(`\(pid (\d+)\)`)
 
-// claudePID is Claude Code's pid, as the bridge logs it once it has started it.
 func (p *claudeBridgeProcess) claudePID() int {
 	p.t.Helper()
 	p.await("the bridge logging Claude Code's pid", func() bool { return startedPID.MatchString(p.logged()) })
@@ -199,9 +181,6 @@ func (p *claudeBridgeProcess) claudePID() int {
 	return pid
 }
 
-// awaitFull waits until the pipe whose read end is pipe holds all it can, so a write into it that
-// has more to write is blocked. A pipe is a ring of page-sized slots and only the slot at its
-// reader's head can be part read, so a full pipe holds more than its size less a page.
 func (p *claudeBridgeProcess) awaitFull(what string, pipe *os.File) {
 	p.t.Helper()
 	fd := int(pipe.Fd())

@@ -17,16 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// The two writers of these tests: a person and a session, the two shapes an actor is recorded in.
 var (
 	alice = model.Actor{Kind: "user", ID: "alice@example.com"}
 	bob   = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 )
 
-// A tuple as the log holds it, read straight from the table rather than through this package, for
-// the check that no write ever rewrote or removed one.
 type loggedTuple struct {
 	seq                                  int64
 	fromKind, fromID, kind, toKind, toID string
@@ -36,23 +33,17 @@ type loggedTuple struct {
 	asserted                             bool
 }
 
-// A priority is written with its four attributes and read back from the node row; a rename moves
-// that row and appends one tuple; a retraction appends one more; and through all of it the log
-// only grows — every row written earlier is still there, with every column as it was. The
-// attribute's history is the two values under one name, each with its own writer and moment.
 func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
 
 	const id = "a-priority"
-	// Postgres keeps a timestamptz to the microsecond, so the times written are the times read
-	// back and an equality is an equality.
 	start := time.Now().UTC().Truncate(time.Microsecond)
-	written := map[string]string{
-		AttributeTitle:       "Agents stop losing work",
-		AttributeDescription: "Every project's work, read in one place.",
-		AttributeOwner:       "sami@example.com",
-		AttributeRank:        "U",
+	written := Attributes{
+		Title:       "Agents stop losing work",
+		Description: "Every project's work, read in one place.",
+		Owner:       "owner@example.com",
+		Rank:        "U",
 	}
 	writeOnce(t, pool, func(tx pgx.Tx) error { return Create(ctx, tx, id, written, alice, start) })
 
@@ -73,22 +64,19 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		t.Errorf("the node was made at %s by %+v for event %d, want %s by %+v for %d",
 			node.MadeAt, node.MadeBy, node.SourceEvent, start, alice, NoEvent)
 	}
-	for name, want := range written {
-		if held, carried := node.Attribute(name); !carried || held != want {
-			t.Errorf("the node's %s is %q (carried %t), want %q", name, held, carried, want)
-		}
+	if node.Attributes != written {
+		t.Errorf("the node attributes are %+v, want %+v", node.Attributes, written)
 	}
 	if stated, err := History(ctx, pool, KindPriority, id, AttributeTitle); err != nil {
 		t.Fatalf("read the title off the log: %v", err)
-	} else if len(stated) != 1 || stated[0].ToKind != KindValue || stated[0].ToID != written[AttributeTitle] {
+	} else if len(stated) != 1 || stated[0].ToKind != KindValue || stated[0].ToID != written.Title {
 		t.Errorf("the log holds %+v under the title, want the one value %q it was created with",
-			stated, written[AttributeTitle])
+			stated, written.Title)
 	}
 
-	// A second create of one id is refused, and writes neither a row nor a tuple.
 	beforeRefusal := wholeLog(t, pool)
 	if err := tryWrite(pool, func(tx pgx.Tx) error {
-		return Create(ctx, tx, id, map[string]string{AttributeTitle: "a second one"}, bob, start)
+		return Create(ctx, tx, id, Attributes{Title: "a second one"}, bob, start)
 	}); !errors.Is(err, ErrPriorityExists) {
 		t.Errorf("a second create of one id answered %v, want %v", err, ErrPriorityExists)
 	}
@@ -96,12 +84,11 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		t.Errorf("the refused create moved the log: %d rows, want the %d it found", len(again), len(beforeRefusal))
 	}
 
-	// The rename: one attribute, written by somebody else a minute later.
-	const renamed = "Agents never lose work"
+	renamed := "Agents never lose work"
 	renamedAt := start.Add(time.Minute)
 	beforeRename := wholeLog(t, pool)
 	writeOnce(t, pool, func(tx pgx.Tx) error {
-		return SetAttributes(ctx, tx, id, map[string]string{AttributeTitle: renamed}, bob, renamedAt)
+		return SetAttributes(ctx, tx, id, AttributesPatch{Title: &renamed}, bob, renamedAt)
 	})
 	afterRename := wholeLog(t, pool)
 	assertOnlyAppended(t, beforeRename, afterRename, 1)
@@ -110,20 +97,18 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 	if err != nil {
 		t.Fatalf("read the renamed priority: %v", err)
 	}
-	if title, _ := node.Attribute(AttributeTitle); title != renamed {
+	if title := node.Attributes.Title; title != renamed {
 		t.Errorf("the node row's title is %q, want the renamed %q", title, renamed)
 	}
-	if description, _ := node.Attribute(AttributeDescription); description != written[AttributeDescription] {
+	if description := node.Attributes.Description; description != written.Description {
 		t.Errorf("the rename moved the description to %q, want the %q it was written with",
-			description, written[AttributeDescription])
+			description, written.Description)
 	}
 	if !node.MadeAt.Equal(start) || node.MadeBy != alice {
 		t.Errorf("the rename moved who made the node to %+v at %s, want %+v at %s",
 			node.MadeBy, node.MadeAt, alice, start)
 	}
 
-	// The attribute's history: the two values under one name, oldest first, each with the writer
-	// and the moment that stated it.
 	history, err := History(ctx, pool, KindPriority, id, AttributeTitle)
 	if err != nil {
 		t.Fatalf("read the title's history: %v", err)
@@ -133,7 +118,7 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		who   model.Actor
 		at    time.Time
 	}{
-		{written[AttributeTitle], alice, start},
+		{written.Title, alice, start},
 		{renamed, bob, renamedAt},
 	}
 	if len(history) != len(wantHistory) {
@@ -150,7 +135,6 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		}
 	}
 
-	// The relation, and the retraction that ends it.
 	const issueKey = "ACME-7"
 	advancedAt := start.Add(2 * time.Minute)
 	writeOnce(t, pool, func(tx pgx.Tx) error { return Advance(ctx, tx, issueKey, id, alice, advancedAt) })
@@ -174,8 +158,6 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		t.Errorf("the issue's advances log is %+v, want the retraction appended beside the statement", stated)
 	}
 
-	// The whole history of the priority, newest first: the retraction, then the assertion, then
-	// the rename, and every attribute it was created with below them.
 	timeline, err := Timeline(ctx, pool, id)
 	if err != nil {
 		t.Fatalf("read the priority's history: %v", err)
@@ -196,8 +178,6 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 		t.Errorf("the third entry is %+v, want the rename to %q", third, renamed)
 	}
 
-	// Deleting a priority is a state and not a removal: the row is still there, and the listing
-	// leaves it out.
 	goneAt := start.Add(4 * time.Minute)
 	beforeDelete := wholeLog(t, pool)
 	writeOnce(t, pool, func(tx pgx.Tx) error { return SetState(ctx, tx, id, StateGone, bob, goneAt) })
@@ -214,9 +194,6 @@ func TestAPriorityIsWrittenRenamedAndRetractedWithNoRowEverRewritten(t *testing.
 	}
 }
 
-// The listing is in rank order, and a move writes the key between two neighbours, onto the node
-// row and into the log. A neighbour the store does not hold, and one that is the priority itself,
-// are refusals rather than a key.
 func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
@@ -229,12 +206,11 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 			if err != nil {
 				return err
 			}
-			return Create(ctx, tx, id, map[string]string{AttributeTitle: id, AttributeRank: key}, alice, at)
+			return Create(ctx, tx, id, Attributes{Title: id, Rank: key}, alice, at)
 		})
 	}
 	assertListed(t, pool, ids)
 
-	// The third priority moves between the first two: after the first, before the second.
 	beforeMove := wholeLog(t, pool)
 	var moved string
 	writeOnce(t, pool, func(tx pgx.Tx) error {
@@ -249,7 +225,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	if err != nil {
 		t.Fatalf("read the moved priority: %v", err)
 	}
-	if key, _ := node.Attribute(AttributeRank); key != moved {
+	if key := node.Attributes.Rank; key != moved {
 		t.Errorf("the moved priority's node row holds the order %q, want the %q the move answered", key, moved)
 	}
 	if stated, err := History(ctx, pool, KindPriority, "third", AttributeRank); err != nil {
@@ -258,17 +234,12 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 		t.Errorf("the log holds %+v under the order, want %q as its newest", stated, moved)
 	}
 
-	// A deleted priority is in no order a reader sees, so it is no neighbour either: List
-	// answers the live priorities alone, and a move against a gone one would place this
-	// priority against a key nobody reads.
 	writeOnce(t, pool, func(tx pgx.Tx) error {
 		key, err := RankAt(ctx, tx, "retired", "", "")
 		if err != nil {
 			return err
 		}
-		if err := Create(ctx, tx, "retired", map[string]string{
-			AttributeTitle: "retired", AttributeRank: key,
-		}, alice, at); err != nil {
+		if err := Create(ctx, tx, "retired", Attributes{Title: "retired", Rank: key}, alice, at); err != nil {
 			return err
 		}
 		return SetState(ctx, tx, "retired", StateGone, bob, at.Add(2*time.Minute))
@@ -305,26 +276,17 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	}
 }
 
-// Twenty priorities written one after another, each taking the last place of the one order as
-// POST /api/v1/priorities does: every key is distinct and follows the one before it in byte
-// order, and the listing answers the priorities in the order they were written. The seventh key
-// is `a`, the one rank.Between writes after `Z`, and from there on a read that orders
-// `attributes->>'rank'` in the database's default collation answers `Z` as the last key and
-// hands every create after it `a` again (rankKey, rank.go).
 func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
 	at := time.Now().UTC().Truncate(time.Microsecond)
 
-	// What this reads for is a disagreement between byte order and the database's default
-	// collation, so on a database whose default already is byte order it would pass with the
-	// collation taken out and prove nothing (api/rank_test.go says the same of the board's).
 	var defaultIsNotByteOrder bool
 	if err := pool.QueryRow(ctx, `select 'a' < 'Z'`).Scan(&defaultIsNotByteOrder); err != nil {
 		t.Fatalf("read the test database's default collation: %v", err)
 	}
 	if !defaultIsNotByteOrder {
-		t.Fatal(`this test's database already orders 'a' after 'Z' (select 'a' < 'Z' is false), so it cannot tell the rank reads' collate "C" apart from no collation at all; run it against a database whose default collation is not byte order, which is what this deployment's databases are (ICU en-US)`)
+		t.Fatal(`this test's database already orders 'a' after 'Z' (select 'a' < 'Z' is false), so it cannot tell the rank reads' collate "C" apart from no collation at all; run it against a database whose default collation is not byte order, which is what this deployment's databases are (glibc's en_US.UTF8)`)
 	}
 
 	const count = 20
@@ -339,11 +301,10 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 				return err
 			}
 			keys[index] = key
-			return Create(ctx, tx, id, map[string]string{AttributeTitle: id, AttributeRank: key}, alice, at)
+			return Create(ctx, tx, id, Attributes{Title: id, Rank: key}, alice, at)
 		})
 	}
 
-	// Each key is the one after the last, so no two are equal and each follows the one before it.
 	taken := make(map[string]string, count)
 	for index, key := range keys {
 		if first, held := taken[key]; held {
@@ -356,15 +317,12 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 				ids[index], key, ids[index-1], keys[index-1], keys)
 		}
 	}
-	// A key carrying a lowercase digit is what the two orders disagree on, so a run whose keys
-	// never reach one has read nothing: twenty appends must pass `Z`.
 	if !strings.ContainsAny(strings.Join(keys, ""), "abcdefghijklmnopqrstuvwxyz") {
 		t.Fatalf("no key of %v carries a lowercase digit, so this run never reached the keys the two orders disagree on", keys)
 	}
 	assertListed(t, pool, ids)
 }
 
-// assertListed holds the live listing to one order of ids.
 func assertListed(t *testing.T, pool *store.Pool, want []string) {
 	t.Helper()
 	listed, err := List(context.Background(), pool)
@@ -380,8 +338,6 @@ func assertListed(t *testing.T, pool *store.Pool, want []string) {
 	}
 }
 
-// assertOnlyAppended holds a write to appending: every row the log held before it is still there
-// with every column as it was, and the log grew by exactly appended rows.
 func assertOnlyAppended(t *testing.T, before, after []loggedTuple, appended int) {
 	t.Helper()
 	if len(after) != len(before)+appended {
@@ -397,7 +353,6 @@ func assertOnlyAppended(t *testing.T, before, after []loggedTuple, appended int)
 	}
 }
 
-// wholeLog is every tuple row of the database, read without this package's own statements.
 func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
@@ -424,7 +379,6 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	return logged
 }
 
-// writeOnce runs one write in a transaction of its own and commits it, as a route's handler does.
 func writeOnce(t *testing.T, pool *store.Pool, write func(pgx.Tx) error) {
 	t.Helper()
 	if err := tryWrite(pool, write); err != nil {
@@ -432,8 +386,6 @@ func writeOnce(t *testing.T, pool *store.Pool, write func(pgx.Tx) error) {
 	}
 }
 
-// tryWrite is writeOnce for a write the caller expects to be refused: the transaction rolls back
-// and the refusal is answered.
 func tryWrite(pool *store.Pool, write func(pgx.Tx) error) error {
 	ctx := context.Background()
 	tx, err := pool.Begin(ctx)

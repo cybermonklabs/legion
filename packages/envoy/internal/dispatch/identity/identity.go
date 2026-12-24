@@ -1,57 +1,35 @@
-// Package identity resolves the person attached to a Dispatch request, named by lowercase email.
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// ErrNoIdentity means the request did not prove a person: no cookie or header, a cookie whose
-// session has ended, or a person whose membership could not be confirmed.
 var ErrNoIdentity = errors.New("no identity")
 
-// ErrCredentialExpired means a request's credential has expired and nothing else is wrong with it:
-// an Identity-Aware Proxy assertion past its exp that IAP signed, whose signature IAP's key set
-// verifies, for this deployment's audience, naming a person Rule still admits (IAPIdentity,
-// oidc.IAPExpiredError). An expired assertion wrong in any other way is plain ErrNoIdentity. It is
-// ErrNoIdentity to every caller, so WriteError answers it 401 NO_IDENTITY and it admits nobody. A
-// websocket's heartbeat re-checks the assertion its upgrade verified, and reads this as the end of
-// that assertion's life rather than of the person's: the socket closes with a code on which the
-// page reopens it at once, and the reopened socket's fresh assertion is judged again
-// (api.whileCallerResolves).
 var ErrCredentialExpired = fmt.Errorf("%w: the credential has expired", ErrNoIdentity)
 
-// ErrSignInUnavailable means a sign-in needed the sign-in issuer and could not reach it: a sign-in
-// starting or completing before this process has discovered the issuer, or a lapsed confirmation
-// the issuer could not renew (Membership), whose person stays signed in. Its error chain keeps the
-// issuer's own failure. It is the sign-in issuer's alone: a service-account token's issuer being
-// down is the API's OIDC_ISSUER_UNAVAILABLE, never this.
 var ErrSignInUnavailable = errors.New("the sign-in issuer cannot be reached")
 
-// Identity resolves the person a request comes from, by lowercase email.
 type Identity interface {
 	Login(r *http.Request) (email string, err error)
 }
 
-// CookieIdentity resolves a signed Dispatch session cookie, signed with any key of SigningKey.
 type CookieIdentity struct {
 	SigningKey auth.SigningKeys
 	Sessions   auth.SessionStore
-	// Membership confirms, at least hourly, that the person a cookie names may still use Dispatch,
-	// and ends their session when the sign-in issuer no longer says so. It is nil only on the local
-	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
-	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
+	Cache      *Cache
+	Principals auth.PrincipalStore
 }
 
-// Login returns the email of a valid session cookie whose generation is current and whose person
-// is still a member; otherwise ErrNoIdentity, an error matching ErrSignInUnavailable when a lapsed
-// confirmation could not be renewed (Membership.Confirm), or the store's own error.
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	session, ok := auth.SessionFromRequest(r, i.SigningKey)
 	if !ok {
@@ -60,71 +38,106 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 	if i.Sessions == nil {
 		return "", ErrNoIdentity
 	}
-	generation, found, err := i.Sessions.CurrentSessionGeneration(r.Context(), session.Login)
+	held, err := i.fromEntry(session)
+	if !held {
+		key := cacheKey{kind: sessionEntry, login: session.Login}
+		_, err = i.Cache.join(r.Context(), key, session.Generation, func(ctx context.Context, read Read) (any, error) {
+			if held, err := i.fromEntry(session); held {
+				return nil, err
+			}
+			return nil, i.readSession(ctx, session, read)
+		}, nil)
+	}
 	if err != nil {
 		return "", err
-	}
-	if !found || generation != session.Generation {
-		return "", ErrNoIdentity
-	}
-	if i.Membership != nil {
-		if err := i.Membership.Confirm(r.Context(), session.Login); err != nil {
-			return "", err
-		}
 	}
 	return session.Login, nil
 }
 
-// HeaderIdentity resolves the person a test or local harness names in Header, by email. Every
-// person it resolves is recorded as having signed in.
-type HeaderIdentity struct {
-	Header string
-	People auth.PeopleStore
+func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
+	kept, held := i.Cache.Session(session.Login)
+	switch {
+	case !held || session.Generation > kept:
+		return false, nil
+	case session.Generation < kept:
+		return true, ErrNoIdentity
+	}
+	return true, nil
 }
 
-// Login returns the header's person, lowercased, or ErrNoIdentity when the header is absent.
+func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, read Read) error {
+	generation, found, err := i.Sessions.CurrentSessionGeneration(ctx, session.Login)
+	if err != nil {
+		return err
+	}
+	if !found || generation != session.Generation {
+		return ErrNoIdentity
+	}
+	stands := IdentityCacheTTL
+	if i.Membership != nil {
+		if stands, err = i.Membership.Confirm(ctx, session.Login); err != nil {
+			return err
+		}
+	}
+	i.Cache.KeepSession(session.Login, generation, read, stands)
+	return nil
+}
+
+const UserHeader = "X-Dispatch-User"
+
+type HeaderIdentity struct {
+	People auth.PeopleStore
+	Cache  *Cache
+}
+
 func (i HeaderIdentity) Login(r *http.Request) (string, error) {
-	email := strings.ToLower(strings.TrimSpace(r.Header.Get(i.Header)))
+	email := strings.ToLower(strings.TrimSpace(r.Header.Get(UserHeader)))
 	if email == "" {
 		return "", ErrNoIdentity
 	}
-	if err := i.People.Record(r.Context(), email); err != nil {
-		return "", err
+	return recordPerson(r.Context(), i.People, i.Cache, email)
+}
+
+func recordPerson(ctx context.Context, people auth.PeopleStore, cache *Cache, email string) (string, error) {
+	if !cache.Recorded(email) {
+		key := cacheKey{kind: personEntry, login: email}
+		if _, err := cache.join(ctx, key, 0, func(ctx context.Context, read Read) (any, error) {
+			if cache.Recorded(email) {
+				return nil, nil
+			}
+			if err := people.Record(ctx, email); err != nil {
+				return nil, err
+			}
+			cache.KeepRecorded(email, read)
+			return nil, nil
+		}, nil); err != nil {
+			return "", err
+		}
 	}
 	return email, nil
 }
 
-// NoBrowserIdentity is the identity of a cookie server with no sign-in configured: nobody can sign
-// in there, and a cookie minted while sign-in was on must not outlive that configuration, since
-// the key signing it is the deployment's and lives on. Every request that needs a person is
-// then 401 NO_IDENTITY and the agent-token API is all the server serves.
 type NoBrowserIdentity struct{}
 
-// Login always returns ErrNoIdentity: no request names a person on a server nobody signs in to.
 func (NoBrowserIdentity) Login(*http.Request) (string, error) {
 	return "", ErrNoIdentity
 }
 
-// signInUnavailableMessage is what WriteError answers, with the code SIGNIN_UNAVAILABLE, a request
-// that needs the sign-in issuer while the issuer cannot be reached.
 const signInUnavailableMessage = "the sign-in issuer cannot be reached; try again in a minute"
 
-// WriteError renders an Identity error, or a sign-in's, as Dispatch's JSON error response: 401
-// NO_IDENTITY for ErrNoIdentity; 503 SIGNIN_UNAVAILABLE for ErrSignInUnavailable (Membership: the
-// person stays signed in, and the first request after the issuer answers is served); and 500
-// IDENTITY_ERROR for anything else.
-func WriteError(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	body := map[string]string{"error": "identity resolution failed", "code": "IDENTITY_ERROR"}
+func Refusal(err error) (apicode.Code, string) {
 	switch {
 	case errors.Is(err, ErrNoIdentity):
-		status = http.StatusUnauthorized
-		body = map[string]string{"error": "unauthorized", "code": "NO_IDENTITY"}
+		return apicode.NoIdentity, "unauthorized"
 	case errors.Is(err, ErrSignInUnavailable):
-		status = http.StatusServiceUnavailable
-		body = map[string]string{"error": signInUnavailableMessage, "code": "SIGNIN_UNAVAILABLE"}
+		return apicode.SigninUnavailable, signInUnavailableMessage
 	}
+	return apicode.IdentityError, "identity resolution failed"
+}
+
+func WriteError(w http.ResponseWriter, err error) {
+	code, message := Refusal(err)
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	w.WriteHeader(code.V1Status())
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
 }

@@ -11,16 +11,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// decisionsOf is table indexed by field name, with the table held to record: every field of the
-// record stands in exactly one column with a reason, and every entry names a field the record
-// has. This is the guard that makes the class impossible — a field added to the record and
-// neither served nor excluded fails here by its own name — so it runs before anything reads a
-// view.
 func decisionsOf(t *testing.T, name string, table []api.RecordFieldDecision, of reflect.Type) map[string]api.RecordFieldDecision {
 	t.Helper()
 	decided := make(map[string]api.RecordFieldDecision, len(table))
@@ -58,8 +55,6 @@ func decisionsOf(t *testing.T, name string, table []api.RecordFieldDecision, of 
 	return decided
 }
 
-// wire is value as this wire carries it: marshalled and read back, so a view and the map built
-// from the record it was projected from are compared in one shape rather than in two Go types.
 func wire(t *testing.T, value any) map[string]any {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -73,9 +68,6 @@ func wire(t *testing.T, value any) map[string]any {
 	return document
 }
 
-// canonical is document as one string of sorted keys, which is what two documents are compared
-// by: every object on this wire is read back into a map, so the order a struct declares its
-// fields in decides nothing here.
 func canonical(t *testing.T, document map[string]any) string {
 	t.Helper()
 	encoded, err := json.Marshal(document)
@@ -85,7 +77,6 @@ func canonical(t *testing.T, document map[string]any) string {
 	return string(encoded)
 }
 
-// at is the value document holds at the dotted path, and whether it holds one.
 func at(document map[string]any, path string) (any, bool) {
 	current := any(document)
 	for _, step := range strings.Split(path, ".") {
@@ -102,13 +93,6 @@ func at(document map[string]any, path string) (any, bool) {
 	return current, true
 }
 
-// servedKeys holds a projected document to the table: every key the table says is served stands
-// in it, and every key it carries is one the table names or one built from another record
-// (beside, named by the caller). The document is of a record with every field set, so a key the
-// table names and the document does not carry is a field served under a wrong name — unless one
-// of the elsewhere documents carries it, which is how a field of the claim record the issue's
-// own view serves (`givenEntry`, api.Issue.GivenEntry) is read where it stands rather than
-// where its record's own view would.
 func servedKeys(t *testing.T, name string, document map[string]any, table []api.RecordFieldDecision, beside []string, elsewhere ...map[string]any) {
 	t.Helper()
 	var served []string
@@ -139,30 +123,11 @@ func servedKeys(t *testing.T, name string, document map[string]any, table []api.
 	}
 }
 
-// The guard that makes the class impossible. Every field of `supervise.Claim`, of
-// `record.Issue` and of `record.Assignment` stands in exactly one of the three columns of the
-// decision table (internal/api's recordfields.go), each with its reason as data, so a field
-// added later is decided rather than forgotten and a field moved between the columns is a
-// decision a reviewer sees in the diff.
-//
-// It then reads what the surfaces serve for one built claim, one built issue and the one
-// experiment answer that issue runs under, field by field, against the record each was built
-// from, so a field served under a wrong name or a wrong value fails here rather than at a
-// reader. Each record is built with every field set, which no live record is: the point is the
-// mapping of each field to the key that carries it, and a zero field would leave an
-// `omitempty` key off the wire and prove nothing of it.
-//
-// What it does not show: that a served field is useful to a role. That is the reviewer's reading.
 func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	claimTable := decisionsOf(t, "supervise.Claim", api.ClaimRecordFields, reflect.TypeFor[supervise.Claim]())
 	issueTable := decisionsOf(t, "record.Issue", api.IssueRecordFields, reflect.TypeFor[record.Issue]())
-	// The assignment table is held to the record alone: decisionsOf fails on a field of
-	// record.Assignment that stands in no column, and the subtest below reads the keys the view
-	// serves against it.
 	decisionsOf(t, "record.Assignment", api.AssignmentRecordFields, reflect.TypeFor[record.Assignment]())
 
-	// No field of the issue record is a secret and none is the operator route's alone, so R4
-	// decides each as served to the agent surfaces or withheld with its reason.
 	for field, entry := range issueTable {
 		if entry.Column == api.ColumnOperator {
 			t.Errorf("record.Issue.%s stands in %q: an issue's field is served to the agent surfaces or withheld, and a move out of the two is a decision of its own",
@@ -170,8 +135,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		}
 	}
 
-	// The two fields R3 takes out of its default, read by name: a build that files either under
-	// the default phrase fails here.
 	if entry := claimTable["UpdateReasons"]; entry.Column != api.ColumnAgents {
 		t.Errorf("supervise.Claim.UpdateReasons stands in %q, want %q: the worker answering an update round is told to act on it",
 			entry.Column, api.ColumnAgents)
@@ -180,9 +143,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		t.Errorf("supervise.Claim.DeathCharged stands in %q for %q, want %q with a reason of its own: it is the supervisor's accounting of one dead process",
 			entry.Column, entry.Reason, api.ColumnWithheld)
 	}
-	// The memory-only cases: the store writes none of the four, so the state route — which reads
-	// its claims from the store — would serve a constant for them while the operator route reads
-	// the live machine.
 	for _, field := range []string{"ProcessGone", "SuspensionHeld", "SuspensionHeldBy", "Compacting"} {
 		if entry := claimTable[field]; entry.Column != api.ColumnOperator {
 			t.Errorf("supervise.Claim.%s stands in %q, want %q: the store never writes it, so the state route would serve a constant for it",
@@ -192,41 +152,44 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 
 	root, held := "LEGION-500", "LEGION-501"
 	lingerUntil := projectedAt.Add(90 * time.Minute)
+	correctedAt := projectedAt.Add(-3 * time.Hour)
 	answeredAt := projectedAt.Add(-time.Minute)
 	declaredAt := projectedAt.Add(-2 * time.Hour)
 	parent := "LEGION-400"
-	// The issue record with every field set. It stands in another project than the pass's, so
-	// the admission line — which is no part of the issue record — puts nothing of its own on the
-	// view, and under a root of its own tree, so the hold's reason is served: the reason is
-	// suppressed by its tree's linger, not by its own.
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
-		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042",
-		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated},
+		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
+		Resolved:    record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true},
+		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
 		LastDispatchSeq: 91,
 		HandedOver:      true, TakenBack: true, DispatchStatus: "needs_review",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Ancestry: []string{parent, "LEGION-300"}, HandedOverFrom: "LEGION-200",
+		RepoCorrection: &record.RepositoryCorrection{Before: "acme/gadgets", At: correctedAt},
+		RepoChange:     &record.RepositoryChange{Pending: "zeta/tools", Reason: "the GitHub App cannot read zeta/tools"},
+		Ancestry:       []string{parent, "LEGION-300"}, HandedOverFrom: "LEGION-200",
 		Awaiting: &record.Awaiting{
 			Ask: "9a8fd348-55d5-4d72-a793-3cd037f75f13", Since: record.EventMark{Seq: 12, At: projectedAt.Add(-time.Hour)},
 			AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		},
 		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt,
+		Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+			Phase: phase.Step, Agent: "checker"}},
+		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
+			At: projectedAt.Add(-15 * time.Minute).In(time.FixedZone("UTC-5", -5*60*60))},
 	}
-	// The root the child reads its tree's facts from. It does not linger, a linger of the tree
-	// being what suppresses the hold's reason.
 	tree := record.Issue{
 		Key: root, Tree: root, Project: "OTHER", Phase: phase.Implementing, Generation: 3,
 		Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Running: record.RunningOf(record.PhaseCopy{Phase: phase.Implementing}, false, nil),
 	}
 	drawnAt := projectedAt.Add(-36 * time.Hour)
-	// The assignment record with every field set, recorded against the root for the unit `tree`,
-	// which is the shape of the one experiment every deployment runs: the child below is shown
-	// its tree's answer (assignmentViews), and the arm `memory` with an instant beside it is
-	// what the issue's three memory fields are read off (memoryOf).
 	drawn := record.Assignment{
 		Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random",
 		DrawnAt: &drawnAt, Carried: true,
+	}
+	planning := record.Assignment{
+		Experiment: "planning", Unit: "issue", Variant: "baseline", Mode: "random",
+		DrawnAt: &drawnAt, Plan: "default", OwnerPlanSelected: true,
 	}
 
 	token := claim.Token("legion-legion-legion-500-implementer")
@@ -235,21 +198,30 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	failedAt := projectedAt.Add(-10 * time.Minute)
 	queuedAt := projectedAt.Add(-30 * time.Minute)
 	openedAt := projectedAt.Add(-20 * time.Minute)
-	// The claim record with every field set, on the root rather than on the child, so the child's
-	// view carries no worker of its own and the two documents are read apart.
+	working := ghrepo.MustParse("acme/widgets")
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: root, Issue: root, Role: claim.RoleImplementer,
 		Generation: 3, TreeEpoch: 2,
-		Session: "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
+		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		AnsweredModel:  "anthropic/claude-sonnet-4-5",
+		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},
+		WorkRevision:   9, WorkRevisionOp: "operation",
+		WorkAdvance:       supervise.WorkAdvance{Base: 9, IDs: []string{"pending"}},
+		CompletionWrite:   supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6, Revision: 9},
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
+		RoleEntries:      supervise.RoleEntries{claim.RoleTester: {Given: 2, Served: 1}},
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		LastStartRow:     811, DeliveredRows: []int64{809, 811},
-		Locator:    locator,
-		Enrollment: &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
-		State:      supervise.StateFailed,
-		Budgets:    supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
-		Failure:    "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
+		Locator:            locator,
+		WorkingRepository:  &working,
+		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
+		State:              supervise.StateFailed,
+		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
+		LaunchFailureTimes: []time.Time{projectedAt.Add(-40 * time.Minute), projectedAt.Add(-20 * time.Minute)},
+		Readmissions:       supervise.Readmissions{"LEGION-208": 7},
+		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
 		PendingCause:   supervise.CauseDied,
 		LeakCheckCause: "the shared public leak check could not be installed: the tarball of example-org/deployment at leak-check-v3 holds no leak-check directory",
 		Pending: &supervise.Delivery{
@@ -262,22 +234,30 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		UncertainStreak: 1,
 		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
 		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
-		PluginContract: api.DaemonAPIVersion, PluginRelaunchFor: api.DaemonAPIVersion - 1, AgentResumeGeneration: 3,
+		RetireNoStop:   true,
+		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
+		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
+		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3, LaunchProfile: "rebuilt",
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
-		UpdateOpenedAt: &openedAt, UpdateTaskedAt: &openedAt, UpdateSignalledAt: &answeredAt,
-		UpdateHead:       "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
-		UpdateToldAt:     &answeredAt,
-		UpdateLeftRound:  "pod:older",
-		ProviderErrorRun: 6,
-		LastTurnStart:    projectedAt.Add(-2 * time.Minute),
-		LastTurnEnd:      projectedAt.Add(-30 * time.Second),
-		LastReady:        projectedAt.Add(-3 * time.Minute),
-		LastDeathCause:   "the pod was evicted",
-		LastStartFailure: "the launcher refused the start",
+		UpdateRepository: ghrepo.MustParse("acme/widgets"),
+		UpdateOpenedAt:   &openedAt, UpdateTaskedAt: &openedAt, UpdateSignalledAt: &answeredAt,
+		UpdateHead:         "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
+		UpdateToldAt:       &answeredAt,
+		UpdateLeftRound:    "pod:older",
+		ProviderErrorRun:   6,
+		LastTurnStart:      projectedAt.Add(-2 * time.Minute),
+		LastTurnEnd:        projectedAt.Add(-30 * time.Second),
+		LastReady:          projectedAt.Add(-3 * time.Minute),
+		LastDeathCause:     "the pod was evicted",
+		LastDeathAt:        projectedAt.Add(-4 * time.Minute),
+		LastStartFailure:   "the launcher refused the start",
+		LastStartFailureAt: projectedAt.Add(-5 * time.Minute),
 		TurnOutcomes: []supervise.TurnOutcome{{
 			Generation: 3, Sequence: 2, Refused: true, Message: "the provider refused this turn",
 		}},
 		Abandoned: supervise.AbandonedSession{Session: "ses_implementer_499", Why: "the provider refused every turn of it"},
+		SessionRun: supervise.SessionRun{Ends: 1, Endings: []string{"its process died after the controller was ready: gone: OOMKilled"},
+			Profile: "rebuilt", TurnFinished: true},
 		EndedWork: supervise.EndedWork{At: projectedAt.Add(-40 * time.Minute), Cause: "the process died: gone: OOMKilled",
 			Generation: 2, Turn: true, TaskTurn: true, Background: true, Kinds: []string{"subagent"}, Reported: true},
 		SessionLost: supervise.SessionLossGone,
@@ -288,9 +268,41 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 	}
 
+	mergedAt := projectedAt.Add(-3 * time.Hour)
+	nextLook := projectedAt.Add(time.Hour)
+	opened := mergedAt.Add(time.Minute)
+	productionHold := record.WaitProduction{State: "open", Generation: 3, MergeSHA: "c0ffee", OpenedAt: &opened, NextLookAt: &nextLook, Since: mergedAt}
+	const waiting = "LEGION-502"
+	waitingIssue := withStoredWait(t, record.Issue{
+		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		CloseWaitSince: &mergedAt, NextChanges: 2,
+	}, record.StoredWait{
+		Entered:          mergedAt,
+		Checks:           []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
+		Production:       &productionHold,
+		ProductionChecks: []record.WaitProduction{productionHold},
+		Beneath:          []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
+		OpenChildren:     []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
+		PullRequests:     []record.WaitPullRequest{{Repo: "acme/gadgets", Number: 7, Hold: record.PullRequestHoldOpen, Since: mergedAt}},
+		Defects:          []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
+		Unread:           &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
+		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
+	})
+
+	const atStep = "LEGION-505"
+	stepIssue := record.Issue{
+		Key: atStep, Tree: atStep, Project: "OTHER", Phase: phase.Step, Generation: 3, Status: "in_progress",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", ObservedStepRole: "checker",
+	}
+
 	store := projectionStore{
-		issues:      []record.Issue{tree, issue},
-		assignments: map[string][]record.Assignment{root: {drawn}},
+		issues:      []record.Issue{tree, issue, waitingIssue, stepIssue},
+		assignments: map[string][]record.Assignment{root: {drawn}, held: {planning}},
+		planTasks: []record.PlanTask{
+			{Issue: issue.Key, Task: "a", State: record.TaskRunning, Place: issue.Running[0].Place},
+		},
+		taskActs: map[string]map[string]record.RunningStep{issue.Key: {"a": issue.Running[0]}},
 	}
 	state, err := Project(context.Background(), Inputs{
 		Store: store, Project: "LEGION",
@@ -306,33 +318,26 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			t.Fatalf("%s carries no implementer: the claim was projected onto no view", root)
 		}
 		document := wire(t, worker.Claim)
-		// `capabilities` is no field of the claim record — it is what the claim's session last
-		// reported — so the claim built here carries none and the view's keys are the record's.
-		// `updateState` is no one field's either: it is a reading over several of the update
-		// columns (api.UpdateStateOf), so no entry of the table names it and it is named here.
 		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]))
 
 		want := wire(t, map[string]any{
-			"session":           current.Session,
-			"state":             string(current.State),
-			"locator":           current.Locator,
-			"servingGeneration": current.ServingGeneration,
-			"pluginContract":    current.PluginContract,
-			"updateRound":       current.UpdateRound,
-			"updateHead":        current.UpdateHead,
-			"updateReasons":     current.UpdateReasons,
-			"updateState":       api.UpdateStateAnswered,
-			"providerErrorRun":  current.ProviderErrorRun,
-			// The turn times and the two causes, with the ready that dates them: the view
-			// carries each as the record holds it.
-			"lastTurnStart":    current.LastTurnStart,
-			"lastTurnEnd":      current.LastTurnEnd,
-			"lastReady":        current.LastReady,
-			"lastDeathCause":   current.LastDeathCause,
-			"lastStartFailure": current.LastStartFailure,
-			// The pending task reduced to the five facts a reader decides on, and never its
-			// text: that one is held, which the key's presence says, its phase, when it was
-			// queued, how many sends failed and the last send error.
+			"session":            current.Session,
+			"state":              string(current.State),
+			"locator":            current.Locator,
+			"servingGeneration":  current.ServingGeneration,
+			"pluginContract":     current.PluginContract,
+			"updateRound":        current.UpdateRound,
+			"updateHead":         current.UpdateHead,
+			"updateReasons":      current.UpdateReasons,
+			"updateState":        api.UpdateStateAnswered,
+			"providerErrorRun":   current.ProviderErrorRun,
+			"lastTurnStart":      current.LastTurnStart,
+			"lastTurnEnd":        current.LastTurnEnd,
+			"lastReady":          current.LastReady,
+			"lastDeathCause":     current.LastDeathCause,
+			"lastDeathAt":        current.LastDeathAt,
+			"lastStartFailure":   current.LastStartFailure,
+			"lastStartFailureAt": current.LastStartFailureAt,
 			"pendingTask": map[string]any{
 				"phase":         current.Pending.Phase,
 				"queuedAt":      current.Pending.QueuedAt,
@@ -356,11 +361,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			},
 			"pendingCause":   current.PendingCause,
 			"leakCheckCause": current.LeakCheckCause,
+			"launchProfile":  current.LaunchProfile,
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the claim view is %s, want the record's own values, %s", got, wanted)
 		}
-		// The task's text is the operator route's alone, so no claim view carries it.
 		if strings.Contains(canonical(t, document), current.Pending.Task) {
 			t.Errorf("the claim view carries the task's text: %s", canonical(t, document))
 		}
@@ -372,12 +377,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			t.Fatalf("the state carries no issue %s", held)
 		}
 		document := wire(t, view)
-		// `workers` is written on every issue, empty rather than null, and is built from the
-		// phases and the claims rather than from the issue record. `assignments` and the three
-		// memory fields are built from the assignment record, which has a table of its own
-		// (api.AssignmentRecordFields, the subtest below).
 		servedKeys(t, "record.Issue", document, api.IssueRecordFields,
-			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"})
+			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"},
+			wire(t, state.Issues[waiting]), wire(t, state.Issues[atStep]))
 
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,
@@ -385,7 +387,15 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"lingerUntil": issue.LingerUntil,
 			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From,
 			"repo": issue.Repo, "defaultBranch": issue.DefaultBranch,
-			"ancestry": issue.Ancestry,
+			"repoBefore": issue.RepoCorrection.Before, "repoCorrectedAt": issue.RepoCorrection.At,
+			"repoChangePending": issue.RepoChange.Pending, "repoChangeReason": issue.RepoChange.Reason,
+			"ancestry":         issue.Ancestry,
+			"priority":         1,
+			"resolvedPriority": 0,
+			"priorityFrom":     "OTHER-1",
+			"claimLeft": map[string]any{
+				"holder": issue.ClaimLeft.Holder, "reason": issue.ClaimLeft.Reason, "at": issue.ClaimLeft.At.UTC(),
+			},
 			"waitingOn": map[string]any{
 				"kind": "ask", "ask": issue.Awaiting.Ask, "since": issue.Awaiting.Since.At,
 				"answeredAt": issue.Awaiting.AnsweredAt, "answeredBy": issue.Awaiting.AnsweredBy,
@@ -394,9 +404,16 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"memoryGroup":    drawn.Variant,
 			"memoryDrawMode": drawn.Mode,
 			"memoryDrawnAt":  drawn.DrawnAt,
+			"tasks": []api.TaskView{{
+				ID: "a", State: "running", Needs: []string{}, Kind: "step", Phase: "step",
+				Branch: "legion/" + issue.Key, Position: 2, Role: "checker", Agent: "checker", Claim: "legion-legion-legion-501-checker",
+			}},
 			"assignments": []map[string]any{{
 				"experiment": drawn.Experiment, "variant": drawn.Variant,
 				"mode": drawn.Mode, "drawnAt": drawn.DrawnAt,
+			}, {
+				"experiment": planning.Experiment, "variant": planning.Variant,
+				"mode": planning.Mode, "drawnAt": planning.DrawnAt, "plan": planning.Plan, "ownerPlanSelected": true,
 			}},
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
@@ -409,16 +426,15 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		if !carried {
 			t.Fatalf("the state carries no issue %s", held)
 		}
-		if len(view.Assignments) != 1 {
-			t.Fatalf("%s runs under %+v, want the one answer its tree was drawn for", held, view.Assignments)
+		if len(view.Assignments) != 2 {
+			t.Fatalf("%s runs under %+v, want the memory and planning draws", held, view.Assignments)
 		}
-		document := wire(t, view.Assignments[0])
-		// Every key of an assignment is the record's own: nothing else is built into the view.
+		document := wire(t, view.Assignments[1])
 		servedKeys(t, "record.Assignment", document, api.AssignmentRecordFields, nil)
 
 		want := wire(t, map[string]any{
-			"experiment": drawn.Experiment, "variant": drawn.Variant,
-			"mode": drawn.Mode, "drawnAt": drawn.DrawnAt,
+			"experiment": planning.Experiment, "variant": planning.Variant,
+			"mode": planning.Mode, "drawnAt": planning.DrawnAt, "plan": planning.Plan, "ownerPlanSelected": true,
 		})
 		if got, wanted := canonical(t, document), canonical(t, want); got != wanted {
 			t.Errorf("the assignment view is %s, want the record's own values, %s", got, wanted)

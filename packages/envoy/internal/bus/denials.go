@@ -1,74 +1,67 @@
 package bus
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
-// for Publish to "<subject>"` (nats-server v2.10.29 client.go:4947-4951), which it reports on the
-// connection and never in the publish's own answer. The server writes the subject with %q, as it
-// writes the names of a refused subscription (subscriptionRefusal), so it is matched as a whole
-// Go-quoted string, escapes included, and unquoted before it is recorded: a subject holding a
-// double quote or a backslash reaches the text escaped, and is recorded under the name the
-// publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
 
-// publishDenialRetention is how long a recorded violation can still be read (deniedPublish). It
-// outlasts, with room to spare, every wait a publish of this package makes for the answer a denied
-// publish never gets - publishAcknowledgementTimeout for a window's send, publishBound for
-// publishJetStream - so a violation recorded the moment the server refused the message is still
-// there when the publish that earned it gives up. It is short enough that a record no publish ever
-// claims, because its caller stopped waiting, is dropped long before the same subject is published
-// again, so a stale violation never answers a later publish on its own: the publish's own start
-// time (deniedPublish) is what rules that out within the retention.
+func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
+	return func(o *nats.Options) error {
+		logged := o.AsyncErrorCB
+		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
+			if sub == nil && errors.Is(err, nats.ErrPermissionViolation) && publishRefusal.MatchString(err.Error()) {
+				record(nc, err)
+				return
+			}
+			if logged != nil {
+				logged(nc, sub, err)
+			}
+		}
+		return nil
+	}
+}
+
+// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
+// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
+// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
+// subject does not unquote is none.
+func RefusedPublishSubject(err error) (string, bool) {
+	match := publishRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return "", false
+	}
+	subject, unquoteErr := strconv.Unquote(match[1])
+	if unquoteErr != nil {
+		return "", false
+	}
+	return subject, true
+}
+
 const publishDenialRetention = time.Minute
 
-// publishDenialDepth bounds how many violations of one subject the record keeps, the oldest
-// dropped when one past it is recorded. It is measured against how many messages of one subject
-// one publisher can have in flight at once: the outbox sends at most one batch per publish window
-// and its batch is batchSize (100) events, so a bound comfortably above that cannot drop a
-// violation a live publish is still owed, while a server refusing a subject nobody publishes
-// again holds no more than this many records of it.
 const publishDenialDepth = 256
 
-// publishViolation is the server's refusal of a publish to one subject: the violation it reported
-// and the time the client recorded it (recordPublishDenial).
 type publishViolation struct {
 	violation error
 	at        time.Time
 }
 
-// recordPublishDenial records violation, a permissions violation nc reported, under the subject it
-// names a refused publish to, and reports whether it was a refusal of a publish at all - a refusal
-// of a subscription is not, and is the caller's to read (onAsyncError). It goes to the end of that
-// subject's queue of violations, which holds them in arrival order: nats-server reports one
-// violation per refused message, so one window's several messages to one subject earn a violation
-// each, and a record of one violation per subject would answer one of those sends and leave every
-// other to its acknowledgement timeout. Each send of the subject takes the violation that answers
-// it (deniedPublish).
-//
-// Nothing is recorded for a connection the client has since replaced, as nothing is marked for one
-// (onAsyncError): its publishes are answered already, and the record belongs to the connection in
-// Conn. c.mu is held across the check and the record, so a replacement cannot be installed between
-// them. Each record carries the time it was made, which bounds how long it can be read, and
-// recording one drops every record that retention has spent and, past publishDenialDepth, the
-// oldest of the subject's own, so a connection refused publishes to ever new subjects, or ever
-// more of one subject, cannot grow the record without bound.
 func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
-	match := publishRefusal.FindStringSubmatch(violation.Error())
-	if match == nil {
-		return false
-	}
-	subject, err := strconv.Unquote(match[1])
-	if err != nil {
+	subject, ok := RefusedPublishSubject(violation)
+	if !ok {
 		return false
 	}
 	at := time.Now()
@@ -92,39 +85,32 @@ func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
 			c.deniedPublishes[recorded] = slices.Delete(queue, 0, spent)
 		}
 	}
-	queue := append(c.deniedPublishes[subject], publishViolation{violation: violation, at: at})
-	if len(queue) > publishDenialDepth {
-		queue = slices.Delete(queue, 0, len(queue)-publishDenialDepth)
-	}
-	c.deniedPublishes[subject] = queue
+	c.keepDeniedPublishes(subject, append(c.deniedPublishes[subject], publishViolation{violation: violation, at: at}))
 	c.signalRefusal()
 	return true
 }
 
-// deniedPublish is the server's refusal of the caller's own publish to subject: the oldest
-// violation of that subject recorded at or after sentAt, named as ErrPublishDenied
-// (deniedPublishError) and taken out of the subject's queue, and nil when the connection reported
-// no such refusal. It is what a publish whose own answer cannot name a denial reads to learn that
-// a denial, and not the connection, is what it came to: the stream acknowledges a denied JetStream
-// publish with nothing (window.acknowledged, publishJetStream), and a window's Request meets a
-// flush that one last error per connection can leave unable to confirm the publish (window.request).
-//
-// sentAt is the time the caller put its own message on the wire, which is what keeps a record from
-// naming another publish: a violation recorded before this publish was sent belongs to an earlier
-// publish of the subject, whose caller may have stopped waiting, so it is skipped and left where
-// it is, for retention to drop, rather than answering this publish, whose own failure then has
-// another reason. Taking the oldest violation recorded since, and only that one entry, is what
-// answers each refused message with a violation of its own: the server reports one per message, so
-// every send of the subject still waiting is owed one of those the queue holds. The subject leaves
-// the record once its last violation is read.
+func (c *Client) keepDeniedPublishes(subject string, queue []publishViolation) {
+	if len(queue) > publishDenialDepth {
+		queue = slices.Delete(queue, 0, len(queue)-publishDenialDepth)
+	}
+	c.deniedPublishes[subject] = queue
+}
+
 func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.deniedPublishLocked(subject, sentAt)
 }
 
-// deniedPublishLocked is deniedPublish with c.mu held.
 func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
+	if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
+		return taken.err()
+	}
+	return nil
+}
+
+func (c *Client) takeDeniedPublishLocked(subject string, sentAt time.Time) (takenDenial, bool) {
 	queue := c.deniedPublishes[subject]
 	for index, denial := range queue {
 		if denial.at.Before(sentAt) {
@@ -135,136 +121,124 @@ func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
 		} else {
 			c.deniedPublishes[subject] = slices.Delete(queue, index, index+1)
 		}
-		return deniedPublishError(subject, denial.violation)
+		return takenDenial{subject: subject, publishViolation: denial}, true
 	}
-	return nil
+	return takenDenial{}, false
 }
 
-// deniedPublishOf is the server's refusal of the caller's own publish to the first of subjects that
-// has one recorded at or after sentAt (deniedPublish), and nil when none has. A subject that ends
-// in ".>" stands for every subject under it (subjectMatches), for a send whose subject names a
-// part nats.go picks as it sends, such as the name of a watch's consumer.
-func (c *Client) deniedPublishOf(subjects []string, sentAt time.Time) error {
+type takenDenial struct {
+	subject string
+	publishViolation
+}
+
+func (taken takenDenial) err() error {
+	return deniedPublishError(taken.subject, taken.violation)
+}
+
+func (c *Client) takeDeniedPublishOf(subjects []string, sentAt time.Time) (takenDenial, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, pattern := range subjects {
-		if !strings.HasSuffix(pattern, ".>") {
-			if denial := c.deniedPublishLocked(pattern, sentAt); denial != nil {
-				return denial
-			}
+	for _, subject := range subjects {
+		if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
+			return taken, true
+		}
+	}
+	return takenDenial{}, false
+}
+
+func (c *Client) putBackDeniedPublish(taken takenDenial) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.deniedPublishes == nil {
+		c.deniedPublishes = make(map[string][]publishViolation)
+	}
+	queue := c.deniedPublishes[taken.subject]
+	index, _ := slices.BinarySearchFunc(queue, taken.at, func(recorded publishViolation, at time.Time) int {
+		return recorded.at.Compare(at)
+	})
+	c.keepDeniedPublishes(taken.subject, slices.Insert(queue, index, taken.publishViolation))
+	c.signalRefusal()
+}
+
+func (c *Client) deniedPublishOf(subjects []string, sentAt time.Time) error {
+	if taken, ok := c.takeDeniedPublishOf(subjects, sentAt); ok {
+		return taken.err()
+	}
+	return nil
+}
+
+func (c *Client) deniedPublishMatching(matches func(subject string) bool, sentAt time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for subject := range c.deniedPublishes {
+		if !matches(subject) {
 			continue
 		}
-		for subject := range c.deniedPublishes {
-			if !subjectMatches(pattern, subject) {
-				continue
-			}
-			if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
-				return denial
-			}
+		if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
+			return denial
 		}
 	}
 	return nil
 }
 
-// subjectMatches reports whether subject is pattern, or lies under it when pattern ends in ".>"
-// (as NATS reads a trailing full wildcard).
-func subjectMatches(pattern, subject string) bool {
-	if prefix, ok := strings.CutSuffix(pattern, ">"); ok && strings.HasSuffix(prefix, ".") {
-		return len(subject) > len(prefix) && strings.HasPrefix(subject, prefix)
-	}
-	return pattern == subject
-}
-
-// refusalSignal is a channel that is closed when the next refusal of a publish on c's connection is
-// recorded (recordPublishDenial, signalRefusal). A send that waits on an answer takes it before its
-// message goes out and selects on it beside its own answer (refusedBy, window.acknowledged,
-// window.request), so a refusal answers the send the moment nats.go hands the server's report
-// over, where a send that read the record only once its own wait ran out spent that whole wait on
-// a request the server had refused at once. The signal says only that some refusal arrived: the
-// woken send takes the signal again, then reads the record (deniedPublishOf), and goes on waiting
-// when the refusal was another send's; a refusal recorded between the two is in the record it
-// reads, since the record is written before the signal is replaced. Taking the signal is one
-// atomic load and allocates nothing, so a send the server answers pays nothing for it.
 func (c *Client) refusalSignal() <-chan struct{} {
+	return c.refusalContext().Done()
+}
+
+func (c *Client) refusalContext() context.Context {
 	for {
-		if signal := c.refusal.Load(); signal != nil {
-			return *signal
+		if wake := c.refusal.Load(); wake != nil {
+			return wake.ctx
 		}
-		fresh := make(chan struct{})
-		if c.refusal.CompareAndSwap(nil, &fresh) {
-			return fresh
+		fresh := newRefusalWake()
+		if c.refusal.CompareAndSwap(nil, fresh) {
+			return fresh.ctx
 		}
+		fresh.cancel()
 	}
 }
 
-// signalRefusal wakes every send waiting on refusalSignal and puts a new signal in its place. Its
-// caller holds c.mu and has just written the record, so two refusals recorded at once replace
-// the signal one after the other. A refusal allocates one channel; a request allocates none.
+type refusalWake struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newRefusalWake() *refusalWake {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &refusalWake{ctx: ctx, cancel: cancel}
+}
+
 func (c *Client) signalRefusal() {
-	fresh := make(chan struct{})
-	if old := c.refusal.Swap(&fresh); old != nil {
-		close(*old)
+	if old := c.refusal.Swap(newRefusalWake()); old != nil {
+		old.cancel()
 	}
 }
 
-// clearPublishDenials drops every recorded violation, because they were the previous session's:
-// the grant the server applies to the session a reconnect opened is its own, and a publish on it
-// is answered by it. Its caller holds c.mu, where it learns of the reconnect (onReconnect) or
-// installs the constructor's connection (install), where the record is still empty.
 func (c *Client) clearPublishDenials() {
 	clear(c.deniedPublishes)
 }
 
-// deniedPublishError names violation, the server's refusal of a publish to subject under the
-// connection's own publish permissions, as ErrPublishDenied. It is the one spelling of that error:
-// the core path's read of the connection's last error (publishDenial) and the JetStream paths'
-// read of the per-subject record (deniedPublish) both return it, so the text an operator greps and
-// the errors a caller matches are the same whichever path named the denial.
 func deniedPublishError(subject string, violation error) error {
 	return fmt.Errorf("bus: %w to %q: %w", ErrPublishDenied, subject, violation)
 }
 
-// liveClients holds every client that has been built and has not closed or drained, and
-// liveClientsMu guards it. It exists because the record of the server's refusals lives on the
-// client (recordPublishDenial) while a caller that must read it may hold only a connection:
-// EnsureKeyValue is handed conn and a JetStream context, and nats.go builds the bucket's lookup
-// and its create inside itself, so that call has no publish of its own to take an error off and
-// nothing but the connection to name the client by. clientOwning is the read.
-//
-// It holds the clients rather than mapping each connection to its client, so that it is keyed on
-// the Conn a client holds now: a client replaces its connection, in the constructor's install and
-// again for each one ensureConnWithContext dials after a close, and a map written at every such
-// event would both need writing there and hold connections nobody uses until the next one. A
-// client's Conn is read under that client's own lock instead (Connection), so a lookup sees the
-// connection a client had or the one it has and never a half-installed one.
-//
-// Nothing takes liveClientsMu while holding a client's own lock, which is what lets clientOwning
-// read Connection under it: registerClient runs in install once c.mu is released, and
-// forgetClient in Close and Drain outside their own hold of it.
 var (
 	liveClientsMu sync.Mutex
 	liveClients   = map[*Client]struct{}{}
 )
 
-// registerClient puts c in the registry of live clients, from install, so a connection the client
-// owns can find it for as long as a caller holds the client.
 func registerClient(c *Client) {
 	liveClientsMu.Lock()
 	defer liveClientsMu.Unlock()
 	liveClients[c] = struct{}{}
 }
 
-// forgetClient takes c out of that registry, where the client closes (Close) and where it drains
-// (Drain): its connection is going, and no send on it reads a record of it again.
 func forgetClient(c *Client) {
 	liveClientsMu.Lock()
 	defer liveClientsMu.Unlock()
 	delete(liveClients, c)
 }
 
-// clientOwning is the live client whose connection is conn, and nil when no client owns it: a
-// connection a caller opened for itself, which every testnats.Connect in a test is, finds none
-// and reads no record.
 func clientOwning(conn *nats.Conn) *Client {
 	if conn == nil {
 		return nil
@@ -272,47 +246,29 @@ func clientOwning(conn *nats.Conn) *Client {
 	liveClientsMu.Lock()
 	defer liveClientsMu.Unlock()
 	for client := range liveClients {
-		if client.Connection() == conn {
+		if owned := client.severable.Load(); owned != nil && owned.conn == conn {
 			return client
 		}
 	}
 	return nil
 }
 
-// refusedBy is send's answer, or the server's refusal of one of subjects, the subjects send
-// publishes to, when owner, the client that owns the connection send goes out on, records one of
-// them at or after the moment this send began, whichever comes first. The server reports such a
-// refusal on the connection and never in the request's own answer (publishRefusal), so a request
-// it refused reads exactly like one it is still working on until its wait runs out; the record is
-// what tells the two apart, and the signal the record gives (refusalSignal) is what answers the
-// send as soon as the refusal arrives, where reading the record only after send returned spent the
-// request's whole wait, RequestTimeout for a start, on a request refused at once.
-//
-// A request the connection's grant does not cover is refused however often it is sent, so naming
-// the refusal is also what keeps it from being sent again: sentAgain stops at the first answer
-// that is not unanswered, so a step wrapped in this makes one send and ends with an error naming
-// the subject the server refused. subjects are listed in the order a send publishes them, so the
-// refusal a step ends on is the one of the request it stopped at.
-//
-// send runs on a goroutine of its own, so a refusal can answer before it returns; that goroutine
-// ends at send's own wait, and its answer is then dropped, as Bounded drops one. That costs a
-// goroutine, a channel and the closure, under a microsecond, which is why it serves the requests
-// of a start, a watch's create and the other requests made once in a while (readsRefusals, the
-// KeyValue handle's Status, watches and stream reads); the reads and writes of a key made on every
-// request the bus serves take refusedAfter, which costs nothing when the server answers. The
-// signal is taken and the time read before send, because deniedPublish takes only a violation
-// recorded at or after the moment the caller's own message went out and send's message goes out
-// after this.
-//
-// The caller names owner, found once for the many requests it makes (readsRefusals and the
-// KeyValue handle look it up with clientOwning); the client's own JetStream context and stream
-// ensure name the client itself (Client.readsOwnRefusals), since the constructor ensures the
-// stream before the client is registered (install). owner nil, a connection no client owns,
-// records nothing, so its send is answered as it was before.
+func loggerOwning(conn *nats.Conn) *slog.Logger {
+	return clientOwning(conn).log()
+}
+
+func clockOwning(conn *nats.Conn) clock.Clock {
+	return clientOwning(conn).ownClock()
+}
+
 func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
 	}
+	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
+}
+
+func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T), subjects ...string) (T, error) {
 	signal := owner.refusalSignal()
 	sentAt := time.Now()
 	type answer struct {
@@ -328,16 +284,29 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 		select {
 		case got := <-answered:
 			if unanswered(got.err) {
-				// The refusal can be recorded after the send's wait ran out, nats.go handing the
-				// server's report over on another goroutine, so the record is read once more.
-				if denial := owner.deniedPublishOf(subjects, sentAt); denial != nil {
+				if denial := denied(sentAt); denial != nil {
+					owner.backOffBucketRefusal(denial)
 					return got.value, denial
 				}
+			} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
+				owner.clearBucketRefusals(subjects)
 			}
 			return got.value, got.err
 		case <-signal:
 			signal = owner.refusalSignal()
-			if denial := owner.deniedPublishOf(subjects, sentAt); denial != nil {
+			denial := denied(sentAt)
+			if read := owner.signalledRecordRead; read != nil {
+				read(denial)
+			}
+			if denial != nil {
+				owner.backOffBucketRefusal(denial)
+				if release != nil {
+					go func() {
+						if got := <-answered; got.err == nil {
+							release(got.value)
+						}
+					}()
+				}
 				var none T
 				return none, denial
 			}
@@ -345,23 +314,82 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 	}
 }
 
-// refusedAfter is send, made on the caller's goroutine, with the server's refusal of one of the
-// subjects in place of its answer when the server left it unanswered and owner's record holds that
-// refusal (deniedPublishOf): the reads and writes of a key the bus makes on every request it
-// serves (KeyValue's Get, Put and the rest, GetFromLeader), which this keeps exactly as fast as a
-// send made without it. A refused one waits out its own wait, as it always has, and then names the
-// refusal where it named only the silence. subjects is called only then, so a send the server
-// answers builds no subject either. owner nil sends as send does.
 func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
 	}
 	sentAt := time.Now()
 	value, err := send()
-	if unanswered(err) {
-		if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
-			return value, denial
-		}
+	return value, owner.sentAnswer(subjects, sentAt, err)
+}
+
+func refusedByContext[T any](owner *Client, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
+	if owner == nil {
+		return send(ctx)
 	}
-	return value, err
+	sentAt := time.Now()
+	sendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watch := &refusalWatch{owner: owner, subjects: subjects, sentAt: sentAt, cancel: cancel}
+	watch.arm()
+	value, err := send(sendCtx)
+	if taken, ok := watch.stop(); ok {
+		if err != nil && !serverAnswered(err) {
+			return value, taken.err()
+		}
+		owner.putBackDeniedPublish(taken)
+	}
+	return value, owner.sentAnswer(subjects, sentAt, err)
+}
+
+type refusalWatch struct {
+	owner    *Client
+	subjects func() []string
+	sentAt   time.Time
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	stopped  bool
+	stopWake func() bool
+	taken    takenDenial
+	took     bool
+}
+
+func (w *refusalWatch) arm() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
+}
+
+func (w *refusalWatch) wake() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
+	if taken, ok := w.owner.takeDeniedPublishOf(w.subjects(), w.sentAt); ok {
+		w.stopWake()
+		w.stopped = true
+		w.taken, w.took = taken, true
+		w.cancel()
+	}
+}
+
+func (w *refusalWatch) stop() (takenDenial, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopped = true
+	w.stopWake()
+	return w.taken, w.took
+}
+
+func (c *Client) sentAnswer(subjects func() []string, sentAt time.Time, err error) error {
+	if unanswered(err) {
+		if denial := c.deniedPublishOf(subjects(), sentAt); denial != nil {
+			return denial
+		}
+	} else if c.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
+		c.clearBucketRefusals(subjects())
+	}
+	return err
 }

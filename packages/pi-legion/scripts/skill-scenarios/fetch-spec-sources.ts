@@ -1,39 +1,7 @@
-/**
- * Reads the sources of the spec-writing and spec-rewrite scenarios from production Dispatch into a
- * work directory outside every checkout. Run it with your own Dispatch credentials (envoy.json, or
- * DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE) before a batch: rig.sh removes every
- * DISPATCH_* variable. It sends GET requests only.
- *
- *   bun fetch-spec-sources.ts --out <dir> <reference>...
- *
- * A reference is an issue key (ACME-1) or a project document (dispatch://ACME/artifact/<slug>).
- * An issue goes to <dir>/<key in lower case>/, a project document to
- * <dir>/<project in lower case>-<slug>/. The directory is written again from nothing:
- *   title.txt    the issue's title, or the document's name
- *   messages.md  each message and comment by a person, oldest first. Each entry starts with the
- *                line `<!-- message <created_at> -->` or `<!-- comment <created_at> -->`, or, for a
- *                comment anchored to the spec, `<!-- comment <created_at> anchored -->`, whose text
- *                starts with its quote, each line after `> `, then a blank line. A project
- *                document is one message: its text, at the time of its latest version.
- *   asks.json    each ask on the issue, every state, oldest first: id, kind, question, options,
- *                multiple, state, created_at, and answer (selected, text, user, at) or null. A
- *                project document gets [].
- *   old-spec.md  the issue's primary spec. A project document gets none.
- *
- *   bun fetch-spec-sources.ts --agent-texts --since <RFC 3339> --until <RFC 3339> --out <dir>
- *
- * writes <dir>/agent-texts.json: every message, comment and ask by a session (author kind
- * `session`) whose created_at is in the window (--since inclusive, --until exclusive), over the
- * issues that label-comments.ts reads (one unpaged `GET /api/v1/issues`). Each row is
- * {issue, id, kind, body, origin_session_title, created_at}. An ask's body is its question, then
- * for each option its label on one line and its description on the next line when it has one.
- *
- * Stdout gives file names and counts only. Exit 1 is a failed read. Exit 2 is a refusal before any
- * read: a bad argument, an --out inside a git or jj checkout, or no Dispatch.
- */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor, Ask, Comment, Message } from "@legion/contracts";
+import { editedMark, withEditedMark } from "@legion/envoy-client/actor-text";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   byCreatedAt,
@@ -51,31 +19,24 @@ import {
 const USAGE =
   "usage: fetch-spec-sources.ts --out <dir> <issue key | dispatch://<PROJECT>/artifact/<slug>>... | --agent-texts --since <RFC 3339> --until <RFC 3339> --out <dir>";
 
-/** The issue keys and project keys Dispatch accepts (packages/envoy/internal/dispatch/text/refs.go). */
 const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$/;
 const DOCUMENT_REF = /^dispatch:\/\/([A-Z][A-Z0-9]{1,9})\/artifact\/([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 
-/** The header line of one messages.md entry: its kind, its time and, for a comment anchored to the
- * spec, the word `anchored`. seed.ts splits the file on it, and score.ts finds the headers by it. */
 export const ENTRY_HEADER = /^<!-- (message|comment) (\S+)( anchored)? -->$/m;
 
-/** How many issues are read at once. */
 const CONCURRENCY = 8;
 
 type Reference =
   | { readonly kind: "issue"; readonly key: string }
   | { readonly kind: "document"; readonly project: string; readonly slug: string };
 
-/** One entry of messages.md. */
 interface Entry {
   readonly kind: "message" | "comment";
   readonly created_at: string;
   readonly text: string;
-  /** A comment anchored to the spec: its text starts with the quote as `>` lines. */
   readonly anchored?: boolean;
 }
 
-/** One ask of asks.json. */
 export interface SourceAsk {
   readonly id: string;
   readonly kind: Ask["kind"];
@@ -92,7 +53,6 @@ export interface SourceAsk {
   } | null;
 }
 
-/** One row of agent-texts.json. */
 export interface AgentText {
   readonly issue: string;
   readonly id: string;
@@ -111,9 +71,25 @@ function parseReference(text: string): Reference | undefined {
   return undefined;
 }
 
-/** A comment's text as messages.md holds it: its quote as `>` lines when it is anchored (see
- * `anchored`), then its body, then the replacement text when the comment is a suggestion. */
-function commentText(comment: Comment): string {
+function postWords(post: Pick<Comment | Message, "body" | "edited_at">): string | undefined {
+  const body: string | undefined = post.body;
+  if (body === undefined) return undefined;
+  if (post.edited_at == null) return body;
+  const trimmed = body.trimEnd();
+  return trimmed === "" ? editedMark(post.edited_at) : withEditedMark(trimmed, post.edited_at);
+}
+
+function leftOutByDispatch(count: number, what: string): string {
+  return count === 0 ? "" : `, ${count} ${what} whose words Dispatch left out`;
+}
+
+function standing(post: Pick<Comment | Message, "deleted_at">): boolean {
+  return post.deleted_at == null;
+}
+
+function commentText(comment: Comment): string | undefined {
+  const words = postWords(comment)?.trimEnd();
+  if (words === undefined) return undefined;
   const parts: string[] = [];
   if (anchored(comment)) {
     parts.push(
@@ -124,22 +100,17 @@ function commentText(comment: Comment): string {
         .join("\n")
     );
   }
-  const body = comment.body.trimEnd();
-  if (body !== "") parts.push(body);
+  if (words !== "") parts.push(words);
   if (comment.suggestion != null) {
     parts.push(`Suggested replacement:\n${comment.suggestion.replace_with.trimEnd()}`);
   }
   return parts.join("\n\n");
 }
 
-/** Whether messages.md gives a comment its quote, and marks its header `anchored`: an anchor whose
- * quote is not empty. */
 function anchored(comment: Comment): boolean {
   return (comment.anchor?.quote.trimEnd() ?? "") !== "";
 }
 
-/** messages.md from its entries, oldest first. Throws when a line of an entry reads as a header,
- * which would split the file in the wrong place. */
 function messagesMarkdown(source: string, entries: readonly Entry[]): string {
   const ordered = entries.toSorted(byCreatedAt);
   for (const entry of ordered) {
@@ -153,17 +124,30 @@ function messagesMarkdown(source: string, entries: readonly Entry[]): string {
   return `${ordered.map((entry) => `<!-- ${entry.kind} ${entry.created_at}${entry.anchored === true ? " anchored" : ""} -->\n${entry.text}`).join("\n\n")}\n`;
 }
 
-function sourceAsk(ask: Ask): SourceAsk {
+type AskWording = Pick<Ask, "question" | "multiple"> & {
+  readonly options: NonNullable<Ask["options"]>;
+};
+
+function askWording(ask: Ask): AskWording | undefined {
+  const { question, options, multiple }: Partial<Pick<Ask, "question" | "options" | "multiple">> =
+    ask;
+  if (question === undefined || options === undefined || multiple === undefined) return undefined;
+  return { question, options: options ?? [], multiple };
+}
+
+function sourceAsk(ask: Ask): SourceAsk | undefined {
+  const wording = askWording(ask);
+  if (wording === undefined) return undefined;
   return {
     id: ask.id,
     kind: ask.kind,
-    question: ask.question,
-    options: (ask.options ?? []).map((option) =>
+    question: wording.question,
+    options: wording.options.map((option) =>
       option.description === undefined || option.description === ""
         ? { label: option.label }
         : { label: option.label, description: option.description }
     ),
-    multiple: ask.multiple,
+    multiple: wording.multiple,
     state: ask.state,
     created_at: ask.created_at,
     answer:
@@ -178,7 +162,6 @@ function sourceAsk(ask: Ask): SourceAsk {
   };
 }
 
-/** Every message of the issue: each root and each reply. */
 async function issueMessages(dispatch: ProductionDispatch, key: string): Promise<Message[]> {
   return (await dispatch.messages(key)).flatMap(({ message, replies }) => [
     message,
@@ -186,7 +169,6 @@ async function issueMessages(dispatch: ProductionDispatch, key: string): Promise
   ]);
 }
 
-/** The directory `name` under `out`, written again from nothing with `files`. */
 function writeSource(out: string, name: string, files: Record<string, string>): string {
   const target = path.join(out, name);
   rmSync(target, { recursive: true, force: true });
@@ -203,31 +185,37 @@ async function fetchIssue(dispatch: ProductionDispatch, out: string, key: string
     dispatch.asks(key),
   ]);
   const spec = await dispatch.artifactText(issue.primary_artifact_id);
-  const entries: Entry[] = [
-    ...messages
-      .filter(({ author }) => author.kind === "user")
-      .map((message) => ({
-        kind: "message" as const,
-        created_at: message.created_at,
-        text: message.body.trimEnd(),
-      })),
-    ...comments
-      .filter(({ author }) => author.kind === "user")
-      .map((comment) => ({
-        kind: "comment" as const,
-        created_at: comment.created_at,
-        text: commentText(comment),
-        anchored: anchored(comment),
-      })),
+  const byPeople = {
+    messages: messages.filter(({ author }) => author.kind === "user"),
+    comments: comments.filter(({ author }) => author.kind === "user"),
+  };
+  const standingPosts = [
+    ...byPeople.messages.filter(standing).map((message) => ({
+      kind: "message" as const,
+      created_at: message.created_at,
+      text: postWords(message)?.trimEnd(),
+    })),
+    ...byPeople.comments.filter(standing).map((comment) => ({
+      kind: "comment" as const,
+      created_at: comment.created_at,
+      text: commentText(comment),
+      anchored: anchored(comment),
+    })),
   ];
-  const sourceAsks = asks.toSorted(byCreatedAt).map(sourceAsk);
+  const entries: Entry[] = standingPosts.flatMap(({ text, ...entry }) =>
+    text === undefined ? [] : [{ ...entry, text }]
+  );
+  const deleted = byPeople.messages.length + byPeople.comments.length - standingPosts.length;
+  const sourceAsks = asks.toSorted(byCreatedAt).flatMap((ask) => sourceAsk(ask) ?? []);
   const target = writeSource(out, key.toLowerCase(), {
     "title.txt": `${issue.title}\n`,
     "messages.md": messagesMarkdown(key, entries),
     "asks.json": `${JSON.stringify(sourceAsks, null, 2)}\n`,
     "old-spec.md": spec.markdown,
   });
-  return `${target}: title.txt, messages.md (${entries.length} entries), asks.json (${sourceAsks.length} asks), old-spec.md`;
+  const posts = `${entries.length} entries, ${deleted} deleted posts left out${leftOutByDispatch(standingPosts.length - entries.length, "posts")}`;
+  const sourced = `${sourceAsks.length} asks${leftOutByDispatch(asks.length - sourceAsks.length, "asks")}`;
+  return `${target}: title.txt, messages.md (${posts}), asks.json (${sourced}), old-spec.md`;
 }
 
 async function fetchDocument(
@@ -253,11 +241,12 @@ async function fetchDocument(
   return `${target}: title.txt, messages.md (1 entries), asks.json (0 asks)`;
 }
 
-/** An ask as one text: its question, then each option's label and description, one per line. */
-function askBody(ask: Ask): string {
+function askBody(ask: Ask): string | undefined {
+  const wording = askWording(ask);
+  if (wording === undefined) return undefined;
   return [
-    ask.question,
-    ...(ask.options ?? []).flatMap((option) =>
+    wording.question,
+    ...wording.options.flatMap((option) =>
       option.description === undefined || option.description === ""
         ? [option.label]
         : [option.label, option.description]
@@ -272,7 +261,7 @@ function sessionTitle(author: Actor): string | null {
 async function agentTexts(
   dispatch: ProductionDispatch,
   window: Window
-): Promise<{ texts: AgentText[]; issues: number }> {
+): Promise<{ texts: AgentText[]; deleted: number; leftOut: number; issues: number }> {
   const issues = await dispatch.issues();
   const perIssue = await mapLimit(issues, CONCURRENCY, async ({ key }) => {
     const [messages, comments, asks] = await Promise.all([
@@ -280,38 +269,56 @@ async function agentTexts(
       dispatch.comments(key),
       dispatch.asks(key),
     ]);
-    const texts: AgentText[] = [
+    const bySessions = [
       ...messages.map((message) => ({
         kind: "message" as const,
         author: message.author,
         row: message,
-        body: message.body,
+        stands: standing(message),
+        body: postWords(message),
       })),
       ...comments.map((comment) => ({
         kind: "comment" as const,
         author: comment.author,
         row: comment,
-        body: comment.body,
+        stands: standing(comment),
+        body: postWords(comment),
       })),
       ...asks.map((ask) => ({
         kind: "ask" as const,
         author: ask.author,
         row: ask,
+        stands: true,
         body: askBody(ask),
       })),
-    ]
-      .filter(({ author, row }) => author.kind === "session" && inWindow(window, row.created_at))
-      .map(({ kind, author, row, body }) => ({
-        issue: key,
-        id: row.id,
-        kind,
-        body,
-        origin_session_title: sessionTitle(author),
-        created_at: row.created_at,
-      }));
-    return texts;
+    ].filter(({ author, row }) => author.kind === "session" && inWindow(window, row.created_at));
+    const standingTexts = bySessions.filter(({ stands }) => stands);
+    const texts: AgentText[] = standingTexts.flatMap(({ kind, author, row, body }) =>
+      body === undefined
+        ? []
+        : [
+            {
+              issue: key,
+              id: row.id,
+              kind,
+              body,
+              origin_session_title: sessionTitle(author),
+              created_at: row.created_at,
+            },
+          ]
+    );
+    return {
+      texts,
+      deleted: bySessions.length - standingTexts.length,
+      leftOut: standingTexts.length - texts.length,
+    };
   });
-  return { texts: perIssue.flat().toSorted(byCreatedAt), issues: issues.length };
+  return {
+    texts: perIssue.flatMap(({ texts }) => texts).toSorted(byCreatedAt),
+    deleted: perIssue.reduce((sum, { deleted }) => sum + deleted, 0),
+    leftOut: perIssue.reduce((sum, { leftOut }) => sum + leftOut, 0),
+    issues: issues.length,
+  };
 }
 
 interface SourcesArguments {
@@ -326,7 +333,6 @@ interface AgentTextsArguments {
   readonly window: Window;
 }
 
-/** The arguments, or the refusal that names the bad one. */
 function parseArguments(argv: readonly string[]): SourcesArguments | AgentTextsArguments | string {
   let out: string | undefined;
   let since: string | undefined;
@@ -371,7 +377,6 @@ function parseArguments(argv: readonly string[]): SourcesArguments | AgentTextsA
   return { mode: "sources", out, references };
 }
 
-/** The whole run. Returns the exit status: 0, 1 (a read failed) or 2 (refused). */
 export async function main(argv: readonly string[], io: CliIo): Promise<number> {
   const refuse = (why: string) => {
     io.err(`fetch-spec-sources: ${why}`);
@@ -383,20 +388,20 @@ export async function main(argv: readonly string[], io: CliIo): Promise<number> 
   if (outside !== undefined) return refuse(outside);
   let dispatch: ProductionDispatch;
   try {
-    dispatch = new ProductionDispatch(resolveDispatch(io.env, io.cwd), io.fetch, io.sleep);
+    dispatch = new ProductionDispatch(await resolveDispatch(io.env, io.cwd), io.fetch, io.sleep);
   } catch (error) {
     return refuse(messageFor(error));
   }
   const out = path.resolve(args.out);
   try {
     if (args.mode === "agent-texts") {
-      const { texts, issues } = await agentTexts(dispatch, args.window);
+      const { texts, deleted, leftOut, issues } = await agentTexts(dispatch, args.window);
       mkdirSync(out, { recursive: true });
       const file = path.join(out, "agent-texts.json");
       writeFileSync(file, `${JSON.stringify(texts, null, 2)}\n`);
       const count = (kind: AgentText["kind"]) => texts.filter((text) => text.kind === kind).length;
       io.out(
-        `${file}: ${texts.length} texts by sessions (${count("message")} messages, ${count("comment")} comments, ${count("ask")} asks) read from ${issues} issues`
+        `${file}: ${texts.length} texts by sessions (${count("message")} messages, ${count("comment")} comments, ${count("ask")} asks) read from ${issues} issues, ${deleted} deleted posts left out${leftOutByDispatch(leftOut, "texts")}`
       );
       return 0;
     }

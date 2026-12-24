@@ -2,17 +2,16 @@ import { expect, test } from "bun:test"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "session-title-hook.ts")
 
-/** Runs the session-title hook as Claude Code does, with `env` as its whole environment and `raw`
- * on its stdin, so a payload that is not JSON can be sent as it stands. */
 async function runHook(
   raw: string,
   env: Record<string, string>,
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const run = Bun.spawn(["bun", hookEntry], {
-    env: { PATH: process.env["PATH"] ?? "", ...env },
+  const run = Bun.spawn([process.execPath, hookEntry], {
+    env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(raw),
     stdout: "pipe",
     stderr: "pipe",
@@ -38,7 +37,6 @@ test("records the name a UserPromptSubmit payload carries, and removes it when i
     const named = await runHook(payload("review the listener"), { CLAUDE_PLUGIN_DATA: scratch })
 
     expect(named.exitCode).toBe(0)
-    // Claude Code would add this hook's stdout to the model's context.
     expect(named.stdout).toBe("")
     expect(await readFile(join(scratch, "titles", "s-1.txt"), "utf8")).toBe("review the listener\n")
 
@@ -52,6 +50,7 @@ test("records the name a UserPromptSubmit payload carries, and removes it when i
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 2 blocks the prompt", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-title-hook-bad-"))
   try {
@@ -61,8 +60,6 @@ test("exits 0 on a malformed payload and with no CLAUDE_PLUGIN_DATA, since exit 
     expect(malformed.stdout).toBe("")
     expect(malformed.stderr).toContain("envoy: could not record the session title")
 
-    // The hook checks the payload's shape itself — it carries no schema library, since Claude
-    // Code blocks the user's prompt while it loads — so each refusal is its own row.
     for (const wrong of [
       '"a string"',
       '{"session_title":"named"}',

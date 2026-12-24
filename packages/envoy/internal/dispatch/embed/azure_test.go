@@ -4,28 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 const testAzureKey = "test-azure-key-never-in-errors"
 
-// azureVector is a Dimension-wide vector whose first component is mark, so a test can tell which
-// input it was answered for.
 func azureVector(mark float32) []float32 {
 	v := make([]float32, Dimension)
 	v[0] = mark
 	return v
 }
 
-// azureAnswer renders Azure's Get Embeddings response with one item per index, in the order
-// given, each vector marked with its own index. It runs inside a test server's handler, so it
-// takes no *testing.T: encoding ints and finite floats cannot fail.
 func azureAnswer(indices ...int) []byte {
 	type item struct {
 		Index     int       `json:"index"`
@@ -39,8 +43,6 @@ func azureAnswer(indices ...int) []byte {
 	return body
 }
 
-// testAzureClient builds an AzureClient against server's "/models" base with the key form of
-// credential unless cfg sets the token form.
 func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *AzureClient {
 	t.Helper()
 	cfg.Endpoint = server.URL + "/models"
@@ -68,9 +70,6 @@ type staticTokens struct {
 
 func (s staticTokens) Token(context.Context) (string, error) { return s.token, s.err }
 
-// TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes checks the request field by field: the
-// route and api-version, the deployment as model, Azure's names for the two input types, 1536
-// dimensions, float encoding, and nothing else in the body.
 func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 	for _, tc := range []struct {
 		inputType InputType
@@ -120,6 +119,44 @@ func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 	}
 }
 
+func TestAzureEmbedPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
+	const token = "madeUpEmbedToken0123"
+	client, err := NewAzure(AzureConfig{
+		Endpoint:        "http://" + token + "@" + testport.Refused(t) + "/models",
+		Deployment:      "embed-v-4-0",
+		TokensPerMinute: 300_000,
+		APIKey:          testAzureKey,
+	})
+	if err != nil {
+		t.Fatalf("NewAzure: %v", err)
+	}
+	_, err = client.Embed(t.Context(), []string{"a text"}, InputDocument)
+	if err == nil || err.Error() != "embed: azure embeddings: connection refused" {
+		t.Fatalf("Embed = %v, want the failed call's class alone", err)
+	}
+	if strings.Contains(err.Error(), token[:10]) {
+		t.Errorf("Embed = %q, which holds part of the token", err)
+	}
+}
+
+func TestAzureEmbedPrintsTheFailureOfACleanEndpoint(t *testing.T) {
+	refused := testport.Refused(t)
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(tlsServer.Close)
+	for endpoint, want := range map[string]string{
+		"http://" + refused + "/models": "embed: azure embeddings: dial tcp " + refused + ": connect: connection refused",
+		tlsServer.URL + "/models":       "embed: azure embeddings: tls: failed to verify certificate: x509: ",
+	} {
+		client, err := NewAzure(AzureConfig{Endpoint: endpoint, Deployment: "embed-v-4-0", TokensPerMinute: 300_000, APIKey: testAzureKey})
+		if err != nil {
+			t.Fatalf("NewAzure: %v", err)
+		}
+		if _, err = client.Embed(t.Context(), []string{"a text"}, InputDocument); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("Embed at %s = %v, want %q", endpoint, err, want)
+		}
+	}
+}
+
 func TestAzureEmbedSendsABearerTokenInTheKeylessForm(t *testing.T) {
 	var gotKey, gotAuthorization string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,8 +173,6 @@ func TestAzureEmbedSendsABearerTokenInTheKeylessForm(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedFailsWithoutACallWhenSignInFails proves a token source's failure is a plain,
-// non-throttled error, and no unauthenticated request goes out in its place.
 func TestAzureEmbedFailsWithoutACallWhenSignInFails(t *testing.T) {
 	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
@@ -198,20 +233,25 @@ func TestAzureEmbedRefusesMoreThanTheBatchLimit(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedClassifiesStatuses: 429 and 503 are throttles, every other failure is not, and
-// each error names the status and Azure's error code but never the key or the texts.
 func TestAzureEmbedClassifiesStatuses(t *testing.T) {
 	for _, tc := range []struct {
 		status    int
 		code      string
 		throttled bool
+		outage    bool
 	}{
-		{http.StatusTooManyRequests, "RateLimitReached", true},
-		{http.StatusServiceUnavailable, "ServiceUnavailable", true},
-		{http.StatusBadRequest, "InvalidRequest", false},
-		{http.StatusUnauthorized, "PermissionDenied", false},
-		{http.StatusNotFound, "DeploymentNotFound", false},
-		{http.StatusInternalServerError, "InternalServerError", false},
+		{http.StatusTooManyRequests, "RateLimitReached", true, false},
+		{http.StatusServiceUnavailable, "ServiceUnavailable", true, false},
+		{http.StatusRequestTimeout, "Timeout", false, true},
+		{http.StatusInternalServerError, "InternalServerError", false, true},
+		{http.StatusNotImplemented, "NotImplemented", false, true},
+		{http.StatusBadGateway, "BadGateway", false, true},
+		{http.StatusGatewayTimeout, "Timeout", false, true},
+		{http.StatusHTTPVersionNotSupported, "HTTPVersionNotSupported", false, true},
+		{http.StatusBadRequest, "InvalidRequest", false, false},
+		{http.StatusUnauthorized, "PermissionDenied", false, false},
+		{http.StatusNotFound, "DeploymentNotFound", false, false},
+		{http.StatusConflict, "Conflict", false, false},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +266,9 @@ func TestAzureEmbedClassifiesStatuses(t *testing.T) {
 			}
 			if got := IsThrottled(err); got != tc.throttled {
 				t.Errorf("IsThrottled(%v) = %v, want %v", err, got, tc.throttled)
+			}
+			if got := IsOutage(err); got != tc.outage {
+				t.Errorf("IsOutage(%v) = %v, want %v", err, got, tc.outage)
 			}
 			text := err.Error()
 			if !strings.Contains(text, http.StatusText(tc.status)) || !strings.Contains(text, tc.code) {
@@ -245,14 +288,11 @@ func TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode(t *testing.T) {
 	}))
 	defer server.Close()
 	_, err := testAzureClient(t, server, AzureConfig{}).Embed(context.Background(), []string{"x"}, InputDocument)
-	if err == nil || !strings.Contains(err.Error(), "502") || IsThrottled(err) {
-		t.Fatalf("Embed error = %v, want an unthrottled error naming HTTP 502", err)
+	if err == nil || !strings.Contains(err.Error(), "502") || IsThrottled(err) || !IsOutage(err) {
+		t.Fatalf("Embed error = %v, want an outage, unthrottled, naming HTTP 502", err)
 	}
 }
 
-// TestAzureEmbedRefusesAMalformedAnswer: an answer that does not hold exactly one 1536-wide
-// vector for each text, each at its own index, is an error rather than vectors stored at the
-// wrong row or the wrong width.
 func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
@@ -281,9 +321,6 @@ func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedRefusesAnAnswerOverTheBodyCap: a 200 whose body runs past azureResponseBodyLimit
-// is an error naming the cap, not a decode of as much as the cap allows, and not a throttle; the
-// error carries none of the body.
 func TestAzureEmbedRefusesAnAnswerOverTheBodyCap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -307,8 +344,6 @@ func vectorJSON(width int) string {
 	return string(body)
 }
 
-// TestAzureEmbedSendsAMaxInputCharsTextWhole proves a body at Dispatch's own limit reaches Azure
-// whole: the server counts the runes it got.
 func TestAzureEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
 	full := longText()
 	var got string
@@ -404,12 +439,6 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedNeverFollowsARedirectWithTheCredential: a service that answers 3xx - or anyone
-// able to answer for it - must not have this process present the deployment's credential to a
-// host it was never configured with. net/http strips Authorization across domains but strips
-// api-key from nothing, so the client refuses the redirect instead: the second host is never
-// called, and the call fails on the 302 as it fails on any other non-2xx. Both forms of
-// credential are tried, because each is sent in a header of its own.
 func TestAzureEmbedNeverFollowsARedirectWithTheCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -445,13 +474,21 @@ func TestAzureEmbedNeverFollowsARedirectWithTheCredential(t *testing.T) {
 	}
 }
 
-// TestNewAzureLeavesTheCallersClientAlone: the client a caller passes is the caller's, so
-// refusing redirects is set on a copy of it. A test's own httptest client would otherwise stop
-// following redirects for everything else that test does with it.
-func TestNewAzureLeavesTheCallersClientAlone(t *testing.T) {
-	caller := &http.Client{}
+func TestACallersClientStillFollowsRedirectsAfterNewAzure(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/done", http.StatusFound)
+	})
+	mux.HandleFunc("/done", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	caller := server.Client()
+
 	if _, err := NewAzure(AzureConfig{
-		Endpoint:        "https://resource.services.ai.azure.com/models",
+		Endpoint:        server.URL + "/models",
 		Deployment:      "embed-v-4-0",
 		TokensPerMinute: 300_000,
 		APIKey:          testAzureKey,
@@ -459,7 +496,81 @@ func TestNewAzureLeavesTheCallersClientAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("NewAzure: %v", err)
 	}
-	if caller.CheckRedirect != nil {
-		t.Error("NewAzure wrote CheckRedirect onto the caller's own client, want it set on a copy")
+	response, err := caller.Get(server.URL + "/start")
+	if err != nil {
+		t.Fatalf("a GET on the caller's client after NewAzure: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("the caller's redirect returned HTTP %d, want %d from /done", response.StatusCode, http.StatusNoContent)
+	}
+}
+
+func hangingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	ended := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-ended:
+		}
+	}))
+	t.Cleanup(func() {
+		close(ended)
+		server.Close()
+	})
+	return server
+}
+
+func TestAzureEmbedMarksACallThatRanOutOfTimeAnOutage(t *testing.T) {
+	t.Run("the client's timeout", func(t *testing.T) {
+		server := hangingServer(t)
+		server.Client().Timeout = 100 * time.Millisecond
+		_, err := testAzureClient(t, server, AzureConfig{}).Embed(context.Background(), []string{"x"}, InputDocument)
+		if err == nil || !IsOutage(err) || IsThrottled(err) {
+			t.Fatalf("Embed error = %v (outage %v, throttled %v), want an outage and no throttle", err, IsOutage(err), IsThrottled(err))
+		}
+	})
+	t.Run("the caller's own deadline", func(t *testing.T) {
+		server := hangingServer(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, err := testAzureClient(t, server, AzureConfig{}).Embed(ctx, []string{"x"}, InputDocument)
+		if !errors.Is(err, context.DeadlineExceeded) || IsOutage(err) {
+			t.Fatalf("Embed error = %v (outage %v), want the caller's context.DeadlineExceeded and no outage", err, IsOutage(err))
+		}
+	})
+}
+
+type timedOutError struct{}
+
+func (timedOutError) Error() string   { return "simulated: i/o timeout" }
+func (timedOutError) Timeout() bool   { return true }
+func (timedOutError) Temporary() bool { return true }
+
+func TestTimedOutIsADeadlineOrATimeoutWhileTheCallerWaits(t *testing.T) {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"a deadline", context.Background(), fmt.Errorf("embed: azure embeddings: %w", context.DeadlineExceeded), true},
+		{"a network timeout", context.Background(), fmt.Errorf("embed: bedrock invoke model: %w", timedOutError{}), true},
+		{"a read timeout wrapped by the transport's read loop", context.Background(), &url.Error{Op: "Post", URL: "https://example.invalid/embeddings", Err: fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout)}, true},
+		{"another failure", context.Background(), errors.New("embed: azure embeddings: connection refused"), false},
+		{"a cancellation", context.Background(), context.Canceled, false},
+		{"no failure", context.Background(), nil, false},
+		{"a deadline after the caller left", ended, context.DeadlineExceeded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := timedOut(tc.ctx, tc.err); got != tc.want {
+				t.Errorf("timedOut(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }

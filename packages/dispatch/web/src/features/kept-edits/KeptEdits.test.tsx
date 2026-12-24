@@ -1,0 +1,439 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as pendingStore from "@legion/proof-editor/pending-store";
+import {
+  discardPendingEdits,
+  listKeptDocuments,
+  openPendingEdits,
+  type RowWriter,
+} from "@legion/proof-editor/pending-store";
+import {
+  savedChangesBy,
+  savedOldFormChanges,
+  serverWith,
+  typeInto,
+  type Y,
+} from "@legion/proof-editor/testing";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { ApiError, api } from "../../api/client";
+import type { ArtifactText } from "../../api/types";
+import { ConnectionDot } from "../doc/ConnectionDot";
+import { KeptEditsLine, KeptEditsPanel } from "./KeptEdits";
+import { type DocumentAnswer, keptGroups } from "./kept-rows";
+
+let next = 0;
+function documentId(): string {
+  next += 1;
+  return `kept-edits-test-${next}-${Math.random().toString(36).slice(2)}`;
+}
+
+const written: string[] = [];
+afterEach(async () => {
+  for (const login of ["alice", "bob"]) {
+    const held = await listKeptDocuments(login);
+    await discardPendingEdits(
+      held
+        .filter((document) => written.includes(document.artifactId))
+        .flatMap((document) => document.rows.map((row) => row.key))
+    );
+  }
+  written.splice(0);
+});
+
+const notes = { issue: "CORE-1", name: "Notes", slug: "notes-md" };
+const alice: RowWriter = { document: notes, login: "alice" };
+const bob: RowWriter = { document: notes, login: "bob" };
+
+async function save(
+  artifactId: string,
+  writer: RowWriter,
+  texts: readonly string[],
+  deletes?: number
+): Promise<void> {
+  written.push(artifactId);
+  await savedChangesBy(
+    deletes,
+    writer,
+    artifactId,
+    serverWith("shared", 100),
+    ...texts.map((text) => (browser: Y.Doc) => typeInto(browser, text))
+  );
+}
+
+async function parkAll(artifactId: string, login: string): Promise<void> {
+  const store = await openPendingEdits(artifactId, -1, 0, { document: undefined, login });
+  if (store === undefined) throw new Error("fake-indexeddb refused to open");
+  try {
+    const held = await listKeptDocuments(login);
+    await store.park(
+      held.find((document) => document.artifactId === artifactId)?.rows.map((row) => row.key) ?? []
+    );
+  } finally {
+    store.close();
+  }
+}
+
+function renderSignedIn(login: string, children: ReactNode) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { queryClient, view };
+}
+
+const live = (deleteCount: number): ArtifactText => ({
+  delete_count: deleteCount,
+  markdown: "shared",
+  token: "sha256:shared",
+  unsettled: false,
+  version: 1,
+});
+
+test("a removed document's panel shows each client's run of rows as one entry of text whose place is unknown", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" check the", " floor first"]);
+
+  renderSignedIn("alice", <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
+
+  const panel = await screen.findByTestId("kept-edits");
+  expect(within(panel).getByRole("heading", { name: "This document was removed" })).not.toBeNull();
+  expect(within(panel).getByText("Notes")).not.toBeNull();
+  const [entry, ...others] = within(panel).getAllByTestId("kept-edit");
+  expect(others).toHaveLength(0);
+  expect(entry?.textContent).toContain("Position unknown: “ check the floor first”");
+  expect(within(entry as HTMLElement).getByRole("button", { name: "Copy text" })).not.toBeNull();
+  expect(within(entry as HTMLElement).getByRole("button", { name: "Discard" })).not.toBeNull();
+});
+
+test("Discard removes that entry's rows and no other row", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" first"]);
+  await save(artifactId, alice, [" second"]);
+
+  renderSignedIn("alice", <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
+
+  const panel = await screen.findByTestId("kept-edits");
+  await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(2));
+  const first = within(panel)
+    .getAllByTestId("kept-edit")
+    .find((entry) => entry.textContent?.includes("“ first”"));
+  await user.click(within(first as HTMLElement).getByRole("button", { name: "Discard" }));
+
+  await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1));
+  expect(within(panel).getByTestId("kept-edit").textContent).toContain("“ second”");
+  const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+  expect(held?.rows).toHaveLength(1);
+});
+
+test("Copy text puts the entry's text on the clipboard", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" copy me"]);
+  const copied: string[] = [];
+  const writeText = spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => {
+    copied.push(text);
+  });
+
+  try {
+    renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    const panel = await screen.findByTestId("kept-edits");
+    await user.click(within(panel).getByRole("button", { name: "Copy text" }));
+    await waitFor(() => expect(copied).toEqual([" copy me"]));
+  } finally {
+    writeText.mockRestore();
+  }
+});
+
+test("the panel shows a login's own rows and rows with no login, and none of another login's, which stay", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" alice typed"]);
+  written.push(artifactId);
+  await savedOldFormChanges(artifactId, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " an old tab typed")
+  );
+  await save(artifactId, bob, [" bob typed"]);
+
+  renderSignedIn("bob", <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
+
+  const panel = await screen.findByTestId("kept-edits");
+  await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(2));
+  expect(panel.textContent).toContain("“ an old tab typed”");
+  expect(panel.textContent).toContain("“ bob typed”");
+  expect(panel.textContent).not.toContain("alice typed");
+  const aliceRows = (await listKeptDocuments("alice")).find(
+    (each) => each.artifactId === artifactId
+  );
+  expect(aliceRows?.rows.filter((row) => row.login === "alice")).toHaveLength(1);
+});
+
+test("a live document's panel shows rows saved before its last delete and rows that park, under their headings", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" before the delete"], 0);
+  const parked = documentId();
+  await save(parked, alice, [" no longer fits"], 1);
+  await parkAll(parked, "alice");
+  const waiting = documentId();
+  await save(waiting, alice, [" waits"], 1);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn(
+      "alice",
+      <>
+        <div data-testid="below">
+          <KeptEditsPanel artifactId={artifactId} />
+        </div>
+        <div data-testid="parked">
+          <KeptEditsPanel artifactId={parked} />
+        </div>
+        <div data-testid="waiting">
+          <KeptEditsPanel artifactId={waiting} />
+        </div>
+        <div data-testid="read-only">
+          <KeptEditsPanel artifactId={waiting} waitingReadOnly />
+        </div>
+      </>
+    );
+    expect(
+      await within(screen.getByTestId("below")).findByRole("heading", {
+        name: "Saved before this document's last delete",
+      })
+    ).not.toBeNull();
+    expect(
+      await within(screen.getByTestId("parked")).findByRole("heading", {
+        name: "Saved edits that no longer fit this document",
+      })
+    ).not.toBeNull();
+    expect(
+      await within(screen.getByTestId("read-only")).findByRole("heading", {
+        name: "Saved edits waiting while this document is read-only. Some may already be stored in Dispatch.",
+      })
+    ).not.toBeNull();
+    expect(within(screen.getByTestId("waiting")).queryByTestId("kept-edits")).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("the Inbox line shows while a document's kept rows wait, and not for another login's rows", async () => {
+  const removed = documentId();
+  await save(removed, alice, [" gone"]);
+  const getArtifactText = spyOn(api, "getArtifactText").mockImplementation(async (id: string) => {
+    if (id === removed) {
+      throw new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "removed" });
+    }
+    return live(0);
+  });
+
+  try {
+    const forAlice = renderSignedIn("alice", <KeptEditsLine />);
+    const line = await screen.findByTestId("kept-edits-line");
+    expect(line.textContent).toBe("Unsent edits that could not be sent");
+    expect(line.getAttribute("href")).toBe("/unsent-edits");
+    forAlice.view.unmount();
+
+    const forBob = renderSignedIn("bob", <KeptEditsLine />);
+    await waitFor(() =>
+      expect(forBob.queryClient.getQueryState(["kept-edits", "documents", "bob"])?.status).toBe(
+        "success"
+      )
+    );
+    expect(screen.queryByTestId("kept-edits-line")).toBeNull();
+    forBob.view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("the Inbox line is not shown for rows that wait only on a document that is still there", async () => {
+  const waiting = documentId();
+  await save(waiting, alice, [" waits"], 0);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(0));
+
+  try {
+    const { queryClient } = renderSignedIn("alice", <KeptEditsLine />);
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["kept-edits", "documents", "alice"])?.status).toBe(
+        "success"
+      )
+    );
+    expect(screen.queryByTestId("kept-edits-line")).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a document's connection dot links to its kept rows, and its read-only notice opens the rows that wait, each beside its status region", () => {
+  const kept = renderSignedIn(
+    "alice",
+    <ConnectionDot
+      artifactId="doc-1"
+      connection="connected"
+      pending={{ count: 0, kept: 2, readOnly: false, stored: true }}
+    />
+  );
+  expect(screen.getByTestId("kept-edits-link").getAttribute("href")).toBe("/unsent-edits/doc-1");
+  expect(screen.getByRole("status").textContent).toBe("connected");
+  kept.view.unmount();
+
+  const readOnly = renderSignedIn(
+    "alice",
+    <ConnectionDot
+      artifactId="doc-1"
+      connection="connected"
+      pending={{ count: 2, kept: 0, readOnly: true, stored: true }}
+    />
+  );
+  const notice = screen.getByRole("link", {
+    name: "2 edits saved in this browser can't be sent: this document is read-only.",
+  });
+  expect(notice.getAttribute("href")).toBe("/unsent-edits/doc-1?waiting=read-only");
+  expect(screen.getByRole("status").contains(notice)).toBe(false);
+  expect(screen.queryByTestId("kept-edits-link")).toBeNull();
+  readOnly.view.unmount();
+});
+
+test("keptGroups keeps every row of a removed or deleted document, and of a read that said nothing only the signed-in login's own", () => {
+  const row = (
+    overrides: Partial<{ deletes: number; parked: boolean; login: string; seq: number }>
+  ) => ({
+    at: 1,
+    clientId: 1,
+    deletes: overrides.deletes,
+    document: undefined,
+    key: ["\u0001doc", 1, overrides.seq ?? 1] as [string, number, number],
+    login: overrides.login,
+    parked: overrides.parked ?? false,
+    seq: overrides.seq ?? 1,
+    update: new Uint8Array(),
+  });
+  const rows = [row({ deletes: 0 }), row({ parked: true }), row({ deletes: 2 })];
+  const reasons = (answer: DocumentAnswer, readOnly = false) =>
+    keptGroups(rows, answer, readOnly).map((group) => [group.reason, group.rows.length]);
+
+  expect(reasons({ kind: "removed" })).toEqual([["removed", 3]]);
+  expect(reasons({ kind: "deleted" })).toEqual([["deleted", 3]]);
+  expect(reasons({ kind: "unknown" })).toEqual([]);
+  expect(reasons({ deleteCount: 2, kind: "live" })).toEqual([
+    ["before-delete", 1],
+    ["parked", 1],
+  ]);
+  expect(reasons({ deleteCount: 2, kind: "live" }, true)).toEqual([
+    ["before-delete", 1],
+    ["parked", 1],
+    ["read-only", 1],
+  ]);
+
+  const own = row({ login: "alice", seq: 2 });
+  expect(
+    keptGroups([...rows, own], { kind: "unknown" }, false).map((group) => [
+      group.reason,
+      group.rows.map((each) => each.seq),
+    ])
+  ).toEqual([["unread", [2]]]);
+});
+
+test("a refused read of the document still shows the signed-in person's own rows, and hides a row that names no login", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" alice typed"]);
+  await savedOldFormChanges(artifactId, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " an old tab typed")
+  );
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(403, { code: "PROJECT_SCOPE", error: "this token does not cover project CORE" })
+  );
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />);
+
+    const panel = await screen.findByTestId("kept-edits");
+    expect(
+      within(panel).getByRole("heading", {
+        name: "Saved edits of a document this page could not read",
+      })
+    ).not.toBeNull();
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1));
+    expect(panel.textContent).toContain("“ alice typed”");
+    expect(panel.textContent).not.toContain("an old tab typed");
+    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    expect(held?.rows).toHaveLength(2);
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a Discard the browser refuses says so, and the entry stays", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" still here"]);
+  const refusing = spyOn(pendingStore, "discardPendingEdits").mockRejectedValue(
+    new DOMException("The quota has been exceeded.", "QuotaExceededError")
+  );
+  try {
+    renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    const panel = await screen.findByTestId("kept-edits");
+    await user.click(within(panel).getByRole("button", { name: "Discard" }));
+
+    expect((await within(panel).findByRole("alert")).textContent).toContain(
+      "These edits are still here: the browser refused to discard them."
+    );
+    expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
+    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    expect(held?.rows).toHaveLength(1);
+  } finally {
+    refusing.mockRestore();
+  }
+});
+
+test("a panel of another login draws nothing from the first login's answer while its own read is out", async () => {
+  const artifactId = documentId();
+  written.push(artifactId);
+  await savedOldFormChanges(artifactId, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " typed before the delete")
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "not named in this row" })
+  );
+  const drawn = (login: string) =>
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KeptEditsPanel artifactId={artifactId} login={login} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  try {
+    const forAlice = drawn("alice");
+    expect(
+      await screen.findByRole("heading", { name: "Saved before this document's last delete" })
+    ).not.toBeNull();
+    forAlice.unmount();
+
+    getArtifactText.mockImplementation(() => new Promise(() => {}));
+    drawn("bob");
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("kept-edits")).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
+  }
+});

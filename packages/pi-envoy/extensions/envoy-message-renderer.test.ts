@@ -1,0 +1,232 @@
+import { describe, expect, test } from "bun:test";
+import { renderInbound } from "@legion/envoy-client/delivery";
+import type { MessageRenderer, MessageRendererTheme } from "@legion/pi-shared/pi-types";
+import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
+
+const SESSION = "01a01111-2222-7333-4444-555555555555";
+const PEER = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+
+const GLYPHS = {
+  topLeft: "+",
+  topRight: "+",
+  bottomLeft: "+",
+  bottomRight: "+",
+  horizontal: "-",
+  vertical: "|",
+};
+
+const theme: MessageRendererTheme = {
+  fg: (_color, text) => text,
+  bold: (text) => text,
+  boxRound: GLYPHS,
+};
+
+function renderer(): MessageRenderer {
+  let registered: MessageRenderer | undefined;
+  registerEnvoyMessageRenderer({
+    registerMessageRenderer: (customType, render) => {
+      if (customType === "envoy-message") registered = render;
+    },
+  });
+  if (registered === undefined) throw new Error("envoy-message renderer was not registered");
+  return registered;
+}
+
+function textRows(content: string, expanded: boolean): string[] {
+  const component = renderer()({ customType: "envoy-message", content }, { expanded }, theme);
+  if (component === undefined) throw new Error("renderer returned no component");
+  const rows = component
+    .render(200)
+    .map((line) => Bun.stripANSI(line).replace(/^\|/, "").replace(/\|$/, "").trim());
+  const from = rows.indexOf("envoy:");
+  let to = rows.length;
+  while (to > from && (rows[to - 1] === "" || rows[to - 1]?.startsWith("+") === true)) to -= 1;
+  return rows.slice(from, to);
+}
+
+function trimmed(lines: readonly string[]): string[] {
+  return lines.map((line) => line.trim());
+}
+
+function card(fields: Record<string, unknown>): string {
+  return renderInbound(
+    JSON.stringify({
+      event_id: "event-1",
+      source: "agent",
+      source_event_id: "agent.event-1",
+      topic: `notifications.agent.${SESSION}`,
+      dedupe_key: "agent.event-1",
+      issued_at: Date.parse("2026-11-22T13:30:50Z"),
+      payload_summary: "message",
+      trace_id: "trace-1",
+      ...fields,
+    }),
+    SESSION
+  ).content;
+}
+
+function dispatchMessage(body: string): string {
+  const actor = { id: "alice", kind: "user" };
+  return card({
+    source: "dispatch",
+    dedupe_key: "send-1",
+    payload: JSON.stringify({
+      event: {
+        actor,
+        issue_key: null,
+        payload: {
+          author: actor,
+          body,
+          created_at: "2026-11-22T13:30:50Z",
+          deliveries: [],
+          id: "9d4bfad6-0000-4000-8000-000000000000",
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+        type: "message.created",
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+    payload_summary: body,
+  });
+}
+
+function roleHolderMessage(payload: string): string {
+  return card({
+    source_session: PEER,
+    sender: { session_id: PEER, title: "Reviewer", roles: ["legion-reviewer"] },
+    payload,
+  });
+}
+
+describe("a collapsed envoy-message card", () => {
+  test("shows the text of a message sent through Dispatch's message route", () => {
+    const body = "Reply with the single word fromweb and nothing else.";
+    const lines = dispatchMessage(body).split("\n");
+    const at = lines.indexOf(`      body: ${body}`);
+    expect(at).toBeGreaterThan(12);
+
+    expect(textRows(lines.join("\n"), false)).toEqual([
+      ...trimmed(lines.slice(0, 12)),
+      "…",
+      `body: ${body}`,
+      ...(at < lines.length - 1 ? ["…"] : []),
+    ]);
+  });
+
+  test("shows the text of an agent's message whose sender holds a role", () => {
+    const lines = roleHolderMessage("The review is done: two findings.").split("\n");
+    const at = lines.indexOf('  message: "The review is done: two findings."');
+    expect(at).toBeGreaterThan(12);
+
+    expect(textRows(lines.join("\n"), false)).toEqual([
+      ...trimmed(lines.slice(0, 12)),
+      "…",
+      'message: "The review is done: two findings."',
+      ...(at < lines.length - 1 ? ["…"] : []),
+    ]);
+  });
+
+  test("shows a body on the first row below the fold without an ellipsis", () => {
+    const lines = [
+      "envoy:",
+      ...Array.from({ length: 11 }, (_, index) => `  field${index}: value${index}`),
+      "  message: Both findings are fixed.",
+    ];
+    expect(textRows(lines.join("\n"), false)).toEqual(trimmed(lines));
+  });
+
+  test("folds a long card that carries no words of a sender at the fold alone", () => {
+    const lines = roleHolderMessage(JSON.stringify({ step: 3, done: false })).split("\n");
+    expect(lines.length).toBeGreaterThan(12);
+
+    expect(textRows(lines.join("\n"), false)).toEqual([...trimmed(lines.slice(0, 12)), "…"]);
+  });
+
+  test("shows a short collapsed card whole", () => {
+    const short = card({ source_session: PEER, payload_summary: "Status only." });
+    expect(short.split("\n").length).toBeLessThanOrEqual(12);
+    expect(textRows(short, false)).toEqual(trimmed(short.split("\n")));
+  });
+
+  test("shows a long expanded card whole", () => {
+    const long = dispatchMessage("Ship it?");
+    expect(long.split("\n").length).toBeGreaterThan(12);
+    expect(textRows(long, true)).toEqual(trimmed(long.split("\n")));
+  });
+});
+
+describe("an envoy-message card's rows", () => {
+  function rows(content: string, width: number, host = theme): readonly string[] {
+    const card = renderer()({ customType: "envoy-message", content }, { expanded: true }, host);
+    if (card === undefined) throw new Error("renderer returned no card");
+    return card.render(width);
+  }
+
+  function boxed(text: string, inner: number): string {
+    return `|${` ${text}`.padEnd(inner)}|`;
+  }
+
+  test.each([
+    ["the fork", theme],
+    ["upstream", { fg: theme.fg, bold: theme.bold, symbols: { box: GLYPHS } }],
+  ] as const)("draws a bordered card with the theme from %s", (_, host) => {
+    const expected = [
+      `+${"-".repeat(28)}+`,
+      boxed("", 28),
+      boxed("envoy-message", 28),
+      boxed("", 28),
+      boxed("envoy:", 28),
+      boxed("  summary: hi", 28),
+      boxed("", 28),
+      `+${"-".repeat(28)}+`,
+    ];
+    expect(rows("envoy:\n  summary: hi", 30, host)).toEqual(expected);
+  });
+
+  test.each([5, 7, 12, 40])("wraps wide text within a %i-column card", (width) => {
+    const content = `${"a".repeat(50)} 漢字漢字漢字漢字漢字漢字 short words`;
+    const drawn = rows(content, width);
+    expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+    const text = drawn
+      .slice(1, -1)
+      .map((row) => row.slice(1, -1))
+      .join("");
+    expect(text.replaceAll(" ", "")).toBe(`envoy-message${content.replaceAll(" ", "")}`);
+  });
+
+  test("keeps spaces inside an unwrapped line", () => {
+    expect(rows("two short words", 200)).toContain(boxed("two short words", 198));
+  });
+
+  test.each([1, 2, 3, 4])("fits content without a border at %i columns", (width) => {
+    const drawn = rows("one two three", width);
+    expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+    expect(drawn.join("").replaceAll(" ", "")).toBe("envoy-messageonetwothree");
+  });
+
+  test("start an indented word that fits no row after its indent on the first row, with no blank row before it", () => {
+    expect(rows("    abcdefgh", 14).slice(5, 7)).toEqual([boxed("abcdefgh", 12), boxed("", 12)]);
+  });
+
+  test("are no card at all on a theme with neither host's box glyphs, so the host draws its own", () => {
+    const bare = { fg: theme.fg, bold: theme.bold } as unknown as MessageRendererTheme;
+    expect(
+      renderer()({ customType: "envoy-message", content: "hi" }, { expanded: true }, bare)
+    ).toBe(undefined);
+  });
+
+  test("break a line at its spaces", () => {
+    expect(rows("one two three", 12).slice(5, 7)).toEqual([
+      boxed("one two", 10),
+      boxed("three", 10),
+    ]);
+  });
+
+  test("show terminal escapes and control characters as nothing, and a tab as three spaces", () => {
+    expect(rows("envoy:\n  message: \x1b[31mred\x1b[0m\tdone\x07", 30)[5]).toBe(
+      boxed("  message: red   done", 28)
+    );
+  });
+});

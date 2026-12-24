@@ -1,0 +1,23 @@
+package record
+
+import "github.com/sjawhar/legion/daemon/internal/dispatch"
+
+type ForwardRead struct {
+	ForwardMergeRead
+	Answer *dispatch.ForwardMergeAnswer `json:"answer,omitempty"`
+	Clean  bool                         `json:"clean,omitempty"`
+}
+
+type ForwardMergeRead struct {
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation"`
+	Task       string `json:"task"`
+	Repo       string `json:"repo"`
+	Number     int    `json:"number"`
+	BaseBranch string `json:"baseBranch"`
+	From       string `json:"from"`
+	Head       string `json:"head"`
+	Carry      bool   `json:"carry,omitempty"`
+}
+
+func (ForwardMergeRead) OutboxKind() OutboxKind { return OutboxKindForwardMergeRead }

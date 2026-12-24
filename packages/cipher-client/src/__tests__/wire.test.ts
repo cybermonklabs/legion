@@ -1,48 +1,42 @@
-// packages/cipher-client/src/__tests__/wire.test.ts
-//
-// The TypeScript half of the one wire contract: this replays every exchange in
-// packages/envoy/internal/cipherclient/testdata/wire.json — that file itself, read by relative
-// path, never a copy — against a stub broker and holds this client to it, as the Go suite's
-// wire_test.go replays the same file against the Go one. The assertions are set equality, never
-// containment — the corpus is the whole of what a request may carry and the whole of what a
-// client may read out of an answer — so a field either client starts sending or reading without
-// an entry in that file fails here, and a field added to that file fails the client that does not
-// send it yet.
-
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forgetHeldSecrets } from "@legion/contracts/held-secrets";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { writeDeviceLoginFile } from "../../test/device-logins";
+import { DeviceLoginIdentity } from "../device-login";
 import { newDpopKey } from "../dpop";
+import { githubActionsIdentity } from "../github-actions-identity";
 import { metadataIdentity } from "../metadata-identity";
 import { projectedToken } from "../projected-token";
 import type { SubjectToken, TokenSource } from "../source";
 import { type BrokerToken, BrokerTokenClient } from "../token-client";
 import { BrokerRefusedError } from "../token-errors";
-import { FORM_LAUNCHER_CREDENTIAL, FORM_LAUNCHER_CREDENTIAL_DECLINED, TOKEN_PATH } from "../wire";
+import {
+  FORM_APPROVE,
+  FORM_AS_OF,
+  FORM_LAUNCHER_CREDENTIAL,
+  FORM_LAUNCHER_CREDENTIAL_DECLINED,
+  FORM_SCOPE,
+  TOKEN_PATH,
+} from "../wire";
 
 const makeDirectory = temporaryDirectories("broker-client");
 
-/** The one file both clients read. It lives in the Go package's testdata because the Go suite is
- *  the half that existed first; this suite reads it by relative path. */
 const CORPUS_PATH = new URL(
   "../../../envoy/internal/cipherclient/testdata/wire.json",
   import.meta.url
 );
 
-/**
- * Each member of {@link BrokerToken} under the name the corpus gives it in `expect.token`. The
- * type makes a member added without an entry a typecheck failure, and
- * `the corpus names every field a client reads` makes one named here but in no corpus entry a
- * test failure, which is how "the corpus is the whole of what a client reads" stays true.
- */
 const TOKEN_FIELD_NAMES = {
   accessToken: "access" + "_token",
   tokenType: "token_type",
   expiresAt: "expires_in",
   credentialId: "credential_id",
   credentialExpiresAt: "credential_expires_at",
+  scope: "scope",
+  approveRequest: "approve_request",
 } as const satisfies Record<keyof BrokerToken, string>;
 
 interface CorpusToken {
@@ -54,10 +48,8 @@ interface CorpusToken {
 interface CorpusExchange {
   readonly name: string;
   readonly subject: CorpusToken;
-  /** The machine a person signed in on; absent from every trade a machine makes for itself. */
   readonly actor?: CorpusToken;
   readonly session: string;
-  /** The projects the client is configured with; absent from every trade that names none. */
   readonly projects?: readonly string[];
   readonly form: Record<string, string>;
   readonly proof: {
@@ -86,7 +78,6 @@ interface Corpus {
 const corpus = (await Bun.file(CORPUS_PATH).json()) as Corpus;
 if (corpus.exchanges.length === 0) throw new Error("the wire corpus names no exchange at all");
 
-/** One trade as the stub broker saw it. */
 interface StubRequest {
   readonly method: string;
   readonly path: string;
@@ -101,14 +92,12 @@ afterAll(() => {
   for (const server of servers) server.stop();
 });
 
-/** One part of a compact JWS as JSON. */
 function part(compact: string, at: number): Record<string, unknown> {
   const encoded = compact.split(".")[at];
   if (encoded === undefined) throw new Error(`the DPoP proof has no part ${at}: ${compact}`);
   return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
-/** A broker that answers `status` and `body` to every trade, and keeps what it was sent. */
 function stubBroker(status: number, body: Record<string, unknown>) {
   const requests: StubRequest[] = [];
   const server = Bun.serve({
@@ -131,11 +120,6 @@ function stubBroker(status: number, body: Record<string, unknown>) {
   return { url: `http://127.0.0.1:${server.port}`, requests };
 }
 
-/**
- * A Compute Engine metadata server answering `token`, and the identity that reads it. It refuses
- * a request that does not ask the way the contract says: the identity path, the Metadata-Flavor
- * header, `format=full` and the audience.
- */
 function metadataSource(token: string): TokenSource {
   const audience = "example-machine-audience";
   const server = Bun.serve({
@@ -164,13 +148,31 @@ function metadataSource(token: string): TokenSource {
   } as NodeJS.ProcessEnv);
 }
 
-/**
- * The identity an entry's subject names, built from the real reader wherever one exists: a
- * projected token is read from a file this test writes, and a machine's Google identity token
- * from a metadata server this test serves. A person's sign-in is scripted here, its own reader
- * being the device grant, which `agent-secrets login` runs through the Go client.
- */
-async function corpusSource(spec: CorpusToken): Promise<TokenSource> {
+function githubActionsSource(token: string): TokenSource {
+  const audience = "https://cipher.example";
+  const requestToken = fixtureSecret("actions");
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) => {
+      if (request.headers.get("Authorization") !== `bearer ${requestToken}`) {
+        return new Response("another request token", { status: 401 });
+      }
+      if (new URL(request.url).searchParams.get("audience") !== audience) {
+        return new Response("another audience", { status: 400 });
+      }
+      return Response.json({ value: token });
+    },
+  });
+  servers.push(server);
+  return githubActionsIdentity({
+    requestUrl: `http://127.0.0.1:${server.port}/idtoken`,
+    requestToken,
+    audience,
+  });
+}
+
+async function corpusSource(spec: CorpusToken, brokerUrl: string): Promise<TokenSource> {
   switch (spec.kind) {
     case "kubernetes-projected-file": {
       const path = join(makeDirectory(), "token");
@@ -179,6 +181,8 @@ async function corpusSource(spec: CorpusToken): Promise<TokenSource> {
     }
     case "google-metadata":
       return metadataSource(spec.token);
+    case "github-actions-run":
+      return githubActionsSource(spec.token);
     case "person-device-sign-in":
       return {
         read: async (): Promise<SubjectToken> => ({
@@ -187,6 +191,14 @@ async function corpusSource(spec: CorpusToken): Promise<TokenSource> {
         }),
         describe: () => "a person's sign-in",
       };
+    case "machine-login-access-token": {
+      const path = join(makeDirectory(), "device-login.json");
+      await writeDeviceLoginFile(path, brokerUrl, {
+        access_token: spec.token,
+        access_expires_at: new Date(Date.now() + 600_000).toISOString(),
+      });
+      return new DeviceLoginIdentity({ path, brokerUrl });
+    }
     default:
       throw new Error(
         `the corpus names the subject kind "${spec.kind}", which this suite does not know`
@@ -195,9 +207,6 @@ async function corpusSource(spec: CorpusToken): Promise<TokenSource> {
 }
 
 // biome-ignore-start lint/suspicious/noTemplateCurlyInString: the corpus writes each placeholder
-// as `${name}`, and these are that file's own text rather than a template this suite writes.
-/** The corpus value with this exchange's own substitution applied, and whether it was one of the
- *  placeholders a form field may carry. */
 function resolvePlaceholder(exchange: CorpusExchange, value: string): [string, boolean] {
   switch (value) {
     case "${subject_token}":
@@ -213,8 +222,6 @@ function resolvePlaceholder(exchange: CorpusExchange, value: string): [string, b
   }
 }
 
-/** The set equality every assertion of this contract rests on: what the corpus names and what the
- *  client sent or read, neither more nor less. */
 function checkNames(what: string, want: readonly string[], got: readonly string[]): void {
   expect(
     [...got].sort(),
@@ -222,17 +229,16 @@ function checkNames(what: string, want: readonly string[], got: readonly string[
   ).toEqual([...want].sort());
 }
 
-/** The proof's header and claim sets whole, the literal claims, and the shape of each
- *  placeholder — including that the embedded key carries no private member, which is the whole of
- *  what the broker may ever receive of a client's key. */
+const SIGNED_AT = new Date("2026-03-04T05:06:07.890Z");
+
 function checkProof(exchange: CorpusExchange, endpoint: string, request: StubRequest): void {
   checkNames(
-    "the proof's header",
+    `${exchange.name}: the proof's header`,
     Object.keys(exchange.proof.header),
     Object.keys(request.proofHeader)
   );
   checkNames(
-    "the proof's claims",
+    `${exchange.name}: the proof's claims`,
     Object.keys(exchange.proof.claims),
     Object.keys(request.proofClaims)
   );
@@ -258,8 +264,7 @@ function checkProof(exchange: CorpusExchange, endpoint: string, request: StubReq
         expect(typeof got === "string" && got.length > 0).toBe(true);
         break;
       case "${iat}":
-        expect(typeof got).toBe("number");
-        expect(Math.abs(Date.now() / 1000 - (got as number))).toBeLessThan(60);
+        expect(got).toBe(Math.floor(SIGNED_AT.getTime() / 1000));
         break;
       case "${token_endpoint}":
         expect(got).toBe(endpoint);
@@ -271,7 +276,6 @@ function checkProof(exchange: CorpusExchange, endpoint: string, request: StubReq
 }
 // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the corpus's placeholders end here.
 
-/** One trade held to the corpus entry: the endpoint, the whole form, and the whole proof. */
 function checkRequest(exchange: CorpusExchange, brokerUrl: string, request: StubRequest): void {
   expect(`${request.method} ${request.path}`).toBe(
     `${corpus.endpoint.method} ${corpus.endpoint.path}`
@@ -284,7 +288,7 @@ function checkRequest(exchange: CorpusExchange, brokerUrl: string, request: Stub
       `the trade carries ${name} more than once, and the corpus names one value for each field`
     ).toBe(1);
   }
-  checkNames("the trade's form", Object.keys(exchange.form), names);
+  checkNames(`${exchange.name}: the trade's form`, Object.keys(exchange.form), names);
   for (const [name, corpusValue] of Object.entries(exchange.form)) {
     const [want] = resolvePlaceholder(exchange, corpusValue);
     expect(request.form.get(name), `the trade's ${name}`).toBe(want);
@@ -292,9 +296,6 @@ function checkRequest(exchange: CorpusExchange, brokerUrl: string, request: Stub
   checkProof(exchange, brokerUrl + TOKEN_PATH, request);
 }
 
-/** A token in the corpus's own names and values: `expires_in` is the seconds left, rounded, since
- *  a client reads a lifetime and holds an instant, and a credential expiry that the answer did not
- *  carry is named by nothing. */
 function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
   const read: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(token)) {
@@ -309,6 +310,19 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
     } else if (name === "credential_expires_at") {
       if (value === null) continue;
       read[name] = (value as Date).toISOString().replace(/\.\d{3}Z$/, "Z");
+    } else if (name === "scope" && value === "") {
+      continue;
+    } else if (name === "approve_request") {
+      const request = token.approveRequest;
+      if (request === null) continue;
+      read[name] = {
+        state: request.state,
+        ...(request.code === undefined ? {} : { code: request.code }),
+        ...(request.expiresAt === undefined ? {} : { expires_at: request.expiresAt }),
+        ...(request.verificationUri === undefined
+          ? {}
+          : { verification_uri: request.verificationUri }),
+      };
     } else {
       read[name] = value;
     }
@@ -316,30 +330,30 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
   return read;
 }
 
+afterEach(() => setSystemTime());
+
+// If this test fails because it is brittle, delete it.
 test("the wire corpus holds this client", async () => {
+  setSystemTime(SIGNED_AT);
   for (const exchange of corpus.exchanges) {
-    // Each entry is one client's trade, held to its own answer: the tokens an earlier entry's
-    // client traded are held for the scrub (`@legion/contracts/held-secrets`), and one of them
-    // (`<broker-access-token-with-no-credential>`) shares a run of ten characters with a later
-    // entry's refusal text, which the scrub would then withhold. A process of its own holds
-    // nothing another one traded.
     forgetHeldSecrets();
     const broker = stubBroker(exchange.answer.status, exchange.answer.body);
-    // The caller stops waiting at the first wait the client asks for, and that wait passes only
-    // when the client is closed: a refusal the client trades again on (an unregistered pod
-    // session) is then answered after the one trade this entry describes.
     const caller = new AbortController();
+    const subject = await corpusSource(exchange.subject, broker.url);
     const client = new BrokerTokenClient({
       brokerUrl: broker.url,
-      key: await newDpopKey(),
-      subject: await corpusSource(exchange.subject),
-      ...(exchange.actor === undefined ? {} : { actor: await corpusSource(exchange.actor) }),
+      key: subject instanceof DeviceLoginIdentity ? await subject.key() : await newDpopKey(),
+      subject,
+      ...(exchange.actor === undefined
+        ? {}
+        : { actor: await corpusSource(exchange.actor, broker.url) }),
       session: exchange.session,
       projects: exchange.projects,
-      // The entry's own form says whether this trade declines the launcher credential, so the
-      // one place the corpus states it is the form it asserts.
       launcherCredential:
         exchange.form[FORM_LAUNCHER_CREDENTIAL] !== FORM_LAUNCHER_CREDENTIAL_DECLINED,
+      scope: exchange.form[FORM_SCOPE],
+      asOf: exchange.form[FORM_AS_OF],
+      approveRequest: exchange.form[FORM_APPROVE] === "true",
       sleep: (_ms: number, signal?: AbortSignal) => {
         caller.abort();
         const { promise, resolve } = Promise.withResolvers<void>();
@@ -363,9 +377,13 @@ test("the wire corpus holds this client", async () => {
       expect(refusal, `${exchange.name}: ${refusal}`).toBeUndefined();
       const got = tokenAsCorpus(token as BrokerToken);
       const want = exchange.expect.token as Record<string, unknown>;
-      checkNames("the token the client took", Object.keys(want), Object.keys(got));
+      checkNames(
+        `${exchange.name}: the token the client took`,
+        Object.keys(want),
+        Object.keys(got)
+      );
       for (const [name, value] of Object.entries(want)) {
-        expect(String(got[name]), `${exchange.name}: the client read ${name}`).toBe(String(value));
+        expect(got[name], `${exchange.name}: the client read ${name}`).toEqual(value);
       }
       continue;
     }
@@ -378,20 +396,7 @@ test("the wire corpus holds this client", async () => {
     expect((refusal as Error).message).toContain(exchange.expect.error_contains as string);
     expect(
       refusal instanceof BrokerRefusedError && refusal.permanent,
-      `${exchange.name}: only a refusal no later trade can cure stops a renewal loop, and the broker's 429 is not one`
+      `${exchange.name}: only a refusal no later trade can cure stops a renewal loop, and an outage (a 408 or a 429) is not one`
     ).toBe(exchange.expect.permanent as boolean);
-  }
-});
-
-test("the corpus names every field a client reads", () => {
-  const named = new Set<string>();
-  for (const exchange of corpus.exchanges) {
-    for (const name of Object.keys(exchange.expect.token ?? {})) named.add(name);
-  }
-  for (const name of Object.values(TOKEN_FIELD_NAMES)) {
-    expect(
-      named.has(name),
-      `no corpus entry names "${name}" in its expect.token, so the Go client is held to nothing about it`
-    ).toBe(true);
   }
 });

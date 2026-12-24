@@ -1,33 +1,32 @@
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
-import { useMemo } from "react";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
-import { LabelPill, StatusPill } from "../../components/Pill";
-import { issueProject } from "../../lib/issue-key";
+import { StatusPill } from "../../components/Pill";
+import { TruncatedText } from "../../components/TruncatedText";
+import type { LayoutColumns } from "../../components/table-layout";
+import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
+import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
-  checkboxAccent,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
-import { priorityPath } from "../priorities/priority-routes";
+import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
-import { ReferenceLink } from "../refs/ReferenceLink";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import type { IssueListing } from "./issues-table-data";
-import type { LayoutColumns } from "./issues-table-layout";
 import {
   COLUMN_MIN,
   COLUMNS,
@@ -39,32 +38,38 @@ import {
   type Item,
   matchesFilters,
 } from "./issues-table-model";
+import { LabelsGroup } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
 declare module "@tanstack/react-table" {
   interface ColumnMeta<TData extends RowData, TValue> {
-    /** A facet value as the reader sees it. */
     show?: (value: string) => string;
-    /** The facet values in the order the filter lists them; by count when absent. */
     order?: readonly string[];
-    /** The values the filter offers whatever the loaded rows hold. */
     always?: readonly string[];
-    /** Filter by typed text instead of picking values: for a column of free text. */
     text?: boolean;
-    /** The types for the declaration's own parameters, which it does not otherwise use. */
+    numeric?: boolean;
+    wrap?: boolean;
     value?: [TData, TValue];
   }
+}
+
+export const AllInContext = createContext(true);
+
+function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
+  const allIn = useContext(AllInContext);
+  return !allIn || place === undefined ? null : (
+    <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
+      #{place}
+    </span>
+  );
 }
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
-/** How each column renders and sorts, for the reader `userState` describes. Keyed by the
- *  registry's own ids, so a typo or a column with no rendering fails to compile. Everything
- *  else about a column — whether it filters, what a row files under, what it groups by, how
- *  wide it starts and how narrow it may go — comes from `COLUMNS` in the model, so the two
- *  never disagree. */
 const renderings = (
-  userState: UserState | undefined
+  userState: UserState | undefined,
+  onMark: (key: string) => void,
+  wrapTitles: boolean
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -81,7 +86,10 @@ const renderings = (
         aria-label={`Select ${row.original.issue.key}`}
         checked={row.getIsSelected()}
         className={checkboxAccent}
-        onChange={row.getToggleSelectedHandler()}
+        onChange={(event) => {
+          if (event.target.checked) onMark(row.id);
+          row.toggleSelected(event.target.checked);
+        }}
         type="checkbox"
       />
     ),
@@ -89,14 +97,14 @@ const renderings = (
   },
   priority: {
     header: "Priority",
-    accessorFn: (item) => item.issue.priority ?? undefined,
+    accessorFn: (item) => issuePriority(item.issue).level ?? undefined,
     sortUndefined: "last",
     sortDescFirst: false,
     cell: ({ row }) => (
       <PriorityControl
         disabled={row.original.issue.status === "done"}
         issueKey={row.original.issue.key}
-        priority={issuePriority(row.original.issue.priority)}
+        priority={issuePriority(row.original.issue)}
       />
     ),
   },
@@ -105,37 +113,38 @@ const renderings = (
     accessorFn: (item) => item.queue,
     sortUndefined: "last",
     sortDescFirst: false,
-    cell: ({ getValue }) => {
-      const place = getValue<number | undefined>();
-      return place === undefined ? null : (
-        <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
-          #{place}
-        </span>
-      );
-    },
+    cell: ({ getValue }) => <QueuePlace place={getValue<number | undefined>()} />,
   },
   key: {
     header: "Key",
     accessorFn: (item) => item.issue.key,
     sortingFn: (a, b) =>
-      Number(a.original.issue.key.split("-")[1]) - Number(b.original.issue.key.split("-")[1]),
-    cell: ({ row }) => (
-      <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
-        <Link
-          className={`${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: row.original.issue.key, kind: "issue" })}
-          {...referenceTriggerProps({ key: row.original.issue.key, kind: "issue" })}
-        >
-          {row.original.issue.key}
-        </Link>
-        {issueIsUnread(
-          row.original.issue,
-          userState?.[row.original.issue.key]?.last_read_seq ?? 0
-        ) ? (
-          <UnreadDot />
-        ) : null}
-      </span>
-    ),
+      Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
+    cell: ({ row }) => {
+      const key = row.original.issue.key;
+      const number = issueNumber(key);
+      return (
+        <span className="flex flex-wrap items-center gap-1 font-semibold">
+          <Link
+            aria-label={key}
+            className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            to={buildIssuePath({ key, kind: "issue" })}
+            {...referenceTriggerProps({ key, kind: "issue" })}
+          >
+            {issueProject(key)}
+            {number === "" ? null : (
+              <>
+                -<wbr />
+                {number}
+              </>
+            )}
+          </Link>
+          {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
+            <UnreadDot />
+          ) : null}
+        </span>
+      );
+    },
   },
   title: {
     header: "Title",
@@ -149,7 +158,10 @@ const renderings = (
           to={buildIssuePath({ key: row.original.issue.key, kind: "issue" })}
           {...referenceTriggerProps({ key: row.original.issue.key, kind: "issue" })}
         >
-          <span className={`line-clamp-2 min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}>
+          <span
+            className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}
+            title={wrapTitles ? row.original.issue.title : undefined}
+          >
             {row.original.issue.title}
           </span>
         </Link>
@@ -178,7 +190,18 @@ const renderings = (
     sortingFn: (a, b) =>
       issueStatuses.indexOf(a.original.issue.status as IssueStatus) -
       issueStatuses.indexOf(b.original.issue.status as IssueStatus),
-    cell: ({ getValue }) => <StatusPill>{statusLabel(getValue<IssueStatus>())}</StatusPill>,
+    cell: ({ getValue }) => {
+      const label = statusLabel(getValue<IssueStatus>());
+      return (
+        <span className="flex min-w-0 [&>span]:min-w-0 [&>span]:max-w-full">
+          <StatusPill>
+            <TruncatedText className="min-w-0" title={label}>
+              {label}
+            </TruncatedText>
+          </StatusPill>
+        </span>
+      );
+    },
   },
   epic: {
     header: "Epic",
@@ -198,11 +221,6 @@ const renderings = (
     header: "Created by",
     accessorFn: (item) => item.author,
     cell: ({ row }) => {
-      // A server of the release before the one that added `created_by` sends none, so the cell
-      // asks `createdBy`: an absent creator reads as the unknown one rather than reaching
-      // `AgentName` as undefined, which would throw and take the whole table with it. Without
-      // it, `IssuesTable.test.tsx`'s "a row a server sends without created_by or created_at
-      // renders, with no author and no time" fails in `AgentName`.
       const actor = createdBy(row.original.issue);
       return actor === null ? (
         <span className={textSecondaryOnCanvas}>Unknown</span>
@@ -215,17 +233,19 @@ const renderings = (
     header: "Labels",
     accessorFn: (item) => (item.issue.labels ?? []).join(", "),
     cell: ({ row }) => (
-      <span className="flex flex-wrap gap-1">
-        {(row.original.issue.labels ?? []).map((label) => (
-          <LabelPill key={label}>{label}</LabelPill>
-        ))}
-      </span>
+      <LabelsGroup className="flex min-w-0 flex-wrap gap-1" issue={row.original.issue} />
     ),
   },
   claim: {
     header: "Claimed by",
     accessorFn: (item) => item.claimedBy,
-    cell: ({ row }) => <ClaimChip claim={row.original.issue.claim} />,
+    cell: ({ row }) => (
+      <ClaimChip
+        claim={row.original.issue.claim}
+        wraps={wrapTitles}
+        liveness={row.original.issue.claim_liveness ?? undefined}
+      />
+    ),
   },
   asks: {
     header: "Open asks",
@@ -237,18 +257,10 @@ const renderings = (
   created: {
     header: "Created",
     accessorFn: (item) => createdAt(item.issue),
-    // A server of the release before the one that added `created_at` sends none, and the table
-    // sorts such a row last in either direction: TanStack orders an undefined accessor value
-    // before it calls `sortingFn` and then reverses that for a descending sort, so a sorting
-    // function alone would put those rows first under `?sort=-created`. `priority` and `queue`
-    // say the same thing the same way. What `compareTimestamps` then compares is always a time
-    // it can parse. `IssuesTable.test.tsx` sorts a row without a time in both directions.
     sortUndefined: "last",
     sortingFn: (a, b) =>
       compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),
     cell: ({ row }) => {
-      // The cell is empty for a row that server sent, which carries no time to show, which the
-      // same row of `IssuesTable.test.tsx` reads.
       const at = createdAt(row.original.issue);
       return at === undefined ? null : (
         <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
@@ -269,50 +281,24 @@ const renderings = (
   },
 });
 
-/** The columns only some listings have a use for: which project a row is in, which priorities
- *  it advances, when it was moved into backlog or icebox and by whom, and why. A table has each
- *  only where its listing gives the cell something true to say (`listingColumns`). */
-export type ListingColumnId = "project" | "advances" | "moved" | "reason";
+export type ListingColumnId = "project" | "advances" | "moved";
 
-/**
- * The listing columns a table of `listing` has, `titled` when its caller gives each priority's
- * title:
- *
- * - Project, on a listing of no project (an `advances` listing, the work of every project); a
- *   project's own table would name that one project on every row.
- * - Advances, where the titles are given: a title is the only name a reader knows a priority by,
- *   and without them the column could name each priority only by its id.
- * - Moved there, on a listing that asks for the move (`moved`): no other listing is answered with
- *   one, so its every cell would be empty, whatever the record holds.
- * - Reason, on that same listing and no other: why the work was moved there. Nothing records a
- *   reason yet, and every cell says so, naming the work that records one (R6).
- */
 export function listingColumns(listing: IssueListing, titled: boolean): ListingColumnId[] {
   const scoped = "advances" in listing;
   return [
     ...(scoped ? (["project"] as const) : []),
     ...(titled ? (["advances"] as const) : []),
-    ...(scoped && listing.moved === true ? (["moved", "reason"] as const) : []),
+    ...(scoped && listing.moved === true ? (["moved"] as const) : []),
   ];
 }
 
-/** The work that records why an issue was moved into backlog or icebox. Until it lands no move
- *  carries a reason, and the Reason cell names it. */
-const MOVE_REASON_WORK = "dispatch://INFRA-2934";
+type PriorityOf = (id: string) => { place: number | undefined; title: string | undefined };
 
-/**
- * The four listing columns. They name what R6 asks each fault row to name, and none of them
- * sorts, filters or groups - deliberately: the table's view in the address reads only the
- * columns `features/project/issues-table-model.ts` registers (`readUrl` drops any other id), and
- * these are the cells' own, kept out of that registry. Every registered column still sorts,
- * filters and groups on every table that shows these beside it. A table has only the ones its
- * listing gives a use (`listingColumns`).
- */
 const LISTING_COLUMNS: readonly {
   readonly id: ListingColumnId;
   readonly size: number;
   readonly min: number;
-  readonly rendering: (titleOf: (id: string) => string) => Partial<ColumnDef<Item>>;
+  readonly rendering: (priorityOf: PriorityOf) => Partial<ColumnDef<Item>>;
 }[] = [
   {
     id: "project",
@@ -328,17 +314,16 @@ const LISTING_COLUMNS: readonly {
   },
   {
     id: "advances",
-    size: 220,
-    min: 140,
-    rendering: (titleOf) => ({
+    size: 200,
+    min: 160,
+    rendering: (priorityOf) => ({
       header: "Advances",
-      accessorFn: (item) => (item.issue.advances ?? []).map(({ id }) => titleOf(id)).join(", "),
+      accessorFn: (item) =>
+        (item.issue.advances ?? []).map(({ id }) => priorityOf(id).title ?? id).join(", "),
       cell: ({ row }) => (
-        <span className="flex flex-wrap gap-x-2">
-          {(row.original.issue.advances ?? []).map(({ id }) => (
-            <Link className={`${linkText} ${linkHoverText}`} key={id} to={priorityPath(id)}>
-              {titleOf(id)}
-            </Link>
+        <span className="flex flex-col gap-1">
+          {(row.original.issue.advances ?? []).map(({ id, inherited }) => (
+            <PriorityChip id={id} inherited={inherited} key={id} titled {...priorityOf(id)} />
           ))}
         </span>
       ),
@@ -351,9 +336,6 @@ const LISTING_COLUMNS: readonly {
     rendering: () => ({
       header: "Moved there",
       accessorFn: (item) => item.issue.moved_at ?? "",
-      // A row the listing answered with no move - it stands outside backlog and icebox, or the
-      // issue's events do not reach back to the move - draws an empty cell: absent is absent,
-      // and no cell claims a record is missing.
       cell: ({ row }) => {
         const { moved_at: at, moved_by: by } = row.original.issue;
         return at === undefined ? null : (
@@ -365,66 +347,78 @@ const LISTING_COLUMNS: readonly {
       },
     }),
   },
-  {
-    id: "reason",
-    size: 240,
-    min: 140,
-    rendering: () => ({
-      header: "Reason",
-      accessorFn: () => "",
-      // The same words on every row, since no move carries a reason yet: the cell says the
-      // record is missing rather than drawing an empty cell a reader could take for no reason.
-      cell: () => (
-        <span className={textSecondaryOnCanvas}>
-          Not recorded until <ReferenceLink reference={MOVE_REASON_WORK} />
-        </span>
-      ),
-    }),
-  },
 ];
 
-/** The columns a caller may name among those its table opens with shown: the listing columns,
- *  and Updated, which a project's table opens with hidden and a fault list opens with shown,
- *  since R6 asks every fault row to name how long it has stood. */
-export type ShownColumnId = ListingColumnId | "updated";
+export type IssueTableColumnId = ColumnId | ListingColumnId;
 
-/** Each layout `issueTableLayout` built, by its columns and the ones it opens with shown. */
+export type IssueTableColumnWidth =
+  | { readonly size: number; readonly min: number; readonly leaves?: number }
+  | { readonly fit: true; readonly most?: number; readonly leaves?: number };
+
+export type IssueTableWidths = Readonly<Partial<Record<IssueTableColumnId, IssueTableColumnWidth>>>;
+
+export const ROW_ACTIONS_WIDTH = 104;
+
+const ALWAYS_SHOWN: ColumnId = "select";
+
 const layouts = new Map<string, LayoutColumns>();
 
-/**
- * The layout of an issues table with the listing columns `columns` (`listingColumns`) that opens
- * with `shown` shown: the registry's own (`ISSUE_TABLE_COLUMNS`), with those listing columns at
- * their widths, and every column the registry opens hidden or a listing column not in `shown`
- * hidden until the reader shows it. A project's table has none of them and names none; each
- * fault list of the priorities page names its own. Built once for each pair and kept, since the
- * stored layout is read again whenever this object changes (`useTableLayout`).
- */
 export function issueTableLayout(
   columns: readonly ListingColumnId[],
-  shown: readonly ShownColumnId[] = []
+  opens?: readonly IssueTableColumnId[],
+  widths: IssueTableWidths = {},
+  actions = ROW_ACTIONS_WIDTH,
+  pins?: readonly IssueTableColumnId[]
 ): LayoutColumns {
-  const name = `${columns.join(" ")}|${shown.join(" ")}`;
+  const name = `${columns.join(" ")}|${opens === undefined ? "*" : opens.join(" ")}|${JSON.stringify(widths)}|${actions}|${pins === undefined ? "*" : pins.join(" ")}`;
   const built = layouts.get(name);
   if (built !== undefined) return built;
   const listing = LISTING_COLUMNS.filter(({ id }) => columns.includes(id));
-  const hidden = {
-    ...ISSUE_TABLE_COLUMNS.hiddenByDefault,
-    ...Object.fromEntries(listing.map(({ id }) => [id, false])),
-  };
+  const ids = [...ISSUE_TABLE_COLUMNS.ids, ...listing.map(({ id }) => id)];
+  const shown = new Set<string>(opens);
+  const named = Object.entries(widths).flatMap(([id, width]) =>
+    width === undefined ? [] : [[id, width] as const]
+  );
+  const set = named.flatMap(([id, width]) => ("fit" in width ? [] : [[id, width] as const]));
+  const fitted = named.flatMap(([id, width]) => ("fit" in width ? [[id, width] as const] : []));
+  const yielding = named.flatMap(([id, { leaves }]) =>
+    leaves === undefined ? [] : [[id, leaves] as const]
+  );
+  const wrapped = set.flatMap(([id, { leaves }]) => (leaves === undefined ? [] : [id]));
+  const registryPins = ISSUE_TABLE_COLUMNS.pins;
   const layout: LayoutColumns = {
     ...ISSUE_TABLE_COLUMNS,
-    ids: [...ISSUE_TABLE_COLUMNS.ids, ...listing.map(({ id }) => id)],
-    hiddenByDefault: Object.fromEntries(
-      Object.entries(hidden).filter(([id]) => !shown.includes(id as ShownColumnId))
-    ),
+    ids,
+    hiddenByDefault:
+      opens === undefined
+        ? {
+            ...ISSUE_TABLE_COLUMNS.hiddenByDefault,
+            ...Object.fromEntries(listing.map(({ id }) => [id, false])),
+          }
+        : Object.fromEntries(
+            ids.filter((id) => id !== ALWAYS_SHOWN && !shown.has(id)).map((id) => [id, false])
+          ),
     sizes: {
       ...ISSUE_TABLE_COLUMNS.sizes,
       ...Object.fromEntries(listing.map(({ id, size }) => [id, size])),
+      ...Object.fromEntries(set.map(([id, { size }]) => [id, size])),
+      ...Object.fromEntries(
+        fitted.flatMap(([id, { most }]) => (most === undefined ? [] : [[id, most]]))
+      ),
     },
     minimums: {
       ...ISSUE_TABLE_COLUMNS.minimums,
       ...Object.fromEntries(listing.map(({ id, min }) => [id, min])),
+      ...Object.fromEntries(set.map(([id, { min }]) => [id, min])),
+      ...Object.fromEntries(fitted.map(([id]) => [id, 0])),
     },
+    ...(fitted.length === 0 ? {} : { fits: Object.fromEntries(fitted) }),
+    ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
+    ...(wrapped.length === 0 ? {} : { wrappedHeaders: wrapped }),
+    ...(pins === undefined || registryPins === undefined
+      ? {}
+      : { pins: { ...registryPins, wide: { ...registryPins.wide, columns: pins } } }),
+    ...(opens === undefined ? {} : { fills: "title", trailing: actions }),
   };
   layouts.set(name, layout);
   return layout;
@@ -433,22 +427,33 @@ export function issueTableLayout(
 export function useIssueTableColumns(
   userState: UserState | undefined,
   compact: boolean,
-  /** The table's layout (`issueTableLayout`): which listing columns it has. */
+  onMark: (key: string) => void,
   layout: LayoutColumns,
-  /** Each priority's title by its id, which the Advances column names a priority by; one this
-   *  map does not hold, a priority deleted since it was read, is named by its id. */
-  priorityTitles?: ReadonlyMap<string, string>
+  {
+    priorityTitles,
+    wrapTitles = false,
+  }: {
+    readonly priorityTitles?: ReadonlyMap<string, string>;
+    readonly wrapTitles?: boolean;
+  }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState);
-    const titleOf = (id: string) => priorityTitles?.get(id) ?? id;
+    const rendering = renderings(userState, onMark, wrapTitles);
+    const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
+    const priorityOf: PriorityOf = (id) => ({
+      place: places.get(id),
+      title: priorityTitles?.get(id),
+    });
     const registered = COLUMNS.map((column): ColumnDef<Item> => {
       const picks = column.filter?.kind === "picks" ? column.filter : undefined;
       return {
         ...rendering[column.id],
         id: column.id,
         size: column.size,
-        minSize: (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ?? COLUMN_MIN[column.id],
+        minSize:
+          (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
+          layout.minimums?.[column.id] ??
+          COLUMN_MIN[column.id],
         enableResizing: column.id !== "select",
         enableSorting: column.sortable !== false,
         enableColumnFilter: column.filter !== undefined,
@@ -460,23 +465,23 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
+          ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
         },
       };
     });
     const listing = LISTING_COLUMNS.filter(({ id }) => layout.ids.includes(id)).map(
       (column): ColumnDef<Item> => ({
-        ...column.rendering(titleOf),
+        ...column.rendering(priorityOf),
         id: column.id,
         size: column.size,
-        minSize: column.min,
+        minSize: layout.minimums?.[column.id] ?? column.min,
         enableResizing: true,
         enableSorting: false,
         enableColumnFilter: false,
         enableGrouping: false,
       })
     );
-    // Beside the title, which is what a reader reads a row of every project's issues by.
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, layout, priorityTitles]);
+  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);
 }

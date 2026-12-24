@@ -1,72 +1,91 @@
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
+import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
-import {
-  linkHoverText,
-  linkText,
-  textMutedOnCanvas,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/classes";
+import { addressPath, copyAddress } from "../../lib/page-address";
+import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
+import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
-import { InPlaceField } from "./InPlaceField";
+import { buildProjectPath } from "../refs/page-routes";
+import { useLoadedEngine } from "../refs/parsed-references";
+import { useKeymapScope } from "../shell/keymap";
+import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityMargin } from "./PriorityMargin";
-import { buildPriorityItems, ownerOf } from "./priorities-model";
+import {
+  buildPriorityItems,
+  ownerOf,
+  type PriorityItem,
+  usePriorityTitles,
+} from "./priorities-model";
 import { PRIORITIES_PATH } from "./priority-routes";
-import { usePriorityWrites } from "./priority-writes";
+import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
-/** The address prefix the work under the priority keeps its own view under. */
 const WORK_PREFIX = "w";
 
-/** The owner field's id, which the visible "Owner" beside it points at. */
-const OWNER_FIELD = "priority-owner";
+const WORK_LAYOUT = {
+  key: "priority-page-work",
+  opens: ["key", "title", "status", "project"],
+  pins: ["select", "key", "title"],
+  rowActions: false,
+  widths: {
+    key: { fit: true },
+    project: { fit: true },
+    status: { fit: true },
+  },
+  wrapTitles: true,
+} as const;
 
-/**
- * `/priorities/<id>`: one priority, edited where it is read. The title is written in the
- * header, the owner in the control beside it, and the description in the disclosure under
- * them; each is saved as it is written, because nothing else in Dispatch has an edit mode or a
- * Save button. The order is not a control here: it is the row's own place on the priorities
- * page, which is where it is dragged.
- *
- * The description is an attribute of the priority node and not a Dispatch document, so this
- * page shows no versions, no comments on it and no anchors; there is no delete, since a
- * priority is retired by its state. What happened to it is beside the page, in the margin.
- */
+function BackLink(): ReactNode {
+  return (
+    <Link className={`text-sm ${linkText} ${linkHoverText}`} to={PRIORITIES_PATH}>
+      ‹ Priorities
+    </Link>
+  );
+}
+
 export function PriorityPage(): ReactNode {
   const { id = "" } = useParams();
+  return <PriorityView id={id} key={id} />;
+}
+
+function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  const work = useQuery({ ...advancesIssuesQuery({ advances: id }, true), enabled: id !== "" });
-  const [open, setOpen] = useState(true);
-  const { canWrite, patch } = usePriorityWrites();
-  // The way out of this scope, in the issue table's own shape: the issues advancing this
-  // priority, project by project, each as that project's table narrowed to them. The chip the
-  // address raises there names this priority and gives the whole table back when it is removed.
-  // Grouped once a read, not once a keystroke in the fields above.
+  const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
+  const work = useListingRead(listing, true, id !== "");
+  useKeymapScope("project");
+  const workRows = work.allIn ? work.data : undefined;
   const byProject = useMemo(() => {
+    if (workRows === undefined) return undefined;
     const grouped = new Map<string, string[]>();
-    for (const issue of work.data ?? []) {
+    for (const issue of workRows) {
       const project = issueProject(issue.key);
       const keys = grouped.get(project);
       if (keys === undefined) grouped.set(project, [issue.key]);
       else keys.push(issue.key);
     }
     return grouped;
-  }, [work.data]);
-  // Each priority's title by its id, which the work table's Advances column names every priority
-  // a row advances by. Built once a read, so the table's columns are not rebuilt every render.
-  const titles = useMemo(
-    () => new Map((priorities.data?.priorities ?? []).map((row) => [row.id, row.title])),
-    [priorities.data]
-  );
+  }, [workRows]);
+  const titles = usePriorityTitles(priorities.data?.priorities);
+  const { item, owners } = useMemo(() => {
+    const items = buildPriorityItems(priorities.data?.priorities ?? []);
+    return {
+      item: items.find((candidate) => candidate.priority.id === id),
+      owners: [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b)),
+    };
+  }, [priorities.data, id]);
+  const { engine, failed } = useLoadedEngine();
 
-  if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
+  if (priorities.isPending || (engine === undefined && !failed)) {
+    return <LoadingSkeleton label="Loading the priority" />;
+  }
   if (priorities.isError)
     return (
       <QueryError
@@ -76,128 +95,166 @@ export function PriorityPage(): ReactNode {
         retrying={priorities.isFetching}
       />
     );
-  const items = buildPriorityItems(priorities.data.priorities ?? []);
-  const item = items.find((candidate) => candidate.priority.id === id);
   if (item === undefined)
     return (
-      <div className="space-y-2">
-        <p className={textPrimaryOnCanvas}>No priority of that id is written.</p>
-        <Link className={`${linkText} ${linkHoverText}`} to={PRIORITIES_PATH}>
-          ‹ Priorities
-        </Link>
-      </div>
+      <EmptyState
+        action={<BackLink />}
+        label="Priority empty state"
+        message="No priority of that id is written."
+      />
     );
+  return (
+    <PriorityShown
+      byProject={byProject}
+      item={item}
+      listing={listing}
+      owners={owners}
+      titles={titles}
+    />
+  );
+}
 
-  const { description, title } = item.priority;
-  const owners = [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b));
+const PriorityShown = memo(function PriorityShown({
+  byProject,
+  item,
+  listing,
+  owners,
+  titles,
+}: {
+  byProject: ReadonlyMap<string, readonly string[]> | undefined;
+  item: PriorityItem;
+  listing: AdvancesListing;
+  owners: readonly string[];
+  titles: ReadonlyMap<string, string>;
+}): ReactNode {
+  const {
+    description,
+    description_tree: descriptionTree,
+    description_tree_exact: descriptionTreeExact,
+    id,
+    owner,
+    title,
+  } = item.priority;
+  const [open, setOpen] = useState(true);
+  const [ownerNoticeAt, setOwnerNoticeAt] = useState<HTMLElement | null>(null);
+  const shown = useMemo(() => [id], [id]);
+  const { canWrite, describe, keep, kept, keptMadeOn, patch, rename } = usePriorityWrites(shown);
+  const keptDescription = kept(id, "description", description);
 
   return (
     <div className="flex flex-col gap-6 lg:flex-row">
-      <div className="min-w-0 flex-1 space-y-4">
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to={PRIORITIES_PATH}>
-          ‹ Priorities
-        </Link>
-        <header className="space-y-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className={`text-2xl font-semibold ${textMutedOnCanvas}`}>{item.order}</span>
-            <h1 className={`min-w-64 flex-1 text-2xl font-semibold ${textPrimaryOnCanvas}`}>
-              {canWrite ? (
-                <InPlaceField
-                  label="Title"
-                  onSave={(next) => {
-                    const named = next.trim();
-                    if (named === "" || named === title) return;
-                    patch.mutate({
-                      id,
-                      input: { title: named },
-                      label: `Rename the priority “${title}” to “${named}”`,
-                    });
-                  }}
-                  value={title}
-                />
-              ) : (
-                title
-              )}
-            </h1>
-          </div>
-          <div
-            className={`flex flex-wrap items-center gap-x-6 gap-y-2 text-sm ${textSecondaryOnCanvas}`}
-          >
+      <div className="min-w-0 flex-1 space-y-3">
+        <BackLink />
+        <header className={`min-w-0 rounded-xl border p-3 ${card}`} data-testid="priority-header">
+          {}
+          {canWrite ? (
+            <InPlaceField
+              closed="heading"
+              kept={kept(id, "title", title)}
+              keptMadeOn={(text) => keptMadeOn(id, "title", text)}
+              label="Title"
+              maxLength={ISSUE_TITLE_MAX}
+              onKeptChange={(texts) => keep(id, "title", texts)}
+              onSave={(next, from, on) =>
+                rename(id, next, from, on, textWriteLabel("title", title, next))
+              }
+              required
+              value={title}
+            />
+          ) : (
+            <h1 className={HEADING_BOX}>{title}</h1>
+          )}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
             {canWrite ? (
-              <span className="flex items-center gap-2">
-                <label htmlFor={OWNER_FIELD}>Owner</label>
-                <InPlaceField
-                  id={OWNER_FIELD}
-                  label="Owner"
-                  onSave={(owner) =>
-                    patch.mutate({
-                      id,
-                      input: { owner },
-                      label: `Owner of the priority “${title}”`,
-                    })
-                  }
-                  options={owners}
-                  placeholder="Who holds it"
-                  value={item.priority.owner}
-                />
-              </span>
+              <InPlaceField
+                closed="chip"
+                label="Owner"
+                noticeAt={ownerNoticeAt}
+                onSave={(next) =>
+                  patch.mutate({
+                    id,
+                    input: { owner: next },
+                    label: `Owner of the priority “${title}”`,
+                  })
+                }
+                options={owners}
+                placeholder="Who holds it"
+                value={owner}
+              />
             ) : (
-              <span className="flex items-center gap-2">
-                <span>Owner</span>
+              <span className={FIELD_CHIP}>
+                {owner.trim() === "" ? null : <span className="font-normal">Owner</span>}
                 <span>{ownerOf(item)}</span>
               </span>
             )}
-            <p>Order {item.order}, dragged on the priorities page</p>
-            <p>
-              In flight {item.inFlight} · waiting {item.waiting} · in backlog or icebox{" "}
-              {item.parked}
-            </p>
           </div>
+          <div className="empty:hidden" ref={setOwnerNoticeAt} />
         </header>
 
-        <section aria-label="Description" className="space-y-2">
+        {}
+        <section aria-label="Description" className={`rounded-xl border px-4 py-1 ${card}`}>
           <DisclosureToggle
             expanded={open}
             label={open ? "Description" : "Description, closed"}
             onToggle={() => setOpen((was) => !was)}
           />
-          {open ? (
-            <PriorityDescription
-              canWrite={canWrite}
-              description={description}
-              label={`Description of ${item.order}`}
-              onSave={(next) =>
-                patch.mutate({
-                  id,
-                  input: { description: next },
-                  label: `Description of the priority “${title}”`,
-                })
-              }
-            />
+          {}
+          {open || keptDescription.length > 0 ? (
+            <div className="space-y-2 pb-3">
+              <PriorityDescription
+                boxed={false}
+                canWrite={canWrite}
+                description={description}
+                descriptionTree={descriptionTree}
+                descriptionTreeExact={descriptionTreeExact}
+                kept={keptDescription}
+                keptMadeOn={(text) => keptMadeOn(id, "description", text)}
+                label="Description"
+                onKeptChange={(texts) => keep(id, "description", texts)}
+                onSave={(next, from, on) =>
+                  describe(id, next, from, on, textWriteLabel("description", title, next))
+                }
+                references={item.priority.description_references}
+              />
+            </div>
           ) : null}
         </section>
 
         <section aria-label="Work advancing this priority" className="space-y-2">
-          {byProject.size === 0 ? null : (
-            <p className={`text-sm ${textSecondaryOnCanvas}`}>
-              Leave this scope:{" "}
-              {[...byProject.entries()]
+          {}
+          <p
+            className={`flex h-5 min-w-0 items-center gap-x-3 text-sm touch-floor:h-11 ${textSecondaryOnCanvas}`}
+            data-testid="priority-work-links"
+          >
+            {byProject === undefined ? null : byProject.size === 0 ? (
+              <span className="truncate">No open issue advances this priority.</span>
+            ) : (
+              [...byProject.entries()]
                 .sort((a, b) => a[0].localeCompare(b[0]))
                 .map(([project, keys]) => (
                   <Link
-                    className={`mr-3 ${linkText} ${linkHoverText}`}
+                    className={`flex min-w-0 ${linkText} ${linkHoverText}`}
                     key={project}
-                    to={`/projects/${project}/issues?${selectIssues(new URLSearchParams(), keys, title)}`}
+                    title={`Open in ${project}`}
+                    to={addressPath(
+                      buildProjectPath({ kind: "issues", project }),
+                      selectIssues(copyAddress(), keys, title)
+                    )}
                   >
-                    {project}’s issues table
+                    <span className="truncate">Open in {project}</span>
                   </Link>
-                ))}
-            </p>
-          )}
-          <IssuesTable listing={{ advances: id }} priorityTitles={titles} stateKey={WORK_PREFIX} />
+                ))
+            )}
+          </p>
+          <IssuesTable
+            layout={WORK_LAYOUT}
+            listing={listing}
+            priorityTitles={titles}
+            stateKey={WORK_PREFIX}
+          />
         </section>
       </div>
       <PriorityMargin id={id} />
     </div>
   );
-}
+});

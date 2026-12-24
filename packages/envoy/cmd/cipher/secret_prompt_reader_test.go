@@ -1,9 +1,5 @@
-// packages/envoy/cmd/cipher/secret_prompt_reader_test.go
 //go:build (linux || darwin) && (amd64 || arm64)
 
-// The value prompt's reader state (promptReader) and the signal keys it reads from the terminal's
-// settings (signalKeys), without a terminal: each read's bytes fed in turn, as the reader feeds
-// them.
 package main
 
 import (
@@ -14,9 +10,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// promptSettings is a terminal's settings as a shell hands them to the prompt: Ctrl-C, Ctrl-\ and
-// Ctrl-Z as the signal keys, Ctrl-D as end of file, DEL as erase, Ctrl-W as word erase and Ctrl-U
-// as kill.
 func promptSettings() *unix.Termios {
 	var t unix.Termios
 	t.Cc[unix.VINTR], t.Cc[unix.VQUIT], t.Cc[unix.VSUSP] = 0x03, 0x1c, 0x1a
@@ -24,7 +17,6 @@ func promptSettings() *unix.Termios {
 	return &t
 }
 
-// feedStep is one read's bytes and what feed answers for it.
 type feedStep struct {
 	in   string
 	done bool
@@ -32,6 +24,7 @@ type feedStep struct {
 }
 
 func TestPromptReaderFeed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		ignored []int
@@ -170,6 +163,7 @@ func TestPromptReaderFeed(t *testing.T) {
 }
 
 func TestPromptSignalKeys(t *testing.T) {
+	t.Parallel()
 	all := [3]promptKey{{0x03, syscall.SIGINT}, {0x1c, syscall.SIGQUIT}, {0x1a, syscall.SIGTSTP}}
 	unset := promptSettings()
 	unset.Cc[unix.VQUIT], unset.Cc[unix.VSUSP] = 0, 0xff

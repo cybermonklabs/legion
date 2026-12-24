@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A deployment with no DISPATCH_SIGNIN_* setting — a sandbox, which has no sign-in client —
-// boots, serves its agent-token API, and tells a browser that sign-in is not configured. One
-// setting on its own is still half a sign-in, and refuses the boot naming the rest.
 func TestABootWithNoSignInServesAgentsAndRefusesBrowserSignIn(t *testing.T) {
+	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(noSignInEnvironment(nil)))
 	if err != nil || boot.SignInIssuer != "" {
 		t.Fatalf("no sign-in setting: SignInIssuer = %q, err = %v, want a boot with no sign-in", boot.SignInIssuer, err)
@@ -37,12 +35,8 @@ func TestABootWithNoSignInServesAgentsAndRefusesBrowserSignIn(t *testing.T) {
 	}
 }
 
-// A deployment converted to no sign-in -- its DISPATCH_SIGNIN_* settings dropped, its persistent
-// DISPATCH_SIGNING_KEY kept -- refuses the session cookies its sign-in once minted: the key still
-// signs them for their thirty days, and nobody is left to confirm that the person they name may
-// still use Dispatch. GET /api/v1/whoami is the person-level API such a cookie would otherwise
-// reach, naming its person by cookie when no bearer names one.
 func TestABootWithNoSignInRefusesACookieIssuedWhileSignInWasOn(t *testing.T) {
+	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(noSignInEnvironment(nil)))
 	if err != nil {
 		t.Fatalf("resolve boot config: %v", err)

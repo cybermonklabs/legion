@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -27,38 +26,44 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// testDSN is the devbox and CI Postgres the store tests run against. Without it
-// there is nothing to test: the store has no in-memory mode by design.
-//
-// These tests name no internal/testpg helper, and the file imports that package nowhere: testpg
-// imports this one, to migrate the template its Clone copies, so an import of it here would be a
-// cycle in this package's test binary. internal/testpg's own skip message holds the pinned
-// Postgres image to start, and testdb.Drop, which waits out an autovacuum worker and a backend
-// that has not exited yet, is the one copy of that wait: internal/testpg/testdb imports nothing
-// of this module, so this package's own tests can take it where they cannot take internal/testpg.
-func testDSN(t *testing.T) string {
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
+	dsn := testdb.ServerDSN(t)
+	bounded, err := testdb.PoolBounded(dsn, dsn)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return dsn
+	return bounded
 }
 
-// emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
 func emptyStore(t *testing.T) *Store {
+	t.Helper()
+	dsn := emptyDatabase(t)
+	store, err := Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	store.Pool().UseProject(testProject)
+	t.Cleanup(store.Close)
+	return store
+}
+
+func emptyDatabase(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
 
 	base, err := url.Parse(testDSN(t))
 	if err != nil {
-		t.Fatalf("parse LEGION_TEST_PG_DSN: %v", err)
+		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
 	adminURL := *base
 	adminURL.Path = "/postgres"
@@ -69,34 +74,48 @@ func emptyStore(t *testing.T) *Store {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
 	t.Cleanup(func() {
-		if err := testdb.Drop(context.Background(), admin, name); err != nil {
+		dropContext, cancel := testwait.TeardownContext(t)
+		defer cancel()
+		if err := testdb.Drop(dropContext, admin, name); err != nil {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		t.Fatalf("turn JIT off on %s: %v", name, err)
+	}
 
 	testURL := *base
 	testURL.Path = "/" + name
-	store, err := Open(ctx, testURL.String())
+	return testURL.String()
+}
+
+const testProject = "TEST"
+
+func migratedStore(t *testing.T) *Store {
+	t.Helper()
+	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
 	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
+		t.Fatalf("open the cloned database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
 }
 
-// migratedStore is an empty database with the schema applied.
-func migratedStore(t *testing.T) *Store {
+func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
+	return treelock.HoldExclusiveForTests(ctx, tx, testProject)
+}
+
+func heldForTest(t *testing.T, ctx context.Context) context.Context {
 	t.Helper()
-	store := emptyStore(t)
-	if _, err := store.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	return store
+	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
+	treelock.HeldOf(ctx).MarkRunner()
+	t.Cleanup(treelock.HeldOf(ctx).End)
+	return ctx
 }
 
 func randomSuffix(t *testing.T) string {
@@ -109,6 +128,7 @@ func randomSuffix(t *testing.T) string {
 }
 
 func TestOpenNamesTheUnreachableAddressAndNotThePassword(t *testing.T) {
+	t.Parallel()
 	_, err := Open(context.Background(), "postgres://legion:hunter2@127.0.0.1:1/legion")
 	if err == nil {
 		t.Fatal("expected an error connecting to 127.0.0.1:1, got none")
@@ -121,51 +141,8 @@ func TestOpenNamesTheUnreachableAddressAndNotThePassword(t *testing.T) {
 	}
 }
 
-// The driver's own text is not ours to trust: whatever it says on a future
-// version, the password the daemon was configured with does not reach a log.
-func TestConnectErrorRedactsThePasswordOutOfWhatItWraps(t *testing.T) {
-	for _, detail := range []string{
-		"failed to connect to `host=db.internal password=hunter2`",
-		"cannot parse postgres://legion:hunter2@db.internal:5432/legion",
-	} {
-		err := &connectError{address: "db.internal:5432", password: "hunter2", err: errors.New(detail)}
-		if strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("error leaks the password its driver printed: %v", err)
-		}
-		if !strings.Contains(err.Error(), "db.internal:5432") {
-			t.Errorf("error does not name the host:port it failed to reach: %v", err)
-		}
-	}
-}
-
-// postgres://legion:legion@… is the ordinary devbox DSN: the password equals
-// the user and the database name. Redaction that blanked every occurrence
-// would hide the two fields an operator reads to diagnose the refusal.
-func TestConnectErrorKeepsTheFieldsThatMerelyMatchThePassword(t *testing.T) {
-	err := &connectError{
-		address:  "127.0.0.1:5432",
-		password: "legion",
-		err:      errors.New("failed to connect to `user=legion database=legion`: connection refused"),
-	}
-	if !strings.Contains(err.Error(), "user=legion database=legion") {
-		t.Errorf("error hides the user and database the daemon was connecting as: %v", err)
-	}
-}
-
-// Each connection error of dispatch://INFRA-2597/spec R3, as Open itself returns it, is read as R3
-// reads it (c-boot-db-retry case 4): no answer — a refused connection, a reset, a connection
-// closed before an answer, an attempt's own deadline, a host name that does not resolve — and the
-// codes that tell a client to try again later can clear at the next attempt; every other answer,
-// a DSN pgx cannot parse, a TLS failure (a certificate the client cannot verify, an alert of the
-// handshake, the server's or the client's own) and a stop of the caller cannot.
-//
-// It needs no database: each row is a listener of its own, or an address nothing listens on. Each
-// row also holds the type its error carries, measured against PostgreSQL 18.6 through pgx on
-// Open's own path, so a row that passes passes on the error pgx really builds, not on whatever
-// its listener happened to make it return. The server's codes come from a listener that answers
-// the startup message with one ErrorResponse (refusingBackend): 57P01, 57P02 and class 08 cannot
-// be made on a scratch server in a test, and the rest answer the same way from a real one.
-func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
+func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
+	t.Parallel()
 	refused := "postgres://legion@127.0.0.1:1/legion?sslmode=disable"
 	at := func(listen func(*testing.T) string) func(*testing.T) string {
 		return func(t *testing.T) string {
@@ -175,21 +152,16 @@ func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
 	answering := func(code, message string) func(*testing.T) string {
 		return at(func(t *testing.T) string { return refusingBackend(t, code, message) })
 	}
-	// clientCertificateDemanded is a server that demands a certificate of the client, which pgx has
-	// none of: under TLS 1.3 the server sends its alert once it reads the client's answer.
 	clientCertificateDemanded := func(t *testing.T) string {
 		return tlsBackend(t, func(config *tls.Config) { config.ClientAuth = tls.RequireAnyClientCert })
 	}
 	for _, row := range []struct {
-		name string
-		dsn  func(*testing.T) string
-		// attempt is Open's deadline; zero is ten seconds, an attempt's limit at the daemon's start.
-		attempt time.Duration
-		// cancelled hands Open a context its caller has already cancelled.
+		name      string
+		dsn       func(*testing.T) string
+		attempt   time.Duration
 		cancelled bool
-		// carries is the identity the row's error must carry, for the row to be the row it names.
-		carries func(error) bool
-		want    bool
+		carries   func(error) bool
+		want      bool
 	}{
 		{name: "a refused connection", dsn: func(*testing.T) string { return refused }, carries: carriesType[*net.OpError], want: true},
 		{name: "a connection reset as it is accepted", dsn: at(resettingListener), carries: carriesType[*net.OpError], want: true},
@@ -210,16 +182,10 @@ func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
 		{name: "a DSN pgx cannot parse", dsn: func(*testing.T) string { return "postgres://x@127.0.0.1/x?sslmode=bogus" },
 			carries: carriesType[*pgconn.ParseConfigError], want: false},
 		{name: "a certificate verify-full cannot verify, beside a refused dial", dsn: func(t *testing.T) string {
-			// Two hosts, as localhost is two addresses, 127.0.0.1 and ::1: pgx tries each, and its
-			// error carries the refused certificate at the first beside the refused dial at the
-			// second, so the row holds that a TLS failure is read before the network's.
 			return "postgres://legion@" + tlsBackend(t, nil) + ",127.0.0.1:1/legion?sslmode=verify-full"
 		}, carries: func(err error) bool {
 			return carriesType[*tls.CertificateVerificationError](err) && carriesType[*net.OpError](err)
 		}, want: false},
-		// Over TCP, Go's TLS client returns an alert the server sent as a *net.OpError whose Op is
-		// "remote error", and one it sent itself as a *net.OpError whose Op is "local error"
-		// (crypto/tls/conn.go): each row holds the Op pgx v5.13.0 returned on Open's path.
 		{name: "a server that demands a client certificate, which alerts the client", dsn: func(t *testing.T) string {
 			return "postgres://legion@" + clientCertificateDemanded(t) + "/legion?sslmode=require"
 		}, carries: carriesOp("remote error"), want: false},
@@ -230,16 +196,12 @@ func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
 		}, carries: carriesOp("remote error"), want: false},
 		{name: "a handshake message of a type TLS does not define, which the client alerts", dsn: func(t *testing.T) string {
 			return "postgres://legion@" + sslBackend(t, func(conn net.Conn) {
-				// One handshake record (22, TLS 1.2, 4 bytes) holding a handshake message of type
-				// 255, which no version of TLS defines, and of length 0.
 				if _, err := conn.Write([]byte{22, 3, 3, 0, 4, 255, 0, 0, 0}); err == nil {
 					_, _ = io.Copy(io.Discard, conn)
 				}
 			}) + "/legion?sslmode=require"
 		}, carries: carriesOp("local error"), want: false},
 		{name: "a server that demands a client certificate, after a refused dial", dsn: func(t *testing.T) string {
-			// The refused dial comes first in the error, so the row holds that the alert is read
-			// wherever it stands, and not only at the chain's first *net.OpError.
 			return "postgres://legion@127.0.0.1:1," + clientCertificateDemanded(t) + "/legion?sslmode=require"
 		}, carries: func(err error) bool {
 			return carriesOp("dial")(err) && carriesOp("remote error")(err)
@@ -265,25 +227,22 @@ func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
 			if !row.carries(err) {
 				t.Fatalf("Open failed with %q, which does not carry the error this row names", err)
 			}
-			if got := OpenRetryable(err); got != row.want {
-				t.Errorf("OpenRetryable(%q) = %t, want %t", err, got, row.want)
+			if got := fault.Postgres(fault.StoreOpen, err).Class == fault.Transient; got != row.want {
+				t.Errorf("store-open policy reads %q as transient = %t, want %t", err, got, row.want)
 			}
 		})
 	}
 }
 
-// carriesType is whether err carries an error of type T anywhere in its chain.
 func carriesType[T error](err error) bool {
 	var target T
 	return errors.As(err, &target)
 }
 
-// carriesError is whether an error carries target anywhere in its chain.
 func carriesError(target error) func(error) bool {
 	return func(err error) bool { return errors.Is(err, target) }
 }
 
-// carriesCode is whether an error carries a server's answer of code.
 func carriesCode(code string) func(error) bool {
 	return func(err error) bool {
 		var pgErr *pgconn.PgError
@@ -291,7 +250,6 @@ func carriesCode(code string) func(error) bool {
 	}
 }
 
-// carriesOp is whether an error carries, anywhere in its chain, a *net.OpError whose Op is op.
 func carriesOp(op string) func(error) bool {
 	var carries func(error) bool
 	carries = func(err error) bool {
@@ -309,8 +267,6 @@ func carriesOp(op string) func(error) bool {
 	return carries
 }
 
-// fakePostgres listens on 127.0.0.1 for the test, hands each connection it accepts to serve, and
-// returns its address. The listener closes when the test ends.
 func fakePostgres(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -330,7 +286,6 @@ func fakePostgres(t *testing.T, serve func(net.Conn)) string {
 	return listener.Addr().String()
 }
 
-// resettingListener ends each connection with a TCP reset (SO_LINGER 0) as soon as it is accepted.
 func resettingListener(t *testing.T) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		_ = conn.(*net.TCPConn).SetLinger(0)
@@ -338,8 +293,6 @@ func resettingListener(t *testing.T) string {
 	})
 }
 
-// closingListener reads each connection's startup message and closes the connection before it
-// answers.
 func closingListener(t *testing.T) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -347,8 +300,6 @@ func closingListener(t *testing.T) string {
 	})
 }
 
-// silentListener accepts each connection and never answers it; the connection ends when its
-// client closes it.
 func silentListener(t *testing.T) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -356,8 +307,6 @@ func silentListener(t *testing.T) string {
 	})
 }
 
-// refusingBackend answers each connection's startup message with one FATAL ErrorResponse of code
-// and message, as a server that refuses the connection answers it.
 func refusingBackend(t *testing.T, code, message string) string {
 	return fakePostgres(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -370,8 +319,6 @@ func refusingBackend(t *testing.T, code, message string) string {
 	})
 }
 
-// sslBackend answers each connection's SSLRequest with S, as a server that speaks TLS does, and
-// then hands the connection to serve.
 func sslBackend(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	return fakePostgres(t, func(conn net.Conn) {
@@ -390,10 +337,6 @@ func sslBackend(t *testing.T, serve func(net.Conn)) string {
 	})
 }
 
-// tlsBackend answers each connection's SSLRequest with S and then serves a TLS handshake with a
-// self-signed certificate no client can verify, under the settings tune makes (nil makes none).
-// Whatever the handshake ends in, the server reads the connection to its end, so its close sends
-// no reset that could overtake the alert it sent.
 func tlsBackend(t *testing.T, tune func(*tls.Config)) string {
 	t.Helper()
 	config := &tls.Config{Certificates: []tls.Certificate{selfSignedCertificate(t)}}
@@ -406,8 +349,6 @@ func tlsBackend(t *testing.T, tune func(*tls.Config)) string {
 	})
 }
 
-// selfSignedCertificate is a certificate for localhost that signs itself, which no root a client
-// trusts has signed.
 func selfSignedCertificate(t *testing.T) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -429,7 +370,16 @@ func selfSignedCertificate(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
+func TestAGoneSchemaReadsAsNoLegacyClaims(t *testing.T) {
+	t.Parallel()
+	legacy, err := emptyStore(t).HasLegacySandboxClaims(t.Context(), "LEGION")
+	if err != nil || legacy {
+		t.Fatalf("HasLegacySandboxClaims on an empty database = %t, %v; want false, nil", legacy, err)
+	}
+}
+
 func TestSchemaVersionIsZeroBeforeAnyMigration(t *testing.T) {
+	t.Parallel()
 	version, err := emptyStore(t).SchemaVersion(context.Background())
 	if err != nil {
 		t.Fatalf("schema version on an empty database: %v", err)
@@ -439,8 +389,6 @@ func TestSchemaVersionIsZeroBeforeAnyMigration(t *testing.T) {
 	}
 }
 
-// latestMigration is the highest embedded migration and how many there are: what a fresh
-// database is brought to, whatever stage added the newest file.
 func latestMigration(t *testing.T) (count, version int) {
 	t.Helper()
 	all, err := migrations.All()
@@ -451,6 +399,7 @@ func latestMigration(t *testing.T) (count, version int) {
 }
 
 func TestMigrateAppliesEveryEmbeddedMigration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	count, latest := latestMigration(t)
@@ -472,6 +421,7 @@ func TestMigrateAppliesEveryEmbeddedMigration(t *testing.T) {
 }
 
 func TestMigrateAppliesNothingASecondTime(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	_, latest := latestMigration(t)
@@ -492,19 +442,15 @@ func TestMigrateAppliesNothingASecondTime(t *testing.T) {
 	}
 }
 
-// Two branches can each take the next migration number, and they land in either order: a database
-// migrated by a daemon with the higher one first has to take the lower one when it arrives. Migrate
-// applies every embedded migration the database has not recorded, not only those above its highest,
-// so a database at 0001-0040 and 0042 and later takes 0041 — here child_release_retries, a table no
-// later migration alters — and ends with every version recorded.
 func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	const skipped = 41
+	const skipped = 20261201154351
 	for _, migration := range all {
 		if migration.Version == skipped {
 			continue
@@ -513,16 +459,16 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	childReleaseRetries := func() bool {
+	admissionRank := func() bool {
 		t.Helper()
 		var exists bool
-		if err := store.pool.QueryRow(ctx, "select to_regclass('public.child_release_retries') is not null").Scan(&exists); err != nil {
-			t.Fatalf("look for the child_release_retries table: %v", err)
+		if err := store.pool.QueryRow(ctx, "select to_regclass('public.admission_rank') is not null").Scan(&exists); err != nil {
+			t.Fatalf("look for the admission_rank table: %v", err)
 		}
 		return exists
 	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || childReleaseRetries() {
-		t.Fatalf("before Migrate: schema version %d (%v), child_release_retries table %t; want the latest, and no table", version, err, childReleaseRetries())
+	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || admissionRank() {
+		t.Fatalf("before Migrate: schema version %d (%v), admission_rank table %t; want the latest, and no table", version, err, admissionRank())
 	}
 
 	applied, err := store.Migrate(ctx)
@@ -530,8 +476,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	if err != nil || applied != 1 {
 		t.Fatalf("migrate = %d, %v; want the one missing migration applied", applied, err)
 	}
-	if !childReleaseRetries() {
-		t.Error("migration 0041 was recorded as applied, but the child_release_retries table does not exist")
+	if !admissionRank() {
+		t.Errorf("migration %d was recorded as applied, but the admission_rank table does not exist", skipped)
 	}
 	var recorded []int
 	rows, err := store.pool.Query(ctx, "select version from schema_version order by version")
@@ -557,20 +503,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	}
 }
 
-// A migration whose own text runs a session SET, one without LOCAL, leaves that setting on its
-// connection after the commit. apply resets that connection's session before the connection
-// returns to the pool (releaseMigrationConn). So after migrate returns, no connection that the pool
-// can give carries the migration's statement_timeout or search_path. The test holds as many
-// connections as the pool can give at once (its MaxConns) and reads each one, because the
-// migration ran on one of them. Each one must read what a new connection reads, and the idle bound
-// too, which the reset must keep (idleBound). The control runs the same SETs in a committed
-// transaction on a connection of its own and reads them back. The SETs survive a commit, so the
-// row shows that the reset clears them.
-//
-// Control: remove the discard all and the DeallocateAll from releaseMigrationConn, so the
-// connection returns to the pool as the migration left it, and this fails: a pooled connection
-// reads 77s and the row's schema.
 func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	all, err := migrations.All()
@@ -580,7 +514,6 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	if all[0].Version != 1 {
 		t.Fatalf("the first embedded migration is %s, want 0001_init, which creates schema_version", all[0].Name)
 	}
-	// The schema is the row's own, in the database of the test's own that emptyStore drops.
 	schema := "migrate_leak_" + randomSuffix(t)
 	leaked := schema + ", public"
 	set := []migrations.Migration{
@@ -591,12 +524,9 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	if _, err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The server compares the idle bound as an interval, as requireSetting does.
 	const read = "select current_setting('statement_timeout'), current_setting('search_path'), " +
 		"current_setting('idle_in_transaction_session_timeout')::interval = $1::text::interval"
 
-	// A new connection, opened as the pool opens its own, reads the values that the reset must
-	// give back on every pooled connection.
 	fresh, err := pgx.ConnectConfig(ctx, store.pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect a new connection: %v", err)
@@ -621,9 +551,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		}
 	})
 	for i := range maxConns {
-		// acquiring carries no mark, so the pool refuses none of these and the release that
-		// acquire returns has nothing to clear.
-		conn, _, err := store.pool.acquire(acquiring)
+		conn, _, err := store.pool.PG().Acquire(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
 		}
@@ -643,7 +571,6 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		}
 	}
 
-	// The control: the same SETs on a connection of the test's own, in a transaction that commits.
 	control, err := pgx.ConnectConfig(ctx, store.pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("control: connect: %v", err)
@@ -653,7 +580,6 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		t.Fatalf("control: run the SETs in a committed transaction: %v", err)
 	}
 	var controlTimeout, controlSearchPath string
-	// The control's SETs do not change the idle bound, so its column is not read (nil).
 	if err := control.QueryRow(ctx, read, idleBound.String()).Scan(&controlTimeout, &controlSearchPath, nil); err != nil {
 		t.Fatalf("control: read the settings: %v", err)
 	}
@@ -663,6 +589,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 }
 
 func TestBootsCountsTheProjectsBootsFromItsFirst(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	first := time.Now().UTC().Truncate(time.Microsecond)
@@ -695,6 +622,7 @@ func TestBootsCountsTheProjectsBootsFromItsFirst(t *testing.T) {
 }
 
 func TestBootsIsZeroForAProjectThatNeverBooted(t *testing.T) {
+	t.Parallel()
 	count, firstBootAt, err := migratedStore(t).Boots(context.Background(), "LEGION")
 	if err != nil {
 		t.Fatalf("boots: %v", err)
@@ -708,6 +636,7 @@ func TestBootsIsZeroForAProjectThatNeverBooted(t *testing.T) {
 }
 
 func TestStopBootStampsTheBootItNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	started := time.Now().UTC().Truncate(time.Microsecond)
@@ -743,6 +672,7 @@ func TestStopBootStampsTheBootItNames(t *testing.T) {
 }
 
 func TestStopBootRefusesAnUnknownBoot(t *testing.T) {
+	t.Parallel()
 	err := migratedStore(t).StopBoot(context.Background(), 4242, time.Now().UTC())
 	if err == nil {
 		t.Fatal("expected an error stopping boot 4242, got none")
@@ -753,10 +683,11 @@ func TestStopBootRefusesAnUnknownBoot(t *testing.T) {
 }
 
 func TestTxCommitsWhatTheFunctionWrote(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 
-	if err := store.Tx(ctx, func(tx pgx.Tx) error {
+	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, "insert into daemon_boot (project, started_at) values ($1, now())", "LEGION")
 		return err
 	}); err != nil {
@@ -773,11 +704,12 @@ func TestTxCommitsWhatTheFunctionWrote(t *testing.T) {
 }
 
 func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	failure := errors.New("the phase gave up")
 
-	err := store.Tx(ctx, func(tx pgx.Tx) error {
+	err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "insert into daemon_boot (project, started_at) values ($1, now())", "LEGION"); err != nil {
 			return err
 		}
@@ -796,47 +728,92 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough applies every embedded migration up to and including version, as an older
-// daemon's database stands.
-func migrateThrough(t *testing.T, store *Store, version int) {
+func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, migration := range all {
+	for i, migration := range all {
 		if migration.Version > version {
-			return
+			all = all[:i]
+			break
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+	}
+	applied, err := store.pool.pg.Migrate(ctx, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return applied
+}
+
+func applyVersion(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == version })
+	if at < 0 {
+		t.Fatalf("no embedded migration has the version %d", version)
+	}
+	if _, err := store.apply(context.Background(), all[at]); err != nil {
+		t.Fatalf("apply %s: %v", all[at].Name, err)
+	}
+}
+
+const claimStartObligationVersion = 20261217084906
+
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
+
+const deliveryPluginContractFloorVersion = 20261223101324
+
+const coreAgentWaitVersion = 20261217084907
+
+var answerRecordVersions = []int{
+	20261202073000, 20261202073001, 20261202073002, 20261202073003,
+	20261202073004, 20261202073005, 20261202073007,
+}
+
+func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version int) {
+	t.Helper()
+	migrateThrough(t, store, version)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version || !slices.Contains(answerRecordVersions, migration.Version) {
+			continue
+		}
+		if _, err := store.apply(context.Background(), migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
 }
 
-// phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
-// zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
-// store they migrated and through one reopened as a daemon restart reopens it.
+const startFreshVersion = 20261222023602
+
 func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	ctx := context.Background()
 	var rows []record.PhaseRow
-	if err := st.Tx(ctx, func(tx pgx.Tx) error {
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		rows, err = record.NewStore().Phases(ctx, tx, issue)
 		return err
 	}); err != nil {
 		t.Fatalf("read the phases rows of %s: %v", issue, err)
 	}
-	return record.PhaseRowOf(rows, role)
+	return recordtest.RowNow(rows, nil, issue, role)
 }
 
-// A daemon upgraded in place has workers holding tasks delivered before the delivery carried its
-// run. A completion attributed to no run is refused, so those phases would stall until every
-// worker happened to be handed a new task: 0011 gives each such delivery the run its issue is on,
-// and leaves a claim on an issue no workflow records — an operator's own (LEGION-272) — at zero.
 func TestTheDeliveryGenerationBackfillsFromTheIssuesRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, 10)
@@ -883,12 +860,8 @@ func TestTheDeliveryGenerationBackfillsFromTheIssuesRun(t *testing.T) {
 	}
 }
 
-// A worker between turns at an in-place upgrade holds no delivery at all, so nothing tells the
-// daemon which run it is working and its next completion is refused: 0012 gives each live claim
-// the run its issue is on. A claim whose process is gone is left at zero — it is relaunched, and
-// the task its new process is given carries its own run — as is one on an issue no workflow
-// records.
 func TestTheServingRunBackfillsForClaimsBetweenTurns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, 10)
@@ -933,12 +906,8 @@ func TestTheServingRunBackfillsForClaimsBetweenTurns(t *testing.T) {
 	}
 }
 
-// A tree close and a workspace removal name the root generation of the linger they expire, and
-// the outbox decodes rows strictly. 0016 gives each one queued in the older shape (a close naming
-// no linger, a removal naming its issue's generation) the generation of its tree's root when that
-// root still lingers, so the row goes on to expire that linger, and deletes the rest: their linger
-// has ended, and a row that never decodes would fail every tick and every promotion of its tree.
 func TestQueuedLingerRowsOfTheOlderShapeNameTheirLingerOrGo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, 13)
@@ -1014,13 +983,8 @@ func TestQueuedLingerRowsOfTheOlderShapeNameTheirLingerOrGo(t *testing.T) {
 	}
 }
 
-// A worker whose process died mid-task leaves a claim launching, shim_connected or
-// launch_uncertain: the relaunch resumes that session and is given no task, because the claim
-// already holds one. 0014 gives such a claim the issue's run. A first launch has no session and
-// keeps zero — the task it is given attributes it. Started from 0010 the two backfills run in one
-// boot and together cover every live claim; started from 0013, a claim already past relaunching
-// with a zero run is out of 0014's reach, which is the limit its header states.
 func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		from      int
 		wantReady int64
@@ -1080,148 +1044,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 	}
 }
 
-// thisRelease is the version of every migration this branch adds, and idleRelease the newest
-// version of the release it merged (main's `20261101222956_issue_idle_release`). Together they
-// build the database shapes a deployment really has: one that recorded the other release's
-// versions and none of this one's. The list is what
-// `jj diff --from main@origin --to @ --name-only packages/daemon/internal/store/migrations`
-// named on dispatch://INFRA-714's branch. A migration a later branch adds that rewrites
-// outbox_kind_check with a kind of its own belongs in it too, as dispatch://INFRA-3274's
-// 20261114031356, the role-holders publication's 20261116165926 and dispatch://INFRA-4374's
-// 20261119003157 (conflict_confirm and merge_forward) do: the case of a database main
-// migrated applies a version left out of the list before the list's own rewrites of that check,
-// which do not name the later kind, so the row seeded of that kind fails the upgrade. So does one
-// that reads a column a version of the list adds, as t-e-54's 20261116144907 reads
-// claims.abandoned_session (20261029121200): applied before that version, it fails on the missing
-// column. Any other version left out makes the cases below weaker, never red, which is why the
-// comment says where the list comes from.
-var thisRelease = map[int]bool{
-	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
-	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
-	20261029120900: true, 20261029121000: true, 20261029121100: true, 20261029121200: true,
-	20261102003600: true, 20261105081500: true, 20261105183200: true, 20261107095842: true,
-	20261108152000: true, 20261108190000: true, 20261109130413: true, 20261111181500: true,
-	20261113082214: true, 20261113110610: true, 20261114031356: true, 20261116144907: true,
-	20261116165926: true, 20261117000528: true, 20261117004117: true, 20261117023932: true,
-	20261117064152: true, 20261119003157: true,
-}
-
-const idleRelease = 20261101222956
-
-// retiredOutboxKinds are the kinds no lane holds any more: the three of the merge the daemon no
-// longer submits, which 20261029120800 deletes. A database of a release that still queued them is
-// upgraded with such a row pending, so the seeds below offer them too and keep the ones the
-// schema being upgraded takes.
-var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable", "merge_queue_publish"}
-
-// Every outbox kind the daemon writes is one the schema's check admits, on a fresh database and on
-// databases that applied a lower migration late. 0016 (the READY packet's publish) and 0020
-// (controller_notice) would each redefine the check with the other's kind missing, and a database
-// past 0020 applies the lower 0016 late, where a check without controller_notice would refuse the
-// queued row and the upgrade: neither sets the list, 0021 does, after both. In the same way
-// `issue_branch` (0030) and `issue_suspend` (0034) each come with a migration that rewrites the
-// check, and a database that ran 0031 through 0038 before 0029 and 0030 applies those two last, so
-// a queued close suspension must survive them and both kinds must stand at the end in either
-// order. Migrations from 0039 on ship only in binaries that carry 0030, and Migrate applies in
-// ascending order, so none can run before it: 0043 sets the list after every kind it names.
-func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	// Every kind the daemon runs, read from the lanes rather than listed here: a kind added to a
-	// lane and forgotten in a hand-kept list is exactly the omission this case exists to catch,
-	// and it is how a kind of the role-message lane came to be missing from two rewrites of an
-	// earlier release.
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
-	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
-	for _, tc := range []struct {
-		name  string
-		first func(migrations.Migration) bool
-	}{
-		{"a fresh database", func(migrations.Migration) bool { return false }},
-		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
-		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		// A database the release this branch merged had already migrated, which is every
-		// deployment running main: it recorded main's versions, so this branch's binary applies
-		// only the versions it adds, and each of main's is skipped for ever. That is the shape
-		// `Store.apply` makes possible at all — it asks whether each migration's own version is
-		// recorded rather than comparing against the highest — and it is the one a filter on a
-		// version number cannot build, because the versions this release adds are spread on
-		// either side of main's newest. A rewrite of a CHECK also validates the rows the table
-		// holds, so a release whose list forgets a kind another release queues cannot be applied
-		// at all: the daemon fails its boot on every restart until someone deletes the row. That
-		// is what this case holds, and the seeds below are what make it bite.
-		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
-		// The same database one release earlier, at the idle release's own newest migration: this
-		// release's binary then applies its own versions and main's later ones together.
-		{"a database at the idle release", func(m migrations.Migration) bool {
-			return !thisRelease[m.Version] && m.Version <= idleRelease
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			store := emptyStore(t)
-			for _, migration := range all {
-				if !tc.first(migration) {
-					continue
-				}
-				if _, err := store.apply(ctx, migration); err != nil {
-					t.Fatalf("apply %s: %v", migration.Name, err)
-				}
-			}
-			version, err := store.SchemaVersion(ctx)
-			if err != nil {
-				t.Fatalf("read the schema version: %v", err)
-			}
-			// Every kind the schema admits where this database stands, seeded before the upgrade
-			// runs. A row waits in the outbox until it finishes, so a deployment is upgraded with
-			// whatever its own release had queued, and `ADD CONSTRAINT … CHECK` validates the
-			// rows the table holds: a migration of this release whose list forgets a kind the
-			// other release queues fails the upgrade itself, and the daemon then fails to boot on
-			// every restart until someone deletes the row by hand. Which kinds those are is asked
-			// of the schema rather than listed here, by trying each and keeping the ones it
-			// takes — a kind a release adds to its own list is seeded by that alone, with no
-			// version to keep in step — and each failed insert is its own statement, so nothing
-			// it leaves behind reaches the next.
-			seeded := 0
-			for _, kind := range append(kinds, retiredOutboxKinds...) {
-				if _, err := store.pool.Exec(ctx, insert, string(kind)); err == nil {
-					seeded++
-				}
-			}
-			if version > 0 && seeded == 0 {
-				t.Fatalf("the schema at %d admitted no kind at all, so this case seeds nothing", version)
-			}
-			if _, err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
-			// The seeded rows have done their work — the upgrade validated every rewritten CHECK
-			// over them — and they go before the final insert, because one kind holds a unique
-			// index of its own: gated_steps_publish is one row per project
-			// (20261106041346_gated_steps_publish), so a second row of it would be refused for
-			// that index rather than for the kind this case is asking about.
-			if _, err := store.pool.Exec(ctx, "delete from outbox"); err != nil {
-				t.Fatalf("clear the seeded rows: %v", err)
-			}
-			for _, kind := range kinds {
-				if _, err := store.pool.Exec(ctx, insert, string(kind)); err != nil {
-					t.Errorf("an outbox row of kind %s: %v", kind, err)
-				}
-			}
-		})
-	}
-}
-
-// A database can hold issue_suspend rows the previous release queued with a `release` key when
-// 0051 arrives. An issue's close now deletes its Sandbox in every case, the field is gone, and the
-// payload decodes strictly (record.DecodeOutboxPayload), so a row still carrying the key would
-// fail to decode and stall its issue's lifecycle lane. The migration strips the key and leaves
-// everything else of the row as it is; a row that never had it is untouched.
 func TestTheIssueSuspendMigrationStripsTheReleaseKeyFromQueuedRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, 50)

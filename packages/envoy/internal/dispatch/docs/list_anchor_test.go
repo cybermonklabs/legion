@@ -2,22 +2,17 @@ package docs
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// listAnchorFixture is the document every case below anchors in: a bullet list of two items whose
-// first item holds a nested list, and a decision after it.
 const listAnchorFixture = "- a\n  - x\n  - y\n- b\n\n" + askFixture
 
-// List content an insert or a move anchors inside a list joins that list: beside the item the
-// anchor stands in, or as an item of the list whose own block the anchor is. Content that is no
-// list content keeps the document-level placement, after the block holding the anchor, so a
-// paragraph anchored on a nested item lands after the whole list and one anchored on a block of a
-// decision lands beside the decision rather than in it.
 func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		op   func(t *testing.T, tree *pmdoc.Node) model.EditOp
@@ -51,7 +46,7 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 		{
 			name: "an insert on the list's own block",
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
-				listID, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+				listID := tree.Children[0].ID()
 				return model.EditOp{Op: "insert", Markdown: "- c", After: "block:" + listID}
 			},
 			want: "- a\n  - x\n  - y\n- b\n- c\n\n" + askFixture,
@@ -61,7 +56,7 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
 				return model.EditOp{Op: "insert", Markdown: "Plain.", After: "block:" + blockIDOfText(t, tree, "x")}
 			},
-			want: "- a\n  - x\n  - y\n- b\n\nPlain.\n\n" + askFixture,
+			want: "- a\n  - x\n\n    Plain.\n  - y\n- b\n\n" + askFixture,
 		},
 		{
 			name: "an insert of a paragraph on a block of a decision",
@@ -72,7 +67,7 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 					After:    "block:" + blockIDOfText(t, tree, "Which transport?"),
 				}
 			},
-			want: "- a\n  - x\n  - y\n- b\n\n" + askFixture + "\nPlain.\n",
+			want: "- a\n  - x\n  - y\n- b\n\n" + strings.Replace(askFixture, "Which transport?\n", "Which transport?\n\nPlain.\n", 1),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -95,9 +90,8 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 	}
 }
 
-// A move of a list item anchored outside every list is still the move no list can take: the item
-// cannot stand at document level.
 func TestApplyOperationMoveOfAListItemOutsideEveryListIsRefused(t *testing.T) {
+	t.Parallel()
 	tree, err := parseInput(listAnchorFixture)
 	if err != nil {
 		t.Fatal(err)
@@ -113,17 +107,16 @@ func TestApplyOperationMoveOfAListItemOutsideEveryListIsRefused(t *testing.T) {
 	}
 }
 
-// listItemBlockID is the id of the list item whose text is text, the block a move relocates.
 func listItemBlockID(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()
 	paragraph := blockIDOfText(t, tree, text)
 	var found string
 	var walk func(node *pmdoc.Node, item string)
 	walk = func(node *pmdoc.Node, item string) {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "list_item" && id != "" {
+		if id := node.ID(); node.Type == "list_item" && id != "" {
 			item = id
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == paragraph && item != "" {
+		if node.ID() == paragraph && item != "" {
 			found = item
 		}
 		for _, child := range node.Children {

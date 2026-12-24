@@ -1,23 +1,17 @@
-// Package testnkeys makes the nkey seeds and seed files the daemon's tests hand the code under
-// test. It is a package of its own, apart from internal/testnats, because testnats links
-// testcontainers-go, whose package init walks every process on the machine: ten seconds and a
-// gigabyte of allocation on a box running 25,000 of them. A test binary that starts itself again
-// as a command (cmd/legion's TestMain starts it as `legion`) pays every package init linked into
-// it at each start, so it takes its keys from here and links no testcontainers
-// (cmd/legion's TestThisTestBinaryLinksNoTestcontainers). Nothing added here may import a package
-// that reaches testcontainers-go.
 package testnkeys
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
 )
 
-// User is a fresh nkey user's seed and public key, the public key being what
-// testnats.StartNkeyAuthorized takes.
 func User(t testing.TB) (seed, public string) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
@@ -34,7 +28,6 @@ func User(t testing.TB) (seed, public string) {
 	return string(raw), public
 }
 
-// Account is a fresh nkey account's seed: a valid nkey seed, but not a user's.
 func Account(t testing.TB) string {
 	t.Helper()
 	account, err := nkeys.CreateAccount()
@@ -48,8 +41,6 @@ func Account(t testing.TB) string {
 	return string(raw)
 }
 
-// SeedFile writes contents to a 0600 file of its own under t's temporary directory and returns its
-// path.
 func SeedFile(t testing.TB, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "nats.seed")
@@ -59,9 +50,20 @@ func SeedFile(t testing.TB, contents string) string {
 	return path
 }
 
-// UserSeed is a fresh nkey user's seed (User without the public key).
 func UserSeed(t testing.TB) string {
 	t.Helper()
 	seed, _ := User(t)
 	return seed
+}
+
+func ServiceToken(account string, expiry time.Time) string {
+	encode := func(value any) string {
+		raw, _ := json.Marshal(value)
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	return strings.Join([]string{
+		encode(map[string]string{"alg": "none"}),
+		encode(map[string]any{"sub": account, "iat": time.Now().Unix(), "exp": expiry.Unix()}),
+		"unsigned",
+	}, ".")
 }

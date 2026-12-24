@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,13 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// freshSessionRig is one issue implementing, its implementer running on the session oldSession,
-// and the workflow behind it: the engine the facts are applied through, the outbox that runs what
-// the workflow queues, and the runtime the launches go to.
 type freshSessionRig struct {
 	t           *testing.T
 	pool        *store.Pool
@@ -43,17 +43,15 @@ type freshSessionRig struct {
 }
 
 const (
-	oldSession     = "ses-refused"
-	oldSessionFile = "/tmp/ses-refused.jsonl"
-	newSession     = "ses-fresh"
-	newSessionFile = "/tmp/ses-fresh.jsonl"
-	phaseTask      = "Continue Workflow. Issue: LEGION-208. Phase: implementing."
-	// freshSessionOperatorToken is the bearer `legion claims` sends, which the operator routes
-	// compare against.
+	oldSession                = "ses-refused"
+	oldSessionFile            = "/tmp/ses-refused.jsonl"
+	newSession                = "ses-fresh"
+	newSessionFile            = "/tmp/ses-fresh.jsonl"
+	phaseTask                 = "Continue Workflow. Issue: LEGION-208. Phase: implementing."
 	freshSessionOperatorToken = "operator-token"
 )
 
-func newFreshSessionRig(t *testing.T) *freshSessionRig {
+func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -61,36 +59,35 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
-	// The issue is at work, so it holds the admission slot its work holds: the task half of a
-	// start is claimable only while its issue holds one (workflow.StartOrOwe, record.NeedsSlot).
 	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue.Key); err != nil {
 		t.Fatalf("seed the issue's admission slot: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	// The operator's claim route answers the claim's step record, which the supervisor reads from
-	// the store itself (supervisor.Step), so this rig's supervisor holds the test database's own.
 	sup.store = openOutboxStore(t, pool)
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine}
 	trees := outboxTreeStore(t, pool, issue.Key)
+	if claimWrites != nil {
+		onTheClaimsStore(sup, trees, true)
+		claimWrites.use(trees)
+		sup.deps.Store = claimWrites
+	}
 	workspaceDir := t.TempDir()
 	rig.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
 		stateDir: t.TempDir(), tokens: outboxTokens{}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, now: time.Now,
 		trees: trees,
-		// A retired claim's start provisions its workspace again, as it does for a re-admitted tree.
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + issue.Key}, nil
-		}}
-	// The operator's own routes, wired as the daemon wires them: what `legion claims` talks to.
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	rig.operatorAPI = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(trees), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: freshSessionOperatorToken, Controller: trees, Trees: trees, Releaser: rt, Pool: pool, Record: records,
-		Handlers: []intake.Handler{engine}, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Handlers: []intake.Handler{engine}, Log: quietLogger(),
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
@@ -106,8 +103,6 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	return rig
 }
 
-// register drives the launched claim through its shim's hello, its agent's registration on session
-// and its ready, at the claim's current generation, and waits out the send its ready starts.
 func (r *freshSessionRig) register(session, file string) {
 	r.t.Helper()
 	generation := r.machine.Claim().Generation
@@ -120,7 +115,7 @@ func (r *freshSessionRig) register(session, file string) {
 			r.t.Fatalf("boot the implementer: handle %T: %v", ev, err)
 		}
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
 func (r *freshSessionRig) must(ev supervise.Event) {
@@ -130,8 +125,6 @@ func (r *freshSessionRig) must(ev supervise.Event) {
 	}
 }
 
-// operator is one `legion claims` request against the operator routes: the command's own HTTP
-// call, with its bearer. A nil body sends none, as a subcommand with no flags of its own does.
 func (r *freshSessionRig) operator(method, target string, body any) *httptest.ResponseRecorder {
 	r.t.Helper()
 	var reader io.Reader
@@ -149,29 +142,31 @@ func (r *freshSessionRig) operator(method, target string, body any) *httptest.Re
 	return recorder
 }
 
-// refuseEveryTurn works the claim's pending task through turns the provider refuses, until the
-// trailing run of refusals reaches the launch failure limit and the claim fails.
-func (r *freshSessionRig) refuseEveryTurn(message string) {
+const refusal400 = "400 invalid_request_error: messages: unexpected role"
+
+func (r *freshSessionRig) refuseTurns(turns int) {
 	r.t.Helper()
-	for turn := 1; turn <= r.sup.deps.Limits.LaunchFailures; turn++ {
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
+	pending := r.machine.Claim().Pending
+	if pending == nil {
+		r.t.Fatal("the implementer holds no task for its provider to refuse")
+	}
+	for turn := 1; turn <= turns; turn++ {
 		generation := r.machine.Claim().Generation
 		r.must(supervise.StreamTurnStart{Claim: r.implementer})
-		r.must(supervise.RequestTurnOutcome{Claim: r.implementer, Generation: generation, Sequence: uint64(turn), Refused: true, Message: message})
-		if r.machine.Claim().State == supervise.StateFailed {
-			return
-		}
+		r.must(supervise.RequestTurnOutcome{Claim: r.implementer, Generation: generation, Sequence: uint64(turn), Refused: true, Message: refusal400})
 		r.must(supervise.StreamTurnEnd{Claim: r.implementer})
+		if got := r.machine.Claim(); got.State == supervise.StateFailed {
+			r.t.Fatalf("the report of refused turn %d failed the claim (%q); a run of refused turns fails none", turn, got.Failure)
+		}
 	}
+	r.must(supervise.StreamPromptResult{Claim: r.implementer, DeliveryID: pending.ID, AgentInvoked: true,
+		Error: "invalid_request_error", HTTPStatus: 400})
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
-// told is one notice the workflow queued, whether for the issue's architect or for the
-// controller, as this rig reads it: its kind, the `reason` it carries and the `detail` of the
-// failure record beside it, which is where the sentence the failure wrote stands
-// (record.NoticeFailure; a notice with no record reads "").
-type told struct{ kind, reason, detail string }
+type told struct{ kind, detail string }
 
-// failureDetail is the sentence a notice's failure record carries, and "" for a notice with no
-// record: the tree architect's own, a production-check look's, and a fact that carried no cause.
 func failureDetail(failure *record.NoticeFailure) string {
 	if failure == nil {
 		return ""
@@ -179,7 +174,6 @@ func failureDetail(failure *record.NoticeFailure) string {
 	return failure.Detail
 }
 
-// notices are the notices the workflow has queued, in the order it queued them.
 func (r *freshSessionRig) notices() []told {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), "select id, kind, issue, payload from outbox where kind in ('notice', 'controller_notice') order by id")
@@ -199,9 +193,9 @@ func (r *freshSessionRig) notices() []told {
 		}
 		switch notice := payload.(type) {
 		case record.Notice:
-			notices = append(notices, told{kind: string(notice.Kind), reason: notice.Reason, detail: failureDetail(notice.Failure)})
+			notices = append(notices, told{kind: string(notice.Kind), detail: failureDetail(notice.Failure)})
 		case record.ControllerNotice:
-			notices = append(notices, told{kind: string(notice.Kind) + " (controller)", reason: notice.Reason, detail: failureDetail(notice.Failure)})
+			notices = append(notices, told{kind: string(notice.Kind) + " (controller)", detail: failureDetail(notice.Failure)})
 		default:
 			r.t.Fatalf("outbox row %d is no notice: %#v", row.ID, payload)
 		}
@@ -209,7 +203,6 @@ func (r *freshSessionRig) notices() []told {
 	return notices
 }
 
-// recordedPhase is the issue's phase and the phase it is held from, as the record holds them.
 func (r *freshSessionRig) recordedPhase() (phase.Phase, phase.Phase) {
 	r.t.Helper()
 	var current phase.Phase
@@ -223,83 +216,161 @@ func (r *freshSessionRig) recordedPhase() (phase.Phase, phase.Phase) {
 	return current, *from
 }
 
-// A claim the provider refused out of its budget fails; its issue is held, so the tree's architect
-// can retry it. That one retry must reach a working agent: a new session, because every turn of
-// the recorded one was refused, and the phase's task in it.
-func TestAnArchitectsRetryOfARefusedClaimStartsANewSessionWithThePhaseTask(t *testing.T) {
-	rig := newFreshSessionRig(t)
-	ctx := context.Background()
-	refusal := "Refusal (reasoning_extraction): this request was blocked"
-
-	rig.refuseEveryTurn(refusal)
-
-	if got := rig.machine.Claim(); got.State != supervise.StateFailed || got.Session != oldSession {
-		t.Fatalf("after its refused turns the implementer is %s on session %q, want failed with the refused session still recorded", got.State, got.Session)
+func (r *freshSessionRig) wantsTheWorkerDiedAlone() {
+	r.t.Helper()
+	current, from := r.recordedPhase()
+	if current != phase.Implementing || from != "" {
+		r.t.Fatalf("after the refusal the issue is in %s held from %q, want implementing, held by nothing", current, from)
 	}
-	current, from := rig.recordedPhase()
-	if current != phase.Held || from != phase.Implementing {
-		t.Fatalf("after the refusals the issue is in %s held from %q, want held from implementing", current, from)
-	}
-	notices := rig.notices()
 	var kinds []string
-	for _, notice := range notices {
+	for _, notice := range r.notices() {
 		kinds = append(kinds, notice.kind)
-		// The sentence the failure wrote rides in the failure record's `detail`, where every
-		// reader of the notice finds it beside the cause word; `reason` is the escalation's own.
-		if !strings.Contains(notice.detail, refusal) {
-			t.Errorf("the %s notice's failure detail says %q, want the provider's refusal in it", notice.kind, notice.detail)
+		if !strings.Contains(notice.detail, "HTTP 400") {
+			r.t.Errorf("the %s notice's failure detail says %q, want the status the provider answered in it", notice.kind, notice.detail)
 		}
 	}
-	if want := []string{"held", "held (controller)", "worker-died"}; !slices.Equal(kinds, want) {
-		t.Fatalf("the failure queued %v, want %v", kinds, want)
+	if want := []string{"worker-died"}; !slices.Equal(kinds, want) {
+		r.t.Fatalf("the failure queued %v, want %v", kinds, want)
+	}
+}
+
+func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
+	t.Parallel()
+	rig := newFreshSessionRig(t, nil)
+
+	rig.refuseTurns(1)
+
+	got := rig.machine.Claim()
+	if got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError ||
+		!strings.Contains(got.Failure, "cannot clear") || !strings.Contains(got.Failure, "HTTP 400") {
+		t.Fatalf("the implementer is %s (%q, %q), want it failed by a provider error that cannot clear, naming HTTP 400",
+			got.State, got.FailureCause, got.Failure)
+	}
+	if got.Session != oldSession || got.Pending == nil {
+		t.Fatalf("the failed implementer records session %q holding %+v, want its session and the task it owes kept", got.Session, got.Pending)
+	}
+	rig.wantsTheWorkerDiedAlone()
+	if prompts := rig.conn.Prompts(); len(prompts) != 1 {
+		t.Fatalf("the implementer was prompted %d times, want once: a provider error that cannot clear sends nothing again", len(prompts))
+	}
+}
+
+func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
+	t.Parallel()
+	rig := newFreshSessionRig(t, nil)
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
+	pending := rig.machine.Claim().Pending
+	if pending == nil {
+		t.Fatal("the implementer holds no task to finish before its reminder's turn")
+	}
+	rig.must(supervise.StreamTurnStart{Claim: rig.implementer})
+	rig.must(supervise.StreamTurnEnd{Claim: rig.implementer})
+	rig.must(supervise.StreamPromptResult{Claim: rig.implementer, DeliveryID: pending.ID, AgentInvoked: true})
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
+	if got := rig.machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil {
+		t.Fatalf("after its task's turn the implementer is %s holding %+v, want it idle owing nothing", got.State, got.Pending)
 	}
 
-	// The one command: the architect's retry of the held phase.
-	if _, err := intake.ApplyFact(ctx, rig.pool, "api", "retry:"+rig.issue.Key,
-		intake.RetryOrEscalate{Issue: rig.issue.Key, Decision: intake.RetryDecision}, rig.engine); err != nil {
-		t.Fatalf("the architect's retry: %v", err)
+	rig.must(supervise.RequestTurnOutcome{Claim: rig.implementer, Generation: rig.machine.Claim().Generation, Sequence: 2,
+		Refused: true, Message: refusal400, HTTPStatus: 400, Unprompted: true})
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
+
+	got := rig.machine.Claim()
+	if got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError ||
+		!strings.Contains(got.Failure, "cannot clear") || !strings.Contains(got.Failure, "HTTP 400") {
+		t.Fatalf("the implementer is %s (%q, %q), want it failed by a provider error that cannot clear, naming HTTP 400",
+			got.State, got.FailureCause, got.Failure)
 	}
-	// A start is two rows now (workflow.StartOrOwe): the relaunch leaves a failed claim to the row
-	// that carries the task, so the drain runs until both have run.
+	if got.Session != oldSession {
+		t.Fatalf("the failed implementer records session %q, want %q kept for a retry", got.Session, oldSession)
+	}
+	rig.wantsTheWorkerDiedAlone()
+}
+
+func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *testing.T) {
+	t.Parallel()
+	rig := newFreshSessionRig(t, nil)
+	ctx := context.Background()
+	limit := rig.sup.deps.Limits.LaunchFailures
+
+	rig.refuseTurns(limit)
+
+	if got := rig.machine.Claim(); got.State != supervise.StateFailed || got.Session != oldSession || got.RefusedRun() != limit {
+		t.Fatalf("after its refused turns the implementer is %s on session %q with a refused run of %d, want failed with the refused session still recorded and a run of %d",
+			got.State, got.Session, got.RefusedRun(), limit)
+	}
+	rig.wantsTheWorkerDiedAlone()
+	spawned := len(rig.rt.CallsOf("Spawn"))
+
+	if _, err := intake.ApplyFact(ctx, rig.pool, "api", "retry:"+rig.issue.Key,
+		intake.RestartPhase{Issue: rig.issue.Key, Role: claim.RoleImplementer}, rig.engine); err != nil {
+		t.Fatalf("the operator's retry: %v", err)
+	}
 	for range 3 {
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run what the retry queued: %v", err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 
-	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || got.Session != "" || got.SessionFile != "" {
-		t.Fatalf("after the retry the implementer is %s on session %q (%s), want it launching with no session to resume", got.State, got.Session, got.SessionFile)
+	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || got.Session != oldSession || got.Abandoned.Session != "" {
+		t.Fatalf("after the retry the implementer is %s on session %q, abandoned %+v, want it launching to resume %q",
+			got.State, got.Session, got.Abandoned, oldSession)
 	}
-	if resumes := resumesOf(rig.rt, rig.implementer); len(resumes) != 0 {
-		t.Fatalf("the retry resumed %+v, want the refused session left alone", resumes)
+	if resumes := resumesOf(rig.rt, rig.implementer); len(resumes) != 1 {
+		t.Fatalf("the retry resumed %+v, want the recorded session resumed once", resumes)
 	}
-	spawns := rig.rt.CallsOf("Spawn")
-	if len(spawns) != 2 || spawns[1].Spec.ResumeSessionFile != "" {
-		t.Fatalf("the retry's launch = %+v, want a spawn resuming no session file", spawns)
+	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != spawned {
+		t.Fatalf("the retry spawned %+v, want no new agent", spawns[spawned:])
 	}
-	rig.register(newSession, newSessionFile)
-	if got := rig.machine.Claim(); got.Session != newSession || got.Session == oldSession {
-		t.Fatalf("the retried implementer registered session %q, want the new %q", got.Session, newSession)
-	}
-	// The task of the retried phase, behind the sentence that says this session replaced one the
-	// provider refused: a worker reading an empty transcript would otherwise take the task for a
-	// fresh start and do again what the abandoned session already pushed.
+	rig.register(oldSession, oldSessionFile)
 	prompts := rig.conn.Prompts()
-	task := "Continue Workflow. Issue: LEGION-208. Phase: implementing. Reason: retry held phase."
-	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, task) {
-		t.Fatalf("the new session was prompted %+v, want it to end with the retried phase's task %q", prompts, task)
+	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) || strings.Contains(prompts[1].Message, "abandoned") {
+		t.Fatalf("the resumed session was prompted %+v, want it to end with the phase task the claim owes and name no abandoned session", prompts)
 	}
-	wantsAbandonment(t, prompts[1].Message, refusal)
 }
 
-// An operator who stops a worker whose agent can do nothing — a provider that refuses its session,
-// an agent wedged in a way no budget counts — retires that claim, and a stop is not a death: the
-// issue is left in its phase, holding nothing. From there `legion claims retry --fresh-session` is
-// the one command that must give that phase a working agent: the stopped claim forgets the session
-// it recorded, the workflow starts its phase again, and the new session is given the phase's task.
+func TestTheOperatorsRetryAfterAnOwedStopStillStartsItsPhase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	writes := &switchStore{}
+	rig := newFreshSessionRig(t, writes)
+	route := "/legion/v1/operator/claims/" + string(rig.implementer)
+
+	func() {
+		healthy := writes.now()
+		writes.use(refusing(healthy, rig.implementer, errors.New("the database did not answer the claim's write")))
+		defer writes.use(healthy)
+		if response := rig.operator(http.MethodPost, route+"/stop", nil); response.Code != http.StatusInternalServerError {
+			t.Fatalf("stop with a failed retirement write: status %d; body %s", response.Code, response.Body)
+		}
+		if got := rig.machine.Claim().State; got != supervise.StateRetired {
+			t.Fatalf("after stop: machine state %s, want retired", got)
+		}
+		if response := rig.operator(http.MethodPost, route+"/retry", nil); response.Code != http.StatusAccepted {
+			t.Fatalf("retry before the retirement write lands: status %d; body %s", response.Code, response.Body)
+		}
+		stored, found, err := rig.sup.store.ReadClaim(ctx, rig.implementer)
+		if err != nil || !found || stored.State == supervise.StateRetired {
+			t.Fatalf("after the retry was queued: state %s, found=%t, err=%v; want the stop's write still owed", stored.State, found, err)
+		}
+		if rows, resumes := outboxRowsOfKind(t, rig.pool, rig.issue.Key, record.OutboxKindSupervise), len(resumesOf(rig.rt, rig.implementer)); rows == 0 || resumes != 0 {
+			t.Fatalf("before repairing the stop: %d rows, %d resumptions; want the start queued without a launch", rows, resumes)
+		}
+	}()
+	for range 3 {
+		if err := rig.runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run what the operator's retry queued: %v", err)
+		}
+	}
+	if got, resumes := rig.machine.Claim().State, len(resumesOf(rig.rt, rig.implementer)); got != supervise.StateLaunching || resumes != 1 {
+		t.Fatalf("after the operator's retry: state %s, %d resumptions; want the recorded session launched once", got, resumes)
+	}
+}
+
 func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePhaseTask(t *testing.T) {
-	rig := newFreshSessionRig(t)
+	t.Parallel()
+	rig := newFreshSessionRig(t, nil)
 	ctx := context.Background()
 	route := "/legion/v1/operator/claims/" + string(rig.implementer)
 
@@ -313,19 +384,16 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 		t.Fatalf("after the operator's stop the issue is in %s held from %q, want implementing and not held: a stop is not a death", current, from)
 	}
 
-	// The one command: the operator's retry in a new session.
 	recorder := rig.operator(http.MethodPost, route+"/retry", api.RetryRequest{FreshSession: true})
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("retry --fresh-session of the stopped implementer = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
-	// A start is two rows now (workflow.StartOrOwe): the relaunch leaves a failed claim to the row
-	// that carries the task, so the drain runs until both have run.
 	for range 3 {
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run what the retry queued: %v", err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 
 	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || got.Session != "" || got.SessionFile != "" {
 		t.Fatalf("after the retry the implementer is %s on session %q (%s), want it launching with no session to resume", got.State, got.Session, got.SessionFile)
@@ -348,10 +416,6 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	wantsAbandonment(t, prompts[1].Message, "`legion claims forget-session`")
 }
 
-// wantsAbandonment is the check both retries make of the fresh session's first prompt: it names
-// the session that was abandoned and why — the provider's own words for a refused one, the
-// context size among them where the provider gave one — and the two things that outlived that
-// session, the issue's branch and the handoff records its phases wrote on the Dispatch issue.
 func wantsAbandonment(t *testing.T, prompt, why string) {
 	t.Helper()
 	for _, want := range []string{

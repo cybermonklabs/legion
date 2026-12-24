@@ -1,40 +1,44 @@
 package main
 
-// The rig several of this package's tests share: a bus client of the test's own, the envelopes it
-// publishes through it, the wait for a durable to have settled, and the wait for a started
-// listener to list a session as registered through a machine. They are here, in a file that tests
-// nothing itself, because the tests that use them are spread across this package and no one of
-// those files owns them.
-
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectPublisher opens a bus client of the test's own, apart from the listener's: a publish
-// through it reaches NATS as one from any session holding its own connection does, core NATS for a
-// topic the stream does not store and JetStream for one it does (bus.Client.Publish).
 func connectPublisher(t *testing.T, uri string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{uri}, bus.WithName("listener-test-publisher"))
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithName("listener-test-publisher"), answeredRequests(t)}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
 }
 
-// newEnvelope is a valid envelope from source on topic carrying message, with ids of its own. Its
-// dedupe key keeps the prefix it was written with: role_lane_test.go compares a role forward's
-// dedupe key against that prefix, so the two are one choice.
+func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
+	return []bus.ConnectOption{
+		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+	}
+}
+
 func newEnvelope(source, topic, message string) contracts.Envelope {
 	eventID := "evt-" + id.New()
 	return contracts.Envelope{
@@ -50,59 +54,44 @@ func newEnvelope(source, topic, message string) contracts.Envelope {
 	}
 }
 
-// publish publishes item through client and flushes, so the server holds it when publish returns.
 func publish(t *testing.T, client *bus.Client, item contracts.Envelope) {
 	t.Helper()
 	if err := client.Publish(item); err != nil {
 		t.Fatalf("publish %s: %v", item.Topic, err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publish of %s: %v", item.Topic, err)
 	}
 }
 
-// awaitDurableState waits up to 5 s for durable to hold pending messages for an ack with every
-// message through floor acked.
 func awaitDurableState(t *testing.T, client *bus.Client, durable string, pending int, floor uint64) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("the durable %s to hold %d pending ack with everything through %d acked", durable, pending, floor), func() (string, bool) {
 		info, err := client.JS().ConsumerInfo(bus.Stream, durable)
 		if err != nil {
 			t.Fatalf("read the durable %s: %v", durable, err)
 		}
-		if info.NumAckPending == pending && info.AckFloor.Stream >= floor {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the durable %s has %d pending ack, ack floor %d; want %d pending and everything through %d acked", durable, info.NumAckPending, info.AckFloor.Stream, pending, floor)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == pending && info.AckFloor.Stream >= floor
+	})
 }
 
-// awaitSessionConsumerStored waits for the state file of sessionID's consumer to hold the position
-// the server reports for it, read through conn, a connection of the test's on the consumer's
-// account (testnats.AwaitConsumerStored, which says why a delete of a one-copy consumer followed by
-// a create of its name waits for that). A test calls it right before the step that has the
-// listener delete the consumer after it delivered or was acked - a deregistration, a delete and
-// its restore, a relay restart at the ack floor - once the server has taken every ack the test's
-// session sent: the wait sees only the state the server already holds.
 func awaitSessionConsumerStored(t *testing.T, conn *natsgo.Conn, sessionID string) {
+	t.Helper()
+	testnats.AwaitConsumerStored(t, conn, bus.Stream, fixedConsumerName(t, sessionID))
+}
+
+func fixedConsumerName(t *testing.T, sessionID string) string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
 		t.Fatalf("%s names no session consumer", sessionID)
 	}
-	testnats.AwaitConsumerStored(t, conn, bus.Stream, name)
+	return name
 }
 
-// awaitSessionMachine waits up to 10 s for listener's GET /v1/sessions to list sessionID as
-// registered through machineID, so a delivery through this listener reads that session entry.
 func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("the listener on port %d to list %s as registered through %s", p.port, sessionID, machineID), func() (string, bool) {
 		status, body := callListener(t, p.port, http.MethodGet, "/v1/sessions", "")
 		var listed []struct {
 			SessionID string `json:"session_id"`
@@ -111,13 +100,93 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 		if status == http.StatusOK && json.Unmarshal([]byte(body), &listed) == nil {
 			for _, row := range listed {
 				if row.SessionID == sessionID && row.MachineID == machineID {
-					return
+					return "", true
 				}
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener on port %d does not list %s as registered through %s within 10s: %d %s", p.port, sessionID, machineID, status, body)
-		}
-		time.Sleep(100 * time.Millisecond)
+		return fmt.Sprintf("%d %s", status, body), false
+	})
+}
+
+func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
+	d.clock = still
+	if d.consumers != nil {
+		d.consumers.clock = still
 	}
+	return d
+}
+
+const clientResendPause = contracts.ListenerCallRetryDelay
+
+func registerAsTheClientDoes(t *testing.T, port int, body string) {
+	t.Helper()
+	var request struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatalf("read the session id of the registration %s: %v", body, err)
+	}
+	postAsTheClientDoes(t, port, "/v1/interests/subscribe", body, "the registration of "+request.SessionID)
+}
+
+func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var sent int
+	var retryAt time.Time
+	last := "no call was answered"
+	testwait.Until(t, "the listener to accept "+what, func() (string, bool) {
+		if testwait.Now().Before(retryAt) {
+			return last, false
+		}
+		sent++
+		post, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("build %s: %v", what, err)
+		}
+		post.Header.Set("Authorization", "Bearer "+listenerTestToken)
+		post.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(post)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Sprintf("%s (call %d had no answer by then: %v)", last, sent, err), false
+			}
+			t.Fatalf("call %d of %s: %v", sent, what, err)
+		}
+		answer, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatalf("call %d of %s: read the answer: %v", sent, what, err)
+		}
+		if response.StatusCode == http.StatusOK {
+			return "", true
+		}
+		if !sentAgainByAClient(response.StatusCode) {
+			t.Fatalf("call %d of %s: status %d: %s", sent, what, response.StatusCode, answer)
+		}
+		var refusal struct {
+			Reason string `json:"reason"`
+			Code   string `json:"code"`
+		}
+		_ = json.Unmarshal(answer, &refusal)
+		reason := refusal.Reason
+		if reason == "" {
+			reason = refusal.Code
+		}
+		if reason == "" {
+			reason = "none given"
+		}
+		pause, retryAfter := clientResendPause, response.Header.Get("Retry-After")
+		if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
+			pause = time.Duration(seconds) * time.Second
+		}
+		last = fmt.Sprintf("call %d of %s answered %d, reason %q, Retry-After %q: %s", sent, what, response.StatusCode, reason, retryAfter, bytes.TrimSpace(answer))
+		retryAt = testwait.Now().Add(pause)
+		t.Logf("%s; retrying after %s", last, pause)
+		return last, false
+	})
+}
+
+func sentAgainByAClient(status int) bool {
+	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout
 }

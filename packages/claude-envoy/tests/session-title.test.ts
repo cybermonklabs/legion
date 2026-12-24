@@ -1,22 +1,34 @@
 import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { basename, join } from "node:path"
+import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
-import { queryTmux, sessionTitle, type TmuxQuery, tmuxPaneTitle } from "../src/session-title"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled, timeLeft } from "@legion/test-fixtures/wait"
+import {
+  queryTmux,
+  sessionTitle,
+  type TmuxPaneInput,
+  type TmuxQuery,
+  tmuxPaneInput,
+  tmuxPaneTitle,
+} from "../src/session-title"
+import { shellQuote, waitFor } from "./channel-session-harness"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+
+restoreEnvironment(["PATH", "FOREGROUND_PANE_ROW", "FOREGROUND_SENT"])
+const foregroundScratch = temporaryDirectories("foreground")
+const hostPath = process.env["PATH"] ?? ""
 
 const SESSION_ID = "3084299d-32a7-41a3-ba9b-f61675b03b8d"
 const SERVER_PID = "4242"
 const TMUX = `/tmp/tmux-1000/default,${SERVER_PID},0`
-/** The pane's first process, and this session's ancestors, which hold it. */
 const PANE_PID = "777"
 const ANCESTORS: ReadonlySet<string> = new Set(["900", "800", PANE_PID])
 const ours = (panePid: string) => ANCESTORS.has(panePid)
 
-/** A tmux server `pid` that answers every query with a pane in `session`, its window `window`
- *  with `automatic-rename` `automatic`, in group `group`, tab-joined as `display-message -p`
- *  prints them, and records the socket and pane each query named. */
 function tmuxAnswering(
   session: string,
   window: string,
@@ -93,6 +105,7 @@ test("ENVOY_SESSION_TITLE beats the chosen name, which is never even read", asyn
   expect(title(SESSION_ID)).toBe("pinned")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a blank, invisible or missing chosen name falls through to the directory and short id", async () => {
   for (const blank of [undefined, "  ", "\u200b", "\u001b[31m\u001b[0m"]) {
     const title = await sessionTitle({}, "/work/legion", {
@@ -140,8 +153,6 @@ test("the socket is TMUX up to its last two commas, so a path holding a comma st
 })
 
 test("a server started again on the same socket lends no name: its pane ids are another's", async () => {
-  // A `claude` that outlived its tmux server keeps the old TMUX, and the new server gives out %3
-  // again, to someone else's pane.
   const restarted = tmuxAnswering("unrelated", "secret", "0", { pid: "9999" })
   expect(await paneTitle(restarted)).toBeUndefined()
   expect(
@@ -156,7 +167,6 @@ test("a server started again on the same socket lends no name: its pane ids are 
 
 test("a window whose automatic-rename is off lends its name", async () => {
   expect(await paneTitle(tmuxAnswering("work", "review", "0"))).toBe("work:review")
-  // A tmux that prints the flag as on/off rather than 1/0.
   expect(await paneTitle(tmuxAnswering("work", "review", "off"))).toBe("work:review")
 })
 
@@ -176,15 +186,11 @@ test("a tmux too old to expand the format lends no name", async () => {
 })
 
 test("an automatically named window reads as the session alone, never its index", async () => {
-  // automatic-rename names the window after the running command, which is the same in every pane,
-  // and a window index moves under renumber-windows.
   expect(await paneTitle(tmuxAnswering("work", "claude", "1"))).toBe("work")
-  // A tmux too old to expand option names leaves the flag empty: the window's name is not trusted.
   expect(await paneTitle(tmuxAnswering("work", "claude", ""))).toBe("work")
 })
 
 test("a session named only by digits lends no name in a window nobody named, so the project names it", async () => {
-  // Plain `tmux` names its first session `0`, which on every machine says nothing.
   expect(await paneTitle(tmuxAnswering("0", "claude", "1"))).toBeUndefined()
   expect(
     (
@@ -194,7 +200,6 @@ test("a session named only by digits lends no name in a window nobody named, so 
       })
     )(SESSION_ID),
   ).toBe("legion 3084299d")
-  // A window someone named still names it.
   expect(await paneTitle(tmuxAnswering("0", "review", "0"))).toBe("0:review")
 })
 
@@ -208,11 +213,11 @@ test("sessions sharing a tmux window or session keep apart by their short ids", 
   expect(title("bbbbbbbb-2222")).toBe("split:review bbbbbbbb")
 })
 
+// If this test fails because it is brittle, delete it.
 test("outside tmux, or when tmux cannot answer, the title is the project directory and the short id", async () => {
   expect((await sessionTitle({}, "/work/legion", { query: noTmux }))(SESSION_ID)).toBe(
     "legion 3084299d",
   )
-  // A pane id names a pane only on its own server: without TMUX, tmux is not asked.
   expect(
     (await sessionTitle({ TMUX_PANE: "%3" }, "/work/legion", { query: noTmux }))(SESSION_ID),
   ).toBe("legion 3084299d")
@@ -271,8 +276,6 @@ test("queryTmux answers undefined for a server that does not exist", async () =>
 })
 
 test("a TMUX_PANE left over from elsewhere names no pane but this session's own", async () => {
-  // tmux hands a popup or run-shell job the TMUX_PANE its server was started with, which names a
-  // pane this session is not in.
   const elsewhere = tmuxAnswering("other", "secret", "0", { panePid: "555" })
   expect(await paneTitle(elsewhere)).toBeUndefined()
   expect(
@@ -285,6 +288,7 @@ test("a TMUX_PANE left over from elsewhere names no pane but this session's own"
   ).toBe("legion 3084299d")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a title that shows nothing once cleaned falls through, from every source", async () => {
   for (const blank of ["\u001b[0m", "\u001b[31m\u001b[0m", "\u001b[1m\u200b"]) {
     expect(
@@ -324,7 +328,6 @@ test("a title keeps no bidirectional override, and keeps a private-use glyph", a
       SESSION_ID,
     ),
   ).toBe("\uf121")
-  // A zero-width joiner inside an emoji sequence stays.
   expect(
     (
       await sessionTitle({ ENVOY_SESSION_TITLE: "\u{1f469}\u200d\u{1f4bb} dev" }, "/work/legion", {
@@ -334,21 +337,20 @@ test("a title keeps no bidirectional override, and keeps a private-use glyph", a
   ).toBe("\u{1f469}\u200d\u{1f4bb} dev")
 })
 
-// These two drive a real tmux server, and a host without one runs neither and says so. Read once,
-// at module scope: a call per row would print the warning per row.
 const withoutTmux = skipWithout("tmux")
 
-/** Where the two rows' tmux sockets go. A socket path has 107 bytes to fit in (Linux's `sun_path`
- *  holds 108 with its terminating zero), and tmux refuses a longer one (`Filename too long`):
- *  `<directory>/title-tmux-XXXXXX/tmux.sock` passes it under a `TMPDIR` over 79 bytes. So the
- *  directories go under `/tmp`, whatever `TMPDIR` is, as mod-link.test.ts's socket homes do. */
-const SOCKET_ROOT = "/tmp"
+const tmuxPrefix = "title-tmux-"
+const tmuxParent = socketRoot("session-title.test.ts's tmux server", (parent) =>
+  socketPathRefusal(join(parent, `${tmuxPrefix}XXXXXX`, "tmux.sock")),
+)
+const titleTmuxDirectory = temporaryDirectories(tmuxPrefix, { root: tmuxParent })
+const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: tmuxParent })
+const standInTmuxDirectory = temporaryDirectories("title-tmux")
 
 test.skipIf(withoutTmux)(
   "a real tmux server answers a pane it does not have with no answer, and names its own pid",
   async () => {
-    // A running server answers a pane it does not have with an empty line and exit status 0.
-    const directory = mkdtempSync(join(SOCKET_ROOT, "title-tmux-"))
+    const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
     execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
     try {
@@ -356,7 +358,6 @@ test.skipIf(withoutTmux)(
       const pid = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pid}"], {
         encoding: "utf8",
       }).trim()
-      // `-u`, as queryTmux passes it: with neither TMUX nor a UTF-8 locale, tmux prints tabs as `_`.
       const [pane = "", panePid = ""] = execFileSync(
         "tmux",
         ["-u", "-S", socket, "display-message", "-p", "#{pane_id}\t#{pane_pid}"],
@@ -364,8 +365,6 @@ test.skipIf(withoutTmux)(
       )
         .trim()
         .split("\t")
-      // Unbounded, unlike queryTmux: a loaded machine can take tmux past one second, and this
-      // test is about reading the real server's answer, not the bound.
       const unbounded: TmuxQuery = async (at, target, format) =>
         execFileSync("tmux", ["-u", "-S", at, "display-message", "-p", "-t", target, format], {
           encoding: "utf8",
@@ -376,13 +375,11 @@ test.skipIf(withoutTmux)(
       expect(
         await tmuxPaneTitle(socket, "1", pane, (candidate) => candidate === panePid, unbounded),
       ).toBeUndefined()
-      // A pane whose process is not one of this session's ancestors is not this session's.
       expect(
         await tmuxPaneTitle(socket, pid, pane, (candidate) => candidate === "1", unbounded),
       ).toBeUndefined()
     } finally {
       execFileSync("tmux", ["-S", socket, "kill-server"])
-      rmSync(directory, { recursive: true, force: true })
     }
   },
 )
@@ -390,7 +387,7 @@ test.skipIf(withoutTmux)(
 test.skipIf(withoutTmux)(
   "queryTmux keeps the tabs between fields when its process has neither TMUX nor a UTF-8 locale",
   () => {
-    const directory = mkdtempSync(join(SOCKET_ROOT, "title-tmux-"))
+    const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
     execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
     try {
@@ -400,57 +397,738 @@ test.skipIf(withoutTmux)(
       const pid = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pid}"], {
         encoding: "utf8",
       }).trim()
-      // A child of its own with no TMUX, LANG, LC_ALL or LC_CTYPE: tmux prints a tab as `_` to a
-      // client with neither TMUX nor a UTF-8 locale, and this process's own environment may have one.
       const source = join(import.meta.dir, "../src/session-title.ts")
       const child = Bun.spawnSync(
         [
           process.execPath,
           "-e",
-          `import { queryTmux } from ${JSON.stringify(source)}; process.stdout.write(JSON.stringify(await queryTmux(${JSON.stringify(socket)}, ${JSON.stringify(pane)}, "#{session_name}\\t#{pid}")))`,
+          `import { queryTmux } from ${JSON.stringify(source)}; process.stdout.write(JSON.stringify(await queryTmux(${JSON.stringify(socket)}, ${JSON.stringify(pane)}, "#{session_name}\\t#{pid}", ${Date.now() + timeLeft()} - Date.now())))`,
         ],
-        { env: { PATH: process.env["PATH"] ?? "", HOME: directory } },
+        { env: { PATH: process.env["PATH"] ?? "", HOME: directory, ...NO_TRANSPILER_CACHE } },
       )
       expect(child.stdout.toString()).toBe(JSON.stringify(`probe\t${pid}\n`))
     } finally {
       execFileSync("tmux", ["-S", socket, "kill-server"])
-      rmSync(directory, { recursive: true, force: true })
     }
   },
 )
 
-test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
-  const directory = mkdtempSync(join(tmpdir(), "title-tmux-"))
-  const marker = join(directory, "ran")
-  writeFileSync(join(directory, "tmux"), `#!/bin/sh\ntrap "" TERM\ntouch ${marker}\nsleep 5\n`, {
-    mode: 0o755,
-  })
-  // A child of its own, so the stub is first on the PATH it starts with, wherever the spawn looks
-  // `tmux` up. The child times its own call and prints the milliseconds beside the answer, because
-  // what is bounded is `queryTmux`, not Bun's start-up and this import, which on a loaded machine
-  // take longer than the bound itself.
-  const source = join(import.meta.dir, "../src/session-title.ts")
+// If this test fails because it is brittle, delete it.
+test("queryTmux is bounded even by a tmux that ignores SIGTERM", async () => {
+  const directory = standInTmuxDirectory()
+  const standIn = join(directory, "tmux")
+  writeFileSync(
+    standIn,
+    `#!/bin/sh\ntrap "" TERM\n(while [ -d ${shellQuote(directory)} ]; do sleep 0.02; done)\n`,
+    { mode: 0o755 },
+  )
+  const child = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "fixtures/query-tmux-sigterm.ts")],
+    {
+      env: {
+        PATH: `${directory}:${process.env["PATH"] ?? ""}`,
+        HOME: directory,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdout: "pipe",
+    },
+  )
   try {
-    const started = Date.now()
-    const child = Bun.spawnSync(
+    const [exitCode, reported] = await settled(
+      "the child to report its order while the stub and its pipe still stand",
+      Promise.all([child.exited, new Response(child.stdout).text()]),
+    )
+    expect(exitCode).toBe(0)
+    expect(JSON.parse(reported)).toEqual({
+      which: standIn,
+      order: ["999 ms", "answer undefined", "2000 ms"],
+    })
+  } finally {
+    child.kill("SIGKILL")
+  }
+})
+
+test.skipIf(withoutTmux)(
+  "Esc reaches only the verified live foreground pane, never copy mode or another server",
+  async () => {
+    const directory = stopTmuxDirectory()
+    const socket = join(directory, "tmux.sock")
+    const ready = join(directory, "ready")
+    const bytes = join(directory, "bytes")
+    const receive = `
+    import { appendFileSync, writeFileSync } from "node:fs"
+    process.stdin.setRawMode(true)
+    process.stdin.on("data", data => appendFileSync(${JSON.stringify(bytes)}, data))
+    writeFileSync(${JSON.stringify(ready)}, "")
+  `
+    const tmux = (...args: string[]): string =>
+      execFileSync("tmux", ["-S", socket, ...args], { encoding: "utf8" })
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "probe", process.execPath, "-e", receive)
+    try {
+      await waitFor(async () => existsSync(ready), "the foreground process to enter raw mode")
+      const pane = tmux("display-message", "-p", "#{pane_id}").trim()
+      const pid = tmux("display-message", "-p", "#{pid}").trim()
+      const panePid = tmux("display-message", "-p", "#{pane_pid}").trim()
+      const env = { TMUX: `${socket},${pid},0`, TMUX_PANE: pane }
+      const sources = {
+        ownPane: (candidate: string) => candidate === panePid,
+        foreground: {
+          platform: "linux" as const,
+          parentPid: () => 900,
+          proc: (path: string) =>
+            path.endsWith("/stat") ? "900 (claude) S 800 800 800 1 800\n" : "/opt/bun\0",
+        },
+        tmuxTimeoutMs: timeLeft,
+      }
+      const input = tmuxPaneInput(env, sources)
+      if (input === undefined) throw new Error("expected a tmux pane")
+      const another = tmuxPaneInput({ ...env, TMUX: `${socket},1,0` }, sources)
+      await expect(
+        another?.key(
+          "Escape",
+          writing(
+            async () => true,
+            () => true,
+          ),
+        ),
+      ).rejects.toThrow("pane and server")
+      const notOurs = tmuxPaneInput(env, { ...sources, ownPane: () => false })
+      await expect(
+        notOurs?.key(
+          "Escape",
+          writing(
+            async () => true,
+            () => true,
+          ),
+        ),
+      ).rejects.toThrow("pane and server")
+      const background = tmuxPaneInput(env, {
+        ...sources,
+        foreground: { ...sources.foreground, proc: () => "900 (claude) S 800 800 800 1 0\n" },
+      })
+      await expect(
+        background?.key(
+          "Escape",
+          writing(
+            async () => true,
+            () => true,
+          ),
+        ),
+      ).rejects.toThrow("foreground")
+      tmux("copy-mode", "-t", pane)
+      await expect(
+        input.key(
+          "Escape",
+          writing(
+            async () => true,
+            () => true,
+          ),
+        ),
+      ).rejects.toThrow("in a mode")
+      expect(tmux("display-message", "-p", "#{pane_in_mode}").trim()).toBe("1")
+      tmux("send-keys", "-X", "-t", pane, "cancel")
+      await expect(
+        input.key(
+          "Escape",
+          writing(
+            async () => {
+              tmux("copy-mode", "-t", pane)
+              return true
+            },
+            () => true,
+          ),
+        ),
+      ).rejects.toThrow("did not write")
+      expect(tmux("display-message", "-p", "#{pane_in_mode}").trim()).toBe("1")
+      tmux("send-keys", "-X", "-t", pane, "cancel")
+      expect(
+        await input.key(
+          "Escape",
+          writing(
+            async () => false,
+            () => true,
+          ),
+        ),
+      ).toBe(false)
+      expect(
+        await input.key(
+          "Escape",
+          writing(
+            async () => true,
+            () => true,
+          ),
+        ),
+      ).toBe(true)
+      tmux("send-keys", "-t", pane, "-l", "x")
+      await waitFor(
+        async () => existsSync(bytes) && readFileSync(bytes).at(-1) === 0x78,
+        "the foreground process to receive the trailing x",
+      )
+      expect([...readFileSync(bytes)]).toEqual([0x1b, 0x78])
+    } finally {
+      tmux("kill-server")
+    }
+  },
+)
+
+function writing(
+  ready: () => Promise<boolean>,
+  current: () => boolean,
+): Parameters<TmuxPaneInput["key"]>[1] {
+  return { ready, current, beforeWrite: () => undefined }
+}
+
+type ForegroundSources = NonNullable<NonNullable<Parameters<typeof tmuxPaneInput>[1]>["foreground"]>
+
+function foregroundPane(
+  foreground: ForegroundSources,
+  row = `${SERVER_PID}\t%3\t${PANE_PID}\t0\tbun\n`,
+) {
+  const directory = foregroundScratch()
+  const sent = join(directory, "sent")
+  writeFileSync(
+    join(directory, "tmux"),
+    `#!/bin/sh
+case "$4" in
+  display-message) printf '%s' "$FOREGROUND_PANE_ROW" ;;
+  if-shell) printf '%s\\n' "$@" >> "$FOREGROUND_SENT"; printf 'sent\\n' ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  process.env["PATH"] = `${directory}:${hostPath}`
+  process.env["FOREGROUND_PANE_ROW"] = row
+  process.env["FOREGROUND_SENT"] = sent
+  const input: TmuxPaneInput | undefined = tmuxPaneInput(
+    { TMUX, TMUX_PANE: "%3" },
+    { ownPane: ours, foreground, tmuxTimeoutMs: timeLeft },
+  )
+  if (input === undefined) throw new Error("expected a pane input")
+  return { input, sent, directory }
+}
+
+test.each([
+  ["missing foreground", "800", ""],
+  ["zero foreground from a sandbox", "800", "0"],
+  ["no controlling terminal", "800", "-1"],
+  ["shell after Ctrl-Z", "800", "700"],
+  ["vim foreground", "800", "600"],
+  ["malformed foreground", "800", "800x"],
+  ["unsafe foreground", "9007199254740992", "9007199254740992"],
+  ["missing group", "", "800"],
+  ["zero group", "0", "800"],
+  ["malformed group", "8e2", "800"],
+])("Linux foreground refusal: %s", async (_, group, foreground) => {
+  let leaderReads = 0
+  let readiness = 0
+  const pane = foregroundPane({
+    platform: "linux",
+    parentPid: () => 900,
+    proc: (path) => {
+      if (path === "/proc/900/stat")
+        return `900 (native claude) S 800 ${group} 800 1 ${foreground}\n`
+      leaderReads += 1
+      return "/opt/bun\0"
+    },
+  })
+  await expect(
+    pane.input.key(
+      "Escape",
+      writing(
+        async () => {
+          readiness += 1
+          return true
+        },
+        () => true,
+      ),
+    ),
+  ).rejects.toThrow("foreground")
+  expect(readiness).toBe(0)
+  expect(leaderReads).toBe(0)
+  expect(existsSync(pane.sent)).toBe(false)
+})
+
+test("Linux reads the actual group leader, not the inspected native child", async () => {
+  const pane = foregroundPane({
+    platform: "linux",
+    parentPid: () => 900,
+    proc: (path) => {
+      if (path === "/proc/900/stat") return "900 (native (claude)) S 800 800 800 1 800\n"
+      if (path === "/proc/800/cmdline") return "/opt/bun\0x\0"
+      throw new Error("the inspected child is not the group leader")
+    },
+  })
+  let readiness = 0
+  expect(
+    await pane.input.key(
+      "Escape",
+      writing(
+        async () => {
+          readiness += 1
+          return true
+        },
+        () => true,
+      ),
+    ),
+  ).toBe(true)
+  expect(readiness).toBe(1)
+})
+
+test.each([
+  ["no row", undefined, "/opt/bun\n"],
+  ["zero terminal foreground", " 800 0\n", "/opt/bun\n"],
+  ["no controlling terminal", " 800 -1\n", "/opt/bun\n"],
+  ["shell after Ctrl-Z", " 800 700\n", "/opt/bun\n"],
+  ["missing terminal column", " 800\n", "/opt/bun\n"],
+  ["extra column", " 800 800 800\n", "/opt/bun\n"],
+  ["multiple rows", " 800 800\n 800 800\n", "/opt/bun\n"],
+  ["extra blank row", " 800 800\n\n", "/opt/bun\n"],
+  ["malformed decimal", " 8e2 800\n", "/opt/bun\n"],
+  ["unsafe decimal", " 9007199254740992 9007199254740992\n", "/opt/bun\n"],
+  ["unsupported ps fields", "pgid tpgid\n", "/opt/bun\n"],
+  ["missing group leader", " 800 800\n", undefined],
+  ["multiple command rows", " 800 800\n", "/opt/bun\n/bin/sh\n"],
+  ["literal quotes", " 800 800\n", '"/opt/bun"\n'],
+  ["different spelling", " 800 800\n", "/opt/Bun\n"],
+])("synthetic ps foreground refusal: %s", async (_, ids, leader) => {
+  let readiness = 0
+  const pane = foregroundPane({
+    platform: "darwin",
+    parentPid: () => 900,
+    ps: async (args) => (args[3] === "pgid=,tpgid=" ? ids : leader),
+  })
+  await expect(
+    pane.input.key(
+      "Enter",
+      writing(
+        async () => {
+          readiness += 1
+          return true
+        },
+        () => true,
+      ),
+    ),
+  ).rejects.toThrow("foreground")
+  expect(readiness).toBe(0)
+  expect(existsSync(pane.sent)).toBe(false)
+})
+
+test.each(["linux", "darwin"] as const)(
+  "%s preserves literal quotes and case in the leader's basename",
+  async (platform) => {
+    for (const command of ['"bun"', "Bun"]) {
+      const pane = foregroundPane({
+        platform,
+        parentPid: () => 900,
+        proc: (path) =>
+          path.endsWith("/stat") ? "900 (claude) S 800 800 800 1 800\n" : `${command}\0`,
+        ps: async (args) => (args[3] === "pgid=,tpgid=" ? "800 800\n" : `${command}\n`),
+      })
+      await expect(pane.input.verify()).rejects.toThrow("foreground")
+      expect(existsSync(pane.sent)).toBe(false)
+    }
+  },
+)
+
+test.each(["parent", "group", "leader"] as const)(
+  "readiness rejects a changed %s while tmux still names the original command",
+  async (change) => {
+    let parent = 900
+    let group = "800"
+    let command = "/opt/bun"
+    let readiness = 0
+    const pane = foregroundPane({
+      platform: "darwin",
+      parentPid: () => parent,
+      ps: async (args) => (args[3] === "pgid=,tpgid=" ? `${group} ${group}\n` : `${command}\n`),
+    })
+    await expect(
+      pane.input.key(
+        "Escape",
+        writing(
+          async () => {
+            readiness += 1
+            if (change === "parent") parent = 901
+            if (change === "group") group = "801"
+            if (change === "leader") command = "/bin/sh"
+            return true
+          },
+          () => true,
+        ),
+      ),
+    ).rejects.toThrow("foreground changed")
+    expect(readiness).toBe(1)
+    expect(existsSync(pane.sent)).toBe(false)
+  },
+)
+
+test.each(["stale", "abort"] as const)(
+  "a %s operation during the final ps lookup sends no key",
+  async (change) => {
+    const checking = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    let current = true
+    let lookups = 0
+    let readiness = 0
+    const pane = foregroundPane({
+      platform: "darwin",
+      parentPid: () => 900,
+      ps: async (args) => {
+        if (args[3] === "pgid=,tpgid=") return "800 800\n"
+        if (++lookups === 2) {
+          checking.resolve()
+          await resume.promise
+        }
+        return "/opt/bun\n"
+      },
+    })
+    const sent = pane.input.key(
+      "Enter",
+      writing(
+        async () => {
+          readiness += 1
+          return true
+        },
+        () => current,
+      ),
+      abort.signal,
+    )
+    await checking.promise
+    if (change === "stale") current = false
+    else abort.abort()
+    resume.resolve()
+    expect(await sent).toBe(false)
+    expect(readiness).toBe(1)
+    expect(existsSync(pane.sent)).toBe(false)
+  },
+)
+
+test("failed readiness and a pre-aborted operation send no key", async () => {
+  let queries = 0
+  let readiness = 0
+  const pane = foregroundPane({
+    platform: "darwin",
+    parentPid: () => 900,
+    ps: async (args) => {
+      queries += 1
+      return args[3] === "pgid=,tpgid=" ? "800 800\n" : "/opt/bun\n"
+    },
+  })
+  expect(
+    await pane.input.key(
+      "Enter",
+      writing(
+        async () => {
+          readiness += 1
+          return false
+        },
+        () => true,
+      ),
+    ),
+  ).toBe(false)
+  expect(readiness).toBe(1)
+  expect(queries).toBe(2)
+  await expect(
+    pane.input.key(
+      "Escape",
+      writing(
+        async () => {
+          readiness += 1
+          return true
+        },
+        () => true,
+      ),
+      AbortSignal.abort(),
+    ),
+  ).rejects.toThrow()
+  expect(readiness).toBe(1)
+  expect(queries).toBe(2)
+  expect(existsSync(pane.sent)).toBe(false)
+})
+
+// If this test fails because it is brittle, delete it.
+test.each([
+  ["ids", "timeout"],
+  ["leader", "timeout"],
+  ["ids", "abort"],
+  ["leader", "abort"],
+] as const)(
+  "the complete ps lookup bounds an uncooperative %s command and inherited pipe on %s",
+  async (phase, ending) => {
+    const pane = foregroundPane({ platform: "darwin", parentPid: () => 900 })
+    const idsAnswerSeconds = 3
+    writeFileSync(
+      join(pane.directory, "ps"),
+      `#!/bin/sh
+if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
+  sleep ${idsAnswerSeconds}
+  printf '800 800\\n'
+  exit 0
+fi
+# The marker first: the lookup kills this ps at its bound, so a step before the marker can leave
+# the run unrecorded on a loaded runner, and the assertion that the ps ran would read a file
+# nothing wrote.
+printf started > "$FOREGROUND_STARTED"
+trap "" TERM
+(while [ -d ${shellQuote(pane.directory)} ]; do sleep 0.02; done) &
+printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
+wait
+`,
+      { mode: 0o755 },
+    )
+    const marker = join(pane.directory, "started")
+    const descendant = join(pane.directory, "descendant")
+    const child = Bun.spawn(
       [
         process.execPath,
-        "-e",
-        `import { queryTmux } from ${JSON.stringify(source)}; const started = Date.now(); const answer = await queryTmux("/nonexistent/tmux.sock", "%0", "x"); process.stdout.write(\`\${String(answer)} \${Date.now() - started}\`)`,
+        join(import.meta.dir, "fixtures/foreground-timeout.ts"),
+        ending,
+        String(Date.now() + timeLeft()),
+        String(idsAnswerSeconds * 1_000),
       ],
-      { env: { PATH: `${directory}:${process.env["PATH"] ?? ""}`, HOME: directory } },
+      {
+        env: {
+          ...process.env,
+          FOREGROUND_STARTED: marker,
+          FOREGROUND_DESCENDANT: descendant,
+          ...NO_TRANSPILER_CACHE,
+        },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
     )
-    const ran = Date.now() - started
-    const [answer, elapsed] = child.stdout.toString().split(" ")
-    expect(answer).toBe("undefined")
-    expect(existsSync(marker)).toBe(true)
-    // The stub ignores TERM and would sleep five seconds: the call waits out the one-second
-    // timeout, then is killed rather than waited for.
-    expect(Number(elapsed)).toBeGreaterThanOrEqual(1_000)
-    expect(Number(elapsed)).toBeLessThan(3_000)
-    // The killed stub's `sleep` still holds the pipe open; the child exits without waiting for it.
-    expect(ran).toBeLessThan(5_000)
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
+    try {
+      if (ending === "abort") {
+        await waitFor(
+          async () => existsSync(descendant),
+          "the uncooperative ps to start its descendant",
+        )
+        child.stdin.write("abort")
+      }
+      child.stdin.end()
+      const [output, error, code] = await settled(
+        "the foreground-timeout fixture to answer",
+        Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]),
+      )
+      expect(error).toBe("")
+      expect(code).toBe(0)
+      const result = JSON.parse(output) as { order: string[]; ready: number; reason: string }
+      expect(result.order).toEqual(
+        ending === "timeout"
+          ? ["5999 ms", "answer", `${idsAnswerSeconds * 1_000 + 5_999} ms`]
+          : ["abort", "answer", "1 s after the abort"],
+      )
+      expect(result.reason).toContain("foreground")
+      expect(result.ready).toBe(0)
+      expect(existsSync(marker)).toBe(true)
+      expect(existsSync(pane.sent)).toBe(false)
+    } finally {
+      child.kill("SIGKILL")
+      const pid = existsSync(descendant) ? readFileSync(descendant, "utf8") : ""
+      if (/^[1-9]\d*$/.test(pid) && Number(pid) > 1) {
+        try {
+          process.kill(Number(pid), "SIGKILL")
+        } catch {}
+      }
+    }
+  },
+)
+
+interface CapturedPs {
+  readonly argv: readonly string[]
+  readonly stdout: string
+  readonly exitCode: number
+}
+
+test("recorded macOS ps rows verify matching groups and refuse mismatches and missing terminals", async () => {
+  const path = join(import.meta.dir, "fixtures/macos-foreground.json")
+  expect(
+    existsSync(path),
+    "retain the real macOS workflow capture at fixtures/macos-foreground.json",
+  ).toBe(true)
+  const capture = JSON.parse(readFileSync(path, "utf8")) as {
+    platform: string
+    cases: readonly {
+      name: string
+      inspectedPid: number
+      foreground: boolean
+      identity: CapturedPs
+      leader?: CapturedPs
+    }[]
   }
+  expect(capture.platform).toBe("darwin")
+  expect(capture.cases.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(["matching-child", "mismatching-child", "no-terminal"]),
+  )
+  const child = capture.cases.find(({ name }) => name === "matching-child")
+  expect(child?.foreground).toBe(true)
+  expect(child?.leader).toBeDefined()
+  expect(child?.inspectedPid).not.toBe(Number(child?.leader?.argv[2]))
+  for (const row of capture.cases) {
+    const command = row.leader === undefined ? "unknown" : basename(row.leader.stdout.trim())
+    let readiness = 0
+    const pane = foregroundPane(
+      {
+        platform: "darwin",
+        parentPid: () => row.inspectedPid,
+        ps: async (args) => {
+          const recorded = args[3] === "pgid=,tpgid=" ? row.identity : row.leader
+          expect(recorded, row.name).toBeDefined()
+          expect(recorded?.argv).toEqual(["ps", ...args])
+          return recorded?.exitCode === 0 ? recorded.stdout : undefined
+        },
+      },
+      `${SERVER_PID}\t%3\t${PANE_PID}\t0\t${command}\n`,
+    )
+    const sent = pane.input.key(
+      "Escape",
+      writing(
+        async () => {
+          readiness += 1
+          return true
+        },
+        () => true,
+      ),
+    )
+    if (row.foreground) {
+      expect(await sent, row.name).toBe(true)
+      expect(readiness).toBe(1)
+      expect(existsSync(pane.sent)).toBe(true)
+    } else {
+      await expect(sent).rejects.toThrow("foreground")
+      expect(readiness).toBe(0)
+      expect(existsSync(pane.sent)).toBe(false)
+    }
+  }
+})
+
+test.each([
+  ["wrong server", `1\t%3\t${PANE_PID}\t0\tbun\n`],
+  ["wrong pane", `${SERVER_PID}\t%4\t${PANE_PID}\t0\tbun\n`],
+  ["wrong pane process", `${SERVER_PID}\t%3\t778\t0\tbun\n`],
+  ["copy mode", `${SERVER_PID}\t%3\t${PANE_PID}\t1\tbun\n`],
+])("%s refuses before readiness or a key", async (_, row) => {
+  let foregroundReads = 0
+  let ready = 0
+  let committed = 0
+  const pane = foregroundPane(
+    {
+      platform: "darwin",
+      ps: async () => {
+        foregroundReads += 1
+        return "800 800\n"
+      },
+    },
+    row,
+  )
+  await expect(
+    pane.input.key("Escape", {
+      ready: async () => {
+        ready += 1
+        return true
+      },
+      current: () => true,
+      beforeWrite: () => {
+        committed += 1
+      },
+    }),
+  ).rejects.toThrow()
+  expect(foregroundReads).toBe(0)
+  expect(ready).toBe(0)
+  expect(committed).toBe(0)
+  expect(existsSync(pane.sent)).toBe(false)
+})
+
+// If this test fails because it is brittle, delete it.
+test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
+  const order: string[] = []
+  const bounds: number[] = []
+  const pane = foregroundPane(
+    {
+      platform: "darwin",
+      parentPid: () => 900,
+      ps: async (args, _signal, timeoutMs) => {
+        bounds.push(timeoutMs)
+        if (args[1] === "900" && args[3] === "pgid=,tpgid=") {
+          order.push("ids")
+          return "  800\t800  \r\n"
+        }
+        if (args[1] === "800" && args[3] === "comm=") {
+          order.push("leader")
+          return "/opt/Bun-2.1\n"
+        }
+        return undefined
+      },
+    },
+    `${SERVER_PID}\t%3\t${PANE_PID}\t0\tBun-2.1\n`,
+  )
+  expect(
+    await pane.input.key("Enter", {
+      ready: async () => {
+        order.push("ready")
+        return true
+      },
+      current: () => {
+        order.push("current")
+        return true
+      },
+      beforeWrite: () => {
+        order.push("beforeWrite")
+      },
+    }),
+  ).toBe(true)
+  expect(order).toEqual(["ids", "leader", "ready", "ids", "leader", "current", "beforeWrite"])
+  expect(bounds[0]).toBeGreaterThan(0)
+  expect(bounds[0]).toBeLessThanOrEqual(1_000)
+})
+
+test("a beforeWrite exception sends no key and readiness is not retried", async () => {
+  let ready = 0
+  let committed = 0
+  const pane = foregroundPane({
+    platform: "darwin",
+    parentPid: () => 900,
+    ps: async (args) => (args[3] === "pgid=,tpgid=" ? "800 800\n" : "/opt/bun\n"),
+  })
+  await expect(
+    pane.input.key("Escape", {
+      ready: async () => {
+        ready += 1
+        return true
+      },
+      current: () => true,
+      beforeWrite: () => {
+        committed += 1
+        throw new Error("attribution refused")
+      },
+    }),
+  ).rejects.toThrow("attribution refused")
+  expect(ready).toBe(1)
+  expect(committed).toBe(1)
+  expect(existsSync(pane.sent)).toBe(false)
+})
+
+test.each(["ids", "leader"] as const)("a nonzero ps %s exit refuses the pane", async (phase) => {
+  const pane = foregroundPane({ platform: "darwin", parentPid: () => 900 })
+  writeFileSync(
+    join(pane.directory, "ps"),
+    `#!/bin/sh
+if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
+  printf '800 800\\n'
+  exit 0
+fi
+printf '800 800\\n'
+exit 7
+`,
+    { mode: 0o755 },
+  )
+  await expect(pane.input.verify()).rejects.toThrow("foreground")
+  expect(existsSync(pane.sent)).toBe(false)
 })

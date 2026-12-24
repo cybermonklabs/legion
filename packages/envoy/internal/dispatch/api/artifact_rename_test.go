@@ -5,19 +5,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// correctTitle sends PATCH /api/v1/artifacts/{id} as alice, the person who made the document.
 func correctTitle(t *testing.T, handler http.Handler, artifactID, name string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+artifactID, map[string]any{"name": name}, "alice")
 }
 
-// correctedTitle is the document as the accepted correction answers it.
 func correctedTitle(t *testing.T, handler http.Handler, artifactID, name string) model.Artifact {
 	t.Helper()
 	response := correctTitle(t, handler, artifactID, name)
@@ -27,7 +26,6 @@ func correctedTitle(t *testing.T, handler http.Handler, artifactID, name string)
 	return decodeBody[model.Artifact](t, response)
 }
 
-// readDocument is GET /api/v1/artifacts/{id}, the read a correction answers the shape of.
 func readDocument(t *testing.T, handler http.Handler, artifactID string) model.Artifact {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
@@ -37,10 +35,6 @@ func readDocument(t *testing.T, handler http.Handler, artifactID string) model.A
 	return decodeBody[model.Artifact](t, response)
 }
 
-// titleIssue is another issue of the test project, so each correction below has a document list
-// and an event log of its own. The project itself is made once, by the first issue. The create
-// is forced past the near-copy gate: these issues are alike by design, and what each is for is
-// its documents.
 func titleIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -52,14 +46,11 @@ func titleIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	return decodeBody[model.Issue](t, response)
 }
 
-// renamedEvent is the payload an artifact.renamed event carries: the document as it now is, and
-// the title it held before.
 type renamedEvent struct {
 	Artifact     model.Artifact `json:"artifact"`
 	PreviousName string         `json:"previous_name"`
 }
 
-// renameEvents is every artifact.renamed event of an issue, as the event log carries them.
 func renameEvents(t *testing.T, handler http.Handler, issueKey string) []renamedEvent {
 	t.Helper()
 	renamed := []renamedEvent{}
@@ -76,13 +67,8 @@ func renameEvents(t *testing.T, handler http.Handler, issueKey string) []renamed
 	return renamed
 }
 
-// A person corrects a document's title and the document keeps its address: its slug, the
-// reference key that slug gives and the role it plays are what the first title fixed, so every
-// reference, every anchored comment and the issue's own reads still name the same row. The
-// corrections Dispatch refuses - a name the owner holds, a name reserved for a document Dispatch
-// makes itself, the issue's spec, an artifact that is no document, and a name that is empty or
-// too long - each leave the document as it was.
 func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	spec := createInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 
@@ -110,8 +96,6 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("the document read back = %#v, want %q under the slug %s", stored, "Launch notes", document.Slug)
 		}
 
-		// The reference the first title gave still answers this document, by the node the
-		// graph reads and by the issue's own read of that slug.
 		reference := "dispatch://" + issue.Key + "/artifact/" + document.Slug
 		if node := readNode(t, handler, reference); node.Kind != "artifact" || node.ID != document.ID {
 			t.Fatalf("%s answers %#v, want the corrected document %s", reference, node, document.ID)
@@ -124,7 +108,6 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("the read by slug = %#v, want the corrected document %s", read, document.ID)
 		}
 
-		// The comment anchored in the document still resolves to it.
 		anchored := readThreadComment(t, handler, comment.ID)
 		if anchored.Anchor == nil || anchored.Anchor.ArtifactID != document.ID || anchored.Anchor.Orphaned {
 			t.Fatalf("the anchored comment after the correction = %#v, want its anchor in %s", anchored.Anchor, document.ID)
@@ -160,8 +143,6 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("the issue's plan document = %q, want %q, the row whose title was corrected", roles.PlanArtifactID, plan.ID)
 		}
 
-		// The document that plays the role takes the role's own name: the refusal below is for
-		// a document that is not it.
 		back := correctedTitle(t, handler, plan.ID, "plan.md")
 		if back.Name != "plan.md" || back.Slug != "plan-md" || back.Role != model.ArtifactRolePlan {
 			t.Fatalf("the plan corrected back to plan.md = %#v, want it under the slug plan-md playing the plan role", back)
@@ -172,9 +153,6 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		issue := titleIssue(t, handler, "A freely titled document")
 		document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
 
-		// A corrected title is held to two rules alone: it is not empty, and it is within what
-		// a name may hold. An extension that is not Markdown, and a number a reader takes for
-		// one, are titles a person gives.
 		for _, name := range []string{"rows.jsonl", "Release 1.2"} {
 			corrected := correctedTitle(t, handler, document.ID, name)
 			if corrected.Name != name || corrected.Slug != document.Slug || corrected.RefKey != document.RefKey {
@@ -276,20 +254,31 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		}
 	})
 
-	t.Run("the person scope decides who corrects a title", func(t *testing.T) {
+	t.Run("every credential that may write the document corrects its title, and the event records its writer", func(t *testing.T) {
 		issue := titleIssue(t, handler, "Who corrects a title")
 		document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
+		session := sessionActor()["id"].(string)
 
-		shared := sessionRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "An agent's title"})
-		if shared.Code != http.StatusForbidden || !strings.Contains(shared.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-			t.Fatalf("the shared token's correction: status=%d body=%s, want 403 %s", shared.Code, shared.Body.String(), codeScopeRequired)
+		unnamed := sessionRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Nobody's title"})
+		if refusal := decodeBody[refusedWrite](t, unnamed); unnamed.Code != http.StatusBadRequest || refusal.Code != "ACTOR_KIND" {
+			t.Fatalf("the shared token's correction naming no writer: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 		}
 		if stored := readDocument(t, handler, document.ID); stored.Name != "Launch notes" {
 			t.Fatalf("the document after the refused correction = %#v, want %q", stored, "Launch notes")
 		}
+		for _, version := range []string{"v1", "v2"} {
+			name := "An agent's title on " + version
+			shared := sessionRequest(t, handler, http.MethodPatch, "/api/"+version+"/artifacts/"+document.ID,
+				map[string]any{"name": name, "actor": sessionActor()})
+			if shared.Code != http.StatusOK {
+				t.Fatalf("the shared token's correction on /api/%s naming %s: status=%d body=%s", version, session, shared.Code, shared.Body.String())
+			}
+			if stored := readDocument(t, handler, document.ID); stored.Name != name || stored.Slug != document.Slug {
+				t.Fatalf("the document after the session's correction on /api/%s = %#v, want %q under the slug %s",
+					version, stored, name, document.Slug)
+			}
+		}
 
-		// A credential that holds the person scope corrects it, and so does another person who
-		// may write to the issue and did not make the document.
 		personal := personalTokenHolding(t, database, model.ScopePerson)
 		byToken := agentRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "A token's title"}, personal)
 		if byToken.Code != http.StatusOK {
@@ -303,7 +292,12 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("another person's correction: status=%d body=%s", byOther.Code, byOther.Body.String())
 		}
 		if stored := readDocument(t, handler, document.ID); stored.Name != "Bob's title" || stored.Slug != document.Slug {
-			t.Fatalf("the document after both corrections = %#v, want %q under the slug %s", stored, "Bob's title", document.Slug)
+			t.Fatalf("the document after every correction = %#v, want %q under the slug %s", stored, "Bob's title", document.Slug)
+		}
+
+		want := []string{"session/" + session, "session/" + session, "user/alice", "user/bob"}
+		if writers := eventWriters(t, handler, issue.Key, "artifact.renamed"); !slices.Equal(writers, want) {
+			t.Fatalf("the artifact.renamed events record the writers %v, want %v", writers, want)
 		}
 	})
 

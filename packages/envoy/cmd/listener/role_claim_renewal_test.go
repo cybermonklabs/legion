@@ -1,8 +1,3 @@
-// A registration is its process's heartbeat, and POST /v1/interests/subscribe renews every role
-// claim that names that process (store.Registry.RenewRoleClaims). Every case here drives the real
-// route against a real role bucket, so what it proves is what a heartbeat does to the claims a
-// session holds, and what it never does to another process's.
-
 package main
 
 import (
@@ -12,39 +7,74 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/alonetest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roleClaimRenewalRig is the registration route over one role bucket, with the bucket itself
-// beside it: a case seeds the claim it is about as a record, as a build that wrote it before
-// this one left it, and reads back what the registration made of it.
 type roleClaimRenewalRig struct {
 	t         *testing.T
+	deps      *listenerDeps
 	registry  *store.Registry
 	roleKV    natsgo.KeyValue
-	logs      *bytes.Buffer
+	logs      *logtest.Buffer
 	subscribe http.Handler
+	clock     *listenerClock
 }
 
 func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	logs := &bytes.Buffer{}
-	// withRoleClaimDrain, because a registration that makes its session live again hands that
-	// session the kept lane of each role whose claim record it read for it (runKeptRoleDrain),
-	// and the first registration of every holder here is one: the rig's session cache has never
-	// seen it.
-	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)})
+	return roleClaimRenewalRigOver(t, setupPublishTestClient(t), registry, sessions)
+}
+
+func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
+	t.Helper()
+	clock := &listenerClock{now: time.Now()}
+	stores := setupPublishTestClient(t)
+	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the listener's registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the registry's caches: %v", err)
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), stores.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(clock.Now))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the session registry's cache: %v", err)
+	}
+	rig := roleClaimRenewalRigOver(t, setupPublishTestClient(t), registry, sessions)
+	rig.clock = clock
+	return rig
+}
+
+func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *roleClaimRenewalRig {
+	t.Helper()
+	logs := &logtest.Buffer{}
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
+	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRenewalRig{
 		t:         t,
+		deps:      deps,
 		registry:  registry,
 		roleKV:    registryRoleKV(t, registry),
 		logs:      logs,
@@ -52,15 +82,6 @@ func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	}
 }
 
-// seed stores claim as role's record, leaves role's lane topic on its holder's interest record,
-// and waits for the role claim view to give its holder that role.
-//
-// The renewal weighs the roles of the row the registration stored and the roles the view names,
-// so a case that did not wait would be asking whether a renewal happened before the registration
-// could know of the claim. The lane topic is on the record because a claim puts it there (POST
-// /v1/roles/set writes the holder's topic), and the registration's write keeps it in the row it
-// hands the renewal; a claim seeded without the record its claim would have left is a holder that
-// has handed the role back, which is the case of its own below.
 func (r *roleClaimRenewalRig) seed(role string, claim store.RoleClaim) store.RoleClaim {
 	r.t.Helper()
 	record, err := json.Marshal(claim)
@@ -70,32 +91,32 @@ func (r *roleClaimRenewalRig) seed(role string, claim store.RoleClaim) store.Rol
 	if _, err := r.roleKV.Put(role, record); err != nil {
 		r.t.Fatalf("store %s's claim: %v", role, err)
 	}
-	if _, err := r.registry.Upsert(store.Interest{SessionID: claim.HolderSessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
+	if _, err := r.registry.UpsertWithin(testwait.Context(r.t), store.Interest{SessionID: claim.HolderSessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 		r.t.Fatalf("register %s's interest in %s's lane: %v", claim.HolderSessionID, role, err)
 	}
-	waitFor(r.t, 5*time.Second, fmt.Sprintf("%s's claim to reach the role claim view", role), func() bool {
+	testwait.Until(r.t, fmt.Sprintf("%s's claim to reach the role claim view", role), func() (string, bool) {
 		held, err := r.registry.RolesHeldBy(claim.HolderSessionID)
-		return err == nil && slices.Contains(held, role)
+		return fmt.Sprintf("%s holds %v (%v)", claim.HolderSessionID, held, err), err == nil && slices.Contains(held, role)
 	})
 	return r.stored(role)
 }
 
-// stored is role's claim as the bucket holds it now (storedRoleClaim).
 func (r *roleClaimRenewalRig) stored(role string) store.RoleClaim {
 	r.t.Helper()
 	return storedRoleClaim(r.t, r.registry, role)
 }
 
-// register is registerThrough the rig's own registration route.
 func (r *roleClaimRenewalRig) register(sessionID, instance string) {
 	r.t.Helper()
 	registerThrough(r.t, r.subscribe, sessionID, instance)
 }
 
-// lapsedClaim is the claim a session took an hour ago and has not answered for since, the record
-// each case starts from: a renewal moving it forward is visible against any clock.
 func lapsedClaim(holder, instance string) store.RoleClaim {
-	claimed := time.Now().Add(-time.Hour).UnixMilli()
+	return lapsedClaimAt(holder, instance, time.Now())
+}
+
+func lapsedClaimAt(holder, instance string, now time.Time) store.RoleClaim {
+	claimed := now.Add(-time.Hour).UnixMilli()
 	return store.RoleClaim{
 		HolderSessionID:   holder,
 		ClaimedAt:         claimed,
@@ -105,23 +126,22 @@ func lapsedClaim(holder, instance string) store.RoleClaim {
 	}
 }
 
-// A registration by the process a claim names moves that claim's renewal to the registration,
-// which is what keeps a role with the process that holds it: the claim stays renewed for as long
-// as its holder keeps registering, and nothing else on the record moves.
 func TestARegistrationRenewsTheClaimsItsOwnProcessHolds(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_renewing_holder"
 	)
-	rig := newRoleClaimRenewalRig(t)
-	seeded := rig.seed(role, lapsedClaim(sessionID, holdingProcess))
-	registered := time.Now().UnixMilli()
+	rig := newRoleClaimRenewalRigOn(t)
+	seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
+	rig.clock.Advance(contracts.SessionHeartbeat)
+	registered := rig.clock.Now().UnixMilli()
 
 	rig.register(sessionID, holdingProcess)
 
 	renewed := rig.stored(role)
-	if renewed.RenewedAt < registered {
-		t.Fatalf("the claim was renewed at %d, want the registration's own moment, %d or later (it was claimed at %d)",
+	if renewed.RenewedAt != registered {
+		t.Fatalf("the claim was renewed at %d, want the registration's own moment on the registry's clock, %d (it was claimed at %d)",
 			renewed.RenewedAt, registered, seeded.ClaimedAt)
 	}
 	if renewed.HolderSessionID != seeded.HolderSessionID || renewed.ClaimedAt != seeded.ClaimedAt ||
@@ -130,18 +150,16 @@ func TestARegistrationRenewsTheClaimsItsOwnProcessHolds(t *testing.T) {
 	}
 }
 
-// The first registration of the session holding a claim that names no process - one an earlier
-// build wrote - adopts it for the registering process, and from then on it is that process's
-// claim to renew. The role was taken when it was taken, by whom it was taken from: adoption
-// writes the process and the renewal, nothing else.
 func TestAnAdoptingRegistrationNamesItsProcessOnAClaimThatNamesNone(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_adopting_holder"
 	)
-	rig := newRoleClaimRenewalRig(t)
-	seeded := rig.seed(role, lapsedClaim(sessionID, ""))
-	registered := time.Now().UnixMilli()
+	rig := newRoleClaimRenewalRigOn(t)
+	seeded := rig.seed(role, lapsedClaimAt(sessionID, "", rig.clock.Now()))
+	rig.clock.Advance(contracts.SessionHeartbeat)
+	registered := rig.clock.Now().UnixMilli()
 
 	rig.register(sessionID, holdingProcess)
 
@@ -149,46 +167,23 @@ func TestAnAdoptingRegistrationNamesItsProcessOnAClaimThatNamesNone(t *testing.T
 	if adopted.ClientInstanceID != holdingProcess {
 		t.Fatalf("the adopted claim names the process %q, want the registering process %q", adopted.ClientInstanceID, holdingProcess)
 	}
-	if adopted.RenewedAt < registered {
-		t.Fatalf("the adopted claim was renewed at %d, want the registration's own moment, %d or later", adopted.RenewedAt, registered)
+	if adopted.RenewedAt != registered {
+		t.Fatalf("the adopted claim was renewed at %d, want the registration's own moment on the registry's clock, %d", adopted.RenewedAt, registered)
 	}
 	if adopted.HolderSessionID != seeded.HolderSessionID || adopted.ClaimedAt != seeded.ClaimedAt || adopted.PreviousSessionID != seeded.PreviousSessionID {
 		t.Fatalf("the adopted claim is %+v, want %+v with its process and renewal alone written", adopted, seeded)
 	}
 }
 
-// The largest registration production has seen (802 topics, 2026-11-16) is a holder following a
-// few hundred Dispatch issues, each as `<KEY>` and `<KEY>.>`, with the per-kind topics of one
-// issue that its `<KEY>.>` already holds, and the lane topic of the role it holds. This case
-// registers about twice that, on a claim that names no process, and the first registration must
-// adopt and renew the claim. The per-kind topics are those of an issue that sorts among the
-// others, as production's did, and not first: each is then found contained only after the pairs
-// before it are weighed.
-//
-// What it guards: a registration's own work must leave its renewal the budget the renewal runs on.
-// The renewal runs after the registration's topic work, on what is left of the request's
-// sendRequestBudget. Work that grows with the number of topics, such as reducing them to the
-// consumer's filters (bus.ReduceFilterSubjects), spent that budget in production: every
-// registration was answered 200 and its renewal's claim read ran out of time, so the claim was
-// never renewed while its holder kept registering.
+const largestShapeHolder = "ses_largest_holder"
+
+// If this test fails because it is brittle, delete it.
 func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testing.T) {
-	const (
-		role      = "legion-controller"
-		sessionID = "ses_largest_holder"
-		issues    = 800
-	)
-	topics := make([]string, 0, 2*issues+9)
-	for issue := range issues {
-		topic := fmt.Sprintf("notifications.dispatch.issue.K-%d", issue)
-		topics = append(topics, topic, topic+".>")
-	}
-	for _, kind := range []string{"message", "issue", "comment", "ask"} {
-		topic := "notifications.dispatch.issue.K-400." + kind
-		topics = append(topics, topic, topic+".>")
-	}
-	topics = append(topics, contracts.RoleTopicPrefix+role)
+	t.Parallel()
+	const role = "legion-controller"
+	topics := shapetest.Topics(role)
 	body, err := json.Marshal(map[string]any{
-		"session_id":         sessionID,
+		"session_id":         largestShapeHolder,
 		"topics":             topics,
 		"delivery":           map[string]any{"consumer": true, "epoch": "e"},
 		"client_instance_id": holdingProcess,
@@ -196,84 +191,203 @@ func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testin
 	if err != nil {
 		t.Fatalf("encode the registration: %v", err)
 	}
-	rig := newRoleClaimRenewalRig(t)
-	seeded := rig.seed(role, lapsedClaim(sessionID, ""))
+	consumer, ok := bus.SessionConsumerName(largestShapeHolder)
+	if !ok {
+		t.Fatalf("%s can have no session consumer", largestShapeHolder)
+	}
+	rig := newRoleClaimRenewalRigOn(t)
+	budgetsUntilTheDeadline(t, rig.deps)
+	seeded := rig.seed(role, lapsedClaimAt(largestShapeHolder, "", rig.clock.Now()))
+	creates := watchConsumerConfigs(t, rig.deps.client.Conn, consumer)
+	rig.clock.Advance(contracts.SessionHeartbeat)
+	registered := rig.clock.Now()
 
-	registered := time.Now()
+	started := time.Now()
 	recorder := httptest.NewRecorder()
 	rig.subscribe.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", bytes.NewReader(body)))
-	took := time.Since(registered)
-	// The renewal runs inside the registration, so the budget it had left is at least the budget
-	// less the whole registration's time.
-	t.Logf("registered %d topics in %s: at least %s of the %s budget was left when the renewal ran",
-		len(topics), took.Round(time.Millisecond), (sendRequestBudget - took).Round(time.Millisecond), sendRequestBudget)
+	configs, filters := creates.read(t)
+	t.Logf("registered %d topics in %s; the product gives a registration %s (sendRequestBudget), and this case gave it until the test binary's deadline; the server was handed %d configurations of consumer %s, %d filter subjects in all",
+		len(topics), time.Since(started).Round(time.Millisecond), sendRequestBudget, configs, consumer, filters)
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("the registration of %d topics was answered %d %s, want 200", len(topics), recorder.Code, strings.TrimSpace(recorder.Body.String()))
 	}
+	if configs == 0 {
+		t.Fatalf("UNKNOWN: the watch of the JetStream API saw no configuration of consumer %s, the one this registration creates, so the count read nothing", consumer)
+	}
+	if ceiling := largestShapeServerFilterCeiling(len(topics)); filters > ceiling {
+		t.Fatalf("the registration of %d topics handed the server %d configurations of consumer %s, %d filter subjects in all, for it to check; want at most %d (largestShapeServerFilterCeiling)", len(topics), configs, consumer, filters, ceiling)
+	}
 	adopted := rig.stored(role)
-	if adopted.ClientInstanceID != holdingProcess || adopted.RenewedAt < registered.UnixMilli() {
+	if adopted.ClientInstanceID != holdingProcess || adopted.RenewedAt != registered.UnixMilli() {
 		var unrenewed []string
 		for line := range strings.Lines(rig.logs.String()) {
 			if strings.Contains(line, "left a role claim unrenewed") {
 				unrenewed = append(unrenewed, strings.TrimSpace(line))
 			}
 		}
-		t.Fatalf("the claim is now %+v, want %+v adopted by the registering process %q and renewed at the registration, %d or later; the route logged %q",
+		t.Fatalf("the claim is now %+v, want %+v adopted by the registering process %q and renewed at the registration's moment on the registry's clock, %d; the route logged %q",
 			adopted, seeded, holdingProcess, registered.UnixMilli(), unrenewed)
+	}
+	row, _, err := rig.registry.RefreshAt(testwait.Context(t), largestShapeHolder)
+	if err != nil {
+		t.Fatalf("read %s's record from the bucket: %v", largestShapeHolder, err)
+	}
+	stored := make(map[string]bool, len(row.Topics))
+	for _, topic := range row.Topics {
+		stored[topic] = true
+	}
+	for _, topic := range topics {
+		if !stored[topic] {
+			t.Fatalf("the bucket's record holds %d topics and lacks %s, one of the %d registered", len(row.Topics), topic, len(topics))
+		}
 	}
 }
 
-// The incident this guards: a second process resumed a live session's id and registers under it.
-// Its heartbeat says nothing about the claim the first process holds, so the claim does not move
-// - a renewal it could move would keep a role alive for a process that does not hold it, and
-// would hold the role against its real holder once that holder stopped.
+func largestShapeServerFilterCeiling(topics int) int { return topics * 3 / 2 }
+
+type consumerConfigs struct {
+	conn     *natsgo.Conn
+	subs     []*natsgo.Subscription
+	subjects []string
+}
+
+func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *consumerConfigs {
+	t.Helper()
+	w := &consumerConfigs{conn: conn, subjects: []string{
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer,
+		"$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + "." + consumer,
+	}}
+	for _, subject := range []string{"$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>"} {
+		sub, err := conn.SubscribeSync(subject)
+		if err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+		w.subs = append(w.subs, sub)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the consumer create subscriptions: %v", err)
+	}
+	return w
+}
+
+func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
+	t.Helper()
+	if err := w.conn.Flush(); err != nil {
+		t.Fatalf("flush the consumer create subscriptions: %v", err)
+	}
+	ctx := testwait.Context(t)
+	for _, sub := range w.subs {
+		queued, _, err := sub.Pending()
+		if err != nil {
+			t.Fatalf("count the consumer create requests: %v", err)
+		}
+		for range queued {
+			msg, err := sub.NextMsgWithContext(ctx)
+			if err != nil {
+				t.Fatalf("read a queued consumer create request: %v", err)
+			}
+			if !slices.ContainsFunc(w.subjects, func(subject string) bool {
+				return msg.Subject == subject || strings.HasPrefix(msg.Subject, subject+".")
+			}) {
+				continue
+			}
+			var request struct {
+				Config *struct {
+					FilterSubject  string   `json:"filter_subject"`
+					FilterSubjects []string `json:"filter_subjects"`
+				} `json:"config"`
+			}
+			if err := json.Unmarshal(msg.Data, &request); err != nil || request.Config == nil {
+				t.Fatalf("a create request on %s did not decode to a configuration (%v): %q", msg.Subject, err, msg.Data)
+			}
+			configs++
+			filters += len(request.Config.FilterSubjects)
+			if request.Config.FilterSubject != "" {
+				filters++
+			}
+		}
+	}
+	return configs, filters
+}
+
+const reduceAllocsChildEnv = "ENVOY_TEST_LARGEST_SHAPE_REDUCE_ALLOCS_CHILD"
+
+const consumerFilterAllocsPerTopic = 36
+
+const reduceAllocsPerTopic = 3
+
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
+func TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair(t *testing.T) {
+	if !alonetest.Child(reduceAllocsChildEnv) {
+		alonetest.Run(t, reduceAllocsChildEnv, 2)
+		return
+	}
+	topics := shapetest.Planned("legion-controller", largestShapeHolder)
+	var filter []string
+	filterAllocs := testing.AllocsPerRun(1, func() { filter = sessionConsumerFilter(largestShapeHolder, topics) })
+	forms := 0
+	for _, subject := range filter {
+		forms += len(contracts.TopicForms(subject))
+	}
+	alonetest.Measured(t, "%v allocations for the consumer filter of %d planned topics, %d subjects; %.2f a topic",
+		filterAllocs, len(topics), len(filter), filterAllocs/float64(len(topics)))
+	var filters []string
+	reduceAllocs := testing.AllocsPerRun(1, func() { filters = bus.SessionConsumerFilters(filter) })
+	alonetest.Measured(t, "%v allocations to reduce those %d subjects in %d forms to %d filters; %.2f a topic",
+		reduceAllocs, len(filter), forms, len(filters), reduceAllocs/float64(len(topics)))
+	if bound := float64(consumerFilterAllocsPerTopic * len(topics)); filterAllocs > bound {
+		t.Errorf("the consumer filter of %d planned topics made %v allocations, more than %v (%d a topic): it does more than the filter rules, forms, provenance and one reduction of each topic", len(topics), filterAllocs, bound, consumerFilterAllocsPerTopic)
+	}
+	if bound := float64(reduceAllocsPerTopic * len(topics)); reduceAllocs > bound {
+		t.Errorf("reducing the consumer filter of %d planned topics made %v allocations, more than %v (%d a topic): it allocates for more than the forms of each subject and one split of each, as INFRA-1555's split of every pair it weighed did", len(topics), reduceAllocs, bound, reduceAllocsPerTopic)
+	}
+}
+
 func TestARegistrationFromAnotherProcessRenewsNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_shared_id"
 	)
-	rig := newRoleClaimRenewalRig(t)
-	seeded := rig.seed(role, lapsedClaim(sessionID, holdingProcess))
+	rig := newRoleClaimRenewalRigOn(t)
+	seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
+	rig.clock.Advance(contracts.SessionHeartbeat)
 
 	rig.register(sessionID, secondProcess)
 
-	if stored := rig.stored(role); stored != seeded {
+	if stored := rig.stored(role); !reflect.DeepEqual(stored, seeded) {
 		t.Fatalf("the claim is now %+v, want it exactly as the holding process left it, %+v", stored, seeded)
 	}
 }
 
-// A listener leaves its role claim view unable to answer for a while after a restart, and every
-// session's heartbeat arrives in that window. The registration is answered 200 and renews the
-// claim all the same: the role's lane topic is on the row the registration's own write stored,
-// the claim record names the registering process, and a view that cannot answer is no failure
-// of the renewal, so nothing says the renewal was passed over.
 func TestARegistrationWhoseRoleClaimViewCannotAnswerRenewsTheClaimItsRowNames(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_refilling_view"
 	)
-	rig := newRoleClaimRenewalRig(t)
-	seeded := rig.seed(role, lapsedClaim(sessionID, holdingProcess))
+	rig := newRoleClaimRenewalRigOn(t)
+	seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
 	refuseRoleClaimView(t, rig.registry)
 	if _, err := rig.registry.RolesHeldBy(sessionID); !errors.Is(err, store.ErrRoleViewNotReady) {
 		t.Fatalf("RolesHeldBy(%s) answered %v, want ErrRoleViewNotReady: the case is a view that cannot answer", sessionID, err)
 	}
+	rig.clock.Advance(contracts.SessionHeartbeat)
+	registered := rig.clock.Now().UnixMilli()
 
 	rig.register(sessionID, holdingProcess)
 
 	stored := rig.stored(role)
-	if stored.RenewedAt <= seeded.RenewedAt || stored.HolderSessionID != sessionID || stored.ClientInstanceID != holdingProcess {
-		t.Fatalf("the claim is now %+v, want %+v renewed by the registration: its row names the role", stored, seeded)
+	if stored.RenewedAt != registered || stored.HolderSessionID != sessionID || stored.ClientInstanceID != holdingProcess {
+		t.Fatalf("the claim is now %+v, want %+v renewed by the registration at its moment on the registry's clock, %d: its row names the role", stored, seeded, registered)
 	}
 	if strings.Contains(rig.logs.String(), "left a role claim unrenewed") {
 		t.Fatalf("the route logged a renewal failure for a view that cannot answer:\n%s", rig.logs.String())
 	}
 }
 
-// racingRoleClaimUpdate lands another claim under a renewal's read: the hook runs before the
-// first conditional update reaches the bucket, and the update itself is the real one, so the
-// loss the renewal takes is the server's rather than one this wrapper invented.
 type racingRoleClaimUpdate struct {
 	natsgo.KeyValue
 
@@ -289,19 +403,16 @@ func (kv *racingRoleClaimUpdate) Update(key string, value []byte, revision uint6
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// A renewal that loses its conditional write lost it to a claim that landed after it read the
-// record: that claim is the one standing, and the renewal is dropped rather than written into
-// it. The registration is answered 200, since a heartbeat is not the place to report a race it
-// has already lost.
 func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_raced_holder"
 	)
-	rig := newRoleClaimRenewalRig(t)
-	rig.seed(role, lapsedClaim(sessionID, holdingProcess))
-	winner := lapsedClaim(sessionID, secondProcess)
-	winner.ClaimedAt, winner.RenewedAt = time.Now().UnixMilli(), time.Now().UnixMilli()
+	rig := newRoleClaimRenewalRigOn(t)
+	rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
+	winner := lapsedClaimAt(sessionID, secondProcess, rig.clock.Now())
+	winner.ClaimedAt, winner.RenewedAt = rig.clock.Now().UnixMilli(), rig.clock.Now().UnixMilli()
 	record, err := json.Marshal(winner)
 	if err != nil {
 		t.Fatalf("encode the claim that wins the race: %v", err)
@@ -313,6 +424,7 @@ func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testin
 		}
 	}
 	setRegistryRoleKV(t, rig.registry, racing)
+	rig.clock.Advance(contracts.SessionHeartbeat)
 
 	rig.register(sessionID, holdingProcess)
 
@@ -321,7 +433,7 @@ func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testin
 	}
 	stored := rig.stored(role)
 	stored.Revision = 0
-	if stored != winner {
+	if !reflect.DeepEqual(stored, winner) {
 		t.Fatalf("the claim is now %+v, want the claim that won the race, %+v", stored, winner)
 	}
 }

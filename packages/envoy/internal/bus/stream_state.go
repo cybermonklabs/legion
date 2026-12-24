@@ -1,6 +1,3 @@
-// What SessionConsumers reads of the notification stream itself: its identity and sequences, read
-// once for every call waiting on a read.
-
 package bus
 
 import (
@@ -10,42 +7,42 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// sessionStreamState is what SessionConsumers reads of the stream: its identity, the first sequence
-// it still holds and the last it stored.
 type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
+	numDeleted        uint64
 }
 
-// sessionStreamReadWait bounds one read of the stream's state (streamState).
+func (s sessionStreamState) streamID() (string, error) {
+	if s.id == "" {
+		return "", ErrNoStreamID
+	}
+	return s.id, nil
+}
+
 const sessionStreamReadWait = 5 * time.Second
 
-// streamRead is one read of the stream's state, which every streamState call waiting on it shares.
+const sessionStreamReadOverlap = 250 * time.Millisecond
+
 type streamRead struct {
-	// done is closed once state and err are set.
-	done  chan struct{}
-	state sessionStreamState
-	err   error
+	client *Client
+	done   chan struct{}
+	state  sessionStreamState
+	err    error
 }
 
-// streamState reads the stream's identity and sequences with its info. Calls made at once share a
-// read: a call waits for the next read to begin, after the one in flight answers, and every call
-// waiting when it begins gets its answer. So no call gets a state read before it was made, and a
-// burst of calls, such as the restarts of every session at a listener's start, sends one stream
-// info per round trip rather than one per call. A call returns ctx's error if ctx ends first.
 func (s *SessionConsumers) streamState(ctx context.Context) (sessionStreamState, error) {
 	return s.joinStreamRead().wait(ctx)
 }
 
-// joinStreamRead returns the next read of the stream's state to begin (streamState), starting the
-// goroutine that sends the reads when none runs.
 func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
 	if read == nil {
-		read = &streamRead{done: make(chan struct{})}
+		read = &streamRead{client: s.client, done: make(chan struct{})}
 		s.streamNext = read
 	}
 	start := !s.streamReading
@@ -57,18 +54,15 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 	return read
 }
 
-// wait returns what the read read, once it has answered, or ctx's error if ctx ends first.
 func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 	select {
 	case <-r.done:
 		return r.state, r.err
 	case <-ctx.Done():
-		return sessionStreamState{}, ctx.Err()
+		return sessionStreamState{}, namedOn(ctx, r.client.Connection(), ctx.Err())
 	}
 }
 
-// readStreamStates sends the stream reads streamState calls wait for, one at a time, each within
-// sessionStreamReadWait, until none waits.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -80,38 +74,89 @@ func (s *SessionConsumers) readStreamStates() {
 			return
 		}
 		s.streamMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), sessionStreamReadWait)
-		read.state, read.err = s.readStreamState(ctx)
-		cancel()
-		close(read.done)
+		go s.sendStreamRead(read)
+		overlap := time.NewTimer(sessionStreamReadOverlap)
+		select {
+		case <-read.done:
+		case <-overlap.C:
+		}
+		overlap.Stop()
 	}
 }
 
-// readStreamState reads the stream's identity and sequences with one stream info.
-func (s *SessionConsumers) readStreamState(ctx context.Context) (sessionStreamState, error) {
-	reply, err := s.client.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
+func (s *SessionConsumers) sendStreamRead(read *streamRead) {
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
+	defer cancel()
+	read.state, read.err = s.client.readStreamState(ctx)
+	if read.err == nil {
+		read.state = s.trailed(read.state)
+	}
+	close(read.done)
+}
+
+func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
+	s.streamMu.Lock()
+	until, by := s.trailUntil, s.trailBy
+	s.streamMu.Unlock()
+	if until.IsZero() || !s.client.ownClock().Now().Before(until) {
+		return state
+	}
+	state.lastSeq -= min(by, state.lastSeq)
+	return state
+}
+
+func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
 		return sessionStreamState{}, err
 	}
+	return decodeStreamState(reply.Data)
+}
+
+func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
 		Config struct {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
-			FirstSeq uint64 `json:"first_seq"`
-			LastSeq  uint64 `json:"last_seq"`
+			FirstSeq   uint64 `json:"first_seq"`
+			LastSeq    uint64 `json:"last_seq"`
+			NumDeleted uint64 `json:"num_deleted"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
+	if err := json.Unmarshal(data, &response); err != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
 	}
 	if response.Error != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
 	}
 	return sessionStreamState{
-		id:       response.Config.Metadata[StreamIDMetadataKey],
-		firstSeq: response.State.FirstSeq,
-		lastSeq:  response.State.LastSeq,
+		id:         response.Config.Metadata[StreamIDMetadataKey],
+		firstSeq:   response.State.FirstSeq,
+		lastSeq:    response.State.LastSeq,
+		numDeleted: response.State.NumDeleted,
 	}, nil
+}
+
+func (c *Client) StreamID(ctx context.Context) (string, error) {
+	id, _, err := c.StreamIDAndLastSequence(ctx)
+	return id, err
+}
+
+func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	id, err := state.streamID()
+	return id, state.lastSeq, err
+}
+
+func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return state.firstSeq, nil
 }

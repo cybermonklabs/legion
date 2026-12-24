@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/sign.go
-//
-// cmdSign implements "agent-secrets sign --method M --url U [--enrollment E]": it prints the
-// compact JWS this process would put in the Proof header of that one call, without making the
-// call. It exists for proofs and doctors, never for tools — a proof is single-use (jti) and
-// valid for 60 s (internal/cipher/proof) — and, with --enrollment, for the deliberate
-// cross-enrollment substitution the broker must refuse: signing with this box's own key for a
-// different enrollment id.
 package main
 
 import (
@@ -38,11 +30,6 @@ func cmdSign(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *enrollment != "" {
-		// --enrollment's whole point is to override this box's own enrollment id, so this reads
-		// only the key file directly rather than going through buildSigner: that helper also
-		// requires a valid enrollment file, which would be both pointless (about to be
-		// overridden) and, on a box mid-enrollment with no enrollment file yet, a spurious
-		// failure for exactly the substitution this command exists to test.
 		key, err := fileModeKeyForSign()
 		if err != nil {
 			fmt.Fprintln(stderr, "agent-secrets sign:", err)
@@ -57,7 +44,7 @@ func cmdSign(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	_, signer, err := buildSigner()
+	_, signer, err := buildSigner(stderr)
 	if err != nil {
 		return sessionFailed(stderr, "agent-secrets sign", err)
 	}
@@ -70,8 +57,6 @@ func cmdSign(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// fileModeKeyForSign loads the box's own key.pem for --enrollment's cross-enrollment
-// substitution.
 func fileModeKeyForSign() (*ecdsa.PrivateKey, error) {
 	dir := os.Getenv("AGENT_SECRETS_KEY_DIR")
 	if dir == "" {

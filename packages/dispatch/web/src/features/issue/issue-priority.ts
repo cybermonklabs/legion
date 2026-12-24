@@ -1,12 +1,41 @@
 import type { IssuePriority } from "../../api/types";
 
-/** `value` as a priority. The route table carries it as a plain number; Dispatch writes 0 to 3
- *  and nothing else, and a number outside that reads as no priority rather than as a lane and a
- *  label no surface has.
- *
- *  It stands here rather than beside the write hook (`useIssuePriority.ts`) because every
- *  surface that only draws a priority reads it - the Inbox's row rule among them - and that
- *  hook's module reaches the query client, which reaches those surfaces back. */
-export function issuePriority(value: number | null | undefined): IssuePriority | null {
+interface PriorityFields {
+  readonly priority?: number | null;
+  readonly resolved_priority?: number | null;
+  readonly priority_from?: string | null;
+}
+
+export interface PriorityView {
+  readonly own: IssuePriority | null;
+  readonly level: IssuePriority | null;
+  readonly from: string | null;
+}
+
+function priorityLevel(value: number | null | undefined): IssuePriority | null {
   return value === 0 || value === 1 || value === 2 || value === 3 ? value : null;
+}
+
+export function issuePriority(issue: PriorityFields): PriorityView {
+  const own = priorityLevel(issue.priority);
+  if (own !== null) return { from: null, level: own, own };
+  const level = priorityLevel(issue.resolved_priority);
+  return { from: level === null ? null : (issue.priority_from ?? null), level, own };
+}
+
+export function issuePriorityOf(read: Readonly<Record<string, unknown>>): PriorityView {
+  const { priority, priority_from, resolved_priority } = read;
+  return issuePriority({
+    priority: typeof priority === "number" ? priority : null,
+    priority_from: typeof priority_from === "string" ? priority_from : null,
+    resolved_priority: typeof resolved_priority === "number" ? resolved_priority : null,
+  });
+}
+
+export function inheritedPriorityWords(
+  level: IssuePriority,
+  from: string,
+  fromWord = "from"
+): string {
+  return `P${level}, ${fromWord} ${from}`;
 }

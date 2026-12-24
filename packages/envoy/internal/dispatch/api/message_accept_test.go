@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -11,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// acceptedAttempt is one delivery attempt as the accept route and every message read answer it;
-// the accept alone adds the message's stored body, which is what the session injects.
 type acceptedAttempt struct {
 	Attempt     int          `json:"attempt"`
 	Delivery    string       `json:"delivery"`
@@ -28,8 +32,6 @@ type acceptedAttempt struct {
 	Body        string       `json:"body"`
 }
 
-// acceptDelivery is the session's one-shot claim that it took attempt `attempt` of a message as
-// its user's own turn, the call pi-envoy makes before it injects anything.
 func acceptDelivery(t *testing.T, handler http.Handler, messageID string, attempt int, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept", messageID, attempt), map[string]any{
@@ -46,8 +48,6 @@ func responseCode(t *testing.T, response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// acceptedEvents is every message.accepted event about a message, oldest first, as the event
-// log holds it.
 func acceptedEvents(t *testing.T, database *store.Store, messageID string) []map[string]any {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -82,8 +82,6 @@ func acceptedEvents(t *testing.T, database *store.Store, messageID string) []map
 	return events
 }
 
-// requester is who a stored attempt records as having asked for it, or nil for an attempt that
-// records nobody.
 func requester(t *testing.T, database *store.Store, messageID string, attempt int) *model.Actor {
 	t.Helper()
 	var raw []byte
@@ -118,6 +116,7 @@ func bearerRetryDelivery(t *testing.T, handler http.Handler, messageID, delivery
 // session its attempt went to: the accept records it on the attempt, every read of the thread
 // then says so, and one message.accepted event tells the page, owned by the conversation.
 func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
+	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
 
 	accepted := acceptDelivery(t, handler, root.ID, 1, "s1")
@@ -128,14 +127,12 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	if attempt.AcceptedAs == nil || *attempt.AcceptedAs != "user_turn" || attempt.AcceptedAt == nil {
 		t.Fatalf("accepted attempt = %+v, want accepted_as user_turn with accepted_at set", attempt)
 	}
-	// The accept never settles the attempt: that is the send's own receipt.
 	if attempt.Attempt != 1 || attempt.SessionID != "s1" || attempt.State != "sent" {
 		t.Fatalf("accepted attempt = %+v, want attempt 1 to s1 still sent", attempt)
 	}
 	if attempt.RequestedBy == nil || attempt.RequestedBy.Kind != "user" || attempt.RequestedBy.ID != "alice" {
 		t.Fatalf("accepted attempt's requested_by = %+v, want alice", attempt.RequestedBy)
 	}
-	// The session injects what Dispatch stored and the mode it stored, never what a frame says.
 	if attempt.Body != "Where is the dashboard?" || attempt.Delivery != "aside" {
 		t.Fatalf("accepted attempt = %+v, want the stored body sent as an aside", attempt)
 	}
@@ -175,6 +172,134 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	}
 }
 
+func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	live := true
+	var sent []map[string]any
+	listener := sessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, relay: true})
+	const body = "The private body of the test Send"
+	var sum float64
+	const storedAt = "2026-12-03T04:05:06.123456789Z"
+	cases := []struct {
+		name       string
+		apiVersion string
+		timing     map[string]any
+	}{
+		{"with timing", "v1", map[string]any{
+			"envoy_stored_at": "2026-12-03T05:05:06.123456789+01:00", "plugin_receipt_to_accept_ms": 12.5,
+		}},
+		{"invalid timing", "v1", map[string]any{
+			"envoy_stored_at": storedAt, "plugin_receipt_to_accept_ms": "not a duration",
+		}},
+		{"partial timing", "v1", map[string]any{"envoy_stored_at": storedAt}},
+		{"without timing", "v2", nil},
+	}
+	for _, row := range cases {
+		apiVersion := row.apiVersion
+		sendPath := "/api/" + apiVersion + "/agents/s1/messages"
+		response := dispatchRequest(t, handler, http.MethodPost, sendPath, map[string]any{
+			"body": body, "delivery": "steer",
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the %s direct Send answered %d, want 201", apiVersion, response.Code)
+		}
+		root := decodeBody[model.Message](t, response)
+		if len(root.Deliveries) != 1 || root.Deliveries[0].Attempt != 1 ||
+			deref(root.Deliveries[0].EnvelopeID) != "envelope-1" {
+			t.Fatalf("the %s Send must return attempt 1 with the listener's envelope ID", apiVersion)
+		}
+
+		path := "/api/" + apiVersion + "/messages/" + root.ID + "/deliveries/1/"
+		method := http.MethodPost
+		state := map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}
+		maps.Copy(state, row.timing)
+		repeatStatus := http.StatusConflict
+		if apiVersion == "v2" {
+			path += "state"
+			method = http.MethodPut
+			state["state"] = "accepted"
+			repeatStatus = http.StatusOK
+		} else {
+			path += "accept"
+		}
+		accepted := bearerRequest(t, handler, method, path, state)
+		if accepted.Code != http.StatusOK {
+			t.Fatalf("the %s accept %s answered %d, want 200: %s", apiVersion, row.name, accepted.Code, accepted.Body.String())
+		}
+		delivery := decodeBody[acceptedDelivery](t, accepted)
+		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
+			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
+		}
+		sum += delivery.AcceptedAt.Sub(delivery.CreatedAt).Seconds()
+		repeat := bearerRequest(t, handler, method, path, state)
+		if repeat.Code != repeatStatus {
+			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
+		} else if apiVersion == "v2" {
+			replayed := decodeBody[acceptedDelivery](t, repeat)
+			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
+				replayed.MessageID != root.ID || replayed.Body != body {
+				t.Errorf("the v2 no-op must return the original accepted attempt and body")
+			}
+		}
+	}
+	samples := scrape(t, registry)
+	if !strings.Contains(samples, fmt.Sprintf("\nenvoy_dispatch_delivery_accept_seconds_count %d\n", len(cases))) ||
+		!strings.Contains(samples, fmt.Sprintf("\nenvoy_dispatch_delivery_accept_seconds_sum %g\n", sum)) {
+		t.Fatalf("the registry must count only fresh accept commits, using the delivery timestamps:\n%s", samples)
+	}
+}
+
+func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
+	t.Parallel()
+	live := true
+	var sent []map[string]any
+	listener := sessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
+	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(contracts.DispatchTimingHeader, "1")
+		r.Header.Set(contracts.DispatchMessageSourceHeader, contracts.DispatchLiveViewMessageSource)
+		handler.ServeHTTP(w, r)
+	})
+	const body = "The private body of the keyed Send"
+	input := map[string]any{"body": body, "delivery": "steer"}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/agents/s1/messages"
+			key := "telemetry-" + version
+			first := keyedRequest(t, web, http.MethodPost, path, input, "alice", key)
+			again := keyedRequest(t, web, http.MethodPost, path, input, "alice", key)
+			if first.Code != http.StatusCreated || replayed(first) ||
+				again.Code != http.StatusCreated || !replayed(again) {
+				t.Fatalf("first=%d replayed=%t, repeat=%d replayed=%t, want 201 and 201 replayed",
+					first.Code, replayed(first), again.Code, replayed(again))
+			}
+			original := decodeBody[model.Message](t, first)
+			replay := decodeBody[model.Message](t, again)
+			if original.ID == "" || replay.ID != original.ID ||
+				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
+				deref(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
+				deref(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
+				t.Fatal("the repeat must return the original message and listener envelope")
+			}
+			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)
+			if version == "v1" {
+				if timingID == "" {
+					t.Error("the fresh timed v1 Send must return a request ID")
+				}
+			} else if timingID != "" {
+				t.Error("the v2 Send must not return a browser timing ID")
+			}
+			if again.Header().Get(contracts.DispatchTimingIDHeader) != "" {
+				t.Error("the replay must not return a browser timing ID")
+			}
+		})
+	}
+}
+
 // Every attempt that is not a person's fresh, latest, never-accepted Send or Aside of a message
 // that person wrote, to this session, is refused, naming the check it failed, and nothing is
 // recorded. The bearer's retry and the stale attempt are the two ways a session could otherwise
@@ -184,9 +309,9 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 // never takes as a turn, so the page must never say one reached the conversation. Another
 // person's retry is refused too: only the author's own Send or Aside becomes their turn.
 func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// prepare returns the message and the attempt of it that `session` then accepts.
+		name    string
 		prepare func(t *testing.T, handler http.Handler, database *store.Store, root model.Message,
 			reply func(string) *httptest.ResponseRecorder) (string, int)
 		session string
@@ -326,6 +451,116 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			assertNothingAccepted(t, database, messageID, attempt, before)
 		})
 	}
+	t.Run("the stale receipt is separate from the ordinary guards", testAcceptDirectSendReceipt)
+}
+
+type acceptReceiptSeam struct {
+	AgentPublisher
+	read func(context.Context, string, string, int, string, string) (time.Time, string, error)
+}
+
+func (s acceptReceiptSeam) DirectSendReceivedAt(ctx context.Context, sessionID, messageID string, attempt int, key, token string) (time.Time, string, error) {
+	return s.read(ctx, sessionID, messageID, attempt, key, token)
+}
+
+func testAcceptDirectSendReceipt(t *testing.T) {
+	const key = "50ea8ecd-8c18-4e56-a11a-c8a13aba3364"
+	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for _, row := range []struct {
+		name, code                       string
+		status, reads                    int
+		fresh, connectedOnly, v2, quoted bool
+		receiptAge                       time.Duration
+		change                           string
+	}{
+		{name: "fresh bypasses the bus", status: http.StatusOK, fresh: true},
+		{name: "stale with first handling", status: http.StatusOK, reads: 1},
+		{name: "v2 stale with first handling", status: http.StatusOK, reads: 1, v2: true},
+		{name: "stale with a quoted request key", status: http.StatusOK, reads: 1, quoted: true},
+		{name: "v2 stale with a quoted request key", status: http.StatusOK, reads: 1, v2: true, quoted: true},
+		{name: "old receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: 61 * time.Second},
+		{name: "future receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: -time.Minute},
+		{name: "connected only stays expired", status: http.StatusConflict, code: "ACCEPT_STALE", connectedOnly: true},
+		{name: "failed during lookup", status: http.StatusConflict, code: "ACCEPT_FAILED", reads: 1, change: "failed"},
+		{name: "superseded during lookup", status: http.StatusConflict, code: "ACCEPT_SUPERSEDED", reads: 1, change: "superseded"},
+		{name: "different settled envelope", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, change: "different"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var database *store.Store
+			var root model.Message
+			var readAt time.Time
+			var envelope string
+			reads := 0
+			seam := acceptReceiptSeam{
+				AgentPublisher: NewAgentPublishRecorder(),
+				read: func(ctx context.Context, sessionID, messageID string, attempt int, gotKey, gotToken string) (time.Time, string, error) {
+					reads++
+					if sessionID != "s1" || messageID != root.ID || attempt != 1 || gotKey != key || gotToken != token {
+						t.Error("Dispatch did not read proof for the exact accepted attempt and request")
+					}
+					switch row.change {
+					case "failed":
+						if _, err := database.Pool.Exec(ctx, `update message_deliveries set state = 'failed', error = 'test failure' where message_id = $1 and attempt = 1`, root.ID); err != nil {
+							t.Errorf("fail the attempt while Dispatch reads proof: %v", err)
+							return time.Time{}, "", err
+						}
+					case "superseded":
+						if _, err := database.Pool.Exec(ctx, `
+							with locked as (select id from messages where id = $1 for no key update)
+							insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+							select d.message_id, 2, 'steer', d.session_id, 'pending', d.requested_by
+							from message_deliveries d join locked on locked.id = d.message_id where d.attempt = 1
+						`, root.ID); err != nil {
+							t.Errorf("supersede the attempt while Dispatch reads proof: %v", err)
+							return time.Time{}, "", err
+						}
+					case "different":
+						return readAt, "another-publication", nil
+					}
+					return readAt.Add(-row.receiptAge), envelope, nil
+				},
+			}
+			handler, db, message, _, _ := directConversationOn(t, "alice", testServerOptions{agentPublisher: seam})
+			database, root = db, message
+			age := 61
+			if row.fresh {
+				age = 0
+			}
+			if err := database.Pool.QueryRow(t.Context(), `
+				update message_deliveries set created_at = now() - $2::integer * interval '1 second', connected_only = $3
+				where message_id = $1 and attempt = 1 returning now(), envelope_id
+			`, root.ID, age, model.ConnectedOnlyColumn(row.connectedOnly)).Scan(&readAt, &envelope); err != nil {
+				t.Fatalf("prepare the pinned Send: %v", err)
+			}
+			body := map[string]any{"actor": map[string]string{"kind": "session", "id": "s1"}, "first_handling": token}
+			method, path := http.MethodPost, "/api/v1/messages/"+root.ID+"/deliveries/1/accept"
+			if row.v2 {
+				method, path = http.MethodPut, "/api/v2/messages/"+root.ID+"/deliveries/1/state"
+				body["state"] = "accepted"
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(method, path, bytes.NewReader(raw))
+			request.Header.Set("Authorization", "Bearer agent-token")
+			request.Header.Set("Content-Type", "application/json")
+			header := key
+			if row.quoted {
+				header = `"` + header + `"`
+			}
+			request.Header.Set(contracts.IdempotencyKeyHeader, header)
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if answer.Code != row.status || responseCode(t, answer) != row.code || reads != row.reads {
+				t.Fatalf("accept = %d %s with %d proof reads; want %d %s with %d reads",
+					answer.Code, answer.Body.String(), reads, row.status, row.code, row.reads)
+			}
+			if row.status != http.StatusOK {
+				assertNothingAccepted(t, database, root.ID, 1, 0)
+			}
+		})
+	}
 }
 
 // A person's own retry of their direct message is still their turn when their name reaches
@@ -333,6 +568,7 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 // as model.CanonicalLogin compares it, so the accept's check that the requester is the message's author
 // compares people the same way.
 func TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased(t *testing.T) {
+	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "Alice")
 	if retry := retryDelivery(t, handler, root.ID, "steer", "alice"); retry.Code != http.StatusCreated {
 		t.Fatalf("alice's retry: status=%d body=%s", retry.Code, retry.Body.String())
@@ -356,11 +592,12 @@ func TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased(t *testing.T) {
 // construction). The deployment has no publisher, so Dispatch cannot queue the message itself for
 // a session the listener holds no record of (message_queue_publish.go), and the attempt fails.
 func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
+	t.Parallel()
 	live := false
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true})
+	testcleanup.Add(t, listener.Close)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true, relay: true})
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Restart the deploy.", "delivery": "steer",
 	}, "alice")
@@ -380,8 +617,6 @@ func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
 	assertNothingAccepted(t, database, message.ID, 1, 0)
 }
 
-// assertNothingAccepted fails t when a refused accept of attempt `attempt` recorded anything: an
-// acceptance on the attempt, or a message.accepted event beyond the `before` already logged.
 func assertNothingAccepted(t *testing.T, database *store.Store, messageID string, attempt, before int) {
 	t.Helper()
 	if got := len(acceptedEvents(t, database, messageID)); got != before {
@@ -406,6 +641,7 @@ func assertNothingAccepted(t *testing.T, database *store.Store, messageID string
 // never accepted. Otherwise a bearer could have the page say one of them reached the
 // conversation.
 func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *testing.T) {
+	t.Parallel()
 	broadcastCopy := func(t *testing.T) (http.Handler, *store.Store, string) {
 		t.Helper()
 		listener, _ := newBroadcastListener(t, broadcastSessions)
@@ -416,8 +652,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 		return handler, database, awaitBroadcastDeliveries(t, handler, created.ID).Recipients[0].Message.ID
 	}
 	for _, test := range []struct {
-		name string
-		// message is the message whose attempt 1 `session` then accepts.
+		name    string
 		message func(t *testing.T) (http.Handler, *store.Store, string)
 		session string
 	}{
@@ -427,7 +662,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 				live := true
 				sent := []map[string]any{}
 				listener := sessionListener(t, &live, &sent)
-				t.Cleanup(listener.Close)
+				testcleanup.Add(t, listener.Close)
 				handler, database := newTargetedMessageHandler(t, listener.URL)
 				issue := createInteractionIssue(t, handler, "TEST", "Not a direct message", "before")
 				return handler, database, createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -482,6 +717,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 // A replayed frame can reach the session twice at once; both reads pass, both accept, and only
 // one may inject. The two race on the message's row lock and exactly one wins.
 func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
+	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -521,20 +757,17 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 // row FOR NO KEY UPDATE, which that key share does not wait for: whichever of the two holds the
 // message row while the reply holds the attempt, all three land and none deadlocks.
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
-		// first takes the message row while the reply waits for the attempt; second queues behind it.
 		first, second string
-		// want is each call's status once the three have run.
-		want map[string]string
+		want          map[string]string
 	}{
 		{first: "accept", second: "claim", want: map[string]string{"accept": "200 ", "claim": "201 ", "reply": "201 "}},
-		// The claim opens attempt 2 before the accept reads, so attempt 1 is no longer the latest.
 		{first: "claim", second: "accept", want: map[string]string{"accept": "409 ACCEPT_SUPERSEDED", "claim": "201 ", "reply": "201 "}},
 	} {
 		t.Run("the "+test.first+" holds the message row", func(t *testing.T) {
 			handler, database, root, reply, _ := directConversationFrom(t, "alice")
 			ctx := context.Background()
-			// The send that carried attempt 1 is still out, so a claim locks the attempt too.
 			if _, err := database.Pool.Exec(ctx, `
 				update message_deliveries set state = 'pending' where message_id = $1 and attempt = 1
 			`, root.ID); err != nil {
@@ -560,8 +793,6 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 				"accept": func() *httptest.ResponseRecorder { return acceptDelivery(t, handler, root.ID, 1, "s1") },
 				"claim":  func() *httptest.ResponseRecorder { return retryDelivery(t, handler, root.ID, "steer", "alice") },
 			}
-			// The reply queues on the attempt row first, so it takes that row before either other
-			// call does, and then needs the message row the first of them holds.
 			for queued, call := range []string{"reply", test.first, test.second} {
 				go func() { outcomes <- outcome{call: call, response: calls[call]()} }()
 				waitForDatabaseLocks(t, holder, queued+1)
@@ -571,14 +802,10 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 			}
 			got := map[string]string{}
 			for range 3 {
-				select {
-				case landed := <-outcomes:
-					got[landed.call] = fmt.Sprintf("%d %s", landed.response.Code, responseCode(t, landed.response))
-					if landed.response.Code >= http.StatusInternalServerError {
-						t.Errorf("%s: status=%d body=%s", landed.call, landed.response.Code, landed.response.Body.String())
-					}
-				case <-time.After(10 * time.Second):
-					t.Fatalf("the three calls did not all return; returned so far %v", got)
+				landed := testwait.Receive(t, fmt.Sprintf("the three calls to return (returned so far %v)", got), outcomes)
+				got[landed.call] = fmt.Sprintf("%d %s", landed.response.Code, responseCode(t, landed.response))
+				if landed.response.Code >= http.StatusInternalServerError {
+					t.Errorf("%s: status=%d body=%s", landed.call, landed.response.Code, landed.response.Body.String())
 				}
 			}
 			if fmt.Sprint(got) != fmt.Sprint(test.want) {
@@ -593,6 +820,7 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 // touching what the settle is scoped to, so the settle still records the send and appends its
 // receipt, and the accept's own event is appended for real under the conversation's owner.
 func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
+	t.Parallel()
 	var handler http.Handler
 	accepts := []acceptedAttempt{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
@@ -622,7 +850,6 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 				t.Errorf("decode targeted delivery frame: %v", err)
 			}
-			// The session takes the frame it was just handed, before this send returns.
 			accepted := acceptDelivery(t, handler, frame.Event.Payload.ID, frame.Delivery.Attempt, "s1")
 			if accepted.Code != http.StatusOK {
 				t.Errorf("accept from inside the send: status=%d body=%s", accepted.Code, accepted.Body.String())
@@ -678,6 +905,7 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 // mode that supersedes a stranded attempt, and a broadcast. A resumed attempt keeps the person
 // who first asked for it, whoever resumes it.
 func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
+	t.Parallel()
 	alice := &model.Actor{Kind: "user", ID: "alice"}
 	bob := &model.Actor{Kind: "user", ID: "bob"}
 	session := &model.Actor{Kind: "session", ID: "s2"}
@@ -713,7 +941,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 		live := true
 		sent := []map[string]any{}
 		listener := sessionListener(t, &live, &sent)
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		handler, database := newTargetedMessageHandler(t, listener.URL)
 		issue := createInteractionIssue(t, handler, "TEST", "Inherited delivery", "before")
 		question := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -732,8 +960,6 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	t.Run("a new mode supersedes a stranded attempt; the same mode resumes it", func(t *testing.T) {
 		handler, database, root, _, _ := directConversationFrom(t, "alice")
 		strandMessageAttempt(t, database, root.ID)
-		// The same mode resumes attempt 1 under its own number: whoever resumes it, alice is still
-		// the person who asked for it.
 		if resumed := bearerRetryDelivery(t, handler, root.ID, "aside", "s2"); resumed.Code != http.StatusCreated || decodeBody[acceptedAttempt](t, resumed).Attempt != 1 {
 			t.Fatalf("same-mode retry of a stranded attempt: status=%d, want attempt 1 resumed", resumed.Code)
 		}

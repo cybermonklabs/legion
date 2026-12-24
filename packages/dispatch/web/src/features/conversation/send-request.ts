@@ -1,4 +1,15 @@
-import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
+import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+
+import {
+  type AgentMessageSource,
+  type ArtifactOwner,
+  api,
+  commentBodyRequest,
+  isPreconditionFailed,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../../api/client";
 import type {
   AnchorInput,
   AskOption,
@@ -6,54 +17,75 @@ import type {
   CreateAgentMessageInput,
   CreateCommentInput,
   DeliveryCapability,
-  EditCommentInput,
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
-import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { carriedBlocks, type FollowedBlocks } from "./block-spans";
-import type {
-  AcceptedMention,
-  ComposerAnchor,
-  ComposerKind,
-  ComposerOwner,
-  ReplyTarget,
-} from "./composer-model";
+import { draftParties } from "../refs/party-references";
+import { ownWords } from "../threads/quote-reply";
+import {
+  keyExpired,
+  retriesUnderItsKey,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+  unkeyedStoppedError,
+} from "../writes/keyed-write";
+import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
+import { type CarriedBlock, textareaValue } from "./block-spans";
+import type { SeededMention } from "./composer-draft";
+import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import type { ComposerWords } from "./composer-words";
+import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
-/** A send's own copy of the draft, taken when it starts: what the request is built from, and
- *  what a refusal hands back. Mentions are offsets into that exact text. */
 export interface SentDraft {
   readonly body: string;
-  readonly mentions: readonly AcceptedMention[];
   readonly replacement: string;
 }
 
-/** The block ids an edit's save carries (`PATCH /api/v1/comments/{id}`): the revision the blocks
- *  route answered, and each carried id with where its block starts in the body sent. */
-export type CarriedBlockIds = Required<Pick<EditCommentInput, "base_revision" | "blocks">>;
+export type SaveCommentEdit = (id: string, save: () => Promise<unknown>) => Promise<unknown>;
 
-/** Saves an edit of comment `id`: its new body, the block ids the editor carried through the
- *  edit, or undefined to carry none, and the write's own bounds (its key among them). */
-export type SaveCommentEdit = (
-  id: string,
-  body: string,
-  carried: CarriedBlockIds | undefined,
-  bounds: WriteBounds
-) => Promise<unknown>;
+export const saveCommentEdit: SaveCommentEdit = (_id, save) => save();
 
-/** The save of an edit whose host gave the composer none, and the one a send restored after a
- *  reload saves through (`held-sends.ts`): the comment's new body with the ids it carries. */
-export const saveCommentEdit: SaveCommentEdit = (id, body, carried, bounds) =>
-  api.editComment(id, { body, ...carried }, bounds);
+export type SentEdit = {
+  readonly base?: string;
+  readonly id: string;
+  readonly save: SaveCommentEdit;
+} & (
+  | {
+      readonly blocks: readonly CarriedBlock[] | undefined;
+      readonly ifMatch: string;
+      readonly olderBuild?: undefined;
+    }
+  | {
+      readonly blocks?: undefined;
+      readonly ifMatch?: undefined;
+      readonly olderBuild: true;
+    }
+);
 
-/**
- * A send, whole, as it stood when Send started it: where it goes (the owner, the reply it answers,
- * its kind and anchor), what it carries (the draft and an ask's fields), and, for an edit, which
- * comment it saves and how. TanStack gives a pending mutation each new render's options and calls
- * `mutationFn` only once `onMutate` has resolved, so a request read from the latest render follows
- * whatever changed in Send's own task - a host's Reply or issue pick, a kind switch, a newer
- * anchor. Built from this value alone, the request is the one the reader sent, in every host,
- * whether or not the host holds its own controls while the send is out.
- */
+export type GuardedEdit = Extract<SentEdit, { readonly ifMatch: string }>;
+
+export interface StatementAnchor {
+  readonly artifact: string;
+  readonly quote: string;
+  readonly row: string;
+}
+
+export function sameStatement(
+  a: StatementAnchor | undefined,
+  b: StatementAnchor | undefined
+): boolean {
+  return a?.artifact === b?.artifact && a?.quote === b?.quote;
+}
+
+export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.artifact === b.artifact &&
+    a.mark_id === b.mark_id &&
+    (a.mark_id !== undefined || (a.quote === b.quote && a.occurrence === b.occurrence))
+  );
+}
+
 export interface SentRequest {
   readonly anchor: ComposerAnchor | undefined;
   readonly ask: {
@@ -62,48 +94,37 @@ export interface SentRequest {
     readonly urgency: AskUrgency;
   };
   readonly draft: SentDraft;
-  readonly edit:
-    | {
-        /** The comment's body the edit was written over, as the editor last saw it at the press:
-         *  a refused edit is put back in its editor only while the comment still holds this body,
-         *  or reads as the edit would save it (`useKeptDrafts`'s `changedUnder`). Undefined in a
-         *  send kept by a build that kept none, which is offered beside the comment as one
-         *  written over another body is. */
-        readonly base?: string;
-        /** The block ids the save carries, worked out at the press from the blocks the editor
-         *  followed through the edit (`carriedIdsOf`), and kept with the send across a reload, so
-         *  every attempt under the send's key sends the same body. Undefined when the blocks
-         *  route did not answer them (it failed, or the comment is not indexed yet): the save then
-         *  carries no ids, and the server matches blocks by their text. */
-        readonly carried: CarriedBlockIds | undefined;
-        readonly id: string;
-        readonly save: SaveCommentEdit;
-      }
-    | undefined;
+  readonly edit: SentEdit | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
-  /** The mode a message with no delivery command goes in when it answers no thread
-   *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
+  readonly messageSource?: AgentMessageSource;
   readonly plainDelivery: DeliveryCapability;
-  /** A mode the reader picked outright - the live view's `Send as` - in which a message to one
-   *  session goes as written: no `/btw` or `/aside` at its start is read as a command, since the
-   *  live view sends a session its commands verbatim. */
   readonly pickedDelivery?: DeliveryCapability;
   readonly replyTo: ReplyTarget | null;
-  /** The key that names this send to Dispatch (`Idempotency-Key`), so that every attempt of it,
-   *  and a reload's, is that one write there. Minted when Send builds the request, and kept by a
-   *  Retry of a send that ended without Dispatch's verdict (`requestFor`). */
+  readonly seeds?: readonly SeededMention[];
   readonly sendKey: string;
+  readonly statement?: StatementAnchor;
+  readonly trimsBody?: true;
 }
 
-/** The command, at the start of a body, that sends it in a mode other than the plain one (Send,
- *  unless the session refuses Send: `plainDelivery`). `deliveryPlan` strips it from what goes out,
- *  and the composer names it where it tells the reader how to send in another mode or what a bare
- *  command still needs. */
-export const DELIVERY_COMMANDS = { aside: "/aside", btw: "/btw" } as const satisfies Record<
-  Exclude<DeliveryCapability, "steer">,
-  string
->;
+export const EDIT_TRIMS_BODY = true;
+
+export function heldSeeds(request: SentRequest | undefined): readonly SeededMention[] {
+  return request?.seeds ?? [];
+}
+
+export function sendKind(
+  request: Pick<SentRequest, "owner" | "replyTo"> & { readonly edit?: SentRequest["edit"] }
+): keyof typeof SEND_KIND_WORDS {
+  return request.edit === undefined &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
+    ? "message"
+    : "comment";
+}
+
+export function sendMethod(request: SentRequest): WriteMethod {
+  return request.edit === undefined ? "POST" : "PUT";
+}
 
 function parseDelivery(body: string): { body: string; delivery: DeliveryCapability } {
   for (const mode of ["btw", "aside"] as const) {
@@ -130,43 +151,16 @@ export function deliveryPlan(
   };
 }
 
-export function mentionText(text: string): string {
-  return `@${text}`;
+export function commandWithoutTextRefusal(
+  { body, delivery }: DeliveryPlan,
+  { after, before }: ComposerWords["refusals"]["afterCommand"]
+): string | undefined {
+  return delivery !== undefined && delivery !== "steer" && ownWords(body).trim() === ""
+    ? `${before}${DELIVERY_COMMANDS[delivery]}${after}`
+    : undefined;
 }
 
-/** The accepted mentions the body still carries: each target once, and only while its span reads
- *  exactly as it was accepted. A span the reader edited is their prose, not a mention. */
-export function survivingMentions(
-  body: string,
-  mentions: readonly AcceptedMention[]
-): AcceptedMention[] {
-  const seen = new Set<string>();
-  const surviving: AcceptedMention[] = [];
-  for (const mention of mentions) {
-    if (
-      seen.has(mention.target) ||
-      mention.start < 0 ||
-      mention.end > body.length ||
-      mention.start >= mention.end ||
-      body.slice(mention.start, mention.end) !== mentionText(mention.text)
-    ) {
-      continue;
-    }
-    seen.add(mention.target);
-    surviving.push(mention);
-  }
-  return surviving;
-}
-
-/** What a send says once it is past `SEND_DEADLINE_MS`: still the server's, as any late send is,
- *  and still being tried under its key, which Dispatch takes once. */
-export const KEYED_SEND_LATE_TEXT =
-  "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the message is delivered once.";
-
-/** The message a send to a session puts on the wire: its body with any delivery command stripped,
- *  the mode it names or the reply's thread or the session takes, and the reply it answers - or, in
- *  a mode the reader picked outright, the body as written in that mode. */
-function agentMessage({
+export function agentMessage({
   draft,
   pickedDelivery,
   plainDelivery,
@@ -182,9 +176,6 @@ function agentMessage({
   return { body: plan.body, delivery: plan.delivery ?? inheritedDelivery, ...reply };
 }
 
-/** Whether `next`, an edited draft, is still the refused send's message on the wire: to the same
- *  session, with the same body, mode and reply. Dispatch compares the wire, so such a message is
- *  the same write under the same key. */
 function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): boolean {
   if (
     refused.owner.kind !== "session" ||
@@ -202,7 +193,6 @@ function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): 
   );
 }
 
-/** Whether `a` and `b` are one owner: one issue, one document, or one session. */
 function sameOwner(a: ComposerOwner, b: ComposerOwner): boolean {
   switch (a.kind) {
     case "issue":
@@ -214,32 +204,23 @@ function sameOwner(a: ComposerOwner, b: ComposerOwner): boolean {
   }
 }
 
-/** Where a send goes: its owner, the mark it is anchored to, the reply it answers, and, for an
- *  edit, the comment it saves - a send's, or a composer's as its props name it. */
-export type Address = Pick<SentRequest, "anchor" | "owner" | "replyTo"> & {
+export type Address = Pick<SentRequest, "anchor" | "kind" | "owner" | "replyTo" | "statement"> & {
   readonly edit: { readonly id: string } | undefined;
 };
 
-/** The part of a send's address a move of the reader's own changes: its owner and the reply it
- *  answers (Cancel reply, an Agents row's issue pick; `HeldSends.carry`). */
-export type CarriedAddress = Pick<SentRequest, "owner" | "replyTo">;
+export type CarriedAddress = Pick<SentRequest, "owner" | "replyTo" | "statement">;
 
-/** Whether `next` goes where `sent` went. A refused send's draft lives at that address: a press
- *  from a composer its host has moved to another is not its Retry (`HeldSends.send`), and only a
- *  move the reader makes with the composer's own controls takes the send there with it
- *  (`HeldSends.carry`). */
 export function sameAddress(sent: Address, next: Address): boolean {
   return (
     sameOwner(sent.owner, next.owner) &&
-    sent.anchor?.artifact === next.anchor?.artifact &&
-    sent.anchor?.mark_id === next.anchor?.mark_id &&
+    sameAnchor(sent.anchor, next.anchor) &&
+    (sent.anchor === undefined || sent.kind === next.kind) &&
+    sameStatement(sent.statement, next.statement) &&
     sent.replyTo?.id === next.replyTo?.id &&
     sent.edit?.id === next.edit?.id
   );
 }
 
-/** The owner Dispatch stores the files of a message for `owner` under: its issue, its document's
- *  project, or, for a direct message, the agent's conversation. */
 export function artifactOwnerOf(owner: ComposerOwner): ArtifactOwner {
   switch (owner.kind) {
     case "issue":
@@ -251,82 +232,67 @@ export function artifactOwnerOf(owner: ComposerOwner): ArtifactOwner {
   }
 }
 
-/** What a message is for, named by the owner its files go to (`artifactOwnerOf`), in the
- *  composer's words: as a direct message, or `preposition` its issue or another document - `for
- *  CORE-1` where a draft was written or a file pasted, `to CORE-1` where a send went. The
- *  composer's words of a pasted file and of a draft's address are these alike. */
-export function ownerWords(owner: ArtifactOwner, preposition: "for" | "to"): string {
+type AddressPreposition = (typeof ADDRESS_WORDS.prepositions)[number];
+
+export function ownerWords(owner: ArtifactOwner, preposition: AddressPreposition): string {
   if ("issue" in owner) return `${preposition} ${owner.issue}`;
-  if ("session" in owner) return "as a direct message";
-  return `${preposition} another document`;
+  if ("session" in owner) return ADDRESS_WORDS.direct;
+  return `${preposition} ${ADDRESS_WORDS.document}`;
 }
 
-/** Where `address` sends a message, in the composer's words: as a reply, or where its owner is
- *  (`ownerWords`). */
 export function addressWords(
   { owner, replyTo }: CarriedAddress,
-  preposition: "for" | "to"
+  preposition: AddressPreposition
 ): string {
-  return replyTo === null ? ownerWords(artifactOwnerOf(owner), preposition) : "as a reply";
+  return replyTo === null ? ownerWords(artifactOwnerOf(owner), preposition) : ADDRESS_WORDS.reply;
 }
 
-/**
- * What a send the reader stopped says once they have moved its draft to another address with the
- * composer's own controls (`HeldSends.carry`): the stopped write may have reached Dispatch at
- * `stopped`, its own address, and its key is used only there, so the draft sent from here is a new
- * message under a key of its own, which can make two. It says so in the words of every surface's
- * stopped write (`stoppedWriteNote`). A margin compose says the same beside a stopped send it
- * offers for its words (`stoppedOfferOf` in `useKeptDrafts`).
- */
 export function movedSendNote(stopped: CarriedAddress): string {
-  return stoppedWriteNote(`this message, sent ${addressWords(stopped, "to")}`, "delivered there", {
-    anew: "Sending it from here is a new message, which can be delivered a second time if the first one was.",
+  const kind = SEND_KIND_WORDS[sendKind(stopped)];
+  const { anew, made, what } = MOVED_SEND_WORDS;
+  return stoppedWriteNote(`${what(kind.noun)}${addressWords(stopped, "to")}`, made(kind.made), {
+    anew,
   });
 }
 
-/** A send the reader stopped whose draft they have since moved to another address, which says so
- *  (`movedSendNote`). It ends as a stopped write does, with Retry and Discard. */
+export function sameAddressSendNote(request: SentRequest, refusal: Error): string {
+  const { expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
+  const kind = sendKind(request);
+  const { noun } = SEND_KIND_WORDS[kind];
+  const place = request.owner.kind === "session" ? recovery.session : recovery.elsewhere;
+  const resend =
+    refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now())
+      ? expired(noun)
+      : underKey(noun);
+  return `${resend} ${twice[kind]} ${recovery.before}${place}.`;
+}
+
 export class SendMovedError extends SendStoppedError {
+  readonly stopped: CarriedAddress;
+
   constructor(stopped: CarriedAddress) {
     super(movedSendNote(stopped));
     this.name = "SendMovedError";
+    this.stopped = stopped;
   }
 }
 
-/** Whether `next` is the refused send unedited: the same draft - its text, accepted mentions and a
- *  suggestion's replacement, and an ask's fields - to the same place, in the same kind. */
 export function unedited(refused: SentRequest, next: Omit<SentRequest, "sendKey">): boolean {
   return (
     refused.kind === next.kind &&
     sameAddress(refused, next) &&
     refused.draft.body === next.draft.body &&
     refused.draft.replacement === next.draft.replacement &&
-    JSON.stringify(refused.draft.mentions) === JSON.stringify(next.draft.mentions) &&
     (next.kind !== "ask" || JSON.stringify(refused.ask) === JSON.stringify(next.ask))
   );
 }
 
-/**
- * What Send or Retry sends, given `refused`, the request of the refusal it replaces, if any, and
- * `refusal`, what ended it. A send that ended without Dispatch's verdict - stopped, or interrupted
- * by a reload - may have landed, so its unedited Retry is the refused request itself, its key
- * included, whichever surface made it and whichever presses Retry, and Dispatch answers it with
- * what the first did; an edited one keeps the key only while it is still that message on the wire
- * (`sameMessage`). A refusal Dispatch gave is its verdict on that key, so any Retry after it goes
- * under a new key: for a message to one session, unedited, the refused request as it was sent - its
- * mode, picked or plain - so a message the live view sent in a mode it picked never goes out again
- * in the Agents row's mode; for anything else, and an edited draft, the request as the composer
- * shows it now, a comment in the modes its mentioned sessions advertise now. Either way it is a
- * Retry only from a composer at the address the refused send's draft lives at (`sameAddress`):
- * the one it was sent to, or the one the reader has carried it to since with the composer's own
- * controls (`HeldSends.carry`), where a stopped send's request names a key nothing has gone out
- * under. The store refuses one from a composer its host has moved (`HeldSends.send`).
- */
 export function requestFor(
   refused: SentRequest | undefined,
   refusal: Error | undefined,
   next: Omit<SentRequest, "sendKey">
 ): SentRequest {
+  if (refused?.edit?.olderBuild === true) return { ...next, sendKey: newSendKey() };
   const underItsKey = refused !== undefined && retriesUnderItsKey(refusal);
   if (
     refused !== undefined &&
@@ -335,25 +301,24 @@ export function requestFor(
   ) {
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
   }
-  return {
-    ...next,
-    sendKey: underItsKey && sameMessage(refused, next) ? refused.sendKey : newSendKey(),
-  };
+  if (underItsKey && sameMessage(refused, next)) {
+    return { ...next, messageSource: refused.messageSource, sendKey: refused.sendKey };
+  }
+  return { ...next, sendKey: newSendKey() };
 }
 
-/** One attempt of `sent`, an edit or a send to an issue or a document, under `bounds`: built from
- *  that value alone, so no later render's props or state can reach the request it makes. */
 function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
-  const { anchor, ask, draft, kind, owner, plainDelivery, replyTo } = sent;
-  const { body, mentions, replacement } = draft;
-  // A provisional mark is named by its id; a quote anchor (a closed issue's document) by its text
-  // and occurrence, where the server writes the mark.
+  const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
+    sent;
+  const { body, replacement } = draft;
   const selection: AnchorInput | undefined =
     anchor === undefined
-      ? undefined
+      ? statement === undefined
+        ? undefined
+        : { artifact: statement.artifact, quote: statement.quote }
       : anchor.mark_id === undefined
         ? { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote }
         : { artifact: anchor.artifact, mark_id: anchor.mark_id };
@@ -362,7 +327,7 @@ function attempt(
       anchor: selection,
       multiple: ask.multiple,
       options: [...ask.options],
-      question: body.trim(),
+      question: sentBody(sent),
       urgency: ask.urgency,
     };
     return owner.kind === "issue"
@@ -383,11 +348,12 @@ function attempt(
       bounds
     );
   }
-  const targets = survivingMentions(body, mentions).map((mention) => mention.target);
+  const parties = draftParties(body);
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
-  const plan = deliveryPlan(baseBody, targets.length === 0 ? undefined : plainDelivery);
-  // A reply under an ask names the ask (`ask_id`), and a reply to a comment names the comment
-  // (`reply_to`): the server reads `reply_to` as a comment's id alone.
+  const plan =
+    !parties.named || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+      : { body: baseBody, delivery: pickedDelivery };
   const comment: CreateCommentInput = {
     body: plan.body,
     ...(replyTo === null
@@ -396,12 +362,7 @@ function attempt(
         ? { ask_id: replyTo.id }
         : { reply_to: replyTo.id }),
     ...(kind === "suggestion" ? { suggestion: { replace_with: replacement } } : {}),
-    ...(targets.length === 0
-      ? {}
-      : {
-          delivery: plan.delivery ?? plainDelivery,
-          mentions: targets.map((target) => ({ target })),
-        }),
+    ...(parties.named ? { delivery: plan.delivery ?? plainDelivery } : {}),
   };
   const input = replyTo === null ? { ...comment, anchor: selection } : comment;
   return owner.kind === "issue"
@@ -409,42 +370,111 @@ function attempt(
     : api.createArtifactComment(owner.artifactId, input, bounds);
 }
 
-/** The block ids an edit's save carries, given `followed`, the comment's blocks as the editor
- *  followed them, and `body`, the text the save sends: the revision the blocks route answered,
- *  and where each carried id starts in `body` once trimmed. None when the blocks route never
- *  answered, or when the spans are no longer offsets into `body`; the server then matches blocks
- *  by their text.
- *  The one place they are worked out, so a send kept across a reload carries exactly what its
- *  first attempt did (`held-sends.ts`) and Dispatch reads one body under that send's key. */
-export function carriedIdsOf(
-  followed: FollowedBlocks | undefined,
-  body: string
-): CarriedBlockIds | undefined {
-  if (followed === undefined) return undefined;
-  const carried = carriedBlocks(followed.spans, followed.value, body.trim());
-  return carried === undefined ? undefined : { base_revision: followed.revision, blocks: carried };
+export function readsAs(body: string, text: string): boolean {
+  return textareaValue(body) === textareaValue(text);
 }
 
-/**
- * One attempt of a `SentRequest`, built from that value alone, so no later render's props or state
- * can reach the request it makes, whichever surface made it and whenever the store makes it again
- * (`held-sends.ts`): an edit saves its comment, a message to one session goes as `agentMessage`
- * puts it, and anything else is an ask, a message reply or a comment on its issue or document. A
- * request no route takes - an ask to a session, a message reply on a document - is refused at once,
- * an error of the page's own.
- */
+export function sentBody(sent: Pick<SentRequest, "draft" | "trimsBody">): string {
+  return sent.trimsBody === true ? sent.draft.body.trim() : sent.draft.body;
+}
+
+export function readsAsSent(body: string, sent: Pick<SentRequest, "draft" | "trimsBody">): boolean {
+  return sent.trimsBody === true
+    ? textareaValue(body).trim() === textareaValue(sent.draft.body).trim()
+    : readsAs(body, sent.draft.body);
+}
+
+export function commentEditRequest(edit: GuardedEdit, body: string): WriteRequest<CommentBodyV2> {
+  const { blocks, id, ifMatch } = edit;
+  return commentBodyRequest(
+    id,
+    blocks === undefined ? { body } : { blocks: [...blocks], body },
+    ifMatch
+  );
+}
+
+export function editAttempt(
+  edit: GuardedEdit,
+  request: WriteRequest,
+  sent: Pick<SentRequest, "draft" | "trimsBody">
+): (bounds: WriteBounds) => Promise<unknown> {
+  return (bounds) =>
+    edit.save(edit.id, async () => {
+      try {
+        return await api.saveCommentBody(request, bounds);
+      } catch (error) {
+        if (!isPreconditionFailed(error)) throw error;
+        const read = await api.getCommentBody(edit.id).catch(() => {
+          throw unkeyedStoppedError();
+        });
+        if (readsAsSent(read.answer.body, sent)) return read.answer;
+        throw error;
+      }
+    });
+}
+
+export class KeptEditNotHeldError extends Error {
+  constructor() {
+    super(
+      "This comment does not hold the edit an earlier version of this page kept. Nothing was sent."
+    );
+    this.name = "KeptEditNotHeldError";
+  }
+}
+
+export class KeptEditUncheckedError extends Error {
+  constructor(cause: unknown) {
+    super("Couldn't read this comment to check whether the edit was saved. Nothing was sent.", {
+      cause,
+    });
+    this.name = "KeptEditUncheckedError";
+  }
+}
+
+export function waitsBesideComment(refusal: unknown): boolean {
+  return isPreconditionFailed(refusal) || refusal instanceof KeptEditNotHeldError;
+}
+
+export function offeredBesideComment(request: SentRequest, refusal: unknown): boolean {
+  return waitsBesideComment(refusal) || request.edit?.olderBuild === true;
+}
+
+export function checkKeptEdit(id: string, latest: string): () => Promise<CommentBodyV2> {
+  return async () => {
+    const read = await api.getCommentBody(id).catch((cause: unknown) => {
+      throw new KeptEditUncheckedError(cause);
+    });
+    if (textareaValue(read.answer.body).trim() === textareaValue(latest).trim()) return read.answer;
+    throw new KeptEditNotHeldError();
+  };
+}
+
+export function isSessionSend(sent: SentRequest): sent is SentRequest & {
+  readonly edit: undefined;
+  readonly kind: Exclude<ComposerKind, "ask">;
+  readonly owner: Extract<ComposerOwner, { kind: "session" }>;
+} {
+  return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
+}
+
 export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, kind, owner, replyTo } = sent;
+  const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
-    const body = sent.draft.body.trim();
-    return (bounds) => edit.save(edit.id, body, edit.carried, bounds);
+    if (edit.olderBuild === true) {
+      return () =>
+        Promise.reject(
+          new Error("An edit an earlier version of this page kept is never sent again.")
+        );
+    }
+    return editAttempt(edit, commentEditRequest(edit, sentBody(sent)), sent);
+  }
+  if (isSessionSend(sent)) {
+    const { sessionId } = sent.owner;
+    const message = agentMessage(sent);
+    return (bounds) => api.createAgentMessage(sessionId, message, bounds, messageSource);
   }
   if (owner.kind === "session") {
-    if (kind === "ask") {
-      return () => Promise.reject(new Error("The direct session channel does not support asks."));
-    }
-    const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(owner.sessionId, message, bounds);
+    return () => Promise.reject(new Error("The direct session channel does not support asks."));
   }
   if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
     return () => Promise.reject(new Error("Legacy message replies belong to an issue."));

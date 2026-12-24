@@ -1,23 +1,17 @@
 package specgraph
 
 import (
+	"encoding/json/jsontext"
 	"strings"
 	"testing"
 	"unicode"
 )
 
-// longName is a name of 262,144 bytes, as the writer of a map of a format can pick it, with a line
-// break near its start and a tab near its end; jsonLongName is it as a JSON string.
 var (
 	longName     = "KEY\n" + strings.Repeat("y", 1<<18-8) + "\tEND"
 	jsonLongName = `"KEY\n` + strings.Repeat("y", 1<<18-8) + `\tEND"`
 )
 
-// decodeJSON prints a JSON pointer whole up to 100 bytes, and else its first and its last 50
-// bytes with … between them, each cut at a whole character, so a refusal stays one short line
-// that names the place, also under a name of 256 KiB that a map of the format takes: for a value
-// of another type, a member that the format does not name, and a name that one object gives two
-// times. Each line holds no raw control character.
 func TestDecodeJSONCutsALongPlace(t *testing.T) {
 	t.Parallel()
 	y := func(n int) string { return strings.Repeat("y", n) }
@@ -28,7 +22,7 @@ func TestDecodeJSONCutsALongPlace(t *testing.T) {
 	}{
 		{"a value of another type under a long name of a map", `{"c1":{` + jsonLongName + `:7}}`, &map[string]map[string][]int{},
 			`it is not in the form <form>: the value at "/c1/KEY\n` + y(42) + `…` + y(46) + `\tEND" is of another type`},
-		{"a long member that the format does not name", `{"nodes":[{` + jsonLongName + `:1}]}`, &ApprovedFile{},
+		{"a long member that the format does not name", `{"nodes":[{` + jsonLongName + `:1}]}`, &approvedFile{},
 			`member "/nodes/0/KEY\n` + y(37) + `…` + y(46) + `\tEND" is not in the format`},
 		{"a long name that one object gives two times", `{` + jsonLongName + `:1,` + jsonLongName + `:2}`, &map[string]int{},
 			`member "/KEY\n` + y(45) + `…` + y(46) + `\tEND" is in one object two times`},
@@ -50,8 +44,56 @@ func TestDecodeJSONCutsALongPlace(t *testing.T) {
 	}
 }
 
-// expectOneShortLine checks that a refusal's line is want, under 600 bytes, with no raw control
-// character.
+func TestDecodeJSONRefusesNullAtEachPlace(t *testing.T) {
+	t.Parallel()
+	y := func(n int) string { return strings.Repeat("y", n) }
+	for _, row := range []struct {
+		name, json string
+		v          any
+		want       string
+	}{
+		{"a member of an object", `{"commits":null}`, &FixtureHistory{}, `it is not in the form <form>: the value at "/commits" is null`},
+		{"a value of a map", `{"c1":{"packages/envoy/go.mod":null}}`, &map[string]map[string]string{},
+			`it is not in the form <form>: the value at "/c1/packages~1envoy~1go.mod" is null`},
+		{"a map of a map", `{"c1":null}`, &map[string]map[string]string{}, `it is not in the form <form>: the value at "/c1" is null`},
+		{"an element of a list", `["a",null]`, &[]string{}, `it is not in the form <form>: the value at "/1" is null`},
+		{"the whole text", `null`, &approvedFile{}, `it is not in the form <form>: it is null`},
+		{"a member of an element that the reader keeps as JSON text", `[{"job":"go-checks","leg":null}]`, &[]jsontext.Value{},
+			`it is not in the form <form>: the value at "/0/leg" is null`},
+		{"a null under a long name of a map", `{"c1":{` + jsonLongName + `:null}}`, &map[string]map[string]string{},
+			`it is not in the form <form>: the value at "/c1/KEY\n` + y(42) + `…` + y(46) + `\tEND" is null`},
+		{"control: the same map with a string", `{"c1":{"packages/envoy/go.mod":"1"}}`, &map[string]map[string]string{}, ""},
+		{"control: the text null in a string", `{"c1":{"packages/envoy/go.mod":"null"}}`, &map[string]map[string]string{}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := decodeJSON([]byte(row.json), row.v, "<form>")
+			switch {
+			case row.want == "" && err != nil:
+				t.Fatalf("decodeJSON refused the text: %v", err)
+			case row.want == "":
+			case err == nil:
+				t.Fatal("decodeJSON accepted the text")
+			default:
+				expectOneShortLine(t, err.Error(), row.want)
+			}
+		})
+	}
+}
+
+func TestNullPlaceGivesAnErrorForATextThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	if place, null, err := nullPlace([]byte(`{"a":[1,`)); err == nil || null {
+		t.Errorf(`nullPlace({"a":[1,) = %q, %t, %v; want an error`, place, null, err)
+	}
+	if place, null, err := nullPlace([]byte(`{"a":[1,null]}`)); err != nil || !null || place != "/a/1" {
+		t.Errorf(`control: nullPlace({"a":[1,null]}) = %q, %t, %v; want "/a/1", true and no error`, place, null, err)
+	}
+	if place, null, err := nullPlace([]byte(`{"a":[1]}`)); err != nil || null {
+		t.Errorf(`control: nullPlace({"a":[1]}) = %q, %t, %v; want no null and no error`, place, null, err)
+	}
+}
+
 func expectOneShortLine(t *testing.T, got, want string) {
 	t.Helper()
 	if got != want {

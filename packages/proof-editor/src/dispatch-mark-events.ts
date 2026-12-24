@@ -1,15 +1,8 @@
-/**
- * Margin-mode mark events: when a host renders comment threads itself it passes `onMarkClick`
- * and/or `onMarkHover`; this plugin replaces the mark popover. A click inside a proof or
- * dispatch mark span reports the id of the mark it names (./record-mark-target.ts: the narrowest
- * record mark there) - the click is not consumed, so the caret still moves; hover reports that
- * id on enter and null on leave.
- */
-import { $prose } from '@milkdown/kit/utils';
-import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
-import { markIdAt } from './record-mark-target';
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { $prose } from "@milkdown/kit/utils";
+import { markIdAt } from "./record-mark-target";
 
-const markEventsKey = new PluginKey('dispatch-mark-events');
+const markEventsKey = new PluginKey("dispatch-mark-events");
 
 export interface MarkEventsOptions {
   onMarkClick?: (markId: string) => void;
@@ -42,5 +35,5 @@ export const dispatchMarkEventsPlugin = (options: MarkEventsOptions) =>
             },
           },
         },
-      }),
+      })
   );

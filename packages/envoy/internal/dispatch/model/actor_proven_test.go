@@ -38,6 +38,13 @@ func TestAnActorsProvenMarkRoundTripsAndIsWrittenOnlyWhenTrue(t *testing.T) {
 			Actor{Kind: "user", ID: owner, Proven: true, Act: &ActorAct{Session: "ses_1", TokenID: "tok_1"}},
 			`{"kind":"user","id":"alice@example.com","act":{"session":"ses_1","token_id":"tok_1"},"proven":true}`,
 		},
+		{
+			"a person whose command-bar run acted with a personal token",
+			Actor{Kind: "user", ID: owner, Proven: true, Act: &ActorAct{
+				TokenID: "tok_1", Scopes: []string{ScopePerson}, Agent: ActAgentCommandBar, Run: "run-1",
+			}},
+			`{"kind":"user","id":"alice@example.com","act":{"token_id":"tok_1","scopes":["person"],"agent":"command-bar","run":"run-1"},"proven":true}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			encoded, err := json.Marshal(tc.actor)

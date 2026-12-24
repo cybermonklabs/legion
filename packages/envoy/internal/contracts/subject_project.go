@@ -4,13 +4,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-)
 
-// The readers of a message name's project, and of the two forms of the names the rename moves:
-// an issue's events, an agent's messages and a role's lane each gained the project as a token of
-// their own (DispatchIssueSubject, AgentSubject, RoleSubject). Every reader takes both forms
-// until the old one is refused. These are the hand-written twins of packages/contracts'
-// subject-project.ts, and packages/contracts/fixtures/subject-project.json is one table both run.
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
 
 const (
 	exceptionPrefix = "notifications.envoy.exceptions."
@@ -19,13 +15,10 @@ const (
 
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
 
-// isLiteral reports whether token names one value: it is neither empty nor a wildcard.
 func isLiteral(token string) bool {
 	return token != "" && token != "*" && token != ">"
 }
 
-// projectOfToken reads a token in a new-form name's project position: a project key is itself,
-// and NoProject, a wildcard and anything else name no project.
 func projectOfToken(token string) string {
 	if projectKey.MatchString(token) {
 		return token
@@ -43,10 +36,6 @@ func IssueProject(key string) (string, bool) {
 	return project, true
 }
 
-// legionTokenProject is the project of a Legion deployment's project token: its upper case when
-// the token is one (lower-case letters and digits, as claim.ProjectToken writes it) and that is a
-// project key, and NoProject otherwise. A token is checked before it is upper-cased, so a name
-// whose upper case only a Unicode table makes a key (ßk) reads the same in every language.
 func legionTokenProject(token string) string {
 	if token == "" || strings.Trim(token, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
 		return NoProject
@@ -70,8 +59,6 @@ func RoleProject(role string) string {
 	return legionTokenProject(token)
 }
 
-// roleLaneProject reads a role lane's project from the tokens after the lane's prefix: the new
-// form's first of two, the old form's role.
 func roleLaneProject(rest []string) string {
 	if len(rest) >= 2 {
 		return projectOfToken(rest[0])
@@ -79,8 +66,6 @@ func roleLaneProject(rest []string) string {
 	return RoleProject(rest[0])
 }
 
-// subjectProjectRow reads one family's names for their project: family is the pattern naming all
-// of it, and read is handed the tokens after the family's prefix.
 type subjectProjectRow struct {
 	family string
 	read   func(rest []string) (project, repo string)
@@ -88,29 +73,20 @@ type subjectProjectRow struct {
 
 func noProject([]string) (string, string) { return NoProject, "" }
 
-// subjectProjectRows has one row for every family the notification stream carries and for the
-// role lanes, which it does not. A family with no row reads as no project, which is never a guess
-// at a project: the bus census (internal/bus subject_project_coverage_test.go) holds this table to
-// the stream's own subject list, so a family the stream gains has a row before any reader meets
-// it. It is filled in init, since the exception row reads the table itself.
 var subjectProjectRows []subjectProjectRow
 
 func init() {
 	subjectProjectRows = []subjectProjectRow{
-		// Dispatch's issue events: the new form names the project first, and the old form's
-		// project is its key's.
 		{family: "notifications.dispatch.issue.>", read: func(rest []string) (string, string) {
 			if project, ok := IssueProject(rest[0]); ok {
 				return project, ""
 			}
 			return projectOfToken(rest[0]), ""
 		}},
-		// Dispatch's document and project events, each named under its project already.
 		{family: "notifications.dispatch.document.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.project.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
-		// Dispatch's own start (startup.Subject), which is no project's.
+		{family: "notifications.dispatch.record.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.server.>", read: noProject},
-		// One session's messages: the new form names a project, the old form none.
 		{family: "notifications.agent.>", read: func(rest []string) (string, string) {
 			if len(rest) >= 2 {
 				return projectOfToken(rest[0]), ""
@@ -118,15 +94,12 @@ func init() {
 			return NoProject, ""
 		}},
 		{family: "notifications.role.>", read: func(rest []string) (string, string) { return roleLaneProject(rest), "" }},
-		// The Legion daemon's lanes: <token>.controller, <token>.<issue> and <token>.wake are the
-		// deployment's, and the one wake every deployment shares is none's.
 		{family: "notifications.legion.>", read: func(rest []string) (string, string) {
 			if len(rest) >= 2 {
 				return legionTokenProject(rest[0]), ""
 			}
 			return NoProject, ""
 		}},
-		// A repository's events: the project is the one Dispatch maps the repository to.
 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
 			if len(rest) >= 2 {
 				return "", rest[0] + "/" + rest[1]
@@ -137,7 +110,6 @@ func init() {
 		{family: "notifications.ghostwispr.>", read: noProject},
 		{family: "notifications.whatsapp.>", read: noProject},
 		{family: "notifications.team.>", read: noProject},
-		// A failed delivery's report is the project's of the name it reports on.
 		{family: "notifications.envoy.exceptions.>", read: func(rest []string) (string, string) {
 			project, repo, ok := SubjectProject(strings.Join(rest, "."))
 			if !ok {
@@ -145,24 +117,43 @@ func init() {
 			}
 			return project, repo
 		}},
-		// The listener's kept role messages and their drain cursors, each a role lane's.
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
+			if rest[0] == "for" && len(rest) >= 4 {
+				rest = rest[2:]
+			}
 			if (rest[0] == "role" || rest[0] == "cursor") && len(rest) >= 2 {
 				return roleLaneProject(rest[1:]), ""
 			}
 			return NoProject, ""
 		}},
-		// Where a deleted session consumer stopped, which names a session and no project.
 		{family: "notifications.envoy.resume.>", read: noProject},
-		// A role a session took from another: the role's own project, as its kept lane reads it.
+		{family: GithubRateTopicPrefix + ">", read: noProject},
+		{family: "envoy.private.direct_send.>", read: noProject},
 		{family: "notifications.envoy.takeover.>", read: func(rest []string) (string, string) {
+			if len(rest) == 4 {
+				return projectOfToken(rest[0]), ""
+			}
 			return RoleProject(rest[0]), ""
 		}},
+		{family: native.SessionMailboxPrefix + ">", read: noProject},
+		{family: native.RoleMailboxPrefix + ">", read: noProject},
+		{family: native.MailboxFencePrefix + ">", read: noProject},
+		{family: native.ContextPrefix + ">", read: noProject},
+		{family: native.AuthorityRecordPrefix + ">", read: noProject},
+		{family: native.AuthorityPassSubject, read: noProject},
+		{family: native.AuthorityIndexSubject, read: noProject},
+		{family: native.CopyFencePrefix + ">", read: noProject},
+		{family: native.DeadLetterPrefix + ">", read: noProject},
+		{family: native.AgentInputCutSubject, read: noProject},
+		{family: native.CatchupVisibilitySubject, read: noProject},
+		{family: native.RetirePrefix + ">", read: noProject},
+		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }
 
 // SubjectProjectFamilies reports the families SubjectProject has a row for, each as the pattern
-// naming all of it (notifications.dispatch.document.>). Each call returns a fresh slice.
+// naming all of it (notifications.dispatch.document.>) or as the one subject it is
+// (notifications.envoy.authority.pass). Each call returns a fresh slice.
 func SubjectProjectFamilies() []string {
 	families := make([]string, len(subjectProjectRows))
 	for i, row := range subjectProjectRows {
@@ -171,33 +162,42 @@ func SubjectProjectFamilies() []string {
 	return families
 }
 
+func familyRest(family, subject string) (string, bool) {
+	prefix, wildcard := strings.CutSuffix(family, ">")
+	if !wildcard {
+		return "", subject == family
+	}
+	if len(subject) > len(prefix) && strings.HasPrefix(subject, prefix) {
+		return subject[len(prefix):], true
+	}
+	return "", false
+}
+
 // SubjectProject reads the project a message name belongs to. It has one row for every family the
 // stream carries (bus.StreamCarriedSubjects) and for the role lanes, which the stream does not:
 // the issue, document, project and server families of notifications.dispatch (the document and
 // project families already carry the project as token 4, so neither is renamed); agent; role; the
 // legion notice and wake lanes; the exception, kept and resume lanes, each taking the project of
 // the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo,
-// resolved against the private-projects bucket. Every other family the stream carries - slack,
-// whatsapp, ghostwispr, team - and any subject this build does not know answer NoProject, never
-// "unknown": a reader that cannot name a family must not be free to guess. A wildcard where a
-// project would be answers NoProject too. ok is false only for a subject that is no notification
+// resolved against the private-projects bucket. The native families and the transfer keys
+// answer NoProject. Every other family the stream carries - slack, whatsapp, ghostwispr, team -
+// and any subject this build does not know answer NoProject, never "unknown": a reader that
+// cannot name a family must not be free to guess. A wildcard where a project would be answers
+// NoProject too. ok is false only for a subject that no row names and that is no notification
 // topic at all (it does not begin notifications.), which no delivery carries.
 func SubjectProject(subject string) (project, repo string, ok bool) {
-	if !strings.HasPrefix(subject, "notifications.") {
-		return "", "", false
-	}
 	for _, row := range subjectProjectRows {
-		prefix := strings.TrimSuffix(row.family, ">")
-		if len(subject) > len(prefix) && strings.HasPrefix(subject, prefix) {
-			project, repo = row.read(strings.Split(subject[len(prefix):], "."))
+		if rest, named := familyRest(row.family, subject); named {
+			project, repo = row.read(strings.Split(rest, "."))
 			return project, repo, true
 		}
+	}
+	if !strings.HasPrefix(subject, "notifications.") {
+		return "", "", false
 	}
 	return NoProject, "", true
 }
 
-// keptLane splits a kept lane's role or cursor name into its kind and the tokens after it, and
-// reports false for any other name.
 func keptLane(topic string) (kind string, rest []string, ok bool) {
 	lane, found := strings.CutPrefix(topic, keptPrefix)
 	if !found {
@@ -248,8 +248,70 @@ func CanonicalTopic(topic string) (canonical string, legacy bool) {
 	return topic, false
 }
 
-// isProjectPosition reports whether token may stand in a new-form name's project position for a
-// twin: a project key, NoProject, or a wildcard over every project.
+// LegacyIssueFilter reads a filter that reaches the issue family, which CanonicalTopic reads as its
+// own new form, and reports it old when its first token after the family's names an issue key, or
+// when it matches some old-form issue event's name (the key, then the event's type) and no new-form
+// one (the key's project, the key, then the type), with its new form: the issue family's own, any
+// project first. So notifications.dispatch.issue.*.comment.created hears old-form names alone,
+// since the new form of an event has one token more, and its new form is
+// notifications.dispatch.issue.*.*.comment.created. A filter reaches the family when each of its
+// first three tokens is the family's (notifications, dispatch, issue) or a wildcard, none of them
+// `>`: notifications.dispatch.*.*.comment.created is such a filter, and old as surely, and its new
+// form is the issue family's notifications.dispatch.issue.*.*.comment.created, since its own
+// tokens widened by a project token would hear other families' names too (a document event has
+// seven tokens). A failed-delivery report of one follows the filter it carries.
+// A filter that hears both forms (notifications.dispatch.issue.*.*.>, notifications.dispatch.*.>)
+// is not old, nor is one that hears the new form alone (notifications.dispatch.issue.*.INFRA-12.>).
+// An event's type is read as two tokens or more: every Dispatch event type is a noun and a verb
+// or longer (comment.created, settings.repo_project.updated). The listener's count of old-form
+// names reads it beside CanonicalTopic (store.LegacyTopicWarnings, store.CountStoredLegacyTopics),
+// and it is the rule packages/envoy/scripts/legacy-subjects-gate.sh holds a filter to (old_form in
+// lib/legacy-subjects-gate-forms.jq), so the gate and the count see the same filters. It is not one
+// of TopicForms' forms: what a session's consumer filters is unchanged. Until the old form is
+// refused only.
+func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
+	if wrapped, found := strings.CutPrefix(topic, exceptionPrefix); found {
+		if canonical, legacy := LegacyIssueFilter(wrapped); legacy {
+			return exceptionPrefix + canonical, true
+		}
+		return "", false
+	}
+	tokens := strings.Split(topic, ".")
+	if len(tokens) < 4 || !familyToken(tokens[0], "notifications") || !familyToken(tokens[1], "dispatch") || !familyToken(tokens[2], "issue") {
+		return "", false
+	}
+	rest := tokens[3:]
+	if issueKeyToken(rest[0]) || (issueFilterMatches(rest, issueKeyToken) && !issueFilterMatches(rest, projectKey.MatchString, issueKeyToken)) {
+		return DispatchIssueTopicPrefix + "*." + strings.Join(rest, "."), true
+	}
+	return "", false
+}
+
+func familyToken(token, name string) bool { return token == name || token == "*" }
+
+func issueFilterMatches(tokens []string, lead ...func(string) bool) bool {
+	fixed, open := tokens, false
+	if len(tokens) > 0 && tokens[len(tokens)-1] == ">" {
+		fixed, open = tokens[:len(tokens)-1], true
+	}
+	if !open && len(fixed) < len(lead)+2 {
+		return false
+	}
+	for i, token := range fixed {
+		class := issueTypeToken
+		if i < len(lead) {
+			class = lead[i]
+		}
+		if token != "*" && !class(token) {
+			return false
+		}
+	}
+	return true
+}
+
+func issueKeyToken(token string) bool  { return strings.Contains(token, "-") }
+func issueTypeToken(token string) bool { return !strings.Contains(token, "-") }
+
 func isProjectPosition(token string) bool {
 	return projectKey.MatchString(token) || token == NoProject || token == "*"
 }
@@ -325,12 +387,6 @@ func CanonicalRole(role string) (project, name string, legacy bool) {
 	return RoleProject(role), role, true
 }
 
-// issueEventKeyPattern is the shape of an issue key in an issue event's name as the Legion daemon
-// has always read it (packages/daemon/internal/claim.IsIssueKey): a capital letter, any capitals
-// and digits, a hyphen and a number. It holds no length to the project part, unlike a project key
-// (projectKey), because a daemon's own project is held to none: a daemon serves the project its
-// configuration names, and its own tests name sixteen-character projects. Dispatch's keys are held
-// to projectKey by its database, so every name Dispatch writes is read here too.
 var issueEventKeyPattern = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-[0-9]+$`)
 
 // IssueEventKey reads the issue key an issue event's name carries, in either form: the new form
@@ -369,12 +425,10 @@ func RoleClaimKey(project, role string) string {
 }
 
 // ClaimProject is the project a claim of role works for, given the project the claim requested
-// ("" for none), once a claim keys on its project. Nothing calls it in this slice: while every
-// claim keys on its bare role name, the listener's POST /v1/roles/set refuses any new-form role
-// whose project is not RoleProject(role), so for a free-form role under a project
-// (PRIV.lead-reviewer) the route answers 400 where this answers PRIV. Plan C's t-c-8 wires it into
-// the route, and t-c-6 reads Dispatch's claims through it, so the two then decide a claim's
-// project one way.
+// ("" for none). The listener's POST /v1/roles/set asks it of a role named in the new form and
+// refuses a claim it refuses; a claim it allows is keyed by RoleClaimKey of that project (in
+// cmd/listener, through store.RoleClaimKeyOf), so a free-form role under a project
+// (PRIV.lead-reviewer) is that project's own claim beside the claim of the same name under none.
 //
 // A Legion role token (legion-<token>-…) works for the project its own name gives
 // (RoleProject), whatever the claim asks for: the role is that project's by construction, and a
@@ -398,6 +452,35 @@ func ClaimProject(role, requested string) (string, error) {
 		return "", fmt.Errorf("a claim of role %s asks for project %s, which is no project key", role, requested)
 	}
 	return requested, nil
+}
+
+// RoleClaimName is a claimed role's name read as the claim it names (RoleClaimOf).
+type RoleClaimName struct {
+	Project string
+	Role    string
+	Key     string
+	Legacy  bool
+}
+
+// RoleClaimOf reads a claimed role named in either form (CanonicalRole) as the claim it names: the
+// project the claim works for, given the project the new form names (ClaimProject; the old form
+// names none), and the key of its record (RoleClaimKey). It is the one reading of a role's name
+// every reader of one goes through: the claim route, which refuses the error, the role lane and
+// the publish route, which refuse a lane of the error (cmd/listener's roleLaneProjectError), the
+// edge's role and publish rules, and every key a holder is resolved by (store.RoleClaimKeyOf).
+// The error is ClaimProject's refusal of a Legion role named under another project; the name read
+// beside it is that role's own project and bare key, the claim such a name would reach.
+func RoleClaimOf(role string) (RoleClaimName, error) {
+	requested, name, legacy := CanonicalRole(role)
+	if legacy {
+		requested = ""
+	}
+	project, err := ClaimProject(name, requested)
+	if err != nil {
+		own := RoleProject(name)
+		return RoleClaimName{Project: own, Role: name, Key: RoleClaimKey(own, name), Legacy: legacy}, err
+	}
+	return RoleClaimName{Project: project, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
 }
 
 // ParseRoleClaimKey reads a role claim's key back to the project and role it was written from

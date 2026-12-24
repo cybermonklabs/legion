@@ -1,24 +1,154 @@
-import type { BlockInvalidEventPayload } from "@legion/contracts";
+import type {
+  BlockInvalidEventPayload,
+  CheckStateChangedEventPayload,
+  CommentDeliveryEventPayload,
+  IssueEventPayload,
+  IssuePullRequestClosedEventPayload,
+  MessageDeliveryEventPayload,
+} from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
+import {
+  askQuestionProse,
+  askResolvedParts,
+  eventProse,
+  type SentencePart,
+} from "../activity/SentenceParts";
 import { capabilityLabel } from "../conversation/delivery";
-import { type AgentPart, askResolutionParts } from "../refs/AgentName";
+import type { AgentPart } from "../refs/AgentName";
+import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { textSourceOf } from "../refs/text-references";
+import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 
-/** An event's line in the Pinned tab, as `AgentPart`s: an agent it names keeps its identity
- *  until `EventBody` draws it through `AgentName`. */
-export function eventDescription(event: DispatchEvent): AgentPart[] {
+function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
+  const changed = payload.changed ?? [];
+  const inheritedOnly = changed.every(
+    (field) => field === "resolved_priority" || field === "priority_from"
+  );
+  if (changed.length === 0 || !inheritedOnly) return undefined;
+  const { from, level } = issuePriority(payload);
+  if (level === null) return "Priority now none";
+  return from === null
+    ? `Priority now P${level}`
+    : `Priority now ${inheritedPriorityWords(level, from)}`;
+}
+
+export function eventDescription(event: DispatchEvent): SentencePart[] {
   const description = describe(event);
   return typeof description === "string" ? [description] : description;
 }
 
-/** A `block.invalid`'s line, in the Pinned tab and the Activity tab alike: a check block whose
- *  `ci_check` settlement refused, or an ask block it marked malformed. */
-export function blockInvalidDescription(payload: BlockInvalidEventPayload): string {
-  return payload.block_type === "check"
-    ? `refused check ${payload.block_id}: ${payload.reason}`
-    : `marked decision ${payload.block_id} malformed: ${payload.reason}`;
+function deletedPost(payload: DeletablePost, kind: string): AgentPart[] | undefined {
+  const deleted = postDeletion(payload);
+  if (deleted === null) {
+    return undefined;
+  }
+  return deleted.by === null ? [`${kind} deleted`] : [`${kind} deleted by `, { actor: deleted.by }];
 }
 
-function describe(event: DispatchEvent): string | AgentPart[] {
+export function blockInvalidDescription(payload: BlockInvalidEventPayload): string {
+  if (payload.block_type === "check") {
+    return `refused check ${payload.block_id}: ${payload.reason}`;
+  }
+  return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
+}
+
+const CHECK_STATE_REASON_WORDS: Readonly<
+  Record<Exclude<CheckStateChangedEventPayload["reason"], "">, string>
+> = {
+  fail: "a fail counts",
+  no_result: "no result counts",
+  pass_and_fail: "a pass and a fail count at one commit",
+  read_failed: "a read did not answer",
+};
+
+const CHECK_CI_CASE_WORDS: Readonly<
+  Record<Exclude<CheckStateChangedEventPayload["ci_case"], "">, string>
+> = {
+  success: "its CI run passed",
+  failure: "its CI run failed",
+  timed_out: "its CI run timed out",
+  action_required: "its CI run needs an action",
+  startup_failure: "its CI run failed to start",
+  stale: "its CI run went stale",
+  neutral: "its CI run ended neutral",
+  skipped: "its CI run was skipped",
+  cancelled: "its CI run was cancelled",
+  job_recorded: "its CI job recorded a result of its own",
+  not_completed: "its CI run has not completed",
+  absent: "no CI run of its name that can prove it is on the head",
+  no_head: "no head to read CI at",
+  github_unreadable: "GitHub did not answer",
+  read_failed: "a read of CI did not answer",
+  not_started: "the read of CI had not started",
+  ambiguous:
+    "the CI runs of its name are of two or more workflow files, or stand in one suite where no recorded attempt tells them apart",
+};
+
+export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
+  const head =
+    payload.pull_requests.length === 0
+      ? payload.head
+      : `${payload.head} of ${payload.pull_requests.map((number) => `${payload.repo}#${number}`).join(", ")}`;
+  if (payload.check === null) {
+    return payload.checks.length === 0
+      ? `head ${head} has no check`
+      : `head ${head} has the checks ${payload.checks.join(", ")}`;
+  }
+  if (payload.state === null) return `check ${payload.check} has no state at ${head}`;
+  const why = [
+    payload.reason === "" ? "" : CHECK_STATE_REASON_WORDS[payload.reason],
+    payload.ci_case === "" ? "" : CHECK_CI_CASE_WORDS[payload.ci_case],
+  ].filter((words) => words !== "");
+  const reason = why.length === 0 ? "" : ` (${why.join("; ")})`;
+  return `check ${payload.check} reads ${payload.state}${reason} at ${head}`;
+}
+
+export function pullRequestCloseLine(
+  { repo, number, url, rule, since }: IssuePullRequestClosedEventPayload,
+  verb: "Closed" | "closed"
+): SentencePart[] {
+  const pullRequest = `${repo}#${number}`;
+  const reason =
+    rule === "idle"
+      ? "nobody changed it for 7 days"
+      : `its issue had been ${rule === "done" ? "done" : "in backlog"} since ${since}`;
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/u.test(url)) {
+    return [`${verb} pull request ${pullRequest}: ${reason}`];
+  }
+  const label = pullRequest.replace(/[()[\]\\*_`~&<>!]/gu, "\\$&");
+  return [
+    `${verb} pull request `,
+    { prose: `[${label}](${url})`, source: undefined, taskComments: WHOLE_TEXT, tree: undefined },
+    `: ${reason}`,
+  ];
+}
+
+export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
+  const recorder = actorKind === "user" ? "a person" : "a session";
+  return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
+}
+
+function deliveryReceipt(
+  kind: "Comment" | "Message",
+  receipt: CommentDeliveryEventPayload | MessageDeliveryEventPayload
+): string {
+  const mode = capabilityLabel(receipt.delivery);
+  if (receipt.state !== "queued" && receipt.duplicate === true) {
+    return `${kind} already delivered: ${mode}`;
+  }
+  if (receipt.state === "failed" && receipt.error === DELETED_POST_DELIVERY_ERROR) {
+    return `${kind} send ended by the post's delete: ${mode}`;
+  }
+  return `${kind} ${receipt.state}: ${mode}`;
+}
+
+function describe(event: DispatchEvent): string | SentencePart[] {
+  const type: string = event.type;
+  if (!isEventType(type)) {
+    return `Event recorded: ${type}`;
+  }
   switch (event.type) {
     case "project.created":
       return `Project created: ${event.payload.name}`;
@@ -26,16 +156,14 @@ function describe(event: DispatchEvent): string | AgentPart[] {
       return `Project updated: ${event.payload.name}`;
     case "settings.repo_project.updated":
       return `${event.payload.deleted ? "Repository mapping removed" : "Repository mapping updated"}: ${event.payload.mapping.repo}`;
-    // No write clears a default now: a project always names somebody. An event retained from
-    // before that rule can record a clear, and keeps its wording.
     case "settings.project_default_assignee.updated":
       return event.payload.assignee === null
         ? `Default assignee cleared: ${event.payload.project}`
         : `Default assignee updated: ${event.payload.project} → ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "Architecture source removed" : "Architecture source updated"}: ${event.payload.source.repo}`;
-    // An event retained from before a project had several sources names no repository and
-    // keeps its original wording.
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "Spec source removed" : "Spec source updated"}: ${event.payload.source.repo}`;
     case "architecture.synced": {
       const count = `${event.payload.components} component${event.payload.components === 1 ? "" : "s"} at ${event.payload.commit.slice(0, 12)}`;
       return event.payload.repo === undefined
@@ -54,64 +182,103 @@ function describe(event: DispatchEvent): string | AgentPart[] {
       return "Thread read";
     case "decision.kept":
       return "Kept a decision";
+    case "github_repository.invalidated":
+      return "GitHub snippet authority invalidated";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
+    case "references.published":
+      return `References published from version ${event.payload.version}`;
+    case "project.access_changed":
+      return `Access changed: ${event.payload.change.replace("_", " ")}`;
+    case "access_group.changed":
+      return `Access group ${event.payload.change}: ${event.payload.name}`;
+    case "project.controller_changed":
+      return event.payload.session === null ? "Controller cleared" : "Controller registered";
     case "ask.resolved":
-      return askResolutionParts(event.payload.resolution);
+      return askResolvedParts(event);
     case "ask.answered":
-      return event.payload.previous_answer === undefined
-        ? `Ask answered: ${event.payload.question}`
-        : `Answer changed: ${event.payload.question}`;
+      return [
+        event.payload.previous_answer === undefined ? "Ask answered: " : "Answer changed: ",
+        askQuestionProse(event),
+      ];
+    case "ask.rewriting":
+    case "ask.rewrite_failed":
+      return [
+        event.type === "ask.rewriting" ? "Ask rewrite started: " : "Ask rewrite failed: ",
+        eventProse(
+          event,
+          "payload.rewrite.original.body",
+          event.payload.rewrite.original.body,
+          textSourceOf("ask", event.payload.id, event.issue_key)
+        ),
+      ];
     case "ask.edited":
-      return `Ask edited: ${event.payload.question}`;
+      return ["Ask edited: ", askQuestionProse(event)];
     case "ask.handed_back":
-      return `Ask handed back: ${event.payload.question}`;
+      return ["Ask handed back: ", askQuestionProse(event)];
     case "ask.asked_of":
-      // Who the ask waits on now. The payload names no login where it was handed to the
-      // assignee of its own issue: an ask with no `asked_of` waits on that assignee, or on its
-      // project's default assignee while the issue holds nobody.
-      return `Ask handed to ${event.payload.asked_of ?? "the issue's assignee"}: ${event.payload.question}`;
+      return [
+        `Ask handed to ${event.payload.asked_of ?? "the issue's assignee"}: `,
+        askQuestionProse(event),
+      ];
     case "comment.resolved":
       return "Comment resolved";
     case "comment.reopened":
       return "Comment reopened";
     case "comment.edited":
       return "Comment edited";
+    case "comment.deleted":
+      return deletedPost(event.payload, "Comment") ?? "Comment deleted";
+    case "message.edited":
+      return "Message edited";
+    case "message.deleted":
+      return deletedPost(event.payload, "Message") ?? "Message deleted";
     case "message.created":
     case "message.answered":
-      return event.payload.body;
+      return (
+        deletedPost(event.payload, "Message") ?? [
+          eventProse(
+            event,
+            "payload.body",
+            event.payload.body ?? "",
+            textSourceOf("message", event.payload.id, event.issue_key)
+          ),
+        ]
+      );
     case "message.delivery":
-      // A queued attempt reads as queued, a queued repeat included: the listener holds it for a
-      // session that is not running. Any other duplicate attempt reached the listener and the
-      // stream stored nothing new; its state is still `sent`, so reporting the state alone would
-      // read as a fresh delivery.
-      return event.payload.state !== "queued" && event.payload.duplicate === true
-        ? `Message already delivered: ${capabilityLabel(event.payload.delivery)}`
-        : `Message ${event.payload.state}: ${capabilityLabel(event.payload.delivery)}`;
+      return deliveryReceipt("Message", event.payload);
     case "message.accepted":
       return "Message taken as the session's own turn";
+    case "message.withdrawn":
+      return "Message withdrawn from the session's queue";
     case "ask.opened":
-      return `Ask opened: ${event.payload.question}`;
+      return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
       return event.payload.anchor?.orphaned
         ? "Ask lost its quote"
         : "Ask re-anchored after an edit";
     case "comment.created":
     case "comment.answered":
-      return event.payload.body;
+      return (
+        deletedPost(event.payload, "Comment") ?? [
+          eventProse(
+            event,
+            "payload.body",
+            event.payload.body ?? "",
+            textSourceOf("comment", event.payload.id, event.issue_key)
+          ),
+        ]
+      );
     case "comment.anchor_refreshed":
       return event.payload.anchor?.orphaned
         ? "Comment lost its quote"
         : "Comment re-anchored after an edit";
     case "comment.delivery":
-      // Same rule as message.delivery above.
-      return event.payload.state !== "queued" && event.payload.duplicate === true
-        ? `Comment already delivered: ${capabilityLabel(event.payload.delivery)}`
-        : `Comment ${event.payload.state}: ${capabilityLabel(event.payload.delivery)}`;
+      return deliveryReceipt("Comment", event.payload);
     case "issue.created":
       return "Issue created";
     case "issue.updated":
-      return "Issue updated";
+      return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
       return "Issue closed";
     case "issue.claimed":
@@ -122,6 +289,18 @@ function describe(event: DispatchEvent): string | AgentPart[] {
       return event.payload.reason === "closed" ? "Claim released on close" : "Claim released";
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
+    case "issue.role_holders_changed":
+      return event.payload.holders.length === 0
+        ? "Role holders cleared"
+        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "deploy.recorded":
+      return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "deploy.written":
+      return `Wrote the deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "merge_bot.group_recorded":
+      return `Recorded a merge bot group of ${event.payload.repo}: ${event.payload.members.length} pull requests, ${event.payload.waits.length} waiting for a lower layer`;
+    case "merge_window.stack_lending_changed":
+      return `Changed the stack lending of ${event.payload.repo}: ${event.payload.lending.length} lending`;
     case "handoff.recorded":
       return `Recorded the ${event.payload.phase} handoff, version ${event.payload.version}`;
     case "artifact.created":
@@ -130,6 +309,10 @@ function describe(event: DispatchEvent): string | AgentPart[] {
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `Removed ${event.payload.artifact.name}`;
+    case "artifact.restored":
+      return `Restored ${event.payload.artifact.name}`;
+    case "document.retired":
+      return `Retired ${event.payload.name}`;
     case "artifact.approved":
       return `Approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":
@@ -162,16 +345,43 @@ function describe(event: DispatchEvent): string | AgentPart[] {
         { sessionId: event.payload.session_id, storedTitle: undefined },
         " unfollowed an ask",
       ];
+    case "thread.follower_added":
+      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
+    case "thread.follower_removed":
+      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":
       return blockInvalidDescription(event.payload);
-    case "result.recorded":
-      return `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}, recorded by ${event.payload.role}${event.payload.issue === event.payload.check_issue ? "" : ` on ${event.payload.issue}`}`;
+    case "result.recorded": {
+      const { issue, role } = event.payload;
+      const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
+      if (role !== "") {
+        return `${outcome}, recorded by ${role}${issue && issue !== event.payload.check_issue ? ` on ${issue}` : ""}`;
+      }
+      return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
+    }
     case "result.retracted":
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
-    case "issue.pull_request_attribution_changed":
-      return `Pull request ${event.payload.repo}#${event.payload.number} moved from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "check.state_changed": {
+      const sentence = checkStateSentence(event.payload);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
+    case "issue.pull_request_attribution_changed": {
+      const { repo, number, from, to, source, reason } = event.payload;
+      return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
+    }
+    case "issue.pull_request_closed":
+      return pullRequestCloseLine(event.payload, "Closed");
+    case "role.undelivered": {
+      const kept = `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}) was kept ${event.payload.keeps} time${event.payload.keeps === 1 ? "" : "s"}`;
+      return event.payload.reason === "expired"
+        ? `${kept} for an hour and no session took it`
+        : `${kept} and Envoy no longer held it to keep again`;
+    }
+    case "step.recorded":
+    case "plan.recorded":
+      return `Event recorded: ${event.type}`;
   }
   return event satisfies never;
 }

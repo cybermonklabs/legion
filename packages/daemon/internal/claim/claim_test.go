@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// The six words a role travels as: the pane's `LEGION_ROLE`, the register response's `role`, the
-// `workers` key in the state the plugin reads. A renamed word is a cross-language break, so the
-// list is pinned here rather than left to the constant declarations.
 func TestRoleConstantsAreTheWireWords(t *testing.T) {
 	roles := []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 	want := []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
@@ -27,10 +24,6 @@ func TestRoleConstantsAreTheWireWords(t *testing.T) {
 	}
 }
 
-// The register/ready/exit wire is exchanged with the Oh My Pi plugin and mirrored by
-// `packages/contracts/src/legion-api.ts`, so every member name here is a contract with another
-// language. Marshalling is what pins them: a renamed Go field silently changes the wire unless a
-// test reads the bytes.
 func TestWireMemberNames(t *testing.T) {
 	for _, testCase := range []struct {
 		name  string
@@ -137,8 +130,6 @@ func TestWireMemberNames(t *testing.T) {
 	}
 }
 
-// A refusal read back off the wire is the same value the route answered: the plugin decides
-// whether to exit from the status, and an operator reads the sentence.
 func TestRefusalsCarryTheStatusAndSentenceTheRoutesAnswer(t *testing.T) {
 	for _, testCase := range []struct {
 		name        string
@@ -175,8 +166,6 @@ func TestRefusalsCarryTheStatusAndSentenceTheRoutesAnswer(t *testing.T) {
 	}
 }
 
-// A handler wraps a refusal with the context of the request it refused; the caller still has to
-// be able to ask which refusal it was, because the status it answers depends on it.
 func TestAWrappedRefusalIsStillIdentifiable(t *testing.T) {
 	wrapped := errors.Join(errors.New("register LEGION-208/tester"), SameAgentRefusal)
 	if !errors.Is(wrapped, SameAgentRefusal) {
@@ -187,11 +176,6 @@ func TestAWrappedRefusalIsStillIdentifiable(t *testing.T) {
 	}
 }
 
-// The project word every token and the private tmux server carry is the shipped daemon's
-// (`legionProjectToken`, packages/contracts/src/legion-roles.ts): the operator's `project`
-// lowercased, with everything outside [a-z0-9] dropped, so `sjawhar/legion` and `LEGION` name the
-// same server either daemon would. Both read packages/contracts/fixtures/project-tokens.json, so the
-// plugin, which compares its LEGION_PROJECT with the project this daemon reports, agrees with both.
 func TestProjectTokenIsTheShippedSpelling(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "project-tokens.json"))
 	if err != nil {
@@ -217,10 +201,6 @@ func TestProjectTokenIsTheShippedSpelling(t *testing.T) {
 	}
 }
 
-// An outbox key belongs to the project its part before the first `-` names, the whole key where it
-// has none (KeyOfProject), read with either spelling of the project: the Dispatch key or the
-// claim token's. A key of another project is not the project's, and neither is one whose project
-// merely starts or ends with the same letters.
 func TestKeyOfProjectAnswersNoForAKeyOfAnotherProject(t *testing.T) {
 	for _, c := range []struct {
 		project, key string
@@ -244,9 +224,6 @@ func TestKeyOfProjectAnswersNoForAKeyOfAnotherProject(t *testing.T) {
 	}
 }
 
-// A claim token is the Envoy role the agent claims and the name every file of its pane is filed
-// under, so it is the shipped roleToken byte for byte (legion-roles.ts:48-55) — a token Envoy
-// would refuse, or one the TypeScript plugin would spell differently, is a role nobody reaches.
 func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	got, err := NewToken("legion", "LEGION-208", RoleTester)
 	if err != nil || got != "legion-legion-legion-208-tester" {
@@ -259,7 +236,7 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	}{
 		{"a lowercase issue key", "legion", "legion-208", RoleTester, `"legion-208"`},
 		{"an issue key with no number", "legion", "LEGION", RoleTester, `"LEGION"`},
-		{"a role no agent holds", "legion", "LEGION-208", Role("operator"), `"operator"`},
+		{"a role outside the grammar", "legion", "LEGION-208", Role("Operator"), `"Operator"`},
 		{"a project that is not a token", "Legion", "LEGION-208", RoleTester, `"Legion"`},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -274,10 +251,94 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	}
 }
 
-// The project controller's claim, which the daemon launches under `controller: daemon`, is on the
-// role `controller`: the word the operator's controller already registers as and its pane is told
-// as LEGION_ROLE. It is no workflow role — it holds no issue — so IsRole refuses it, no NewToken
-// builds a token of it on an issue, and its one token is ControllerToken.
+var roleNames = []struct {
+	role                                      Role
+	isRoleName, isRole, isBuiltin, isPlanRole bool
+}{
+	{RoleArchitect, true, true, true, false},
+	{RolePlanner, true, true, true, false},
+	{RoleImplementer, true, true, true, false},
+	{RoleTester, true, true, true, false},
+	{RoleReviewer, true, true, true, false},
+	{RoleMerger, true, true, true, false},
+	{"checker", true, true, false, true},
+	{"code-checker", true, true, false, true},
+	{"c", true, true, false, true},
+	{Role("c" + strings.Repeat("x", 31)), true, true, false, true},
+	{"acceptance", true, true, false, true},
+	{RoleController, true, false, false, false},
+	{RoleSubOwner, true, false, false, false},
+	{"", false, false, false, false},
+	{"Checker", false, false, false, false},
+	{"1checker", false, false, false, false},
+	{"-checker", false, false, false, false},
+	{"a::b", false, false, false, false},
+	{"code_checker", false, false, false, false},
+	{Role("c" + strings.Repeat("x", 32)), false, false, false, false},
+}
+
+func TestATokenOfARoleOutsideLegions(t *testing.T) {
+	if token, err := NewToken("acme", "ACME-1", Role("checker")); err != nil || token != "legion-acme-acme-1-checker" {
+		t.Errorf("NewToken(acme, ACME-1, checker) = %q, %v; want legion-acme-acme-1-checker", token, err)
+	}
+	for token, want := range map[Token]struct {
+		issue string
+		agent Agent
+	}{
+		"legion-acme-acme-1-checker":      {"legion-acme-acme-1", "checker"},
+		"legion-acme-acme-1-code-checker": {"legion-acme-acme-1", "code-checker"},
+		"legion-acme-acme-1-x-tester":     {"legion-acme-acme-1", "x-tester"},
+		"legion-acme-acme-1-tester":       {"legion-acme-acme-1", Agent(RoleTester)},
+	} {
+		if issue, agent, ok := token.Cut(); !ok || issue != want.issue || agent != want.agent {
+			t.Errorf("%s.Cut() = %q, %q, %t; want %q, %q, true", token, issue, agent, ok, want.issue, want.agent)
+		}
+	}
+	for _, token := range []Token{
+		"legion-acme-acme-1-controller", "legion-acme-acme-1-sub-owner", "legion-acme-acme-1-Checker",
+		"legion-acme-acme-1", "legion-acme-acme-1-", "legion-LEGION-209-implementer",
+		"legion-acme-ACME-1-tester", "legion-acme-acme-x-tester", "other-acme-acme-1-tester",
+	} {
+		if issue, agent, ok := token.Cut(); ok {
+			t.Errorf("%s.Cut() = %q, %q; want no agent", token, issue, agent)
+		}
+		if slot, ok := token.Slot(); ok {
+			t.Errorf("%s.Slot() = %q; want no slot", token, slot)
+		}
+	}
+	if !Token("legion-acme-controller").IsController() {
+		t.Errorf("legion-acme-controller.IsController() = false, want the controller")
+	}
+	for _, name := range roleNames {
+		token, err := NewToken("acme", "ACME-1", name.role)
+		if (err == nil) != name.isRole {
+			t.Errorf("NewToken(acme, ACME-1, %q) = %q, %v; want a token %t", name.role, token, err, name.isRole)
+		}
+	}
+}
+
+func TestIsPlanRoleNameDistinguishesTheIssueClaimRoles(t *testing.T) {
+	for _, name := range roleNames {
+		if got := IsPlanRoleName(name.role); got != name.isPlanRole {
+			t.Errorf("IsPlanRoleName(%q) = %t, want %t", name.role, got, name.isPlanRole)
+		}
+	}
+}
+
+func TestARoleIsLegionsOrANameOfTheRoleGrammar(t *testing.T) {
+	for _, name := range roleNames {
+		if got := IsRoleName(string(name.role)); got != name.isRoleName {
+			t.Errorf("IsRoleName(%q) = %t, want %t", name.role, got, name.isRoleName)
+		}
+		if got := IsRole(name.role); got != name.isRole {
+			t.Errorf("IsRole(%q) = %t, want %t", name.role, got, name.isRole)
+		}
+		if got := IsBuiltin(name.role); got != name.isBuiltin {
+			t.Errorf("IsBuiltin(%q) = %t, want %t", name.role, got, name.isBuiltin)
+		}
+	}
+}
+
 func TestTheControllerRoleIsTheControllersOwnAndNoWorkflowRole(t *testing.T) {
 	if RoleController != "controller" {
 		t.Fatalf("RoleController = %q, want the wire word controller", RoleController)
@@ -301,22 +362,213 @@ func TestTheControllerRoleIsTheControllersOwnAndNoWorkflowRole(t *testing.T) {
 	}
 }
 
-// A token names its role: a workflow role's token the role it ends in, and the controller's token
-// the controller, which Cut does not split. Anything else names no role, a token that only looks
-// like the controller's included.
-func TestATokenNamesItsRoleTheControllersIncluded(t *testing.T) {
-	for token, want := range map[Token]Role{
-		"legion-legion-legion-208-tester":    RoleTester,
-		"legion-legion-legion-208-architect": RoleArchitect,
-		ControllerToken("legion"):            RoleController,
+func TestTheSubOwnerRoleIsNoneOfRoles(t *testing.T) {
+	if RoleSubOwner != "sub-owner" {
+		t.Fatalf("RoleSubOwner = %q, want the wire word sub-owner", RoleSubOwner)
+	}
+	if IsRole(RoleSubOwner) {
+		t.Errorf("IsRole(RoleSubOwner) = true; Roles = %q, want none of them sub-owner", Roles)
+	}
+	if token, err := NewToken("legion", "LEGION-208", RoleSubOwner); err == nil {
+		t.Errorf("NewToken on an issue as the sub-owner = %q, want a refusal", token)
+	}
+}
+
+func TestATokenNamesTheControllerOrItsAgent(t *testing.T) {
+	t.Parallel()
+	for token, want := range map[Token]Agent{
+		"legion-legion-legion-208-tester":    "tester",
+		"legion-legion-legion-208-architect": "architect",
 	} {
-		if role, ok := token.Role(); !ok || role != want {
-			t.Errorf("%s.Role() = %q, %t; want %q", token, role, ok, want)
+		if _, agent, ok := token.Cut(); !ok || agent != want || token.IsController() {
+			t.Errorf("%s names the agent %q (%t), controller %t; want the agent %q", token, agent, ok, token.IsController(), want)
 		}
 	}
-	for _, token := range []Token{"legion-legion-legion-208", "legion--controller", "legion-a-b-controller", "other-legion-controller", "legion-Legion-controller"} {
-		if role, ok := token.Role(); ok {
-			t.Errorf("%s.Role() = %q, want none", token, role)
+	if !ControllerToken("legion").IsController() {
+		t.Errorf("%s is not the controller's", ControllerToken("legion"))
+	}
+	for _, token := range []Token{"legion--controller", "legion-a-b-controller", "other-legion-controller", "legion-Legion-controller"} {
+		if token.IsController() {
+			t.Errorf("%s is the controller's, want none", token)
 		}
+	}
+}
+
+func TestATokenEndsInItsAgent(t *testing.T) {
+	t.Parallel()
+	token, err := AgentToken("legion", "INFRA-12", Agent("implementer"))
+	if err != nil || token != "legion-legion-infra-12-implementer" {
+		t.Fatalf("AgentToken = %q, %v", token, err)
+	}
+	issue, agent, ok := Token("legion-legion-infra-12-implementer-2").Cut()
+	if !ok || issue != "legion-legion-infra-12" || agent != "implementer-2" {
+		t.Fatalf("Cut = %q %q %v, want the issue part and implementer-2", issue, agent, ok)
+	}
+	same, _ := NewToken("legion", "INFRA-12", RoleTester)
+	if byAgent, _ := AgentToken("legion", "INFRA-12", Agent(RoleTester)); same != byAgent {
+		t.Fatalf("NewToken %q and AgentToken %q differ for a role", same, byAgent)
+	}
+	if _, agent, ok := ControllerToken("legion").Cut(); ok {
+		t.Errorf("Cut of the controller's token = %q, want none: it names no issue", agent)
+	}
+}
+
+func TestATokenNamesTheKeyOfItsIssue(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"INFRA-12", "LEGION-208", "A2B-1"} {
+		for _, agent := range []Agent{"implementer", "implementer-2", "security-reviewer"} {
+			token, err := AgentToken("legion", key, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := token.IssueKey(); !ok || got != key {
+				t.Errorf("IssueKey of %s = %q, %v; want %s", token, got, ok, key)
+			}
+		}
+	}
+	if key, ok := ControllerToken("legion").IssueKey(); ok {
+		t.Errorf("IssueKey of the controller's token = %q, want none: it names no issue", key)
+	}
+}
+
+func TestATokenGivesItsProject(t *testing.T) {
+	t.Parallel()
+	for token, want := range map[Token]string{
+		"legion-legion-infra-12-implementer-2": "legion",
+		"legion-acme-acme-1-checker":           "acme",
+	} {
+		if project, ok := token.Project(); !ok || project != want {
+			t.Errorf("%s.Project() = %q, %t; want %q", token, project, ok, want)
+		}
+	}
+	for _, token := range []Token{ControllerToken("legion"), "legion-acme-acme-1-controller", "legion-acme-acme-1", ""} {
+		if project, ok := token.Project(); ok {
+			t.Errorf("%s.Project() = %q, want none: it names no agent of an issue", token, project)
+		}
+	}
+}
+
+func TestATokenGivesItsIssue(t *testing.T) {
+	t.Parallel()
+	for token, want := range map[Token]string{
+		"legion-legion-infra-12-implementer-2": "INFRA-12",
+		"legion-acme-acme-1-checker":           "ACME-1",
+		"legion-infra-infra-204-reviewer":      "INFRA-204",
+	} {
+		issue, ok := token.Issue()
+		if !ok || issue != want {
+			t.Errorf("%s.Issue() = %q, %t; want %q", token, issue, ok, want)
+			continue
+		}
+		project, _ := token.Project()
+		_, agent, _ := token.Cut()
+		if built, err := AgentToken(project, issue, agent); err != nil || built != token {
+			t.Errorf("AgentToken(%q, %q, %q) = %q, %v; want %s back", project, issue, agent, built, err, token)
+		}
+	}
+	for _, token := range []Token{ControllerToken("legion"), "legion-acme-acme-1-controller", "legion-acme-acme-1", ""} {
+		if issue, ok := token.Issue(); ok {
+			t.Errorf("%s.Issue() = %q, want none: it names no agent of an issue", token, issue)
+		}
+	}
+}
+
+func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
+	t.Parallel()
+	for token, want := range map[Token]Agent{
+		"legion-legion-infra-12-implementer-2": "implementer-2",
+		"legion-legion-infra-12-tester":        "tester",
+		ControllerToken("legion"):              Agent(RoleController),
+	} {
+		if slot, ok := token.Slot(); !ok || slot != want {
+			t.Errorf("%s.Slot() = %q, %t; want %q", token, slot, ok, want)
+		}
+	}
+	for _, token := range []Token{"legion-legion-infra-12", "legion-legion-infra-12-Tester", "legion-legion-infra-12-controller", ""} {
+		if slot, ok := token.Slot(); ok {
+			t.Errorf("%s.Slot() = %q; want no slot", token, slot)
+		}
+	}
+}
+
+func TestATokensDisplayNameIsItsRoleAndAnyOtherAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		token Token
+		role  Role
+		want  string
+	}{
+		{"legion-legion-infra-12-implementer", RoleImplementer, "implementer"},
+		{"legion-legion-infra-12-implementer-2", RoleImplementer, "implementer (implementer-2)"},
+		{"legion-legion-infra-12-worker-a", RoleTester, "tester (worker-a)"},
+		{"legion-legion-infra-12-implementer", RoleTester, "tester (implementer)"},
+		{ControllerToken("legion"), RoleController, "controller"},
+		{"legion-legion-infra-12", RoleReviewer, "reviewer"},
+	} {
+		if got := tc.token.DisplayName(tc.role); got != tc.want {
+			t.Errorf("%s.DisplayName(%s) = %q, want %q", tc.token, tc.role, got, tc.want)
+		}
+	}
+}
+
+func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
+	t.Parallel()
+	if token, err := NewToken("legion", "INFRA-12", RoleController); err == nil || err.Error() != `claim token: "controller" is not a role` {
+		t.Errorf("NewToken(controller) = %q, %v; want the refusal of a name that is no role", token, err)
+	}
+	if token, err := AgentToken("legion", "INFRA-12", Agent(RoleController)); err == nil {
+		t.Errorf("AgentToken(controller) = %q, want a refusal: the controller names no agent of an issue", token)
+	}
+	if token, err := AgentToken("legion", "INFRA-12", Agent("implementer-2")); err != nil || token != "legion-legion-infra-12-implementer-2" {
+		t.Errorf("AgentToken(implementer-2) = %q, %v; want legion-legion-infra-12-implementer-2", token, err)
+	}
+	if !ControllerToken("legion").IsController() {
+		t.Error("ControllerToken(legion).IsController() = false, want true")
+	}
+	if Token("legion-legion-infra-12-implementer").IsController() {
+		t.Error("an issue's token IsController() = true, want false")
+	}
+}
+
+func TestAgentTokenRefusesANameOutsideTheAgentGrammar(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name, project, issue string
+		agent                Agent
+		wantFragment         string
+	}{
+		{"no name", "legion", "INFRA-12", "", `""`},
+		{"a name that starts with a digit", "legion", "INFRA-12", "2-implementer", `"2-implementer"`},
+		{"an uppercase name", "legion", "INFRA-12", "Implementer", `"Implementer"`},
+		{"a name of 33 bytes", "legion", "INFRA-12", Agent("a" + strings.Repeat("b", 32)), `"a` + strings.Repeat("b", 32) + `"`},
+		{"a lowercase issue key", "legion", "infra-12", "implementer", `"infra-12"`},
+		{"a project that is not a token", "Legion", "INFRA-12", "implementer", `"Legion"`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			token, err := AgentToken(testCase.project, testCase.issue, testCase.agent)
+			if err == nil {
+				t.Fatalf("AgentToken = %q, want a refusal", token)
+			}
+			if !strings.Contains(err.Error(), testCase.wantFragment) {
+				t.Errorf("the refusal does not name %s: %v", testCase.wantFragment, err)
+			}
+		})
+	}
+	if token, err := AgentToken("legion", "INFRA-12", Agent("a"+strings.Repeat("b", 31))); err != nil {
+		t.Errorf("AgentToken of a name of 32 bytes = %q, %v; want it taken", token, err)
+	}
+}
+
+func TestIssueAgentTokensRefuseEveryNameReservedForThePod(t *testing.T) {
+	t.Parallel()
+	for _, name := range PodNames {
+		t.Run(string(name), func(t *testing.T) {
+			if token, err := AgentToken("legion", "INFRA-12", Agent(name)); err == nil {
+				t.Errorf("AgentToken(%q) = %q, want a refusal", name, token)
+			}
+			if _, agent, ok := Token("legion-legion-infra-12-" + name).Cut(); ok {
+				t.Errorf("Cut of a token ending in %q names %q, want no agent", name, agent)
+			}
+		})
 	}
 }

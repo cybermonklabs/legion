@@ -1,38 +1,36 @@
-import { beforeEach, expect, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
+  artifact,
   createQueryClient,
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { Ask, IssueAskRow } from "../../api/types";
+import type { Artifact, Ask, IssueAskRow } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 answerTextReadsWithTheSeededText();
 
-/**
- * What `GET /api/v1/issues/CORE-1/asks` answers for the rest of the test: the rows the test
- * seeded into the asks cache, so the refetch a write sets off hands the block back the same ask
- * rather than dropping it. A test that spies `api.listIssueAsks` never reaches the handler.
- */
 let issueAskRows: IssueAskRow[] = [];
 
 beforeEach(() => {
   issueAskRows = [];
   answerRequests(...documentSurfaceHandlers({ asks: () => issueAskRows }));
 });
-
-// ---------------------------------------------------------------------------------------------
-// Decision (`:::ask`) blocks: the wiring from editor node views to the React card and back to
-// the answer route. The card itself is covered in AskBlockCard.test.tsx.
-// ---------------------------------------------------------------------------------------------
 
 const askSchema = new Schema({
   nodes: {
@@ -50,7 +48,7 @@ const askSchema = new Schema({
         invalid: { default: undefined },
         multiple: { default: false },
         selected: { default: undefined },
-        state: { default: "open" },
+        state: { default: undefined },
         urgency: { default: "med" },
       },
       content: "paragraph+ bullet_list?",
@@ -101,7 +99,10 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
   issueAskRows = [{ ...blockAsk, last_reply: null }];
-  queryClient.setQueryData(["artifact", "artifact-1", "text"], { markdown: "stale" });
+  queryClient.setQueryData(["artifact", "artifact-1", "text"], {
+    markdown: "stale",
+    unsettled: true,
+  });
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: blockAsk,
     answers: [],
@@ -114,7 +115,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: "Go.", user: "alice" },
     state: "answered",
@@ -126,8 +127,6 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     await waitFor(() => expect(editors).toHaveLength(1));
     const editor = editors[0];
     if (editor === undefined) throw new Error("editor missing");
-    // The fake editor records the node views the host installs; constructing the `ask` one is
-    // what the real editor does for every ask node in the document.
     const nodeViews = editor.viewProps.nodeViews as Record<
       string,
       (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
@@ -142,13 +141,10 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The block hosts the shared ask card for its indexed row: it names the asker and reads
-    // the thread the Inbox card would.
-    const hosted = await block.findByRole("article", { name: "Urgency: High" });
-    expect(within(hosted).getByText("Architect for CORE-1")).toBeDefined();
+    await block.findByRole("article", { name: "Urgency: High" });
+    expect(await block.findByText("Architect for CORE-1")).toBeDefined();
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
-    await user.click(block.getByRole("button", { name: "Add a note or answer in your own words" }));
     await user.click(block.getByLabelText("Your answer"));
     await user.paste("Go.");
     const getArtifactText = spyOn(api, "getArtifactText");
@@ -160,8 +156,6 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
       { expected_edited_at: null, selected: ["Ship"], text: "Go." },
       keyedAttempt,
     ]);
-    // The server writes the outcome into the block, so the document's own reads go stale and the
-    // text is read again.
     await waitFor(() =>
       expect(getArtifactText.mock.calls.length).toBeGreaterThan(textReadsBeforeAnswer)
     );
@@ -177,16 +171,13 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
 test("after Ask back on a decision block, the hosted card's turn label follows the refetched issue asks to the agent's turn", async () => {
   const user = userEvent.setup();
   const openAsk: Ask = { ...blockAsk, waiting_on: "human" };
-  // The list route answers rows: the ask plus its newest reply, and no thread unasked.
   const handedOver: IssueAskRow = {
     ...blockAsk,
     last_reply: null,
     waiting_on: "agent",
   };
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["asks", "CORE-1"], [openAsk]);
-  // The owner's list is what the block reads; after the clarification the server says the
-  // asker holds the turn.
+  queryClient.setQueryData(["asks", "CORE-1", "document", "artifact-1", "include-open"], [openAsk]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([handedOver]);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: openAsk,
@@ -200,7 +191,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     route_status_reason: null,
     replies: [],
   });
-  const createComment = spyOn(api, "createComment").mockResolvedValue({
+  const createComment = answerIssueComments().mockResolvedValue({
     anchor: null,
     ask_id: "ask-1",
     author: { id: "alice", kind: "user" },
@@ -237,13 +228,12 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on you");
-    await user.click(block.getByRole("button", { name: "Add a note or answer in your own words" }));
-    await user.click(block.getByLabelText("Your answer"));
+    await block.findByRole("radio", { name: "Ship Release it" });
+    expect(block.queryByTestId("turn-ask-1")).toBeNull();
+    await user.click(block.getByLabelText("Ask a question back"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    // The clarification invalidates the owner's asks; the refetch hands the block the new turn.
     await waitFor(() => expect(listIssueAsks).toHaveBeenCalled());
     await waitFor(() =>
       expect(block.getByTestId("turn-ask-1").textContent).toBe("Waiting on Architect for CORE-1")
@@ -275,7 +265,6 @@ test("a closed issue's current document shows a withdrawn block's record from it
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "The saved version",
-    // The reading the server sends of that text: what the version view draws (`VersionView`).
     markdown_tree: {
       content: [{ content: [{ text: "The saved version", type: "text" }], type: "paragraph" }],
       type: "doc",
@@ -313,8 +302,6 @@ test("a closed issue's current document shows a withdrawn block's record from it
     expect(current.queryByRole("radio")).not.toBeInTheDocument();
     expect(current.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
 
-    // The same block and row on a saved version: the version reads its own attributes, so a
-    // withdrawal made after it never shows there.
     rerender({ isClosed: true, version: 1 });
     await waitFor(() => expect(editors).toHaveLength(2));
     const saved = within(mountBlock(1));
@@ -325,6 +312,171 @@ test("a closed issue's current document shows a withdrawn block's record from it
     view.unmount();
   }
 });
+
+test("a copy on a saved version that records no answer state finds its source as the live card does", async () => {
+  const source: Ask = {
+    ...blockAsk,
+    answer: {
+      at: new Date().toISOString(),
+      selected: ["Ship"],
+      text: "Ship on Friday.",
+      user: "bob",
+    },
+    block_artifact: { id: "artifact-plan", primary: false, slug: "plan" },
+    id: "ask-source",
+    state: "answered",
+  };
+  const queryClient = createQueryClient();
+  const decoy: Ask = {
+    ...blockAsk,
+    block_artifact: { id: "artifact-notes", primary: false, slug: "notes-md" },
+    id: "ask-decoy",
+  };
+  queryClient.setQueryData(["asks", "CORE-1"], [decoy, source]);
+  issueAskRows = [decoy, source].map((ask) => ({ ...ask, last_reply: null }));
+  queryClient.setQueryData(["artifact", "artifact-1", "text"], {
+    asks: [
+      {
+        block_id: "b-1",
+        copied_from: source.id,
+        copied_from_document: "dispatch://CORE-1/artifact/plan",
+        state: "answered",
+      },
+    ],
+    markdown: ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n:::\n',
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n:::\n',
+    markdown_tree: {
+      content: [{ content: [{ text: "The saved version", type: "text" }], type: "paragraph" }],
+      type: "doc",
+    },
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    rerender({ version: 1 });
+    await waitFor(() => expect(editors).toHaveLength(2));
+    const editor = editors[1];
+    if (editor === undefined) throw new Error("the version's editor is missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    act(() => {
+      editor.root.append(construct(askNode({ urgency: "high" })).dom);
+    });
+    const section = editor.root.querySelector("section[data-dispatch-ask-block]");
+    if (section === null) throw new Error("the ask block shell was not mounted");
+    expect(section.closest('[data-testid="version-view"]')).not.toBeNull();
+    const block = within(section as HTMLElement);
+    expect((await block.findByText(/Copied from/)).textContent).toBe(
+      "Copied from CORE-1 plan, answered there"
+    );
+    expect(section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
+      "Ship on Friday."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  {
+    answer: "Ship on Friday.",
+    attrs: { answered_at: "2026-11-16T09:00:00Z", answered_by: "bob", state: "answered" },
+    chosen: ["true", "false"],
+    name: "one this build writes, from the ask",
+    opener:
+      ':::ask{#b-1 urgency="high" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z"}',
+  },
+  {
+    answer: "Hold for the review.",
+    attrs: {
+      answer: "Hold for the review.",
+      answered_at: "2026-11-16T09:00:00Z",
+      answered_by: "bob",
+      selected: ["Hold"],
+      state: "answered",
+    },
+    chosen: ["false", "true"],
+    name: "one the release before wrote, as it records it",
+    opener:
+      ':::ask{#b-1 urgency="high" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z" selected="[&#x22;Hold&#x22;]" answer="Hold for the review."}',
+  },
+])(
+  "a saved version of an answered ask draws who answered and the answer: $name",
+  async ({ answer, attrs, chosen, opener }) => {
+    const answered: Ask = {
+      ...blockAsk,
+      answer: {
+        at: "2026-11-16T09:00:00Z",
+        selected: ["Ship"],
+        text: "Ship on Friday.",
+        user: "bob",
+      },
+      state: "answered",
+    };
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(["asks", "CORE-1"], [answered]);
+    issueAskRows = [{ ...answered, last_reply: null }];
+    queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-11-16T09:01:00Z",
+      markdown: `${opener}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n`,
+      markdown_tree: {
+        content: [{ content: [{ text: "The saved version", type: "text" }], type: "paragraph" }],
+        type: "doc",
+      },
+      named: false,
+      number: 1,
+      summary: null,
+    });
+    const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
+
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      rerender({ version: 1 });
+      await waitFor(() => expect(editors).toHaveLength(2));
+      const editor = editors[1];
+      if (editor === undefined) throw new Error("the version's editor is missing");
+      const nodeViews = editor.viewProps.nodeViews as Record<
+        string,
+        (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+      >;
+      const construct = nodeViews.ask;
+      if (construct === undefined) throw new Error("the ask node view was not installed");
+      act(() => {
+        editor.root.append(construct(askNode({ ...attrs, urgency: "high" })).dom);
+      });
+      const section = editor.root.querySelector("section[data-dispatch-ask-block]");
+      if (section === null) throw new Error("the ask block shell was not mounted");
+      expect(section.closest('[data-testid="version-view"]')).not.toBeNull();
+      const block = within(section as HTMLElement);
+      expect(await block.findByText("Answered by bob")).toBeDefined();
+      expect(section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(answer);
+      expect(
+        [...section.querySelectorAll("[data-selected]")].map((row) =>
+          row.getAttribute("data-selected")
+        )
+      ).toEqual([...chosen]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("the open-decision link names its block as encodeBlockId writes it, in its href and in the hash it sets", async () => {
   const user = userEvent.setup();
@@ -353,8 +505,52 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
   }
 });
 
-// A pane's editor is read-only, but `blocksReadOnly` is `isClosed || schemaReadOnly` still: the
-// whole point of the Inbox's reading pane is that the reader answers the decision there.
+test("the open-decision link reads its question's plain-text projection", async () => {
+  const question = "**Ship** dispatch://CORE-2 now?";
+  const decision: Ask = { ...blockAsk, question };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [decision]);
+  queryClient.setQueryData(["issue-summary", "CORE-2"], {
+    documents: [],
+    key: "CORE-2",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  issueAskRows = [{ ...decision, last_reply: null }];
+  const { editors, sync, view } = renderProofDocument({ queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+    const link = await within(nav).findByRole("link", { name: "Ship CORE-2 now?" });
+    expect(link).toHaveAttribute("title", "Ship CORE-2 now?");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a #id in the open decision's question names the question of its document", async () => {
+  const answers = answerQuestionOf("artifact", "artifact-1");
+  const decision: Ask = { ...blockAsk, question: "Decide #q2 now?" };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [decision]);
+  issueAskRows = [{ ...decision, last_reply: null }];
+  const { editors, sync, view } = renderProofDocument({ queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
+    const link = await within(nav).findByRole("link", { name: `Decide ${NAMED_QUESTION} now?` });
+    expect(link).toHaveAttribute("title", `Decide ${NAMED_QUESTION} now?`);
+  } finally {
+    view.unmount();
+    answers.restore();
+  }
+});
+
 test("a pane's decision block hosts its answer form and tells its host which question was answered", async () => {
   const user = userEvent.setup();
   const queryClient = createQueryClient();
@@ -372,7 +568,7 @@ test("a pane's decision block hosts its answer form and tells its host which que
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: null, user: "alice" },
     state: "answered",
@@ -402,7 +598,6 @@ test("a pane's decision block hosts its answer form and tells its host which que
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    // The hosted card, not the block's own read-only record of its attributes.
     expect(await block.findByRole("article", { name: "Urgency: High" })).toBeDefined();
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
     await user.click(block.getByRole("button", { name: "Answer" }));
@@ -414,3 +609,92 @@ test("a pane's decision block hosts its answer form and tells its host which que
     view.unmount();
   }
 });
+
+test.each([
+  {
+    name: "the live text's asks",
+    text: {
+      markdown:
+        ':::ask{#b-1 urgency="high" multiple="false"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n',
+      token: "sha256:notes",
+      version: 2,
+      asks: [
+        {
+          block_id: "b-1",
+          state: "answered",
+          answered_by: "bob",
+          answered_at: "2026-11-16T09:00:00Z",
+          selected: ["Ship"],
+          answer: "After the fix & the review.",
+          copied_from: "ask-source",
+          copied_from_document: "dispatch://CORE/artifact/plan",
+        },
+      ],
+    },
+  },
+  {
+    name: "the opening line the release before renders",
+    text: {
+      markdown:
+        ':::ask{#b-1 urgency="high" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z" selected="[&#x22;Ship&#x22;]" answer="After the fix &amp; the review." copied_from="ask-source" copied_from_document="dispatch://CORE/artifact/plan"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n',
+      token: "sha256:notes",
+      version: 2,
+    },
+  },
+])(
+  "a project document's copy of an ask on another of its project's documents shows its source's state and answer from $name",
+  async ({ text }) => {
+    const notes: Artifact = {
+      ...artifact,
+      id: "artifact-notes",
+      issue_key: null,
+      name: "notes.md",
+      primary: false,
+      ref_key: "CORE/notes",
+      slug: "notes",
+    };
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(["artifact", notes.id], notes);
+    queryClient.setQueryData(["artifact", notes.id, "asks"], []);
+    queryClient.setQueryData(["artifact", notes.id, "text"], text);
+    const { editors, sync, view } = renderProofDocument({
+      document: notes,
+      owner: { artifactId: notes.id, kind: "document", project: "CORE", slug: "notes" },
+      queryClient,
+    });
+
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const editor = editors[0];
+      if (editor === undefined) throw new Error("editor missing");
+      const nodeViews = editor.viewProps.nodeViews as Record<
+        string,
+        (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+      >;
+      const construct = nodeViews.ask;
+      if (construct === undefined) throw new Error("the ask node view was not installed");
+      act(() => {
+        editor.root.append(construct(askNode({ urgency: "high" })).dom);
+      });
+      const section = editor.root.querySelector("section[data-dispatch-ask-block]");
+      if (section === null) throw new Error("the ask block shell was not mounted");
+      const block = within(section as HTMLElement);
+      expect((await block.findByText(/Copied from/)).textContent).toBe(
+        "Copied from CORE/plan, answered there"
+      );
+      expect(block.getByRole("link", { name: "CORE/plan" })).toHaveAttribute(
+        "href",
+        "/projects/CORE/documents/plan#b-b-1"
+      );
+      expect(block.getByText("Answered by bob")).toBeDefined();
+      expect(section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
+        "After the fix & the review."
+      );
+      expect(section.getAttribute("data-dispatch-ask-state")).toBe("answered");
+      expect(block.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  }
+);

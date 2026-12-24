@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -19,13 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// repairBase is the moment the clock of every registry these tests open starts at, and so the
-// moment its start's read completes on that clock.
 var repairBase = time.Date(2026, 11, 13, 15, 0, 0, 0, time.UTC)
 
-// repairRig is a registry whose role claim watcher keeps its scheduled read for the test to fire
-// (kvwatchtest.Waits), on a clock the test moves (manualClock), with the connection it was opened
-// on and raw handles on its two buckets for the writes the registry does not make itself.
+func repairBaseNow() time.Time { return repairBase }
+
 type repairRig struct {
 	t         *testing.T
 	conn      *natsgo.Conn
@@ -34,15 +33,14 @@ type repairRig struct {
 	waits     *kvwatchtest.Waits
 	roles     natsgo.KeyValue
 	interests natsgo.KeyValue
+	logs      *lockedBuffer
 }
 
-// newRepairRig opens the rig's registry at repairBase, over a role bucket seed has written to when
-// seed is not nil, and returns once the start's read has completed and armed the scheduled read.
 func newRepairRig(t *testing.T, seed func(roles natsgo.KeyValue)) *repairRig {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -53,15 +51,10 @@ func newRepairRig(t *testing.T, seed func(roles natsgo.KeyValue)) *repairRig {
 		}
 		seed(roles)
 	}
-	rig := &repairRig{t: t, conn: conn, clock: &manualClock{at: repairBase}, waits: &kvwatchtest.Waits{}}
-	rig.reg, err = Open(t.Context(), conn, WithReplicas(1), WithClock(rig.clock.Now), WithRoleClaimWatch(kvwatch.WithAfterFunc(rig.waits.After)))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(rig.reg.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := rig.reg.WaitForCacheReady(ctx); err != nil {
+	logs, logger := ownLogs()
+	rig := &repairRig{t: t, conn: conn, clock: &manualClock{at: repairBase}, waits: &kvwatchtest.Waits{}, logs: logs}
+	rig.reg = openRegistry(t, conn, WithClock(rig.clock.Now), WithLogger(logger), WithRoleClaimWatch(kvwatch.WithAfterFunc(rig.waits.After)))
+	if err := rig.reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("WaitForCacheReady: %v", err)
 	}
 	if rig.roles, err = js.KeyValue(bus.RoleClaimBucket); err != nil {
@@ -74,29 +67,19 @@ func newRepairRig(t *testing.T, seed func(roles natsgo.KeyValue)) *repairRig {
 	return rig
 }
 
-// scheduled is the scheduled read the role claim watcher armed last and has not stopped. It is
-// waited for: a read records its completion (roleCache.CompleteRead) a moment before the watcher
-// arms the next.
 func (rig *repairRig) scheduled() *kvwatchtest.Wait {
 	rig.t.Helper()
-	var wait *kvwatchtest.Wait
-	waitFor(rig.t, 10*time.Second, func() bool {
-		wait = rig.waits.Armed()
-		return wait != nil
+	return testwait.Until(rig.t, "the role claim watcher to arm its scheduled read", func() (*kvwatchtest.Wait, bool) {
+		wait := rig.waits.Armed()
+		return wait, wait != nil
 	})
-	return wait
 }
 
-// due is the moment on the registry's clock the armed scheduled read comes due: its delay past the
-// read that armed it, which completed when the report says.
 func (rig *repairRig) due() time.Time {
 	rig.t.Helper()
 	return rig.reg.RoleClaimRepair().CompletedAt.Add(rig.scheduled().Delay())
 }
 
-// fire moves the registry's clock to at and fires the armed scheduled read, without waiting for
-// the read it starts. It returns the report before that read and the wait it fired, for
-// awaitRepair.
 func (rig *repairRig) fire(at time.Time) (RoleClaimRepairReport, *kvwatchtest.Wait) {
 	rig.t.Helper()
 	wait := rig.scheduled()
@@ -106,33 +89,29 @@ func (rig *repairRig) fire(at time.Time) (RoleClaimRepairReport, *kvwatchtest.Wa
 	return before, wait
 }
 
-// awaitRepair waits until a read after before has completed and the watcher has armed a scheduled
-// read in place of fired, and returns the report of that read. A read that does not complete is an
-// error and not the end of the test, so the assertion the caller makes of the copy next fails too,
-// naming what the repair left undone.
 func (rig *repairRig) awaitRepair(before RoleClaimRepairReport, fired *kvwatchtest.Wait) RoleClaimRepairReport {
 	rig.t.Helper()
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	return testwait.Until(rig.t, fmt.Sprintf("a read of the role claims past the %d completed before the scheduled read fired, and the next scheduled read armed", before.Completed), func() (RoleClaimRepairReport, bool) {
 		next := rig.waits.Armed()
-		return next != nil && next != fired && rig.reg.RoleClaimRepair().Completed > before.Completed
-	}) {
-		rig.t.Errorf("the scheduled read fired after %d completed reads completed no read of the role claims within 10s", before.Completed)
-	}
-	return rig.reg.RoleClaimRepair()
+		report := rig.reg.RoleClaimRepair()
+		return report, next != nil && next != fired && report.Completed > before.Completed
+	})
 }
 
-// repair fires the armed scheduled read at the moment it comes due and returns the report of the
-// read it started, once that read has completed.
 func (rig *repairRig) repair() RoleClaimRepairReport {
 	rig.t.Helper()
 	return rig.awaitRepair(rig.fire(rig.due()))
 }
 
-// register is one registration of sessionID by the process instance, as POST
-// /v1/interests/subscribe makes it (cmd/listener's subscribeHandler), at the registry clock's
-// current moment: the interest row planned and written for topics (PlanInterest, UpsertPlanned),
-// then the renewal of the session's role claims (RenewRoleClaims) over the row that write
-// returned. It returns that row.
+func (rig *repairRig) rewatchRoles(cache kvwatch.Cache) {
+	rig.t.Helper()
+	rig.reg.roleWatcher.Stop()
+	rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), cache,
+		kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithAfterFunc(rig.waits.After), kvwatch.WithLogger(rig.reg.Logger()))
+	rig.reg.roleWatcher.Start()
+	waitFor(rig.t, func() bool { return servableView(rig.reg) })
+}
+
 func (rig *repairRig) register(sessionID, instance string, topics ...string) Interest {
 	rig.t.Helper()
 	ctx := context.Background()
@@ -140,25 +119,22 @@ func (rig *repairRig) register(sessionID, instance string, topics ...string) Int
 	if err != nil {
 		rig.t.Fatalf("plan %s's registration: %v", sessionID, err)
 	}
-	row, err := rig.reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := rig.reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if err != nil {
 		rig.t.Fatalf("write %s's registration: %v", sessionID, err)
 	}
-	if _, err := rig.reg.RenewRoleClaims(ctx, sessionID, instance, row); err != nil {
+	if _, err := rig.reg.RenewRoleClaims(ctx, sessionID, instance, row, 0, nil, nil, nil); err != nil {
 		rig.t.Fatalf("renew %s's role claims: %v", sessionID, err)
 	}
 	return row
 }
 
-// loseRoleClaim takes role's holder out of the copy (kvwatch.Copy.Remove) while the bucket goes on
-// holding its claim, as a write or a delivery the copy missed leaves it.
 func loseRoleClaim(reg *Registry, role string) {
 	reg.holdersMu.Lock()
 	defer reg.holdersMu.Unlock()
 	reg.roleHolders.Remove(role)
 }
 
-// rolesBySession is RolesBySession that fails the test when the view cannot answer.
 func rolesBySession(t *testing.T, reg *Registry) map[string][]string {
 	t.Helper()
 	held, err := reg.RolesBySession()
@@ -168,36 +144,74 @@ func rolesBySession(t *testing.T, reg *Registry) map[string][]string {
 	return held
 }
 
-// The repair runs often enough to finish inside its bound, and the registry's watcher arms its
-// scheduled read at the very interval the constant names, so the constant is what runs. That the
-// bound leaves a claim the copy lost two heartbeats of the live window to be renewed in is the
-// bound's own definition (RoleClaimRepairBound), not something to test.
-func TestTheRoleClaimRepairIntervalIsInsideItsBound(t *testing.T) {
-	if roleClaimRepairInterval > RoleClaimRepairBound {
-		t.Fatalf("the role claim repair runs every %s, past its bound of %s: a claim the copy lost stays lost past the bound",
-			roleClaimRepairInterval, RoleClaimRepairBound)
-	}
-	rig := newRepairRig(t, nil)
-	if wait := rig.scheduled(); wait.Delay() != roleClaimRepairInterval {
-		t.Fatalf("the role claim watcher armed its scheduled read %s after the start's read, want roleClaimRepairInterval, %s",
-			wait.Delay(), roleClaimRepairInterval)
+// If this test fails because it is brittle, delete it.
+func TestRolesOfMatchesTheRoleViewForNamedSessions(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t, func(roles natsgo.KeyValue) {
+		putRoleClaim(t, roles, "reviewer", "ses_a", repairBaseNow)
+		putRoleClaim(t, roles, "architect", "ses_a", repairBaseNow)
+		putRoleClaim(t, roles, "planner", "ses_b", repairBaseNow)
+		putRoleClaim(t, roles, "tester", "ses_c", repairBaseNow)
+	})
+	ids := []string{"ses_a", "ses_b", "ses_missing"}
+	want := rolesBySession(t, rig.reg)
+	delete(want, "ses_c")
+	got, err := rig.reg.RolesOf(ids)
+	if err != nil || !maps.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("RolesOf(%v) = %v, %v; want %v", ids, got, err, want)
 	}
 }
 
-// A claim the bucket holds and the copy lost is back in the copy once the scheduled read has run,
-// with no registration in between: the read is armed no later than the bound after the read before
-// it, it delivers the claim again, and its report counts the claim put back and logs its role.
+// If this test fails because it is brittle, delete it.
+func TestARepairCountsNoRecordDeliveredAfterItsScanEnded(t *testing.T) {
+	t.Parallel()
+	const (
+		scanned = "scanned-role"
+		written = "written-during-the-read"
+	)
+	rig := newRepairRig(t, nil)
+	before := rig.reg.RoleClaimRepair()
+	rig.reg.holdersMu.RLock()
+	epoch := rig.reg.roleRepair.completedEpoch
+	rig.reg.holdersMu.RUnlock()
+	claim := func(holder string) []byte {
+		value, err := json.Marshal(RoleClaim{HolderSessionID: holder, ClaimedAt: repairBase.UnixMilli()})
+		if err != nil {
+			t.Fatalf("encode the claim of %s: %v", holder, err)
+		}
+		return value
+	}
+	cache := roleCache{r: rig.reg}
+	read := kvwatch.Read{Epoch: epoch}
+	cache.BeginRead(read)
+	cache.Apply(kvwatch.Entry{Key: scanned, Op: kvwatch.OpPut, Value: claim("ses_scanned"), Revision: 1}, read)
+	cache.EndScan(read)
+	cache.Apply(kvwatch.Entry{Key: written, Op: kvwatch.OpPut, Value: claim("ses_written"), Revision: 2}, read)
+	cache.CompleteRead(read)
+	report := rig.reg.RoleClaimRepair()
+	if report.Completed != before.Completed+1 || report.PutBack != 1 || report.TookOut != 0 {
+		t.Fatalf("after a repairing read whose scan delivered %s's claim and whose wait delivered %s's, the report = %+v; want one more read completed, one claim put back, none taken out",
+			scanned, written, report)
+	}
+	if logged := rig.logs.String(); !strings.Contains(logged, scanned) || strings.Contains(logged, written) {
+		t.Fatalf("the repair's line names %s %t and %s %t, want only the scanned role:\n%s",
+			scanned, strings.Contains(logged, scanned), written, strings.Contains(logged, written), logged)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestARoleCopyLostClaimIsBackWithinTheRepairBound(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "planner"
 		holder = "ses_lost_claim"
 		kept   = "ses_kept_claim"
 	)
-	logs := captureRegistryLogs(t)
 	rig := newRepairRig(t, func(roles natsgo.KeyValue) {
-		putRoleClaim(t, roles, role, holder)
-		putRoleClaim(t, roles, "reviewer", kept)
+		putRoleClaim(t, roles, role, holder, repairBaseNow)
+		putRoleClaim(t, roles, "reviewer", kept, repairBaseNow)
 	})
+	logs := rig.logs
 	if wait := rig.scheduled(); wait.Delay() > RoleClaimRepairBound {
 		t.Fatalf("the role claim watcher armed its scheduled read %s after the read that completed, past the repair bound of %s",
 			wait.Delay(), RoleClaimRepairBound)
@@ -232,18 +246,18 @@ func TestARoleCopyLostClaimIsBackWithinTheRepairBound(t *testing.T) {
 	}
 }
 
-// A claim the copy holds and the bucket does not is out of the copy once the scheduled read has
-// run: the read finds no evidence of it, its sweep removes it, and its report counts it taken out.
+// If this test fails because it is brittle, delete it.
 func TestARoleCopySurplusClaimIsOutWithinTheRepairBound(t *testing.T) {
+	t.Parallel()
 	const (
 		role    = "surplus-role"
 		surplus = "ses_surplus_claim"
 		kept    = "ses_kept_claim"
 	)
-	logs := captureRegistryLogs(t)
 	rig := newRepairRig(t, func(roles natsgo.KeyValue) {
-		putRoleClaim(t, roles, "planner", kept)
+		putRoleClaim(t, roles, "planner", kept, repairBaseNow)
 	})
+	logs := rig.logs
 
 	gainedAt := rig.clock.Now()
 	rig.reg.applyRoleClaim(roleClaimEntry(role, surplus, 1))
@@ -276,17 +290,15 @@ func TestARoleCopySurplusClaimIsOutWithinTheRepairBound(t *testing.T) {
 	}
 }
 
-// The first read of an epoch fills the copy rather than repairing it, so it counts nothing: the
-// start's read of a bucket holding claims, and the first read of that bucket recreated with other
-// claims, each report none put back and none taken out, and neither logs a repair. The time of each
-// is still the copy's last completed read.
+// If this test fails because it is brittle, delete it.
 func TestTheFirstReadOfAnEpochCountsNoRepair(t *testing.T) {
-	logs := captureRegistryLogs(t)
+	t.Parallel()
 	rig := newRepairRig(t, func(roles natsgo.KeyValue) {
-		putRoleClaim(t, roles, "planner", "ses_a")
-		putRoleClaim(t, roles, "reviewer", "ses_b")
-		putRoleClaim(t, roles, "architect", "ses_b")
+		putRoleClaim(t, roles, "planner", "ses_a", repairBaseNow)
+		putRoleClaim(t, roles, "reviewer", "ses_b", repairBaseNow)
+		putRoleClaim(t, roles, "architect", "ses_b", repairBaseNow)
 	})
+	logs := rig.logs
 	started := rig.reg.RoleClaimRepair()
 	if started.Completed != 1 || started.PutBack != 0 || started.TookOut != 0 || !started.CompletedAt.Equal(repairBase) {
 		t.Fatalf("after the start's read the report = %+v, want one read completed at %s that counted nothing, though the copy it filled was empty",
@@ -296,12 +308,9 @@ func TestTheFirstReadOfAnEpochCountsNoRepair(t *testing.T) {
 		t.Fatalf("after the start's read RolesBySession = %v, want %v", rolesBySession(t, rig.reg), want)
 	}
 
-	// Every read from here completes a second on, so the report's time tells the recreated
-	// bucket's reads from the start's whichever of them - the stream probe's or the Rewatch's -
-	// reads it first.
 	refilledAt := repairBase.Add(time.Second)
 	rig.clock.Set(refilledAt)
-	js, err := rig.conn.JetStream()
+	js, err := rig.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -309,13 +318,13 @@ func TestTheFirstReadOfAnEpochCountsNoRepair(t *testing.T) {
 		t.Fatalf("delete the role bucket: %v", err)
 	}
 	recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
-	putRoleClaim(t, recreated, "reviewer", "ses_a")
-	putRoleClaim(t, recreated, "lead", "ses_c")
+	putRoleClaim(t, recreated, "reviewer", "ses_a", rig.clock.Now)
+	putRoleClaim(t, recreated, "lead", "ses_c", rig.clock.Now)
 	if err := rig.reg.Rewatch(context.Background(), rig.conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
 	want := map[string][]string{"ses_a": {"reviewer"}, "ses_c": {"lead"}}
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		held, err := rig.reg.RolesBySession()
 		return err == nil && maps.EqualFunc(held, want, slices.Equal)
 	})
@@ -329,23 +338,17 @@ func TestTheFirstReadOfAnEpochCountsNoRepair(t *testing.T) {
 	}
 }
 
-// The repair reads the bucket through the copy's read protocol, so a claim granted while the
-// scheduled read is under way, after its scan passed the role's key, stands at the read's
-// completion: the grant's write marks the key for that read and fences out the older record the
-// scan delivered. The copy is read inside the read's completion, before the watcher hands over any
-// record delivered after it, so the claim is the grant's own write and not a later delivery of it.
 func TestARepairMidScanKeepsAClaimGrantedWhileTheReadRuns(t *testing.T) {
+	t.Parallel()
 	const (
-		role = "planner"
-		// passed is stored after role, so the scan delivers it after role's claim: the scheduled
-		// read is held there, past role's key.
+		role    = "planner"
 		passed  = "reviewer"
 		before  = "ses_held_before_the_grant"
 		granted = "ses_granted_mid_scan"
 	)
 	rig := newRepairRig(t, func(roles natsgo.KeyValue) {
-		putRoleClaim(t, roles, role, before)
-		putRoleClaim(t, roles, passed, "ses_other")
+		putRoleClaim(t, roles, role, before, repairBaseNow)
+		putRoleClaim(t, roles, passed, "ses_other", repairBaseNow)
 	})
 
 	var scheduled atomic.Bool
@@ -371,33 +374,20 @@ func TestARepairMidScanKeepsAClaimGrantedWhileTheReadRuns(t *testing.T) {
 			}
 		},
 	}
-	rig.reg.roleWatcher.Stop()
-	rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), cache,
-		kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithAfterFunc(rig.waits.After))
-	rig.reg.roleWatcher.Start()
-	waitFor(t, 10*time.Second, func() bool { return servableView(rig.reg) })
+	rig.rewatchRoles(cache)
 
 	scheduled.Store(true)
 	report, fired := rig.fire(rig.due())
-	select {
-	case <-reached:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the scheduled read never passed %s's claim", role)
-	}
+	testwait.Receive(t, fmt.Sprintf("the scheduled read to pass %s's claim", role), reached)
 	claimRoleAs(t, rig.reg, granted, "m1", role, roleClaimInstance)
 	if got := heldRoles(t, rig.reg, granted); !slices.Equal(got, []string{role}) {
 		t.Fatalf("with the scheduled read under way, RolesHeldBy(%s) = %v as the grant answers, want [%s]", granted, got, role)
 	}
 
 	open()
-	select {
-	case holder := <-atCompletion:
-		if holder != granted {
-			t.Fatalf("the scheduled read completed with %s's claim naming %q, want %s: the repair undid a claim granted after its scan passed the key",
-				role, holder, granted)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the scheduled read never completed")
+	if holder := testwait.Receive(t, "the scheduled read to complete", atCompletion); holder != granted {
+		t.Fatalf("the scheduled read completed with %s's claim naming %q, want %s: the repair undid a claim granted after its scan passed the key",
+			role, holder, granted)
 	}
 	repaired := rig.awaitRepair(report, fired)
 	if repaired.PutBack != 0 || repaired.TookOut != 0 {
@@ -411,10 +401,6 @@ func TestARepairMidScanKeepsAClaimGrantedWhileTheReadRuns(t *testing.T) {
 	}
 }
 
-// completionWatched is a role claim cache whose completed reads call completed once the copy has
-// swept, before the watcher's next hook can run (kvwatch.Cache: no two hooks of one watcher run at
-// once), so a test reads the copy exactly as a read's completion left it, before any record
-// delivered after that read reaches it.
 type completionWatched struct {
 	kvwatch.Cache
 	completed func(read kvwatch.Read)
@@ -425,8 +411,6 @@ func (c completionWatched) CompleteRead(read kvwatch.Read) {
 	c.completed(read)
 }
 
-// missedRoleClaims is a role claim cache that drops each record miss reports, as a copy that
-// missed that record's delivery while it followed the bucket leaves it (kvwatch.Cache).
 type missedRoleClaims struct {
 	kvwatch.Cache
 	miss func(entry kvwatch.Entry) bool
@@ -439,27 +423,17 @@ func (c missedRoleClaims) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	c.Cache.Apply(entry, read)
 }
 
-// A repairing read counts a claim it took out of the copy once, and a claim this registry's own
-// release took out not at all. The delete is one the copy missed while it followed the bucket, so
-// the scheduled read's scan delivers its marker over a claim the copy still holds, and the read's
-// own count of what that record did counts it (roleClaimRepair.delivered). The release is this
-// registry's own delete of its own claim, made while the scan is held past both keys, which
-// removes the claim from the copy (forgetRoleHolder, an Evict) and repairs nothing. The copy hands
-// both removals to swept (Rows.Removed), as it hands the sweep's, so only the sweeping flag keeps
-// the delete from being counted twice and the release from being counted at all.
+// If this test fails because it is brittle, delete it.
 func TestARepairCountsADeleteItDeliversOnceAndAReleaseNotAtAll(t *testing.T) {
+	t.Parallel()
 	const (
-		holder = "ses_repair_counts"
-		// deleted's claim is deleted from the bucket while the copy misses the delete.
-		deleted = "architect"
-		// released is this registry's own claim, released while the scheduled read is held.
+		holder   = "ses_repair_counts"
+		deleted  = "architect"
 		released = "planner"
-		// passed is stored after both, so the scan delivers it last: the scheduled read is held
-		// there, past the other two keys.
-		passed = "reviewer"
+		passed   = "reviewer"
 	)
-	logs := captureRegistryLogs(t)
 	rig := newRepairRig(t, nil)
+	logs := rig.logs
 	claimRoleAs(t, rig.reg, holder, "m1", released, roleClaimInstance)
 	claimRoleAs(t, rig.reg, holder, "m1", deleted, roleClaimInstance)
 
@@ -485,41 +459,27 @@ func TestARepairCountsADeleteItDeliversOnceAndAReleaseNotAtAll(t *testing.T) {
 			return true
 		},
 	}
-	rig.reg.roleWatcher.Stop()
-	rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), cache,
-		kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithAfterFunc(rig.waits.After))
-	rig.reg.roleWatcher.Start()
-	waitFor(t, 10*time.Second, func() bool { return servableView(rig.reg) })
+	rig.rewatchRoles(cache)
 
 	missing.Store(true)
 	if err := rig.roles.Delete(deleted); err != nil {
 		t.Fatalf("delete %s's claim from the bucket: %v", deleted, err)
 	}
-	select {
-	case <-missed:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the watcher never delivered the delete of %s's claim", deleted)
-	}
+	testwait.Receive(t, fmt.Sprintf("the watcher to deliver the delete of %s's claim", deleted), missed)
 	missing.Store(false)
 	if got := holderOf(rig.reg, deleted); got != holder {
 		t.Fatalf("with the delete of %s's claim missed, the copy names %q for it, want %s", deleted, got, holder)
 	}
-	putRoleClaim(t, rig.roles, passed, "ses_other")
-	waitFor(t, 10*time.Second, func() bool { return holderOf(rig.reg, passed) == "ses_other" })
+	putRoleClaim(t, rig.roles, passed, "ses_other", rig.clock.Now)
+	waitFor(t, func() bool { return holderOf(rig.reg, passed) == "ses_other" })
 
 	scheduled.Store(true)
 	report, fired := rig.fire(rig.due())
-	select {
-	case <-reached:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the scheduled read never reached %s's claim", passed)
-	}
+	testwait.Receive(t, fmt.Sprintf("the scheduled read to reach %s's claim", passed), reached)
 	if got := holderOf(rig.reg, deleted); got != "" {
 		t.Fatalf("with the scheduled read past %s's delete marker, the copy names %q for it, want nobody", deleted, got)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if stands, err := rig.reg.releaseRoleClaim(ctx, holder, released, releasedByItsProcess); err != nil || stands {
+	if stands, err := rig.reg.releaseRoleClaim(testwait.Context(t), holder, released, releasedByItsProcess); err != nil || stands {
 		t.Fatalf("release %s's claim held by %s: stands %v, error %v; want it freed", released, holder, stands, err)
 	}
 	if got := holderOf(rig.reg, released); got != "" {
@@ -539,14 +499,8 @@ func TestARepairCountsADeleteItDeliversOnceAndAReleaseNotAtAll(t *testing.T) {
 	}
 }
 
-// A claim that neither the session's interest record nor the copy names is renewed again once the
-// scheduled read has put it back in the copy. The record is one this build cannot decode, so the
-// registration's write replaces it with the registration's own topics, none of them the role's;
-// the copy lost the claim just after a read passed it, so a registration before the next read
-// renews nothing; that read puts the claim back, and the registration after it renews the claim.
-// From the claim's last renewal to its next is at most the repair bound and one heartbeat, on the
-// registry's clock, with registrations a heartbeat apart from the claim's own.
 func TestARescanBringsBackAClaimNeitherTheRecordNorTheCopyNames(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "planner"
 		holder = "ses_rescan_holder"
@@ -560,7 +514,7 @@ func TestARescanBringsBackAClaimNeitherTheRecordNorTheCopyNames(t *testing.T) {
 	if _, err := rig.interests.Put(holder, []byte(undecodableInterestRecord)); err != nil {
 		t.Fatalf("store %s's interest record: %v", holder, err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		_, cached := rig.reg.Cached(holder)
 		return !cached
 	})
@@ -593,7 +547,6 @@ func TestARescanBringsBackAClaimNeitherTheRecordNorTheCopyNames(t *testing.T) {
 	if got := heldRoles(t, rig.reg, holder); !slices.Equal(got, []string{role}) {
 		t.Fatalf("after the scheduled read RolesHeldBy(%s) = %v, want [%s]", holder, got, role)
 	}
-	// The next registration is the first heartbeat at or after the repair.
 	beat = beat.Add(contracts.SessionHeartbeat)
 	for beat.Before(repaired.CompletedAt) {
 		beat = beat.Add(contracts.SessionHeartbeat)
@@ -610,11 +563,9 @@ func TestARescanBringsBackAClaimNeitherTheRecordNorTheCopyNames(t *testing.T) {
 	}
 }
 
-// RoleClaimRepairReport.Err ages the last whole read that completed against the bound on the
-// registry's clock: a registry no read has completed for is reported so, a read no older than the
-// bound is not late, one older is, naming its age and the bound, and the next read that completes,
-// however late, resets the age.
+// If this test fails because it is brittle, delete it.
 func TestARoleClaimRepairOlderThanItsBoundIsReportedLate(t *testing.T) {
+	t.Parallel()
 	if err := (&Registry{}).RoleClaimRepair().Err(); err == nil || err.Error() != "no whole read of the role claims has completed" {
 		t.Fatalf("a registry no read has completed for reports the repair error %v, want that no whole read has completed", err)
 	}

@@ -5,19 +5,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
-// beforeBlockIDKey is the last migration before 0127_asks_block_id_key and
-// 0128_comments_anchor_block_id_key rebuild the block id indexes over block_id_key.
 const beforeBlockIDKey = 126
 
-// incompressibleID is an id of length random hex characters, so no index holds it by compressing
-// it.
 func incompressibleID(t *testing.T, length int) string {
 	t.Helper()
 	raw := make([]byte, (length+1)/2)
@@ -27,7 +22,6 @@ func incompressibleID(t *testing.T, length int) string {
 	return hex.EncodeToString(raw)[:length]
 }
 
-// writeAskBlock writes the row of an ask block blockID on document, as settlement opens one.
 func writeAskBlock(store *Store, document, blockID string) error {
 	_, err := store.Pool.Exec(context.Background(), `
 		insert into asks (issue_key, block_id, block_artifact_id, author, question)
@@ -36,8 +30,6 @@ func writeAskBlock(store *Store, document, blockID string) error {
 	return err
 }
 
-// writeAnchored writes a comment (table comments) or an ask (asks) anchored inside block blockID
-// of document.
 func writeAnchored(store *Store, table, document, blockID string) error {
 	text := "body"
 	if table == "asks" {
@@ -51,26 +43,10 @@ func writeAnchored(store *Store, table, document, blockID string) error {
 	return err
 }
 
-// sqlState is err's SQLSTATE and constraint, empty for no Postgres error.
-func sqlState(err error) (string, string) {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return "", ""
-	}
-	return pgErr.Code, pgErr.ConstraintName
-}
-
-// A block id is a string a browser's edit can make any length. Before 0127 and 0128 an
-// incompressible id past a B-tree entry's 2704 bytes fails the write of an ask block's row and of
-// an anchor (SQLSTATE 54000); a long id that compresses, which main stores, does not. The
-// migrations apply over the rows main wrote, those long ids included; afterwards an incompressible
-// 3200-character id is written in all three places, every id is found by what reads it through
-// the indexes, (block_artifact_id, block_id) stays unique, a row main wrote takes an edit, and ids
-// differing only in a backslash or a non-ASCII character are different keys.
 func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, beforeBlockIDKey)
+	store := openMigratedTestStore(t, beforeBlockIDKey)
 	seedBlockIndexIssue(t, store)
 	document := insertReturningID(t, store, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
@@ -93,12 +69,12 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 			}
 		}
 	}
-	if code, _ := sqlState(writeAskBlock(store, document, incompressible)); code != "54000" {
-		t.Fatalf("before 0127 an ask block of 3200 random hex characters answers SQLSTATE %q, want 54000", code)
+	if err := writeAskBlock(store, document, incompressible); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("before 0127 an ask block of 3200 random hex characters answers %v, want SQLSTATE %s", err, pgerrcode.ProgramLimitExceeded)
 	}
 	for _, table := range []string{"comments", "asks"} {
-		if code, _ := sqlState(writeAnchored(store, table, document, incompressible)); code != "54000" {
-			t.Fatalf("before 0127 a %s anchor in a block of 3200 random hex characters answers SQLSTATE %q, want 54000", table, code)
+		if err := writeAnchored(store, table, document, incompressible); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("before 0127 a %s anchor in a block of 3200 random hex characters answers %v, want SQLSTATE %s", table, err, pgerrcode.ProgramLimitExceeded)
 		}
 	}
 
@@ -131,8 +107,10 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 				t.Fatalf("the %s anchor in block %.20q… (%d bytes) is found %d times (%v), want once", table, id, len(id), found, err)
 			}
 		}
-		if code, constraint := sqlState(writeAskBlock(store, document, id)); code != "23505" || constraint != "asks_block_id_unique" {
-			t.Fatalf("a second ask block %.20q… (%d bytes) on the document answers %q on %q, want 23505 on asks_block_id_unique", id, len(id), code, constraint)
+		err := writeAskBlock(store, document, id)
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.UniqueViolation) || state.PgError().ConstraintName != "asks_block_id_unique" {
+			t.Fatalf("a second ask block %.20q… (%d bytes) on the document answers %v, want %s on asks_block_id_unique", id, len(id), err, pgerrcode.UniqueViolation)
 		}
 	}
 	if err := writeAskBlock(store, other, incompressible); err != nil {
@@ -144,8 +122,6 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 		t.Fatalf("edit the ask block main wrote under a long id: %v rows (%v), want 1", tag.RowsAffected(), err)
 	}
 
-	// block_id_key is the SHA-256 of the id's UTF-8 bytes, so ids differing only in a backslash or
-	// an accent are different keys, and each is an ask block of its own on one document.
 	for _, id := range []string{`a\b`, `a\\b`, `a\x41`, `\101`, "décision", "decision\\"} {
 		var key []byte
 		if err := store.Pool.QueryRow(ctx, `select block_id_key($1)`, id).Scan(&key); err != nil {

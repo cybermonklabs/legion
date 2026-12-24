@@ -1,5 +1,3 @@
-// The outbox rows of a step record and of a plan record: the lane they run on, what they carry
-// through Postgres, and the records they refuse where they are queued.
 package record
 
 import (
@@ -14,31 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The records of an issue's work — each step's and the plan's — run on a lane of their own, which
-// runs no other kind: a Dispatch that is slow to take a record, or that backs one off until it has
-// the route, must hold no status write, notice or start of its issue.
-func TestTheRecordLaneRunsTheStepAndThePlanRecordsAlone(t *testing.T) {
-	for _, kind := range []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord} {
-		if lane := LaneOf(kind); lane != LaneRecord {
-			t.Fatalf("LaneOf(%s) = %q, want %q", kind, lane, LaneRecord)
-		}
-	}
-	if kinds := LaneKinds(LaneRecord); !reflect.DeepEqual(kinds, []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord}) {
-		t.Fatalf("LaneKinds(%s) = %v, want the step record and the plan record alone", LaneRecord, kinds)
-	}
-}
-
-// stepRecordID is a version 5 id of the form the workflow names a record by.
 const stepRecordID = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 
-// Dispatch writes each field of a record once and keeps every field the write leaves out (the step
-// write of Dispatch's route), so an omitted time and a zero one are two different writes: a zero
-// started_at would stand on the record for good, and a returned_to of 0 is a return to the retro.
-// The row has to carry that difference through Postgres: a start with no session, no model and no
-// end decodes with each of them still absent, and a retro's type, which is "", and its place, 0,
-// are still written. Only the write that rates a retro carries a rating and its reason, which every
-// other write leaves out.
 func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 11, 16, 23, 0, 0, 123456789, time.UTC)
 	ended := started.Add(time.Hour)
 	session, model, result, report := "ses-1", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -136,8 +113,6 @@ func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
 	}
 }
 
-// stepRecordFields is a record with each pointer read through, nil written as <absent>, so two
-// records compare by what they say and a failure prints it.
 func stepRecordFields(r StepRecord) string {
 	text := func(value *string) string {
 		if value == nil {
@@ -161,18 +136,17 @@ func stepRecordFields(r StepRecord) string {
 	if r.PlanRating != nil {
 		rating = fmt.Sprintf("%d %q", r.PlanRating.Rating, r.PlanRating.Reason)
 	}
-	return fmt.Sprintf("{id %s task %q step %d kind %q role %q type %q agent %q generation %d session %s model %s started %s ended %s result %s returned_to %s report %s rating %s}",
+	variant := "<absent>"
+	if r.StepExperiment != nil {
+		variant = fmt.Sprintf("%q %q", r.StepExperiment.Experiment, r.StepExperiment.Variant)
+	}
+	return fmt.Sprintf("{id %s task %q step %d kind %q role %q type %q agent %q generation %d session %s model %s started %s ended %s result %s returned_to %s report %s rating %s variant %s}",
 		r.ID, r.Task, r.Step, r.Kind, r.Role, r.Type, r.Agent, r.Generation, text(r.Session), text(r.Model),
-		at(r.StartedAt), at(r.EndedAt), text(r.Result), number(r.ReturnedTo), text(r.Report), rating)
+		at(r.StartedAt), at(r.EndedAt), text(r.Result), number(r.ReturnedTo), text(r.Report), rating, variant)
 }
 
-// A record the workflow builds without its id or its identity is a defect of the daemon, refused
-// where it is queued: an id that is empty would address the route's parent path, which Dispatch's
-// router answers NOT_FOUND, the one answer the row retries for ever, and a record without its
-// task, kind or role is one Dispatch cannot make a node of. So is a kind, a place or a result
-// outside the words and the rule Dispatch holds (steprecord, from contracts): Dispatch would refuse
-// it 400 STEP_INPUT, which ends the row, and the run would have no record.
 func TestAStepRecordWithoutItsIDOrIdentityIsRefusedWhereItIsQueued(t *testing.T) {
+	t.Parallel()
 	whole := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	if _, err := NewOutboxRow("LEG-1", whole, time.Now()); err != nil {
@@ -206,14 +180,8 @@ func TestAStepRecordWithoutItsIDOrIdentityIsRefusedWhereItIsQueued(t *testing.T)
 	}
 }
 
-// The rating of the plan is written by the retro (workflow's rateRetro), onto the retro's record:
-// its kind retro, its place 0, its role the implementer and its type empty. A rating without its
-// reason, or a reason without its rating, is refused where the record is queued and where a stored
-// row is read (TestDecodeOutboxPayloadRefusesInvalidRows); validateOutboxPayload says why the
-// daemon refuses the two apart rather than leaving them to Dispatch. A retro's write with no rating
-// is taken, and so is one with both; each is queued as the payload the stored rows already hold,
-// and that payload, read back, is the record.
 func TestARetrosRatingIsTakenWithItsReasonOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	retro := StepRecord{ID: stepRecordID, Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
 		Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	identity := `{"id":"` + stepRecordID + `","task":"default","step":0,"kind":"retro","role":"implementer","type":"",` +
@@ -264,19 +232,135 @@ func TestARetrosRatingIsTakenWithItsReasonOrNotAtAll(t *testing.T) {
 	}
 }
 
-// planRecordID is a version 5 id of the form the workflow names a plan by.
+func TestAStepRecordsExperimentIsTakenWithItsVariantOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
+		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
+	identity := `{"id":"` + stepRecordID + `","task":"default","step":2,"kind":"step","role":"implementer",` +
+		`"type":"implementation","agent":"legion-leg-leg-1-implementer","generation":1`
+	named := start
+	named.StepExperiment = &StepExperiment{Experiment: "planning", Variant: "b"}
+	for _, tc := range []struct {
+		name   string
+		record StepRecord
+		stored string
+	}{
+		{name: "a start that names no experiment", record: start, stored: identity + `}`},
+		{name: "a start that names the experiment with its variant", record: named,
+			stored: identity + `,"experiment":"planning","variant":"b"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := NewOutboxRow("LEG-1", tc.record, time.Now())
+			if err != nil {
+				t.Fatalf("the record was refused: %v", err)
+			}
+			if string(row.Payload) != tc.stored {
+				t.Fatalf("the record is queued as %s, want %s", row.Payload, tc.stored)
+			}
+			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 71, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if err != nil {
+				t.Fatalf("the stored payload was refused: %v", err)
+			}
+			got, ok := decoded.(StepRecord)
+			if !ok || stepRecordFields(got) != stepRecordFields(tc.record) {
+				t.Fatalf("the stored payload reads as %T %+v, want %s", decoded, decoded, stepRecordFields(tc.record))
+			}
+		})
+	}
+	const reason = "its variant or neither"
+	for _, tc := range []struct {
+		name   string
+		pair   StepExperiment
+		stored string
+	}{
+		{name: "an experiment without its variant", pair: StepExperiment{Experiment: "planning"}, stored: identity + `,"experiment":"planning"}`},
+		{name: "a variant without its experiment", pair: StepExperiment{Variant: "b"}, stored: identity + `,"variant":"b"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := start
+			record.StepExperiment = &tc.pair
+			if _, err := NewOutboxRow("LEG-1", record, time.Now()); err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("NewOutboxRow = %v, want a refusal naming %q", err, reason)
+			}
+			_, err := DecodeOutboxPayload(OutboxRow{ID: 72, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("DecodeOutboxPayload(%s) = %v, want a refusal naming %q", tc.stored, err, reason)
+			}
+		})
+	}
+}
+
+func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
+		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
+	identity := `{"id":"` + stepRecordID + `","task":"default","step":2,"kind":"step","role":"implementer",` +
+		`"type":"implementation","agent":"legion-leg-leg-1-implementer","generation":1`
+	named := start
+	named.StepPullRequest = &StepPullRequest{Repo: "sjawhar/legion", Number: 42}
+	for _, tc := range []struct {
+		name   string
+		record StepRecord
+		stored string
+	}{
+		{name: "a start that names no pull request", record: start, stored: identity + `}`},
+		{name: "a start that names its pull request", record: named, stored: identity + `,"repo":"sjawhar/legion","pull_request":42}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := NewOutboxRow("LEG-1", tc.record, time.Now())
+			if err != nil {
+				t.Fatalf("the record was refused: %v", err)
+			}
+			if string(row.Payload) != tc.stored {
+				t.Fatalf("the record is queued as %s, want %s", row.Payload, tc.stored)
+			}
+			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 73, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if err != nil {
+				t.Fatalf("the stored payload was refused: %v", err)
+			}
+			got, ok := decoded.(StepRecord)
+			if !ok || !reflect.DeepEqual(got.StepPullRequest, tc.record.StepPullRequest) {
+				t.Fatalf("the stored payload reads as %T %+v, want the pull request %+v", decoded, decoded, tc.record.StepPullRequest)
+			}
+		})
+	}
+	const pair, form = "its number or neither", "pull request repository"
+	for _, tc := range []struct {
+		name   string
+		pull   StepPullRequest
+		stored string
+		reason string
+	}{
+		{name: "a repository without its number", pull: StepPullRequest{Repo: "sjawhar/legion"}, stored: identity + `,"repo":"sjawhar/legion"}`, reason: pair},
+		{name: "a number without its repository", pull: StepPullRequest{Number: 42}, stored: identity + `,"pull_request":42}`, reason: pair},
+		{name: "a number below 1", pull: StepPullRequest{Repo: "sjawhar/legion", Number: -1}, stored: identity + `,"repo":"sjawhar/legion","pull_request":-1}`, reason: pair},
+		{name: "a repository that names no owner", pull: StepPullRequest{Repo: "legion", Number: 42}, stored: identity + `,"repo":"legion","pull_request":42}`, reason: form},
+		{name: "a repository of three parts", pull: StepPullRequest{Repo: "sjawhar/legion/extra", Number: 42}, stored: identity + `,"repo":"sjawhar/legion/extra","pull_request":42}`, reason: form},
+		{name: "a repository holding a space", pull: StepPullRequest{Repo: "sjawhar/le gion", Number: 42}, stored: identity + `,"repo":"sjawhar/le gion","pull_request":42}`, reason: form},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := start
+			record.StepPullRequest = &tc.pull
+			if _, err := NewOutboxRow("LEG-1", record, time.Now()); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("NewOutboxRow = %v, want a refusal naming %q", err, tc.reason)
+			}
+			_, err := DecodeOutboxPayload(OutboxRow{ID: 74, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("DecodeOutboxPayload(%s) = %v, want a refusal naming %q", tc.stored, err, tc.reason)
+			}
+		})
+	}
+	cased := start
+	cased.StepPullRequest = &StepPullRequest{Repo: "Acme-Org/widgets.js", Number: 1}
+	if _, err := NewOutboxRow("LEG-1", cased, time.Now()); err != nil {
+		t.Fatalf("NewOutboxRow of Acme-Org/widgets.js#1 = %v, want it queued", err)
+	}
+}
+
 const planRecordID = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 
-// A plan record is the plan one run of an issue carries out, written once when its work starts. A
-// plan of the source default names no document and no version, which the row leaves out, since
-// Dispatch refuses either on such a plan; its tasks and their steps survive Postgres in order. A
-// plan of the source owner carries both; the daemon queues none yet (the workflow's defaultPlan is
-// its one plan), so that case holds the row's copy of each field such a plan carries. The owner's
-// tasks stand out of the order of their ids, ui before api, and each one's steps out of sorted
-// order, so a sort of either list on the way in or out changes what is compared; and each case
-// builds its plan afresh for the comparison, so a sort of the queued value in place does not change
-// the value it is held to.
 func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		plan    func() PlanRecord
@@ -348,10 +432,8 @@ func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
 	}
 }
 
-// A plan record the workflow builds without its id is a defect of the daemon, refused where it is
-// queued: an empty id addresses the route's parent path, which Dispatch's router answers
-// NOT_FOUND, the one answer the row retries for ever.
 func TestAPlanRecordWithoutItsIDIsRefusedWhereItIsQueued(t *testing.T) {
+	t.Parallel()
 	whole := PlanRecord{ID: planRecordID, Generation: 1, Source: "default", Tasks: []PlanRecordTask{{ID: "default", Steps: []string{"planner"}}}}
 	if _, err := NewOutboxRow("LEG-1", whole, time.Now()); err != nil {
 		t.Fatalf("the whole plan was refused: %v", err)

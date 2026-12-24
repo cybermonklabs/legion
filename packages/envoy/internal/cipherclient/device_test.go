@@ -1,25 +1,26 @@
-// packages/envoy/internal/cipherclient/device_test.go
-//
-// A person's sign-in, which `agent-secrets login` runs: Google's device authorization grant
-// against a real OpenID issuer (internal/oidc/oidctest, the issuer the broker's own tests mint
-// against and the one cmd/dev-oidc-issuer serves), asking for openid and email and nothing else,
-// and the refresh token it leaves minting the next identity token with no step by the person.
-
 package cipherclient
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
+	t.Parallel()
 	const (
 		clientID     = "example-device-client.apps.googleusercontent.example"
 		clientSecret = "ex" + "ample-device-client-secret"
@@ -32,7 +33,7 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 		"sub": person, "email": person, "email_verified": true, "hd": "example.com",
 	})
 
-	asked := &recordingTransport{}
+	asked := &recordingTransport{base: ownTransport(t)}
 	flow := &DeviceFlow{
 		Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret,
 		HTTP: &http.Client{Transport: asked},
@@ -63,8 +64,6 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 		t.Fatal("the sign-in left no identity token or no refresh token, so this machine could not renew it without the person")
 	}
 
-	// The record `agent-secrets login` keeps is the refresh token, and what it buys is a fresh
-	// identity token at every trade.
 	identity := &PersonIdentity{Flow: flow, RefreshToken: signIn.RefreshToken, Person: person}
 	token, tokenType, err := identity.Token(ctx)
 	if err != nil {
@@ -81,25 +80,55 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestASignInTheIssuerNoLongerHonoursNamesTheCommandThatMakesAnother: a person who revoked the
-// grant, or a refresh token Google retired, stops the machine with a sentence that says what to
-// run, which is the rule every refusal a sign-in cures follows.
 func TestASignInTheIssuerNoLongerHonoursNamesTheCommandThatMakesAnother(t *testing.T) {
+	t.Parallel()
 	const clientID, clientSecret = "ex" + "ample-device-client", "example-device-client-secret"
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
 	issuer.EnableDeviceFlow(key, clientID, clientSecret)
 	issuer.SignInByDefault(map[string]any{"sub": "ada", "email": "ada@example.com", "email_verified": true})
-	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret}
+	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret, HTTP: &http.Client{Transport: ownTransport(t)}}
 	_, err := flow.Refresh(context.Background(), "a-refresh-token-this-issuer-never-issued")
 	if err == nil || !strings.Contains(err.Error(), "agent-secrets login") {
 		t.Fatalf("Refresh with a retired refresh token = %v, want a refusal naming `agent-secrets login`", err)
 	}
 }
 
-// recordingTransport keeps the form of every request it carries, so a test reads what the
-// sign-in asked the issuer for.
+func TestOnlyTheIssuersRefusalEndsASignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status int
+		code   string
+		ended  bool
+	}{
+		{http.StatusBadRequest, "invalid_grant", true},
+		{http.StatusUnauthorized, "invalid_grant", true},
+		{http.StatusForbidden, "invalid_grant", false},
+		{http.StatusTooManyRequests, "invalid_grant", false},
+		{http.StatusInternalServerError, "invalid_grant", false},
+		{http.StatusServiceUnavailable, "invalid_grant", false},
+		{http.StatusBadRequest, "invalid_request", false},
+	} {
+		t.Run(fmt.Sprintf("%d %s", tc.status, tc.code), func(t *testing.T) {
+			rig := newSignInRig(t, nil)
+			record := rig.signIn(t, "ada@example.com")
+			rig.issuer.FailToken(tc.status, tc.code)
+			signIn, err := rig.flow.Refresh(context.Background(), record.RefreshToken)
+			if signIn != nil || err == nil {
+				t.Fatalf("Refresh answered %+v, %v; want the failure", signIn, err)
+			}
+			if ended := errors.Is(err, ErrSignInEnded); ended != tc.ended {
+				t.Errorf("Refresh = %v, ErrSignInEnded %t; want %t", err, ended, tc.ended)
+			}
+			if named := strings.Contains(err.Error(), SignInCommand); named != tc.ended {
+				t.Errorf("Refresh = %v, naming %s %t; want %t: only an ended sign-in names the command that makes another", err, SignInCommand, named, tc.ended)
+			}
+		})
+	}
+}
+
 type recordingTransport struct {
+	base  http.RoundTripper
 	forms []url.Values
 }
 
@@ -114,10 +143,9 @@ func (r *recordingTransport) RoundTrip(request *http.Request) (*http.Response, e
 			}
 		}
 	}
-	return http.DefaultTransport.RoundTrip(request)
+	return r.base.RoundTrip(request)
 }
 
-// scopes is the scope the device authorization asked for, as its own words.
 func (r *recordingTransport) scopes() []string {
 	for _, form := range r.forms {
 		if scope := form.Get("scope"); scope != "" {
@@ -125,4 +153,108 @@ func (r *recordingTransport) scopes() []string {
 		}
 	}
 	return nil
+}
+
+func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
+	t.Parallel()
+	const person = "ada@example.com"
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "google-key")
+	idToken := issuer.Mint(t, key, map[string]any{"email": person})
+
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		authorization := &oauth2.DeviceAuthResponse{DeviceCode: "device-code", Interval: -3, Expiry: started.Add(2 * time.Hour)}
+		polls := 0
+		flow := deviceTimingFlow(policyRetryBroker(func(w http.ResponseWriter, r *http.Request) {
+			polls++
+			if err := r.ParseForm(); err != nil || r.Form.Get("grant_type") != deviceCodeGrantType || r.Form.Get("device_code") != authorization.DeviceCode {
+				t.Errorf("poll form = %v, %v; want the device-code grant", r.Form, err)
+			}
+			if took := time.Since(started); took != time.Second {
+				t.Errorf("first poll after %s; want 1s", took)
+			}
+			if deadline, ok := r.Context().Deadline(); !ok || !deadline.Equal(started.Add(time.Hour)) {
+				t.Errorf("poll deadline = %v, %t; want one hour from the start", deadline, ok)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"access_token": "access", "token_type": "Bearer", "refresh_token": "refresh", "id_token": idToken,
+			})
+		}))
+		signIn, err := flow.Wait(t.Context(), authorization)
+		if err != nil || signIn == nil || signIn.Person != person || polls != 1 {
+			t.Fatalf("Wait = %+v, %v after %d polls; want %s after one poll", signIn, err, polls, person)
+		}
+		if authorization.Interval != -3 || !authorization.Expiry.Equal(started.Add(2*time.Hour)) {
+			t.Errorf("Wait changed the caller's authorization to %+v", authorization)
+		}
+	})
+}
+
+func TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		flow := deviceTimingFlow(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			t.Error("the issuer was polled after its code lapsed")
+			return nil, errors.New("unexpected device poll")
+		}))
+		started := time.Now()
+		const lifetime = 200 * time.Millisecond
+		authorization := &oauth2.DeviceAuthResponse{DeviceCode: "device-code", Interval: 60, Expiry: started.Add(lifetime)}
+		signIn, err := flow.Wait(t.Context(), authorization)
+		if signIn != nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasSuffix(err.Error(), ": timed out") {
+			t.Fatalf("Wait = %+v, %v; want no sign-in and the code's deadline", signIn, err)
+		}
+		if took := time.Since(started); took != lifetime {
+			t.Fatalf("Wait ended after %s; want %s", took, lifetime)
+		}
+	})
+}
+
+func TestTheDeviceGrantsBoundsHoldTheIntervalAndTheLifetime(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		interval, wantInterval int64
+		expiry, wantExpiry     time.Time
+		hourEnds               bool
+	}{
+		{-3, 1, now.Add(10 * time.Minute), now.Add(10 * time.Minute), false},
+		{0, 5, time.Time{}, now.Add(time.Hour), true},
+		{30, 30, now.Add(2 * time.Hour), now.Add(time.Hour), true},
+		{90, 90, now.Add(time.Hour), now.Add(time.Hour), false},
+		{86400, 3600, now.Add(-time.Minute), now.Add(-time.Minute), false},
+		{1e12, 3600, now.Add(time.Hour), now.Add(time.Hour), false},
+	} {
+		da := &oauth2.DeviceAuthResponse{Interval: c.interval, Expiry: c.expiry}
+		hourEnds := BoundDeviceAuth(da, now)
+		if da.Interval != c.wantInterval || !da.Expiry.Equal(c.wantExpiry) || hourEnds != c.hourEnds {
+			t.Errorf("an interval of %d and an end %v held to %d and %v, the hour ending it %v, want %d and %v, %v", c.interval, c.expiry, da.Interval, da.Expiry, hourEnds, c.wantInterval, c.wantExpiry, c.hourEnds)
+		}
+	}
+	da := &oauth2.DeviceAuthResponse{Expiry: time.Now().UTC().Add(10 * time.Minute)}
+	BoundDeviceAuth(da, time.Now())
+	if da.Expiry == da.Expiry.Round(0) {
+		t.Error("the bounded end carries no monotonic reading, so a comparison with it reads the wall clock")
+	}
+	var wrapped oauth2.DeviceAuthResponse
+	if err := json.Unmarshal([]byte(`{"device_code": "d", "user_code": "u", "expires_in": 18446744974}`), &wrapped); err != nil {
+		t.Fatalf("read a device authorization whose lifetime wraps: %v", err)
+	}
+	hourEnds := BoundDeviceAuth(&wrapped, time.Now())
+	if left := time.Until(wrapped.Expiry); hourEnds || left > 901*time.Second || left < 800*time.Second {
+		t.Errorf("a lifetime of 18446744974 s left %v of the code, the hour ending it %v, want about 900 s, the hour not ending it", left, hourEnds)
+	}
+}
+
+const deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+
+func deviceTimingFlow(transport http.RoundTripper) *DeviceFlow {
+	const issuer = "https://issuer.example"
+	return &DeviceFlow{
+		Issuer: issuer,
+		HTTP:   &http.Client{Transport: transport},
+		config: &oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: issuer + "/token", AuthStyle: oauth2.AuthStyleInParams}},
+	}
 }

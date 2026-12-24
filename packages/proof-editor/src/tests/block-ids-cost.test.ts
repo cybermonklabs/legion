@@ -1,12 +1,7 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
-import {
-  BLOCK_ID_ATTR,
-  blockIdOf,
-  createBlockIdsPlugin,
-  setBlockIdGenerator,
-  setBlockIdVisitCounter,
-} from "../editor/schema/block-ids.js";
+import { BLOCK_ID_ATTR, blockIdOf, setBlockIdGenerator } from "../editor/schema/block-ids.js";
+import { createBlockIdsPlugin, setBlockIdVisitCounter } from "../editor/schema/block-ids-plugin.js";
 
 import { createHeadlessProof } from "../lib-headless.js";
 import { test } from "./harness.js";
@@ -15,26 +10,8 @@ function assert(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-/** Paragraphs: the cheapest identified block, one text child each. */
 const BLOCKS = 10_000;
 
-/**
- * What one single-character edit of a 10,000-block document makes the plugin read.
- *
- * The head reads the changed spans and their ancestors only. The measured 5: the edited
- * paragraph in the old document, where the insertion point is a point and reaches no text
- * node, and the paragraph and its text node in the new one, as the plugin state lowers and
- * raises its counts; then that new pair again, as the pass looks there for a block to stamp.
- * The whole document is read once, at the load, and never again. The base read it on every
- * edit instead - 20,000 nodes here, every block and its text, the measured number this line
- * held before - so the measured cost of this edit no longer follows the document's size.
- *
- * A bound, where the base asserted equality: the base read a fixed whole document, so its
- * count was the document's. The head's count follows the shape of the edit - which spans a
- * step's map reports, and which ancestors they reach - so what the criterion holds the
- * plugin to is "at most the nodes of the changed spans and their ancestors". The measured
- * number travels in the failure message, so a regression says how far it went over.
- */
 const MOST_VISITS = 5;
 
 console.log("\n=== Block ids cost ===");
@@ -50,7 +27,6 @@ await test("one character into a 10,000-block document reads only what it change
   const doc = schema.nodes.doc.create(null, paragraphs);
   assert(doc.childCount === BLOCKS, `expected ${BLOCKS} blocks, built ${doc.childCount}`);
 
-  // Every block is identified, so the edit below must stamp nothing: minting is a failure.
   setBlockIdGenerator(() => {
     throw new Error("the edit stamped a block; the document was meant to be fully identified");
   });

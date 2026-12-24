@@ -6,6 +6,8 @@
 -- the merge), so it stands where the new daemon closes it: awaiting_merge, whose merged pull
 -- request the boot's sweep closes. The same for a hold taken from production_check. The move runs
 -- before the constraints are swapped, since the new lists refuse the old value.
+--
+-- It carries no way back.
 update issues set phase = 'awaiting_merge' where phase = 'production_check';
 update issues set held_from = 'awaiting_merge' where held_from = 'production_check';
 

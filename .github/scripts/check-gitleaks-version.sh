@@ -5,7 +5,7 @@
 # binary reaches: a pod's pre-push hook, `legion gh`, `legion leak-check` and the daemon itself.
 # .github/scripts/release-push.sh names the same version in the release-asset URL it fetches
 # (leak_engine_url), because the release lane may run no built binary of this repository and so
-# has to fetch a gitleaks of its own to read the same rule file with.
+# has to fetch a gitleaks of its own to read its rule file, .github/private-names.toml, with.
 #
 # If one moves and the other does not, the release lane scans with one engine and every other
 # write of this repository with another, and a line one version refuses and the other passes is
@@ -14,7 +14,8 @@
 # gitleaks_X.Y.Z_checksums.txt — together.
 #
 # Run from anywhere: .github/scripts/check-gitleaks-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_gitleaks_version, and its tests as
+# //.github/scripts:check_gitleaks_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

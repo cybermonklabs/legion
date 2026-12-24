@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"runtime"
@@ -10,23 +11,14 @@ import (
 	"weak"
 )
 
-// The leak registry answers one question this package's tests cannot otherwise ask: when the test
-// binary ends, how many of the services its tests built are still alive? A test that builds a
-// service and never shuts it down keeps that service - and every room it loaded, with that room's
-// document in memory - for the rest of the binary's run, which is the memory this check exists to
-// catch. The registry holds each service through a weak pointer, so it pins nothing itself: what
-// stays alive stays alive because a test left it so.
-
-// leakWaitBudget bounds how long the report waits for the services the tests released to be
-// collected. A service is unreachable the moment its test returns, but it is only reported as
-// collected once a GC has cleared its weak pointer, and its shutdown's goroutines may still be
-// unwinding when the last test returns.
 const leakWaitBudget = 30 * time.Second
 
-// leakWaitStep is how long the report sleeps between the pairs of collections it forces.
 const leakWaitStep = 250 * time.Millisecond
 
-// builtService is one service New built, named by the test that built it.
+const leakCheckMargin = 30 * time.Second
+
+var binaryStarted = time.Now()
+
 type builtService struct {
 	service weak.Pointer[Service]
 	test    string
@@ -37,7 +29,6 @@ var (
 	builtServices   []builtService
 )
 
-// New runs from tests that run in parallel, so the hook appends under the mutex.
 func init() { newServiceHook = recordBuiltService }
 
 func recordBuiltService(service *Service) {
@@ -47,9 +38,6 @@ func recordBuiltService(service *Service) {
 	builtServices = append(builtServices, entry)
 }
 
-// buildingTest names the nearest frame of the call to New that belongs to a test of this package:
-// the test to fix when the service it built is still alive at the end of the run. Helpers of this
-// package that build a service for a test are skipped, so the name is the test's own.
 func buildingTest() string {
 	var pcs [64]uintptr
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
@@ -67,49 +55,100 @@ func buildingTest() string {
 	}
 }
 
-// liveServices reports how many services the tests built and names the ones a weak pointer still
-// resolves, in the order they were built.
-func liveServices() (built int, live []string) {
+type liveService struct {
+	test     string
+	shutDown bool
+}
+
+func liveServices() (built int, live []liveService) {
 	builtServicesMu.Lock()
 	defer builtServicesMu.Unlock()
 	for _, entry := range builtServices {
-		if entry.service.Value() != nil {
-			live = append(live, entry.test)
+		if service := entry.service.Value(); service != nil {
+			live = append(live, liveService{test: entry.test, shutDown: service.stopping.Load()})
 		}
 	}
 	return len(builtServices), live
 }
 
-// reportLeakedServices forces collections until no service the tests built is still reachable, or
-// until the budget runs out, prints what it found to stderr, and reports whether a service is
-// still alive. It fails the run for one: TestMain (persistence_test.go) turns a true here into a
-// non-zero exit code when the tests themselves passed. A non-zero count of live services means a
-// test built a service and never shut it down, so that service, its rooms and their documents
-// stayed in memory for the rest of the binary's life; the lines after the count name the tests to
-// fix, each by a t.Cleanup that shuts the service it built down.
+func testTimeout() (time.Duration, bool) {
+	timeout := flag.Lookup("test.timeout")
+	if timeout == nil {
+		return 0, false
+	}
+	limit, ok := timeout.Value.(flag.Getter).Get().(time.Duration)
+	return limit, ok && limit > 0
+}
+
+func leakCheckDeadline(start time.Time) (time.Time, bool) {
+	limit, ok := testTimeout()
+	if !ok {
+		return time.Time{}, false
+	}
+	deadline := binaryStarted.Add(limit - leakCheckMargin)
+	if budgetEnds := start.Add(leakWaitBudget); deadline.Before(budgetEnds) {
+		deadline = budgetEnds
+	}
+	return deadline, true
+}
+
 func reportLeakedServices() bool {
 	start := time.Now()
-	deadline := start.Add(leakWaitBudget)
+	deadline, bounded := leakCheckDeadline(start)
 	var built int
-	var live []string
+	var live []liveService
+	told := false
 	for {
-		// Twice: the first collection can leave a service reachable from a finalizer it queued.
 		runtime.GC()
 		runtime.GC()
 		built, live = liveServices()
-		if len(live) == 0 || !time.Now().Before(deadline) {
+		if len(live) == 0 {
+			break
+		}
+		if neverShutDown(live) && time.Since(start) >= leakWaitBudget {
+			break
+		}
+		if !told && time.Since(start) >= leakWaitBudget {
+			told = true
+			tellWaiting(live, deadline, bounded)
+		}
+		if bounded && !time.Now().Before(deadline) {
 			break
 		}
 		time.Sleep(leakWaitStep)
 	}
 	fmt.Fprintf(os.Stderr, "docs: %d services built, %d still alive after %s\n",
 		built, len(live), time.Since(start).Round(time.Millisecond))
-	for _, test := range live {
-		fmt.Fprintf(os.Stderr, "docs: a service built by %s is still alive\n", test)
+	for _, service := range live {
+		if service.shutDown {
+			fmt.Fprintf(os.Stderr, "docs: a service built by %s was shut down and is still reachable\n", service.test)
+		} else {
+			fmt.Fprintf(os.Stderr, "docs: a service built by %s is still alive and was never shut down\n", service.test)
+		}
 	}
 	if len(live) == 0 {
 		return false
 	}
 	fmt.Fprintln(os.Stderr, "docs: a service still alive fails this run")
 	return true
+}
+
+func neverShutDown(live []liveService) bool {
+	for _, service := range live {
+		if !service.shutDown {
+			return true
+		}
+	}
+	return false
+}
+
+func tellWaiting(live []liveService, deadline time.Time, bounded bool) {
+	until := "with no end, since the binary has no -test.timeout"
+	if bounded {
+		until = "until " + deadline.Format(time.RFC3339)
+	}
+	for _, service := range live {
+		fmt.Fprintf(os.Stderr, "docs: the service built by %s was shut down and is still reachable after %s; waiting for it to be collected %s\n",
+			service.test, leakWaitBudget, until)
+	}
 }

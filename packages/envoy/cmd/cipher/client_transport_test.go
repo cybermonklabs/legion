@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/client_transport_test.go
-//
-// What a failed call whose path holds an id a person typed prints of that id, whatever wraps the
-// failure.
 package main
 
 import (
@@ -14,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// TestATypedIDIsLeftOutOfAFailedCallEvenWhereALayerWrapsIt: withoutTypedID leaves the id a person
-// typed out of the URL a failed call prints, whether the failure is err itself or a layer wraps
-// it, so the id never prints, and the result still classifies as the failure it holds
-// (errors.As, retryable). Control: the failure on its own still prints the route it was given.
 func TestATypedIDIsLeftOutOfAFailedCallEvenWhereALayerWrapsIt(t *testing.T) {
+	t.Parallel()
 	typed := "hunter2pw-" + "typedroute-" + "8a0c"
 	const base = "http://127.0.0.1:1"
 	const route = "/v1/operator/machines/(the machine id, not printed)/revoke"
