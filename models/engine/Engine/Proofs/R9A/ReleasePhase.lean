@@ -185,6 +185,7 @@ private theorem changedReleaseKeepsMode {rules : Rules} {s t : RuleRunner.State}
     expose_names
     cases e <;> try exact keepsMode
     cases move
+    case skipMovedParentReconciliation => exact (changed rfl).elim
     cases ‹TimedFleet.Step _ _ .tick _›
     exact (changed rfl).elim
   case gap =>

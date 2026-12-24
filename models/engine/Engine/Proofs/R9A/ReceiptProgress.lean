@@ -21,6 +21,7 @@ private theorem modeFromAnyIssue {rules : Rules} {s t : RuleRunner.State} {p e}
     · subst e
       have same : t.fleet = s.fleet.fleet := by
         cases move
+        case skipMovedParentReconciliation => rfl
         cases ‹TimedFleet.Step _ _ .tick _›
         rfl
       intro found
