@@ -697,6 +697,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_NEW_ISSUE_LABEL":                     {"", whyDefault},
 	"DISPATCH_NEW_ISSUE_SESSION":                   {"", whyDefault},
 	"DISPATCH_PORT":                                {"", whyDefault},
+	"DISPATCH_PRIVACY_STORES":                      {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, no caller is a privacy store, so GET /api/v2/projects/{key}/privacy-state and PUT /api/v2/projects/{key}/privacy-state/acks/{store} refuse every caller and record nothing (cmd/dispatch/settings_projects.go:12-13, internal/dispatch/api/project_privacy_state.go:51-73), in production and in the copy alike"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":          {"", whyDefault},
 	"DISPATCH_PUSH_ENDPOINT_ORIGINS":               {"", whyNewer},
 	"DISPATCH_PUSH_VAPID_KEY_FILE":                 {"", whyNewer},

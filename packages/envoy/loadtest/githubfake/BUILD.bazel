@@ -41,9 +41,9 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         ":githubfake",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",

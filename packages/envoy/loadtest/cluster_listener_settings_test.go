@@ -560,6 +560,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_SESSION_LIVE_WINDOW":             {"", whyDefault},
 	"ENVOY_SESSION_REAP_INTERVAL":           {"", whyDefault},
 	"ENVOY_SUBSCRIBE_ALL_TOPICS":            {"", whyDefault},
+	"ENVOY_TEST_HUB_RULE":                   {"", whyTest + ": only a binary built with the tag hubruletest reads it (natsversion/hubrule_testbuild.go), which only a test of natsversion builds (natsversion/BUILD.bazel), no listener image"},
 	"ENVOY_TRUSTED_PROXY_RANGES":            {"", whyDefault},
 	"ENVOY_UNPLACEABLE_RETRY_WINDOW":        {"", whyDefault},
 	"ENVOY_WEBHOOK_BODY_BUDGET":             {"", whyDefault},

@@ -375,6 +375,7 @@ var tablesOut = map[string]string{
 	"issue_task_progress_rules": schemaState("the rule and version already counted for each issue; the woken reconciliation owes another rule's stamps to task_progress_owed at boot and "+
 		"on membership changes (internal/dispatch/docs/task_progress.go)", "20261209152803_issue_task_progress_rules.up.sql"),
 	"issues":                 schemaState("authored issue records; separate fill and debt tables carry their boot projections", "0001_init.up.sql"),
+	"item_person_mentions":   schemaState("the people each comment, ask or message named, which the item's own write records in its transaction (internal/dispatch/inbox/mentions.go); nothing drains it", "20261223075556_item_person_mentions.up.sql"),
 	"kept_delivery_expiries": schemaState("delivery-expiry receipts produced by the external message transport", "20261127073000_kept_delivery_expiries.up.sql"),
 	"legion_event_parts":     schemaState("saved parts of external Legion state events consumed by the live intake", "20261118212431_legion_events.up.sql"),
 	"legion_observations":    schemaState("recorded external Legion state observations", "20261103170923_legion_state.up.sql"),
@@ -451,6 +452,8 @@ var tablesOut = map[string]string{
 	"project_access":                 schemaState("project access policy changed by access-management writes", "20261116015736_project_access.up.sql"),
 	"project_access_changes":         schemaState("access-change event history retained for readers", "20261116085957_project_access_changes.up.sql"),
 	"project_controllers":            "the session that controls each project and the revision it published, which only a write of the project's controller changes (internal/dispatch/api/project_controller.go)",
+	"project_privacy_acks":           schemaState("each privacy store's acknowledgement of a project's preparation, which only the store's own PUT writes and no loop of the server reads (internal/dispatch/api/project_privacy_state.go)", "20261223085841_project_privacy_preparations.up.sql"),
+	"project_privacy_preparations":   schemaState("each project's privacy preparation at a revision, which no code of the server writes and the privacy-state routes read (internal/dispatch/api/project_privacy_state.go)", "20261223085841_project_privacy_preparations.up.sql"),
 	"project_rank_orders":            schemaState("a project's chosen rank-order setting", "20261206233626_project_rank_orders_carry.up.sql"),
 	"project_role_holder_marks":      "the projects whose role holders an earlier release took a publication of, which no code of the server writes or reads (internal/dispatch/api/issue_role_holders.go)",
 	"projects":                       schemaState("project identities and configuration, not a finite boot work queue", "0001_init.up.sql"),

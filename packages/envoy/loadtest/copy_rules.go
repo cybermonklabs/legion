@@ -72,6 +72,26 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:       []string{"project_key"},
 		Why:           "project ACL memberships, shared once per project (probe projects add their own rows in step 6)",
 	},
+	"project_privacy_preparations": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		MetaTextCols:  []string{"state", "asked_by"},
+		PKCols:        []string{"project_key", "revision"},
+		Why: "each privacy preparation of a project at its revision (migration 20261223085841), which the " +
+			"privacy-state routes read (api/project_privacy_state.go); kept once with the projects it is " +
+			"keyed by (decision 3), as project_access is; asked_by is the login that asked",
+	},
+	"project_privacy_acks": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		MetaTextCols:  []string{"store", "held"},
+		PKCols:        []string{"project_key", "revision", "store"},
+		Why: "each privacy store's acknowledgement of a project's privacy preparation (migration " +
+			"20261223085841), keyed by that preparation; kept once with project_privacy_preparations; " +
+			"store names a store of DISPATCH_PRIVACY_STORES (cmd/dispatch/service_subjects.go) and held is held or none",
+	},
 	"core_outage_items": {
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project",
@@ -1513,6 +1533,15 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"session_id", "node_address"},
 		MetaTextCols: []string{"node_kind"},
 		PKCols:       []string{"ask_id", "session_id"},
+	},
+	"item_person_mentions": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id", "ask_id", "message_id"},
+		MetaTextCols: []string{"login", "writer"},
+		Why: "each person a comment, ask or message named (migration 20261223075556), replicated with its " +
+			"item as comment_mentions and ask_followers are; login is the named person's login and writer " +
+			"the item's writer as an actor (inbox/mentions.go), kept as the logins of user_issue_state and " +
+			"the actors of comments.author are",
 	},
 	"messages": {
 		Table:        copyRuleReplicate,
