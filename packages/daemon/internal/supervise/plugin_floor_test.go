@@ -110,7 +110,7 @@ func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
 		t.Fatalf("the claim holds %+v, want the marked task held with its floor", p)
 	}
 	if got := reads.Load(); got != 1 {
-		t.Fatalf("three sends of one floored task read the claim's install %d times, want once", got)
+		t.Errorf("three sends of one floored task read the claim's install %d times, want once", got)
 	}
 	if got := strings.Count(h.logs.String(), "the pending task needs a newer plugin than this session registered"); got != 1 {
 		t.Fatalf("the log says %d times why the task waits, want once; the log:\n%s", got, h.logs.String())
