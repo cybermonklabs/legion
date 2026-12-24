@@ -3127,10 +3127,16 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 // wraps ErrUnacknowledged once the write went out, since the stream may then hold it (sendStored).
 // A write whose answer the connection's loss took is sent once and answers
 // ErrRequestLostWithConnection, wrapped in ErrUnacknowledged. It may have landed, so the caller
-// reads the cursor back to tell (cmd/listener's roleKeepLaneCursor.confirm).
+// reads the cursor back to tell (cmd/listener's roleKeepLaneCursor.confirm). A write at expected 0
+// the stream refuses naming last sequence 0 found no message on subject that it could read, where
+// another writer's cursor is named by its own sequence, so it answers ErrUnreadableSubject
+// (ExpectedEmptyRefusal), never ErrCursorMoved.
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
 	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
 	if err != nil {
+		if expected == 0 {
+			err = ExpectedEmptyRefusal(Stream, subject, err)
+		}
 		return 0, cursorMoved(err)
 	}
 	return ack.Sequence, nil
