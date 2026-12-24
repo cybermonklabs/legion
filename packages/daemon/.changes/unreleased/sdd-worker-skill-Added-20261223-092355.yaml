@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Legion's worker image includes the `sdd` skill for architects, implementers, testers, and reviewers. Changes to that skill cut a worker release so image pins can pick them up.
+time: 2026-12-23T09:23:55Z
+custom:
+    Issue: INFRA-9577

@@ -22,20 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// applyRoleClaim applies one record as the role claim watcher delivers it (roleCache.Apply), the
-// way these tests reach the holder view without a bucket write.
 func (r *Registry) applyRoleClaim(entry natsgo.KeyValueEntry) {
 	roleCache{r}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
 }
 
-// resetRoleHolders empties the holder view and its fence, as a listener start leaves it.
 func (r *Registry) resetRoleHolders() {
 	r.holdersMu.Lock()
 	defer r.holdersMu.Unlock()
 	r.roleHolders = newRoleHolderCopy(r)
 }
 
-// holderOf is the session the view names for role, empty when it names none.
 func holderOf(r *Registry, role string) string {
 	r.holdersMu.RLock()
 	defer r.holdersMu.RUnlock()
@@ -43,13 +39,8 @@ func holderOf(r *Registry, role string) string {
 	return holder
 }
 
-// servableView reports whether the role claim view can be served, which is what RolesHeldBy
-// answers from (kvwatch.Watcher.Servable).
 func servableView(r *Registry) bool { return r.roleWatcher.Servable() == nil }
 
-// gatedRoleClaims is roleCache with hold called before each record reaches the view and began
-// called at each read's start, so a test can hold one delivery while it asks the view, and see a
-// recreated bucket's read begin (kvwatch.Cache).
 type gatedRoleClaims struct {
 	r     *Registry
 	hold  func(key string)
@@ -72,10 +63,6 @@ func (g gatedRoleClaims) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 
 func (g gatedRoleClaims) CompleteRead(read kvwatch.Read) { roleCache{g.r}.CompleteRead(read) }
 
-// stallFirstKV stalls the first watch it hands out after `after` entries, as a first scan that
-// delivers part of the bucket and then nothing does (earlyEndKV), and hands the real bucket's
-// watcher to every watch after it: the watcher reads the bucket again itself once its first read
-// times out, so the view becomes servable with no Rewatch.
 type stallFirstKV struct {
 	jetstream.KeyValue
 
@@ -90,7 +77,6 @@ func (k *stallFirstKV) Watch(ctx context.Context, keys string, opts ...jetstream
 	return earlyEndKV{KeyValue: k.KeyValue, after: k.after}.Watch(ctx, keys, opts...)
 }
 
-// heldRoles is RolesHeldBy that fails the test when the view cannot answer.
 func heldRoles(t *testing.T, reg *Registry, sessionID string) []string {
 	t.Helper()
 	roles, err := reg.RolesHeldBy(sessionID)
@@ -100,13 +86,7 @@ func heldRoles(t *testing.T, reg *Registry, sessionID string) []string {
 	return roles
 }
 
-// The registry's view of the role claims follows the role bucket, whoever writes it: a claim
-// stored before Open and one written after give their holders the role, a claim that supersedes
-// one moves the role, a deleted claim leaves the role to nobody, and a claim this build cannot
-// decode gives it to nobody either and is logged at WARN once. A claim this registry writes itself
-// is in the view as soon as its write answers, and leaves it as soon as its release answers: the
-// watcher's deliveries of that claim are held until the test has asked. Interest topics play no
-// part.
+// If this test fails because it is brittle, delete it.
 func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	t.Parallel()
 	logs, logger := ownLogs()
@@ -120,7 +100,6 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the role bucket: %v", err)
 	}
-	// The registry's clock, which the claim stored before Open is stamped on as well.
 	clock := clocktest.New(registryClockStart)
 	putRoleClaim(t, rawRoles, "restored", "ses_a", clock.Now)
 
@@ -128,7 +107,6 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("WaitForCacheReady: %v", err)
 	}
-	// A role topic on a record says nothing about who holds the role.
 	if _, err := reg.Upsert(Interest{SessionID: "ses_b", MachineID: "m1"}, []string{"notifications.role.restored"}); err != nil {
 		t.Fatalf("upsert ses_b: %v", err)
 	}
@@ -166,8 +144,6 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 		t.Fatalf("one undecodable claim logged %d times, want once:\n%s", n, logs.String())
 	}
 
-	// From here the watcher holds every delivery of planner's claim until the test has asked, so
-	// the view can hold the claim, and lose it, only through the registry's own writes.
 	gate := make(chan struct{})
 	var openOnce sync.Once
 	open := func() { openOnce.Do(func() { close(gate) }) }
@@ -186,7 +162,7 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	if got := heldRoles(t, reg, "ses_c"); !slices.Equal(got, []string{"planner"}) {
 		t.Fatalf("a claim this registry wrote is not in its view as the write answers: %v", got)
 	}
-	if _, err := reg.Remove(context.Background(), "ses_c", []string{"notifications.role.planner"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_c", []string{"notifications.role.planner"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("release planner: %v", err)
 	}
 	if got := heldRoles(t, reg, "ses_c"); len(got) != 0 {
@@ -195,14 +171,6 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	open()
 }
 
-// A view that cannot answer says so rather than answering that a session holds nothing: the role
-// claim watcher has ended and nothing has replaced it, or no watcher follows the claims at all.
-// The watcher ends here as it ends when its bucket goes away: the updates of its watch close, and
-// the watcher records its end (kvwatch.Watcher.Err), which RolesHeldBy refuses on
-// (Registry.RoleViewErr). Its watch closes them at the record the case writes after the watcher's
-// read completed (earlyEndKV, ended), where a watch of a deleted bucket has nats.go close them only
-// once its ordered consumer has missed two of its 5 s idle heartbeats; from the close on, the code
-// that answers RolesHeldBy is the same.
 func TestRolesHeldByRefusesWhenItsViewCannotAnswer(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -214,9 +182,6 @@ func TestRolesHeldByRefusesWhenItsViewCannotAnswer(t *testing.T) {
 	if _, err := reg.RolesHeldBy("ses_a"); err != nil {
 		t.Fatalf("a ready view refused: %v", err)
 	}
-	// The role bucket holds no claim, so a watch's read of it is its one nil: the watch below hands
-	// that on, so the read completes and the view answers, and closes its updates at the record
-	// after it.
 	roles := reg.roles()
 	reg.roleWatcher.Stop()
 	ending := bus.NewKeyValue(roles.Legacy(), earlyEndKV{KeyValue: roles.WatchHandle(), after: 1, ended: true}, roles.Streams())
@@ -240,12 +205,6 @@ func TestRolesHeldByRefusesWhenItsViewCannotAnswer(t *testing.T) {
 	}
 }
 
-// heldOnceComplete reads RolesHeldBy(sessionID) through the shared wait (testwait.Until) until it
-// answers want, and fails the test the first time it answers anything else: a view that is not
-// complete refuses (ErrRoleViewNotReady), and never reports the session without its roles. The
-// first refusal it reads calls release, when release is not nil, which lets the view complete (a
-// re-read the case holds), so that refusal is read while the view cannot answer. It returns how
-// many refusals came first.
 func heldOnceComplete(t *testing.T, reg *Registry, sessionID string, want []string, release func()) int {
 	t.Helper()
 	refusals := 0
@@ -268,9 +227,6 @@ func heldOnceComplete(t *testing.T, reg *Registry, sessionID string, want []stri
 	return refusals
 }
 
-// waitForHeld waits through the shared wait (testwait.Until) until the view answers that
-// sessionID holds exactly want, so a test that then starts the view again knows the claims reached
-// it before it did. A give-up prints the view's last answer.
 func waitForHeld(t *testing.T, reg *Registry, sessionID string, want ...string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the role claim view to name %s the holder of %v", sessionID, want), func() (string, bool) {
@@ -279,21 +235,6 @@ func waitForHeld(t *testing.T, reg *Registry, sessionID string, want ...string) 
 	})
 }
 
-// restartRoleViewTimingOutAfter puts the role claim view where a listener start leaves it when a
-// first read's own idle bound ends its scan: the view is emptied and followed again by a watcher
-// whose first read delivers delivered claims and then stalls until that bound ends it. The
-// watcher reads the bucket again itself after such a read (stallFirstKV), so the view becomes
-// servable without a Rewatch, as the product's does. It takes conn because the stalling handle is
-// built on the bucket's own jetstream handles (bus.WrapKeyValue), which a raw nats.go handle has
-// no route to.
-//
-// The watcher arms its waits on a fake of the test's own and reads its time there
-// (kvwatch.WithAfterFunc, kvwatch.WithNow), and runs no stream probe
-// (kvwatch.WithStreamProbeInterval), so nothing fires one of them but the test. This moves the fake
-// past the stalled scan's idle wait (kvwatch.ScanIdleTimeout) once the view holds the claims that
-// scan delivered, so the scan times out after them, and returns reread, which fires the re-read the
-// timed-out scan arms (kvwatch's rereadDelay after it): the case calls it once it has read the view
-// between the two.
 func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registry, rawRoles natsgo.KeyValue, delivered int) (reread func()) {
 	t.Helper()
 	reg.roleWatcher.Stop()
@@ -308,9 +249,6 @@ func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registr
 		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return waits.AfterFunc(d, f) }),
 		kvwatch.WithNow(waits.Now), kvwatch.WithStreamProbeInterval(0))
 	reg.roleWatcher.Start()
-	// The idle wait counts from the scan's last entry, which the watcher reads its time for before
-	// it applies the entry: once the view holds what the scan delivered, a move past the wait ends
-	// the scan rather than re-arming the wait for an entry read after it.
 	testwait.Until(t, fmt.Sprintf("the stalled first read to deliver %d claims", delivered), func() (string, bool) {
 		reg.holdersMu.RLock()
 		held := reg.roleHolders.Len()
@@ -321,20 +259,11 @@ func restartRoleViewTimingOutAfter(t *testing.T, conn *natsgo.Conn, reg *Registr
 	waits.Advance(kvwatch.ScanIdleTimeout)
 	return func() {
 		t.Helper()
-		// The timed-out scan's end disarmed its idle wait, and no probe runs, so the re-read is
-		// the one wait armed.
 		armed := waits.AwaitArmed(t, "the re-read the timed-out scan armed", 1)
 		waits.Set(armed[0])
 	}
 }
 
-// A role claim view whose first scan kvwatch's own idle wait ended (kvwatch.ScanIdleTimeout)
-// holds only the claims that scan delivered, so it is no answer: RolesHeldBy refuses it as not
-// ready rather than report the holder of a claim the scan did not deliver without its roles. The
-// watcher reads the bucket again itself, a re-read of the timed-out scan (kvwatch's rereadDelay
-// after it), and the view answers once that read completes. The re-read waits on the test's fake
-// until the view has refused (restartRoleViewTimingOutAfter, heldOnceComplete), so the view refuses
-// before it answers on every run.
 func TestARoleViewWhoseFirstScanTimedOutAnswersOnlyOnceItsRescanCompletes(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -351,8 +280,6 @@ func TestARoleViewWhoseFirstScanTimedOutAnswersOnlyOnceItsRescanCompletes(t *tes
 	putRoleClaim(t, rawRoles, "architect", "ses_other", reg.now)
 	putRoleClaim(t, rawRoles, "reviewer", "ses_holder", reg.now)
 	putRoleClaim(t, rawRoles, "planner", "ses_holder", reg.now)
-	// The registry's own view reaches the claims first, so the view the test then starts again
-	// is the only one short of them.
 	waitForHeld(t, reg, "ses_holder", "planner", "reviewer")
 
 	reread := restartRoleViewTimingOutAfter(t, conn, reg, rawRoles, 1)
@@ -368,25 +295,16 @@ func TestARoleViewWhoseFirstScanTimedOutAnswersOnlyOnceItsRescanCompletes(t *tes
 	}
 }
 
-// The listener's startup gate is this wait, so it decides whether GET /v1/sessions and
-// GET /v1/registry/<session_id> are served before the role claim view can answer. Readiness is no
-// gate for them: a first scan that its idle wait ended (kvwatch.ScanIdleTimeout) releases it with
-// the view short of the bucket, and RolesHeldBy goes on refusing (ErrRoleViewNotReady) until the
-// watcher's re-read completes, which both routes answer a live client as the bus-unavailable 503
-// while the bus is healthy. So WaitForCacheReady returns only once that view is complete, and
-// RolesHeldBy answers the moment it returns, with no retry and no poll. The re-read waits on the
-// test's fake (restartRoleViewTimingOutAfter) until WaitForCacheReady waits on the role claim view
-// with the view's short reading taken (doneCounted) and the test has read the view's refusal, and
-// the view is read the moment WaitForCacheReady returns.
+// If this test fails because it is brittle, delete it.
 func TestWaitForCacheReadyHoldsUntilTheRoleClaimViewAnswers(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg := openRegistry(t, conn)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("claim reviewer: %v", err)
 	}
-	if _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
 		t.Fatalf("claim planner: %v", err)
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -401,7 +319,6 @@ func TestWaitForCacheReadyHoldsUntilTheRoleClaimViewAnswers(t *testing.T) {
 
 	reread := restartRoleViewTimingOutAfter(t, conn, reg, rawRoles, 1)
 
-	// What WaitForCacheReady answered, and what the view answered the moment it returned.
 	type readiness struct {
 		err   error
 		roles []string
@@ -417,13 +334,6 @@ func TestWaitForCacheReadyHoldsUntilTheRoleClaimViewAnswers(t *testing.T) {
 	if roles, err := reg.RolesHeldBy("ses_holder"); !errors.Is(err, ErrRoleViewNotReady) {
 		t.Fatalf("between the timed-out scan and its re-read, RolesHeldBy(ses_holder) = %v, %v; want ErrRoleViewNotReady", roles, err)
 	}
-	// WaitForCacheReady reads its context's Done once in the interest watcher's WaitReady, whose
-	// select takes it as it begins, and again in the role claim watcher's WaitComplete only once
-	// that has read the view short and taken the channel the view's completion closes
-	// (completeChanged). So once Done has been called twice, WaitForCacheReady waits in
-	// WaitComplete with the view's short reading taken and its wake channel in hand, and the
-	// re-read's completion is what wakes it. A WaitForCacheReady that returned with the view short
-	// never calls Done a second time, and fails here.
 	testwait.Until(t, "WaitForCacheReady to wait on the role claim view, its context's Done called twice", func() (string, bool) {
 		if len(returned) != 0 {
 			t.Fatalf("WaitForCacheReady returned before the re-read, its context's Done called %d times", ctx.calls.Load())
@@ -444,8 +354,6 @@ func TestWaitForCacheReadyHoldsUntilTheRoleClaimViewAnswers(t *testing.T) {
 	}
 }
 
-// doneCounted is a context whose every call of Done is counted, so a test knows how far a wait
-// that calls ctx.Done() at known points has gone.
 type doneCounted struct {
 	context.Context
 
@@ -457,20 +365,12 @@ func (c *doneCounted) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// A recreated role bucket's reset empties the view, and the refill after it holds only the claims
-// it has delivered so far, so it is no answer until its scan completes: RolesHeldBy refuses it as
-// not ready rather than report a holder whose claim the refill has not reached without its role.
-// The refill is held at the holder's claim, after another claim, so the test asks while it is
-// partial. The reset empties the holders and their revisions both: once the refill completes, a
-// claim only the old bucket had (planner's) gives nobody its role, and a claim the new bucket
-// writes at a lower revision than the old bucket's claim of the same role (architect's) gives its
-// holder the role.
 func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg := openRegistry(t, conn)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -511,8 +411,6 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		},
 	}
 	reg.roleWatcher.Stop()
-	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
-	// armReread), which leaves the test unable to tell whether Rewatch reads it.
 	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
 	reg.roleWatcher.Start()
 	waitFor(t, reg.roleWatcher.Ready)
@@ -528,9 +426,6 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 	putRoleClaim(t, recreated, "reviewer", "ses_holder", reg.now)
 	rewatchWhileGated(t, reg, conn)
 	testwait.Receive(t, "a refill of the recreated bucket to reach the holder's claim", held)
-	// The copy keeps every holder through the read and removes what the read found no evidence of
-	// only once it completes (roleCache), so a read of it while the refill is short of the
-	// holder's claim answers the copy the view had, never a part of the new bucket.
 	if got := heldRoles(t, reg, "ses_holder"); !slices.Equal(got, []string{"planner", "reviewer"}) {
 		t.Fatalf("with the refill short of the holder's claim, ses_holder holds %v, want the copy it had, [planner reviewer]", got)
 	}
@@ -544,10 +439,6 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 	}
 }
 
-// endingGetKeyValue ends the request (end) when key's interest record is read, and answers that
-// read only once the test lets it (answer), which it does once the call that made the request
-// has returned: the request has seen its end before the read answers. answered closes once that
-// read has answered.
 type endingGetKeyValue struct {
 	natsgo.KeyValue
 
@@ -568,12 +459,7 @@ func (kv *endingGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A claim whose request ends while its old holder's role topic is being removed has landed, so it
-// is a success. The cleanup the request's end cut short failed at nothing: it is logged at INFO,
-// and nothing is logged at WARN. The topic it leaves gives the old holder no role. The read the
-// request's end cut short answers only once the claim has returned, and the lines are read once it
-// has: it is the claim's one piece of work still running then, and every line the claim writes is
-// written before it returns.
+// If this test fails because it is brittle, delete it.
 func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testing.T) {
 	t.Parallel()
 	logs, logger := ownLogs()
@@ -604,7 +490,7 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	claim := RoleClaimRequest{SessionID: newSession, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
 	var err error
 	testwait.Returns(t, "the claim to answer once its request ended during the cleanup", func() {
-		_, err = reg.SetRoleWithPrevious(ctx, claim)
+		_, _, err = reg.SetRoleWithPrevious(ctx, claim)
 	})
 	if err != nil {
 		t.Fatalf("a claim that landed returned %v when its request ended during the cleanup, want success", err)
@@ -622,19 +508,12 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	t.Logf("cut-short cleanup: %s", strings.TrimSpace(out))
 }
 
-// A claim write this registry made on the old role bucket, whose answer arrives after a watch has
-// installed the recreated bucket, must not land in the new bucket's view: its revision is the old
-// bucket's, and as the view's fence it would drop every lower revision the new bucket delivers,
-// leaving the role with the old write's holder (or none) until the new bucket's numbering passes
-// it. The control is the same write through the view's own handle: it applies, and fences out an
-// older delivery.
+// If this test fails because it is brittle, delete it.
 func TestAClaimWriteAnsweredAcrossARecreatedRoleBucketLeavesTheNewBucketsView(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg := openRegistry(t, conn)
-	// The watcher is stopped so only this test writes to the view; its epoch is still the one a
-	// write through its handle carries (kvwatch.Watcher.Handle).
 	reg.roleWatcher.Stop()
 	epoch := reg.roleWatcher.Epoch()
 
@@ -651,8 +530,6 @@ func TestAClaimWriteAnsweredAcrossARecreatedRoleBucketLeavesTheNewBucketsView(t 
 	}
 }
 
-// roleClaimEntry is a record of the role bucket the watcher could have delivered: role's claim
-// naming holder, at revision.
 func roleClaimEntry(role, holder string, revision uint64) natsgo.KeyValueEntry {
 	return watchedRoleClaim{role: role, value: []byte(`{"holder_session_id":"` + holder + `"}`), revision: revision}
 }

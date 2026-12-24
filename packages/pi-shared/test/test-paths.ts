@@ -1,19 +1,3 @@
-// What a test does with a temporary path whose name holds a character some tool cannot take: a
-// space, a `'`, a `?` or a `\` in TMPDIR, as in a TMPDIR under a directory named `tmp with space`,
-// `tmp-sq'x`, `tmp-q?x` or `tmp-back\slash`.
-//
-// A shell takes any path as one single-quoted word (`shellQuote`). Two kinds of path cannot be
-// fixed that way, and are made under a base whose path holds none of the characters instead:
-//
-//   - a path Bun loads a module from. Bun, which Oh My Pi runs on, loads no module from a path that
-//     holds a '?', in any form (`bun <dir>/tmp-q?x/m.js` answers "Module not found"), and reads a
-//     `\` as a separator. So Oh My Pi's HOME, whose natives it loads, an extension file, a plugin's
-//     dist and a fake whose shebang is bun hold none of MODULE_PATH_REFUSES: under `ompScratch`
-//     here, or under @legion/test-fixtures' `bunModuleRoot`;
-//   - a path a test keeps as one unquoted word, where quoting it would change what is tested: a
-//     command line whose form a parser under test reads (score.ts's skill reads). Those hold none
-//     of UNQUOTED_WORD_REFUSES, which refuses a `\` as well: in an unquoted word the shell reads a
-//     `\` as an escape.
 import { mkdirSync, mkdtempSync, rmdirSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -23,22 +7,12 @@ import {
   packageCache,
 } from "@legion/test-fixtures/bun-module-root";
 
-/** `value` as one single-quoted shell word: each `'` closed, escaped and opened again. */
 export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** What a path kept as one unquoted word must not hold: a blank, which splits it, a `'`, which
- * opens a quote, a `?`, which globs, and a `\`, which the shell reads as an escape. The `?` and the
- * `\` are MODULE_PATH_REFUSES too, so Bun loads a module from such a path as well. */
 export const UNQUOTED_WORD_REFUSES = /[ '?\\]/g;
 
-/**
- * A fresh directory, made now with `prefix`, whose path holds no character `refuses` matches:
- * under the first of `bases` that holds none and takes a directory (each but os.tmpdir() is made
- * when it is missing). With none, it throws naming what each base answered; it never skips. The
- * caller removes the directory.
- */
 function scratchWithout(refuses: RegExp, bases: readonly string[], prefix: string): string {
   const answers: string[] = [];
   for (const base of new Set(bases)) {
@@ -62,20 +36,12 @@ function scratchWithout(refuses: RegExp, bases: readonly string[], prefix: strin
   );
 }
 
-/** The base `scratchWithout` would make its directory under, found by making one there and
- * removing it at once: the `root` a @legion/test-fixtures `temporaryDirectories` maker takes. */
 export function baseWithout(refuses: RegExp, bases: readonly string[]): string {
   const probe = scratchWithout(refuses, bases, "probe-");
   rmdirSync(probe);
   return path.dirname(probe);
 }
 
-/**
- * `scratchWithout` for a root the real Oh My Pi is handed (its HOME, a plugin root, an extension
- * file): os.tmpdir() when it holds no '?' or '\', which Bun reads as a separator, else its closest
- * ancestor that holds neither, which is most often on its filesystem, else this package's
- * `.cache/test-omp`, else /tmp.
- */
 export function ompScratch(prefix: string): string {
   const cache = packageCache(import.meta.dir, "test-omp");
   const first = [os.tmpdir(), ...cleanAncestor(os.tmpdir(), MODULE_PATH_REFUSES)];

@@ -11,22 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// heldRoomIdleTimeout is how long a room stays resident once idle on a service whose rooms a test
-// holds (holdRoomsResident): far above any test's run.
 const heldRoomIdleTimeout = time.Hour
 
-// holdRoomsResident keeps every room of service resident for the test's run, however slowly the
-// machine runs it. A test that reads or writes a room's document directly - a roomPeer applies its
-// updates to it, never through a ygo connection or Server.Apply - leaves ygo nothing that marks the
-// room in use, so ygo's idle sweep counts the room idle from its load and retires it after
-// roomIdleTimeout, a minute, while the test still holds its document. A loaded runner outlasts
-// that minute, and the room is then gone under the test: Server.GetDoc answers nil. ygo's sweeper
-// starts with the first room the service loads and reads the timeout on every pass from then on,
-// so the hold must come before any room loads, and it refuses a service that already holds one.
-// The hold is a window and not a clock the test moves, because ygo's sweep reads the wall clock
-// inside ygo (provider/websocket/idle_sweep.go, sweepIdleRooms), which no clock of the test
-// reaches; and an hour lengthens the window, so it never shortens the sweep's interval.
-// newRoomPeer refuses a service that is not held.
 func holdRoomsResident(t *testing.T, service *Service) {
 	t.Helper()
 	if rooms := service.srv.Rooms(); len(rooms) > 0 {
@@ -36,31 +22,16 @@ func holdRoomsResident(t *testing.T, service *Service) {
 	service.srv.RoomIdleTimeout = heldRoomIdleTimeout
 }
 
-// roomPeer is a browser's editor on a room: its own copy of the document, synced from the room
-// once, which sends the room the update each edit it makes leaves, as one of the room's connected
-// peers, and takes in what another wrote when the room broadcasts it (sync). It can hold an edit
-// back before it sends it (edit, flush), so two peers can edit one state concurrently and the room
-// merge both. Both the typing script (TestRenderReuseABrowserTypingScript) and the edit storm
-// (TestRenderReuseARandomisedEditStorm) drive their peers through it, so a fix to the peer's
-// protocol reaches both.
 type roomPeer struct {
 	t          *testing.T
 	service    *Service
 	artifactID string
 	doc        *crdt.Doc
 	fragment   *crdt.YXmlFragment
-	// pending is the state vector the peer's unsent edits started from, nil with none.
-	pending crdt.StateVector
-	// sent is every update the room has been sent, by its bytes, shared by the peers of one room:
-	// a delete set names the client whose structs it deletes, not the peer that deleted them, so
-	// two peers deleting one range encode the same bytes.
-	sent map[string]bool
+	pending    crdt.StateVector
+	sent       map[string]bool
 }
 
-// newRoomPeer connects a peer on conn to the room of artifactID, as actor, with its own copy of
-// the room's document. sent is the record of the updates the room has already been sent, shared
-// by the room's peers; a caller with one peer passes nil for a record of its own. The service's
-// rooms must be held resident (holdRoomsResident), or the room can idle out under the peer.
 func newRoomPeer(t *testing.T, service *Service, artifactID string, conn uint64, actor model.Actor, sent map[string]bool) *roomPeer {
 	t.Helper()
 	if timeout := service.srv.RoomIdleTimeout; timeout < heldRoomIdleTimeout {
@@ -82,7 +53,6 @@ func newRoomPeer(t *testing.T, service *Service, artifactID string, conn uint64,
 	return p
 }
 
-// sync takes in what the room holds that the peer's document does not.
 func (p *roomPeer) sync() {
 	p.t.Helper()
 	if err := crdt.ApplyUpdateV1(p.doc, crdt.EncodeStateAsUpdateV1(p.room(), p.doc.StateVector()), nil); err != nil {
@@ -90,8 +60,6 @@ func (p *roomPeer) sync() {
 	}
 }
 
-// room is the room's document. The service no longer holding the room fails the test by name:
-// a nil document would panic in ygo and end the test binary, every other test's result with it.
 func (p *roomPeer) room() *crdt.Doc {
 	p.t.Helper()
 	room := p.service.srv.GetDoc(p.artifactID)
@@ -102,7 +70,6 @@ func (p *roomPeer) room() *crdt.Doc {
 	return room
 }
 
-// edit makes edit in the peer's own document, in one transaction, without sending it.
 func (p *roomPeer) edit(edit func(txn *crdt.Transaction)) {
 	p.t.Helper()
 	if p.pending == nil {
@@ -111,11 +78,6 @@ func (p *roomPeer) edit(edit func(txn *crdt.Transaction)) {
 	p.doc.Transact(edit)
 }
 
-// flush sends the room every edit the peer has held back, as one update, unless the peer has sent
-// those very bytes before: an edit that creates no struct and only deletes again what the peer has
-// already deleted encodes to the update it sent then, and applying one twice moves the room
-// nowhere, while the room would log and classify a second commit for it, which a shadow reads as
-// two classes of one update.
 func (p *roomPeer) flush() {
 	p.t.Helper()
 	if p.pending == nil {
@@ -134,17 +96,12 @@ func (p *roomPeer) flush() {
 	}
 }
 
-// send is edit then flush: the peer's usual keystroke, which the room commits in one transaction
-// of its own.
 func (p *roomPeer) send(edit func(txn *crdt.Transaction)) {
 	p.t.Helper()
 	p.edit(edit)
 	p.flush()
 }
 
-// editTree sends the room edit of the peer's tree, written as pmdoc.Update writes a tree, with
-// every block the edit left without one stamped with a block id as the browser editor stamps one.
-// An edit that answers no tree sends nothing.
 func (p *roomPeer) editTree(edit func(*pmdoc.Node) *pmdoc.Node) {
 	p.t.Helper()
 	tree, err := treeOf(p.doc)
@@ -163,15 +120,11 @@ func (p *roomPeer) editTree(edit func(*pmdoc.Node) *pmdoc.Node) {
 	}
 }
 
-// text is the text node of the peer's document whose text starts with prefix, wherever it stands.
 func (p *roomPeer) text(prefix string) *crdt.YXmlText {
 	p.t.Helper()
 	return xmlTextWithPrefix(p.t, p.fragment, prefix)
 }
 
-// xmlTextWithPrefix is the text node under fragment whose text starts with prefix, wherever it
-// stands. It finds in any document's fragment: a peer's (roomPeer.text), a room's (roomText) or
-// a copy of one.
 func xmlTextWithPrefix(t *testing.T, fragment *crdt.YXmlFragment, prefix string) *crdt.YXmlText {
 	t.Helper()
 	var find func(parent *crdt.YXmlFragment) *crdt.YXmlText
@@ -197,16 +150,10 @@ func xmlTextWithPrefix(t *testing.T, fragment *crdt.YXmlFragment, prefix string)
 	return text
 }
 
-// texts is every text node under the peer's document fragment, in document order.
 func (p *roomPeer) texts() []*crdt.YXmlText { return textsUnder(p.fragment, false) }
 
-// markableTexts is every text node under the peer's document fragment that a mark may cover: the
-// schema carries no mark inside a code block.
 func (p *roomPeer) markableTexts() []*crdt.YXmlText { return textsUnder(p.fragment, true) }
 
-// textsUnder is every text node under fragment, in document order. markable leaves out the text
-// of a code block, which the schema carries no mark in. It walks any document's fragment: a
-// peer's, a room's, or a replay copy's (shadowHoldsTheRoom).
 func textsUnder(fragment *crdt.YXmlFragment, markable bool) []*crdt.YXmlText {
 	var found []*crdt.YXmlText
 	var walk func(parent *crdt.YXmlFragment)

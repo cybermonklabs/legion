@@ -10,7 +10,7 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - A route is a file of its own (`packages/envoy/ARCHITECTURE.md`, "The Dispatch server").
   A branch made before routes moved into files adopts the layout with `go run ./cmd/dispatch-route-adopt -C <that worktree>`, run from `packages/envoy` of a checkout that holds the command, on a clean tree:
-  it makes the merge of main itself (`origin/main`, or `main@origin` under jj, unless it is given a revision), and refuses a tree that is mid-merge, naming the commands that return it (`git merge --abort`;
+  it merges origin's `main` branch unless given a revision, and refuses a tree that is mid-merge, naming the commands that return it (`git merge --abort`;
   under jj `jj abandon @`, then `jj edit` of the merge's first parent, or `jj new` on it where it holds work), and refuses a tree that has changes, saying to commit them or stash them with `git stash -u` under git, or to describe them and run `jj new` under jj.
   Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 

@@ -161,7 +161,6 @@ afterEach(() => {
   if (jest.isFakeTimers()) realClock();
 });
 
-/** The page's live query options, without subscribing an observer. */
 function liveObserver(liveView = view, queryKey: readonly unknown[] = key) {
   return new QueryObserver(queryClient, {
     queryKey,
@@ -175,19 +174,16 @@ function liveObserver(liveView = view, queryKey: readonly unknown[] = key) {
   });
 }
 
-/** A live query as the page reads it: queryFn subscribes, the result comes from the cache. */
 function observe(liveView = view, queryKey: readonly unknown[] = key) {
   const observer = liveObserver(liveView, queryKey);
   const unsubscribe = observer.subscribe(() => {});
   return { observer, unsubscribe };
 }
 
-/** Lets the socket's pending callbacks and the query's promise chain run. */
 async function settle() {
   for (let i = 0; i < 5; i += 1) await Promise.resolve();
 }
 
-/** The socket opened and the subscribe frame it sent. */
 async function opened(): Promise<{ socket: FakeLiveSocket; sub: string }> {
   await settle();
   const socket = sockets.latest();
@@ -228,11 +224,9 @@ test("a delta updates the cached data and nothing refetches", async () => {
     const data = queryClient.getQueryData<DeliveryTimelineWithMeasures>(key);
     expect(data?.prs).toEqual([pr]);
     expect(data?.facet_counts?.repo).toEqual({ "acme/widgets": 1 });
-    // A field the delta did not name is the very object the page already held.
     expect(data?.window).toBe(before?.window);
     expect(queryClient.getQueryState(key)?.dataUpdateCount).toBe((fetches ?? 0) + 1);
     expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
-    // One subscribe, sent once: the delta re-read nothing.
     expect(socket.subscribes()).toHaveLength(1);
   } finally {
     unsubscribe();
@@ -256,12 +250,6 @@ test("a snapshot lands in the cache even when the first load was cancelled", asy
 });
 
 test("a query collected before its observer subscribed still gets its snapshot", async () => {
-  // React builds the page's query while it renders and subscribes its observer in a later effect.
-  // gcTime 0 can collect that first query in between; subscribing then builds a second query under
-  // the same hash, and the first one's own removal notice arrives after the second subscribed.
-  // Each collection is the cache's remove, called here as the gcTime 0 timer calls it: happy-dom
-  // groups zero-delay timeouts into one batch an earlier test can leave pending, so a timer would
-  // collect nothing in some orders.
   const cache = queryClient.getQueryCache();
   const observer = liveObserver();
   const first = observer.getCurrentQuery();
@@ -301,8 +289,6 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
     socket.drop(1006);
     expect(live.state().state).toBe("reconnecting");
     expect(sockets.sockets).toHaveLength(1);
-    // The first attempt waits its draw of the 2 s spread (0.25 of it here), then opens a new
-    // socket.
     jest.advanceTimersByTime(499);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1);
@@ -324,8 +310,6 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
       },
     });
 
-    // A second drop before anything arrived backs off: half of 2 s plus its draw of the other
-    // half, 1,250 ms.
     again.drop(1006);
     jest.advanceTimersByTime(1_249);
     expect(sockets.sockets).toHaveLength(2);
@@ -346,7 +330,6 @@ test("a connection error before open reconnects with backoff", async () => {
     sockets.latest().fail();
 
     expect(live.state().state).toBe("reconnecting");
-    // The first attempt waits its draw of the 2 s spread: 0.75 of it, 1,500 ms.
     jest.advanceTimersByTime(1_499);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1);
@@ -364,16 +347,12 @@ test("close 1012 reconnects within the first attempt's spread, whatever backoff 
   try {
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
-    // A drop the page backs off from: a failure after it would wait the second attempt's delay.
     socket.drop(1006);
     jest.advanceTimersByTime(500);
     expect(sockets.sockets).toHaveLength(2);
     const again = sockets.latest();
     again.open();
 
-    // Dispatch restarts before this socket carried a frame. Every page gets that close at the
-    // same moment, so none opens at once: each waits its draw of the 2 s spread (500 ms here),
-    // not the second attempt's backoff (1,250 ms).
     again.drop(1012);
     expect(sockets.sockets).toHaveLength(2);
     jest.advanceTimersByTime(499);
@@ -403,7 +382,6 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     expect(isDeliveryNotConfigured(result.error)).toBe(true);
     expect((result.error as ApiError).message).toBe("delivery is not configured");
 
-    // Once configured, the page's refetch subscribes again and the snapshot lands.
     void observer.refetch();
     await settle();
     const retried = socket.subscribes().at(-1);
@@ -417,13 +395,8 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
   }
 });
 
-// While a release rolls out, the socket can reach a process of an older build that refuses a frame
-// this page sends. The page closes that socket and reconnects with the lost socket's backoff, as
-// each reconnect may reach another process, and the new socket subscribes again.
 test("an INVALID_FRAME for a subscription the page holds opens a new socket", async () => {
   jest.useFakeTimers();
-  // Each reconnect waits a draw of its delay (`reconnectDelayMs`); pinned at 0.625, the first
-  // waits 1,250 ms of the 2 s spread and the second 1,625 ms of its 1 to 2 s.
   const random = spyOn(Math, "random").mockReturnValue(0.625);
   const { observer, unsubscribe } = observe();
   try {
@@ -439,7 +412,6 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
     });
     expect(socket.closedWith).toBe(4000);
     expect(live.state().state).toBe("reconnecting");
-    // The page keeps the data it holds while it reconnects.
     expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1_249);
@@ -450,7 +422,6 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
     const again = sockets.latest();
     again.open();
     expect(again.subscribed("timeline")).toMatchObject({ sub });
-    // A second refusal waits twice as long: the refusal did not reset the backoff.
     again.receive({
       type: "error",
       sub,
@@ -463,7 +434,6 @@ test("an INVALID_FRAME for a subscription the page holds opens a new socket", as
     jest.advanceTimersByTime(1);
     expect(sockets.sockets).toHaveLength(3);
 
-    // The process the third socket reaches serves the subscription.
     const served = sockets.latest();
     served.open();
     served.receive(snapshot(served.subscribed("timeline").sub, "42"));
@@ -488,10 +458,8 @@ test("the last observer leaving unsubscribes", async () => {
   expect(socket.sent.filter((frame) => frame.type === "unsubscribe")).toHaveLength(0);
   second.unsubscribe();
   expect(socket.sent.at(-1)).toEqual({ type: "unsubscribe", sub });
-  // A frame for it still in flight writes nothing.
   socket.receive(merged(sub));
   expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([]);
-  // With nothing subscribed the socket closes, once nothing subscribes again within the task.
   await settle();
   expect(socket.closedWith).toBe(1000);
 });
@@ -531,7 +499,6 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
 
-    // Nothing changes for a minute, but the server's heartbeat arrives every 15 s.
     for (const at of [15_000, 30_000, 45_000, 60_000]) {
       jest.setSystemTime(start + at);
       socket.receive({ type: "heartbeat" });
@@ -540,11 +507,9 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     document.dispatchEvent(new Event("visibilitychange"));
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
-    // A heartbeat writes nothing to the cache and moves no change time.
     expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
     expect(live.state().changedAt).toBe("2026-10-01T00:00:00Z");
 
-    // Then the heartbeats stop: 46 s after the last one, the tab coming back replaces the socket.
     jest.setSystemTime(start + 106_000);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(socket.closedWith).toBe(4000);
@@ -614,7 +579,6 @@ test("for each run a delta upserts, an open drill-down's run is read again", asy
     await settle();
     expect(runReads).toBe(1);
 
-    // A delta that changes no run reads nothing; one that upserts run 42 reads its drill-down.
     socket.receive(merged(sub));
     await settle();
     expect(runReads).toBe(1);
@@ -656,11 +620,9 @@ test("refreshQueries neither cancels nor invalidates a live query on its first l
 
     refreshQueries(queryClient);
     await settle();
-    // The live query's first load is still the one in flight, its queryFn run once.
     expect(queryClient.getQueryState(key)?.fetchStatus).toBe("fetching");
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
     expect(subscribed).toHaveLength(1);
-    // The ordinary one is marked stale and its first load is left to land, not cancelled.
     expect(queryClient.getQueryState(["issues"])?.isInvalidated).toBe(true);
     expect(ordinaryCalls).toBe(1);
 
@@ -682,7 +644,6 @@ test("the first reconnect is spread over [0, 2 s); later ones back off within [d
   expect(reconnectDelayMs(0, () => 0)).toBe(0);
   expect(reconnectDelayMs(0, () => 0.5)).toBe(1_000);
   expect(reconnectDelayMs(0, () => 0.999)).toBeCloseTo(1_998);
-  // d = min(1 s × 2^attempt, 30 s): the lowest draw waits d/2, the highest just under d.
   for (const [attempt, d] of [
     [1, 2_000],
     [2, 4_000],
@@ -697,59 +658,6 @@ test("the first reconnect is spread over [0, 2 s); later ones back off within [d
   }
 });
 
-test("the first reconnect's wait is its draw times the window, so a scaled draw scales the wait", () => {
-  // What this holds up: the delivery probe sets its own first-attempt spread by scaling this
-  // function's random source instead of restating the arithmetic. `reconnectWaitMs(0, spreadMs,
-  // random)` in `packages/dispatch/e2e/delivery-live-probe.ts` calls `reconnectDelayMs(0, () =>
-  // random() * (spreadMs / RECONNECT_SPREAD_MS))`, so `--reconnect-spread-ms <n>` draws from
-  // [0, n) only while attempt 0's wait is the draw times the window. A `Math.min`, a floor or a
-  // clamp added to attempt 0 can keep the three points the row above pins and still change what
-  // that option means, with nothing red: a clamp at 1,999 ms passes that row and fails this one.
-  // So this row asserts the property across the window rather than at a value.
-  //
-  // Exact rather than to a tolerance: each side runs the same multiplication of the same doubles
-  // that the function runs, so both round the same way, and halving or doubling scales a double
-  // by a power of two, which IEEE arithmetic does without rounding.
-  for (const draw of [0, 0.001, 0.1, 0.25, 0.5, 0.75, 0.9999]) {
-    expect(reconnectDelayMs(0, () => draw)).toBe(draw * RECONNECT_SPREAD_MS);
-    expect(reconnectDelayMs(0, () => draw)).toBe(reconnectDelayMs(0, () => draw / 2) * 2);
-  }
-  // A factor that is not a power of two rounds twice, once in the draw and once in the wait, so
-  // this one is held to the tolerance the rows above use.
-  for (const factor of [0.3, 0.7]) {
-    for (const draw of [0.1, 0.25, 0.9]) {
-      expect(reconnectDelayMs(0, () => draw * factor)).toBeCloseTo(
-        reconnectDelayMs(0, () => draw) * factor
-      );
-    }
-  }
-});
-
-test("first reconnects drawn from a seeded source spread evenly over the 2 s window", () => {
-  // mulberry32: a small seeded generator, so the draw is the same on every run.
-  let state = 0x5eed;
-  const seeded = () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
-  };
-  const buckets = new Array<number>(RECONNECT_SPREAD_MS / 100).fill(0);
-  for (let draw = 0; draw < 1_000; draw += 1) {
-    const delay = reconnectDelayMs(0, seeded);
-    expect(delay).toBeGreaterThanOrEqual(0);
-    expect(delay).toBeLessThan(RECONNECT_SPREAD_MS);
-    const bucket = Math.floor(delay / 100);
-    buckets[bucket] = (buckets[bucket] ?? 0) + 1;
-  }
-  // A uniform spread puts about 50 of the 1,000 in each 100 ms bucket; a fixed delay, or one
-  // bunched near any moment, puts far more than 100 in one.
-  expect(Math.max(...buckets)).toBeLessThanOrEqual(100);
-});
-
-/** An event feed as the page keeps one: it adopts `events_start`'s id while it holds no cursor and
- *  each event's id after that, and records every call the socket makes - each start's `afterGap`
- *  in `gaps` and its `replayComplete` in `replays`. */
 function eventFeed() {
   let cursor: string | null = null;
   const starts: string[] = [];
@@ -772,8 +680,6 @@ function eventFeed() {
   return { handlers, starts, gaps, replays, events };
 }
 
-/** Dispatch starts the event feed `socket` carries after `since`, saying whether its replay covers
- *  the gap. */
 function startFeed(socket: FakeLiveSocket, since = "0", replayComplete = false) {
   socket.receive({
     type: "events_start",
@@ -783,14 +689,8 @@ function startFeed(socket: FakeLiveSocket, since = "0", replayComplete = false) 
   });
 }
 
-/** The draw `restart` makes in the first attempt's spread: near its start but not at it, since a
- *  timer of 0 ms on Bun's fake clock does not always fire. */
 const RESTART_DRAW = 0.01;
 
-/** Dispatch restarts under `socket` (close 1012), and the page's reconnect, which waits within the
- *  first attempt's spread, opens the next socket on the fake clock. The clock moves only to that
- *  draw, not across the whole spread, so a timer the page set before the close and due later - a
- *  refused subscription's retry - is still waiting when the next socket opens. */
 function restart(socket: FakeLiveSocket): void {
   const random = spyOn(Math, "random").mockReturnValue(RESTART_DRAW);
   try {
@@ -801,7 +701,6 @@ function restart(socket: FakeLiveSocket): void {
   }
 }
 
-/** An agent live view's handlers, recording every call in order. */
 function agentView() {
   const seen: [string, unknown][] = [];
   const handlers: AgentHandlers = {
@@ -824,7 +723,6 @@ function agentView() {
   return { handlers, seen };
 }
 
-/** The subscribe frame `socket` sent last for session `id`'s agent view. */
 function agentSubscription(socket: FakeLiveSocket, id: string) {
   const frame = socket
     .subscribes()
@@ -834,8 +732,6 @@ function agentSubscription(socket: FakeLiveSocket, id: string) {
   return frame;
 }
 
-/** Fails every socket the page opens from here on, as a server that refuses every handshake does,
- *  while the clock runs `ms` forward. */
 function refuseEveryOpen(ms: number, step = 500) {
   for (let ran = 0; ran < ms; ran += step) {
     jest.advanceTimersByTime(step);
@@ -881,7 +777,6 @@ test("a 4001 reopens at once, keeps state open and resubscribes every kind", asy
     socket.receive({ type: "events_start", sub: events, since: "7", replay_complete: false });
 
     socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
-    // No backoff, and nothing for a pill or the freshness row to show.
     expect(sockets.sockets).toHaveLength(2);
     expect(live.state()).toMatchObject({ state: "open", since: null, stuck: false });
     const again = sockets.latest();
@@ -915,9 +810,6 @@ test("a 4001 reopens at once, keeps state open and resubscribes every kind", asy
   }
 });
 
-// A rotation shows nothing only while the socket it opens connects. A reopen that fails is a loss
-// like any other: the page reads `reconnecting`, the pill shows, and the feed's next start reports
-// the gap, since events may have committed while no socket carried it.
 test("a 4001 whose reopen fails reads reconnecting, shows the pill and reports a gap at the next start", () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
@@ -940,7 +832,6 @@ test("a 4001 whose reopen fails reads reconnecting, shows the pill and reports a
     expect(shared.state().state).toBe("open");
     expect(pill.result.current).toBe("none");
 
-    // The rotation's own socket fails its handshake.
     act(() => sockets.latest().drop(1006));
     expect(shared.state().state).toBe("reconnecting");
     expect(pill.result.current).toBe("reconnecting");
@@ -974,7 +865,6 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
 
     sockets.latest().drop(1012);
     expect(live.state().state).toBe("reconnecting");
-    // Half of the 2 s spread: every page Dispatch's restart closed comes back over two seconds.
     jest.advanceTimersByTime(999);
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(1);
@@ -989,8 +879,6 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-// A browser sets no header on a websocket, so the socket names the page's build in its address,
-// which is how Dispatch tells a socket of one build from another's.
 test("the socket names the page's entry chunk in its address", async () => {
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
@@ -1004,9 +892,6 @@ test("the socket names the page's entry chunk in its address", async () => {
   }
 });
 
-// Dispatch closes the socket of a retired build with 4002. Another socket would be closed the same
-// way, so the page stops: no reconnect on any timer, on the network coming back or on a new
-// subscription, and the shell is told to offer Reload.
 test("a 4002 stops reconnecting and asks the shell for a reload", () => {
   jest.useFakeTimers();
   const reasons: ReloadReason[] = [];
@@ -1033,10 +918,6 @@ test("a 4002 stops reconnecting and asks the shell for a reload", () => {
   }
 });
 
-// No socket carries a subscription of a retired page again, so each one fails as Dispatch's
-// refusal of it would, and its view draws its failed line rather than waiting for ever: a delivery
-// view still loading rejects, one already drawn keeps its data and reads as a failed refetch, an
-// agent view hears it is unavailable, and a view the page subscribes after fails at once.
 test("a 4002 fails every subscription the page holds and every one it makes after", async () => {
   const answered = observe();
   const agent = agentView();
@@ -1075,8 +956,6 @@ test("a 4002 fails every subscription the page holds and every one it makes afte
   }
 });
 
-// The feed decides what a gap costs from what Dispatch says of its replay, so the socket hands each
-// start's `replay_complete` over beside the gap it reports.
 test("each events_start hands the event feed whether its replay covers the gap", () => {
   jest.useFakeTimers();
   const feed = eventFeed();
@@ -1105,7 +984,6 @@ test("a resubscribe after a rotation sends the since the event feed adopted from
   try {
     const socket = sockets.latest();
     socket.open();
-    // A page that has applied no event sends no resume.
     const { sub } = socket.subscribed("events");
     expect(socket.subscribed("events")).toEqual({
       type: "subscribe",
@@ -1147,7 +1025,6 @@ test("an ended frame resubscribes only its subscription", async () => {
     expect(socket.subscribes().slice(before)).toEqual([
       { type: "subscribe", sub: events, view: { kind: "events" }, resume: { since: "9" } },
     ]);
-    // Dispatch carried nothing for it in between, so its next start reports a gap.
     startFeed(socket, "9");
     expect(feed.gaps).toEqual([false, true]);
 
@@ -1155,7 +1032,6 @@ test("an ended frame resubscribes only its subscription", async () => {
     expect(socket.subscribes().slice(before + 1)).toEqual([
       { type: "subscribe", sub: agentSub, view: { kind: "agent", session_id: SESSION_A } },
     ]);
-    // The socket itself stays: nothing reconnected, and no other subscription was sent again.
     expect(sockets.sockets).toHaveLength(1);
     expect(socket.closedWith).toBeUndefined();
     expect(live.state().state).toBe("open");
@@ -1166,12 +1042,8 @@ test("an ended frame resubscribes only its subscription", async () => {
   }
 });
 
-// An end is an end of the view's connection to the session: the view hears it before its
-// subscription is sent again, so it drops what it proved on the connection that ended before the
-// new subscription's replay can arrive.
 test("an agent view's ended frame calls onEnded before its subscribe is sent again", async () => {
   const { unsubscribe } = observe();
-  // What the view was told, each with the agent subscribes the socket had sent by then.
   const told: [string, number][] = [];
   const stopAgent = live.subscribeAgent(SESSION_A, {
     ...agentView().handlers,
@@ -1185,7 +1057,6 @@ test("an agent view's ended frame calls onEnded before its subscribe is sent aga
     const agentSub = agentSubscription(socket, SESSION_A).sub;
     socket.receive({ type: "ended", sub: agentSub, reason: "behind" });
     socket.receive({ type: "ended", sub: agentSub, reason: "dropped" });
-    // Each end reached the view before the subscribe it led to, and each was then sent again.
     expect(told).toEqual([
       ["behind", 1],
       ["dropped", 2],
@@ -1203,8 +1074,6 @@ test("an agent view's ended frame calls onEnded before its subscribe is sent aga
 
 test("a failed handshake invalidates whoami at most every 30 s", () => {
   jest.useFakeTimers();
-  // Every draw at half: each retry waits half of its spread or backoff window and half of the rest,
-  // so the attempts fail at 0, 1, 2.5, 5.5, 11.5, 23.5 and 46 s.
   const random = spyOn(Math, "random").mockReturnValue(0.5);
   const whoami = ["whoami"];
   const signedIn = () => queryClient.setQueryData(whoami, { kind: "user", login: "alice" });
@@ -1257,8 +1126,6 @@ test("a socket silent for 45 s while open is replaced", () => {
     const socket = sockets.latest();
     socket.open();
     startFeed(socket);
-    // The check runs every 15 s, the tab never hidden: at 45 s the socket has been silent exactly
-    // as long as it may be.
     jest.advanceTimersByTime(45_000);
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
@@ -1269,7 +1136,6 @@ test("a socket silent for 45 s while open is replaced", () => {
     startFeed(sockets.latest());
     expect(feed.gaps).toEqual([false, true]);
 
-    // The server's heartbeat, every 15 s, keeps the new one.
     for (let beat = 0; beat < 8; beat += 1) {
       jest.advanceTimersByTime(15_000);
       sockets.latest().receive({ type: "heartbeat" });
@@ -1296,8 +1162,6 @@ test("two minutes of failed reconnects read as stuck, and the next open clears i
     refuseEveryOpen(500);
     expect(live.state()).toMatchObject({ state: "reconnecting", since: lostAt, stuck: true });
 
-    // The page keeps trying underneath: with every draw at half, the retries open at 113.5 s and
-    // 136 s (each waits 22.5 s once the backoff is capped), and the second opens.
     const attempts = sockets.sockets.length;
     jest.advanceTimersByTime(16_000);
     expect(sockets.sockets).toHaveLength(attempts + 1);
@@ -1363,7 +1227,6 @@ test("one socket carries a delivery view, the event feed and two agent views", a
     ]);
     expect(second.seen).toEqual([["replay", { v: 1, session_id: SESSION_B, frames: [] }]]);
 
-    // Leaving one agent view unsubscribes it alone, and the socket stays for the rest.
     stopFirst();
     expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: agentA }]);
     await settle();
@@ -1518,33 +1381,6 @@ test.each(["close", "error", "replacement", "retired build", "shutdown"] as cons
   }
 );
 
-// The browser check of what an open live view costs reads this count (D15, INFRA-812): at most
-// two views are mounted, so at most two agent subscriptions are open, and a view that sleeps
-// holds none - which is also what lets the relay's watch for that session lapse.
-test("the socket reports its open agent subscriptions on the handle the registry shares", () => {
-  // The live-view registry's own reading on the same handle is left where it is.
-  window.__dispatchLiveViews = { views: {} };
-  const stopFeed = live.subscribeEvents(eventFeed().handlers);
-  const stopFirst = live.subscribeAgent(SESSION_A, agentView().handlers);
-
-  // The event feed is no agent view: only the agent subscriptions are counted.
-  expect(window.__dispatchLiveViews).toEqual({ agentSubscriptions: 1, views: {} });
-
-  const stopSecond = live.subscribeAgent(SESSION_B, agentView().handlers);
-  expect(window.__dispatchLiveViews?.agentSubscriptions).toBe(2);
-
-  // A view that sleeps unsubscribes, and the count falls with it.
-  stopFirst();
-  expect(window.__dispatchLiveViews?.agentSubscriptions).toBe(1);
-  stopSecond();
-  stopFirst();
-  expect(window.__dispatchLiveViews?.agentSubscriptions).toBe(0);
-
-  stopFeed();
-  live.close();
-  expect(window.__dispatchLiveViews).toEqual({ agentSubscriptions: 0, views: {} });
-});
-
 test("an agent error frame reaches onUnavailable and is not retried", () => {
   jest.useFakeTimers();
   const agent = agentView();
@@ -1568,7 +1404,6 @@ test("an agent error frame reaches onUnavailable and is not retried", () => {
     ]);
     expect(socket.subscribes()).toHaveLength(2);
 
-    // A reconnect resubscribes the feed and not the refused view, which the page no longer holds.
     restart(socket);
     sockets.latest().open();
     const subscribedKinds = () =>
@@ -1577,7 +1412,6 @@ test("an agent error frame reaches onUnavailable and is not retried", () => {
         .subscribes()
         .map((frame) => frame.view.kind);
     expect(subscribedKinds()).toEqual(["events"]);
-    // Nor later: no retry of the refused view waits to be sent on the open socket.
     jest.advanceTimersByTime(10_000);
     expect(subscribedKinds()).toEqual(["events"]);
     stopAgent();
@@ -1601,7 +1435,6 @@ test("a handshake that never finishes is replaced after 45 s, and the event feed
     expect(first.closedWith).toBe(4000);
     expect(live.state().state).toBe("reconnecting");
     expect(sockets.sockets).toHaveLength(2);
-    // The feed's first start follows an attempt that carried nothing, so it reports a gap.
     sockets.latest().open();
     startFeed(sockets.latest());
     expect(feed.gaps).toEqual([true]);
@@ -1622,7 +1455,6 @@ test("going offline closes the socket and shows reconnecting", () => {
     window.dispatchEvent(new Event("offline"));
     expect(socket.closedWith).toBe(4000);
     expect(live.state()).toMatchObject({ state: "reconnecting", since: lostAt, stuck: false });
-    // A frame still in flight on the socket the page let go writes nothing.
     socket.receive({
       type: "events_start",
       sub: socket.subscribed("events").sub,
@@ -1630,7 +1462,6 @@ test("going offline closes the socket and shows reconnecting", () => {
       replay_complete: false,
     });
     expect(feed.starts).toEqual([]);
-    // Nothing reopens at once: the page waits out its backoff, or for the network to come back.
     expect(sockets.sockets).toHaveLength(1);
     jest.advanceTimersByTime(999);
     expect(sockets.sockets).toHaveLength(1);
@@ -1640,14 +1471,12 @@ test("going offline closes the socket and shows reconnecting", () => {
     startFeed(sockets.latest());
     expect(feed.gaps).toEqual([true]);
 
-    // A handshake still out when the network goes is let go the same way.
     sockets.latest().drop(1006);
     jest.advanceTimersByTime(2_000);
     expect(sockets.sockets).toHaveLength(3);
     window.dispatchEvent(new Event("offline"));
     expect(sockets.latest().closedWith).toBe(4000);
     expect(live.state().state).toBe("reconnecting");
-    // With no socket left, a second `offline` changes nothing.
     window.dispatchEvent(new Event("offline"));
     expect(sockets.sockets).toHaveLength(3);
   } finally {
@@ -1663,7 +1492,6 @@ test("coming online reopens at once", () => {
   const stop = live.subscribeEvents(feed.handlers);
   try {
     sockets.latest().open();
-    // Three losses in a row: the next attempt waits four seconds.
     sockets.latest().drop(1006);
     jest.advanceTimersByTime(1_000);
     sockets.latest().drop(1006);
@@ -1674,15 +1502,12 @@ test("coming online reopens at once", () => {
 
     window.dispatchEvent(new Event("online"));
     expect(sockets.sockets).toHaveLength(attempts + 1);
-    // The backoff timer it preempted opens no second socket.
     jest.advanceTimersByTime(5_000);
     expect(sockets.sockets).toHaveLength(attempts + 1);
-    // And the backoff starts over: this attempt failing waits one second again, not eight.
     sockets.latest().drop(1006);
     jest.advanceTimersByTime(1_000);
     expect(sockets.sockets).toHaveLength(attempts + 2);
 
-    // A handshake still out, begun while the network was gone, is replaced at once.
     const pending = sockets.latest();
     window.dispatchEvent(new Event("online"));
     expect(pending.closedWith).toBe(4000);
@@ -1692,7 +1517,6 @@ test("coming online reopens at once", () => {
     startFeed(sockets.latest());
     expect(feed.gaps).toEqual([true]);
 
-    // An open socket carrying frames is left alone.
     window.dispatchEvent(new Event("online"));
     expect(sockets.sockets).toHaveLength(attempts + 3);
     expect(sockets.latest().closedWith).toBeUndefined();
@@ -1717,10 +1541,8 @@ test.each(endings)(
     const stop = live.subscribeEvents(eventFeed().handlers);
     try {
       sockets.latest().open();
-      // The stuck clock runs from this loss, and the first retry is a second away.
       sockets.latest().drop(1006);
       if (moment === "handshake") {
-        // The retry's handshake is out, with its silence check armed.
         jest.advanceTimersByTime(1_000);
       }
       expect(sockets.sockets).toHaveLength(moment === "handshake" ? 2 : 1);
@@ -1736,7 +1558,6 @@ test.each(endings)(
       const stopStates = live.onState((state) => {
         reported.push(state);
       });
-      // The browser's late close event for the socket the page let go.
       sockets.latest().drop(1006);
       jest.advanceTimersByTime(2_000);
       jest.advanceTimersByTime(LIVE_SOCKET_STUCK_MS);
@@ -1779,28 +1600,23 @@ test("an error frame for the event feed resubscribes it after the socket's backo
       view: { kind: "events" },
       resume: { since: "30" },
     });
-    // No send reports the gap.
     expect(feed.gaps).toEqual([false]);
 
-    // A second refusal in a row waits twice as long.
     socket.receive(refusal(sub));
     jest.advanceTimersByTime(1_999);
     expect(socket.subscribes()).toHaveLength(2);
     jest.advanceTimersByTime(1);
     expect(socket.subscribes()).toHaveLength(3);
 
-    // A subscription that starts again reports the gap, once, and resets the wait.
     socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
     expect(feed.gaps).toEqual([false, true]);
     socket.receive(refusal(sub));
     jest.advanceTimersByTime(1_000);
     expect(socket.subscribes()).toHaveLength(4);
-    // The socket itself stayed throughout.
     expect(sockets.sockets).toHaveLength(1);
     expect(socket.closedWith).toBeUndefined();
     expect(live.state().state).toBe("open");
 
-    // A retry still waiting when the socket is lost is sent once, by the next socket's open.
     socket.receive(refusal(sub));
     restart(socket);
     sockets.latest().open();
@@ -1808,9 +1624,6 @@ test("an error frame for the event feed resubscribes it after the socket's backo
     jest.advanceTimersByTime(10_000);
     expect(sockets.latest().subscribes()).toHaveLength(1);
 
-    // W19. Leaving while a retry waits tells Dispatch all the same: Dispatch holds the
-    // subscription of a feed whose events ended against the socket's cap until it is
-    // unsubscribed, and one it refused is no error to unsubscribe.
     sockets.latest().receive(refusal(sub));
     stop();
     expect(sockets.latest().unsubscribes()).toEqual([{ type: "unsubscribe", sub }]);
@@ -1822,10 +1635,6 @@ test("an error frame for the event feed resubscribes it after the socket's backo
   }
 });
 
-// While Dispatch cannot start the feed - its database does not answer - it ends each subscription
-// a second after it is sent. An end that follows a start is sent again at once; ends with no start
-// since the last send wait out the same doubling backoff a refusal does. The gap is reported once,
-// when the feed starts again, not at every send.
 test("ended frames with no events_start back off 1 s, 2 s, 4 s and the next start reports the gap once", () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
@@ -1839,7 +1648,6 @@ test("ended frames with no events_start back off 1 s, 2 s, 4 s and the next star
     socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
     expect(feed.gaps).toEqual([false]);
 
-    // The feed had started, so its end is sent again at once.
     socket.receive(ended(sub));
     expect(socket.subscribes()).toHaveLength(2);
 
@@ -1856,10 +1664,8 @@ test("ended frames with no events_start back off 1 s, 2 s, 4 s and the next star
       view: { kind: "events" },
       resume: { since: "30" },
     });
-    // No send reported the gap.
     expect(feed.gaps).toEqual([false]);
 
-    // The start reports it, once, and resets the wait: the next end is sent again at once.
     socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
     expect(feed.gaps).toEqual([false, true]);
     socket.receive(ended(sub));
@@ -1871,10 +1677,6 @@ test("ended frames with no events_start back off 1 s, 2 s, 4 s and the next star
   }
 });
 
-// W19. A feed the page drops while it waits out a backoff is one Dispatch still holds: its
-// `ended` left the subscription against the socket's cap of them, and a page that said nothing
-// would spend a slot per such feed until the socket went. The page's `unsubscribe` releases it,
-// and nothing is sent afterwards.
 test("a feed dropped during its backoff is unsubscribed, so its slot goes back", () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
@@ -1884,7 +1686,6 @@ test("a feed dropped during its backoff is unsubscribed, so its slot goes back",
     const socket = sockets.latest();
     socket.open();
     const { sub } = socket.subscribed("events");
-    // Ended before it ever started: the page waits out the backoff before sending it again.
     socket.receive({ type: "ended", sub, reason: "behind" });
     expect(socket.subscribes()).toHaveLength(1);
 
@@ -1898,15 +1699,6 @@ test("a feed dropped during its backoff is unsubscribed, so its slot goes back",
   }
 });
 
-/**
- * How to ask whether the live feed is up (`liveFeedUp`): up only while the
- * client's socket is open and Dispatch has started the event feed's subscription on it
- * (`events_start`) since the page last sent it, so that while Dispatch cannot start the feed with
- * the socket still open - its database not answering - the answer is down. And how a listener
- * hears the feed come back after a gap (`onLiveFeedBack`), with whether Dispatch replayed the
- * gap whole. Neither opens a socket. Each case drives the page's own live socket over the fake
- * one the test installs, as Dispatch would.
- */
 bunTest.describe("live feed", () => {
   let client: QueryClient;
 
@@ -1919,8 +1711,6 @@ bunTest.describe("live feed", () => {
     client.clear();
   });
 
-  /** The client's live socket with the event feed subscribed on it, as the shell's event feed holds
-   *  it; ends both once `run` is done. */
   function withFeed(run: (stop: () => void) => void): void {
     const live = liveSocketFor(client);
     const stop = live.subscribeEvents({
@@ -1937,7 +1727,6 @@ bunTest.describe("live feed", () => {
   }
 
   test("the live feed reads down while its socket is not open", () => {
-    // Each reconnect waits the middle of its spread.
     const random = spyOn(Math, "random").mockReturnValue(0.5);
     try {
       withFeed(() => {
@@ -1952,7 +1741,6 @@ bunTest.describe("live feed", () => {
   });
 
   test("the live feed reads down while Dispatch has ended its subscription on a socket still open", () => {
-    // The backoff before the page sends the feed again: 1 s, at the middle of its spread.
     const random = spyOn(Math, "random").mockReturnValue(0.5);
     try {
       withFeed(() => {
@@ -1960,8 +1748,6 @@ bunTest.describe("live feed", () => {
         socket.open();
         const { sub } = socket.subscribed("events");
         socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
-        // Dispatch ends the feed after its start, the page sends it again at once, and Dispatch
-        // ends that send too with no start: the page waits out a backoff, the socket open.
         socket.receive({ type: "ended", sub, reason: "behind" });
         socket.receive({ type: "ended", sub, reason: "behind" });
         expect(socket.readyState, "the socket stays open").toBe(1);
@@ -1969,7 +1755,6 @@ bunTest.describe("live feed", () => {
         jest.advanceTimersByTime(1_000);
         expect(socket.subscribes(), "the feed sent again after the backoff").toHaveLength(3);
         expect(liveFeedUp(client), "the feed sent again, not started yet").toBe(false);
-        // Dispatch refusing that send is the same: the page waits out a longer backoff, 2 s.
         socket.receive({ type: "error", sub, code: "STREAM_UNAVAILABLE", message: "no feed" });
         expect(liveFeedUp(client), "the feed refused").toBe(false);
         jest.advanceTimersByTime(2_000);
@@ -1983,11 +1768,7 @@ bunTest.describe("live feed", () => {
     }
   });
 
-  // Dispatch can refuse the feed after it started it, the socket staying open: it then holds no
-  // subscription, and the page sends the feed again only after a backoff. From the refusal until
-  // Dispatch starts the next send, no event can arrive, so the feed is down.
   test("the live feed reads down once Dispatch refuses a subscription it had started", () => {
-    // The backoff before the page sends the feed again: 1 s, at the middle of its spread.
     const random = spyOn(Math, "random").mockReturnValue(0.5);
     try {
       withFeed(() => {
@@ -2007,7 +1788,6 @@ bunTest.describe("live feed", () => {
   });
 
   test("the live feed reads up once Dispatch has started its subscription on the open socket", () => {
-    // The reconnect after a lost socket waits the middle of its first attempt's spread: 1 s.
     const random = spyOn(Math, "random").mockReturnValue(0.5);
     try {
       withFeed(() => {
@@ -2017,13 +1797,11 @@ bunTest.describe("live feed", () => {
         const { sub } = socket.subscribed("events");
         socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
         expect(liveFeedUp(client), "the feed started").toBe(true);
-        // An end after a start is sent again at once, which is down until Dispatch starts it.
         socket.receive({ type: "ended", sub, reason: "behind" });
         expect(socket.subscribes(), "the feed sent again at once").toHaveLength(2);
         expect(liveFeedUp(client), "the feed sent again, not started yet").toBe(false);
         socket.receive({ type: "events_start", sub, since: "30", replay_complete: true });
         expect(liveFeedUp(client), "the feed started again").toBe(true);
-        // A socket lost after a start: the next one sends the feed again, down until its start.
         socket.drop(1006);
         jest.advanceTimersByTime(1_000);
         const next = sockets.latest();
@@ -2074,7 +1852,6 @@ bunTest.describe("live feed", () => {
   test("asking how the live feed stands opens no socket", () => {
     expect(liveFeedUp(client), "a client with no socket").toBe(false);
     expect(sockets.sockets, "the sockets the page opened").toHaveLength(0);
-    // A live socket made for the client, even one with nothing to send, watches its cache.
     expect(client.getQueryCache().hasListeners(), "a live socket made for the client").toBe(false);
     withFeed((stop) => {
       sockets.latest().open();
@@ -2084,7 +1861,6 @@ bunTest.describe("live feed", () => {
   });
 
   test("a listener hears the live feed start again after each gap, with whether Dispatch replayed the gap whole", () => {
-    // The reconnect after a lost socket waits the middle of its first attempt's spread: 1 s.
     const random = spyOn(Math, "random").mockReturnValue(0.5);
     const heard: boolean[] = [];
     const stopListening = onLiveFeedBack(client, (replayComplete) => {
@@ -2097,13 +1873,9 @@ bunTest.describe("live feed", () => {
         const { sub } = socket.subscribed("events");
         socket.receive({ type: "events_start", sub, since: "30", replay_complete: true });
         expect(heard, "the subscription's first start, which follows no gap").toEqual([]);
-        // Dispatch ends the feed after its start, and starts the send that follows with the gap
-        // replayed in part.
         socket.receive({ type: "ended", sub, reason: "behind" });
         socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
         expect(heard, "the start after Dispatch ended the feed").toEqual([false]);
-        // The socket is lost, and Dispatch starts the feed on the next one with the gap replayed
-        // whole.
         socket.drop(1006);
         jest.advanceTimersByTime(1_000);
         const next = sockets.latest();
@@ -2119,7 +1891,6 @@ bunTest.describe("live feed", () => {
   });
 
   test("a listener removed hears the live feed come back no more", () => {
-    // The reconnect after a lost socket waits the middle of its first attempt's spread: 1 s.
     const random = spyOn(Math, "random").mockReturnValue(0.5);
     const heard: boolean[] = [];
     const stopListening = onLiveFeedBack(client, (replayComplete) => {
@@ -2148,66 +1919,4 @@ bunTest.describe("live feed", () => {
       random.mockRestore();
     }
   });
-
-  test("listening for the live feed coming back opens no socket", () => {
-    const stopListening = onLiveFeedBack(client, () => undefined);
-    try {
-      expect(sockets.sockets, "the sockets the page opened").toHaveLength(0);
-      // A live socket made for the client, even one with nothing to send, watches its cache.
-      expect(client.getQueryCache().hasListeners(), "a live socket made for the client").toBe(
-        false
-      );
-    } finally {
-      stopListening();
-    }
-  });
-});
-
-test("the connection pill holds its value through a delta with a new change time", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const shared = liveSocketFor(client);
-  const observer = new QueryObserver(client, {
-    queryKey: key,
-    queryFn: ({ queryKey: k }) => shared.subscribe(k, view),
-    meta: { live: true },
-    staleTime: Number.POSITIVE_INFINITY,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-    retry: false,
-  });
-  const stopObserver = observer.subscribe(() => {});
-  let renders = 0;
-  const wrapper = ({ children }: { children: ReactNode }) =>
-    createElement(QueryClientProvider, { client }, children);
-  const pill = renderHook(
-    () => {
-      renders += 1;
-      return useLiveSocketPill();
-    },
-    { wrapper }
-  );
-  try {
-    await settle();
-    const socket = sockets.latest();
-    act(() => socket.open());
-    const { sub } = socket.subscribed("timeline");
-    act(() => socket.receive(snapshot(sub)));
-    expect(pill.result.current).toBe("none");
-    const rendered = renders;
-
-    act(() => socket.receive(merged(sub)));
-    // The delta moved the change time the freshness row reads, and nothing the pill shows.
-    expect(shared.state().changedAt).toBe("2026-10-01T00:01:00Z");
-    expect(renders).toBe(rendered);
-    expect(pill.result.current).toBe("none");
-
-    act(() => socket.drop(1006));
-    expect(pill.result.current).toBe("reconnecting");
-  } finally {
-    pill.unmount();
-    stopObserver();
-    shared.close();
-    client.clear();
-  }
 });

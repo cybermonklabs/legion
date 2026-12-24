@@ -10,16 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// What GET /signin/status answers about this page is written from here: a sign-in that
-// completes, a sign-in that fails, and a decision a person makes each write their own fact into
-// the broker's one signin_status row (store.SignInStatus).
-//
-// No write here can fail what it reports on. A sign-in that worked has already made its session,
-// and a decision has already been applied and is already in the record's own event chain; the
-// status is a report about them, so failing the person's sign-in or losing their decision
-// because a report could not be written would trade the thing itself for the account of it. Each
-// failure is logged at WARN instead, which is what a report nobody could write is worth.
-
 // signInFailureCodes are the only reasons a failed sign-in is ever written with. Every one of
 // them is a word this code chose, never a word a provider sent: a provider's own message can
 // name the person who tried to sign in, and GET /signin/status is answered to a caller who
@@ -58,12 +48,6 @@ func signInFailureCode(err error) string {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		return codeIssuerUnreachable
 	case oauthrefusal.Refusal(err) != "":
-		// The token endpoint's own error code, kept only when it is one of the four named here:
-		// an issuer's word is not this page's vocabulary just because it arrived in the error
-		// field. It is read only from a refusal, a 4xx that is no outage (oauthrefusal.Refusal).
-		// Every answer that is no outage is the endpoint answering, so the case above has not
-		// taken it: a refusal naming no error or one outside the four, and a 2xx or 3xx naming
-		// one, write nothing, and the status keeps its last named failure.
 		switch code := oauthrefusal.Refusal(err); code {
 		case codeInvalidClient, codeUnauthorizedClient, codeRedirectURIMismatch, codeInvalidGrant:
 			return code

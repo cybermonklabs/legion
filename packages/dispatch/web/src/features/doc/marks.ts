@@ -8,18 +8,11 @@ const recordMarkTypes = ["proofComment", "proofSuggestion", "dispatchAsk"] as co
 
 type SelectionBarKind = "comment" | "suggest" | "ask";
 
-/** Where each record mark the editor measured stands: its first text's position and offset, and
- *  the ids of the top-level blocks from the first that holds its text to the last, in document
- *  order - the blocks Dispatch requires a reject of a suggestion to be held to, an empty
- *  paragraph between two runs of it among them, since the browser's mark runs across it. Where a
- *  block in that range carries no id, the mark names none (`blocks` undefined), since a list of
- *  them would leave that block out. */
 export function markPlacements(
   doc: ProseMirrorNode,
   offsets: ReadonlyMap<string, number>
 ): Map<string, MarkPlacement> {
   const placements = new Map<string, MarkPlacement>();
-  // A mark is placed only where an offset was measured for it, so none measured places none.
   if (offsets.size === 0) return placements;
   const extents = new Map<string, { first: number; last: number }>();
   doc.descendants((node, pos) => {
@@ -58,11 +51,6 @@ export function markPlacements(
   return placements;
 }
 
-/** The top of each block under `root`, by its block ID, from `root`'s top. A block inside a fold
- *  takes its fold's place, the top of the outermost hidden block that holds it (`foldAnchor`),
- *  and each fold's box is read once: reading the box of a block the fold hides would make the
- *  browser lay out the hidden content, and would place the block over the visible blocks below
- *  the fold. */
 export function blockOffsets(root: HTMLElement): Map<string, number> {
   const offsets = new Map<string, number>();
   const foldTops = new Map<Element, number>();

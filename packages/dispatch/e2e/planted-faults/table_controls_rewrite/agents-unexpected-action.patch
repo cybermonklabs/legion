@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/features/agents/AgentsPage.tsx b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
+--- a/packages/dispatch/web/src/features/agents/AgentsPage.tsx
++++ b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
+@@ -1009,6 +1009,7 @@
+     <ControlRow
+       chips={chosen}
+       className="mb-3"
++      main={{ icon: null, label: "Clear machine filter", onPress: () => onFilters({ machines: [] }) }}
+       search={{
+         "data-testid": "agents-filter-search",
+         label: "Search agents",

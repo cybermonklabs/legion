@@ -16,9 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives drives the same
-// parser and directory checks on the pod's captured rows and the planted dead,
-// dying and live processes.
 func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	t.Parallel()
 	live, zombie, leader, exiting, reaped := procFixture(t, "live"), procFixture(t, "zombie"), procFixture(t, "leader"), procFixture(t, "exiting"), procFixture(t, "reaped")
@@ -142,8 +139,6 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	t.Run("probes waits and signals", testProcErrnos)
 }
 
-// procCapture keeps a stat row and the two commands' output, separated from
-// comments that describe how the process reached that state.
 type procCapture struct{ stat, link, fd string }
 
 func procFixture(t *testing.T, name string) procCapture {
@@ -211,8 +206,6 @@ func testProcScanReads(t *testing.T) {
 	}
 }
 
-// testProcErrnos holds the meanings of an errno for a liveness probe, wait or
-// signal. Permission is not a death verdict, even when the caller skips it.
 func testProcErrnos(t *testing.T) {
 	for _, row := range []struct {
 		op    fault.Op

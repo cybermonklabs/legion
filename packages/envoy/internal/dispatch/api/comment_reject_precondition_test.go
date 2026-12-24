@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// rejectedWords is the text the insert suggestion of these rows put in the spec.
 const rejectedWords = "zarquonrejected"
 
-// suggestionToReject is a pending insert suggestion on a browser's insert mark around
-// rejectedWords, in the first paragraph of a spec of two, with the id of the paragraph it stands
-// in and the token that paragraph carried once the suggestion was made, as a reader's view read
-// them before it rejects.
 type suggestionToReject struct {
 	documentService *docs.Service
 	handler         http.Handler
@@ -68,14 +63,10 @@ func newSuggestionToReject(t *testing.T) suggestionToReject {
 	return fixture
 }
 
-// heldToRead is the precondition that holds a reject to the suggestion's paragraph at the token
-// the reader's view read.
 func (f suggestionToReject) heldToRead() model.EditPrecondition {
 	return model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: f.spanned, Token: f.token}}}
 }
 
-// edit applies a replace of find with with to the spec, as another writer's edit does after the
-// reader's view read it.
 func (f suggestionToReject) edit(t *testing.T, find, with string) {
 	t.Helper()
 	if response := editDocument(t, f.handler, f.artifactID, map[string]any{
@@ -85,7 +76,6 @@ func (f suggestionToReject) edit(t *testing.T, find, with string) {
 	}
 }
 
-// text is the spec's live markdown.
 func (f suggestionToReject) text(t *testing.T) string {
 	t.Helper()
 	markdown, err := f.documentService.Text(context.Background(), f.artifactID)
@@ -95,31 +85,15 @@ func (f suggestionToReject) text(t *testing.T) string {
 	return markdown
 }
 
-// rejectHeld sends the held reject of comment id, POST /api/v2/comments/{id}/rejections, with
-// body as its body.
 func rejectHeld(t *testing.T, handler http.Handler, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+id+"/rejections", body, "alice")
 }
 
-// heldRejectionBody is the held reject's body holding it to precondition.
 func heldRejectionBody(precondition model.EditPrecondition) map[string]any {
 	return map[string]any{"precondition": precondition}
 }
 
-// A held reject, POST /api/v2/comments/{id}/rejections, holds the reject to the token of the
-// paragraph its suggestion stands in, as the reader's view read it. Another writer's change inside
-// that paragraph after the read refuses it 409 PRECONDITION_FAILED with the edit route's body - the
-// mismatch and the token the paragraph carries now - and writes nothing: the suggestion stays
-// pending, its words stay in the document, and no version is written. A change in the other
-// paragraph leaves the precondition met, and the reject applies and writes the document's next
-// version in its own request (the service settles nothing on its own here: its settle delay is an
-// hour).
-//
-// Controls: commentActionAs passing nil to RejectSuggestion, so the precondition never reaches the
-// write, fails the "inside" row at its 409 expectation, the reject answering 200; commentActionAs
-// with its settleVersionInRequest call dropped fails the "other" row at "want the version the
-// reject wrote in its own request".
 func TestAHeldRejectIsRefusedOnAChangeInsideTheBlockItsSuggestionStandsIn(t *testing.T) {
 	t.Parallel()
 	t.Run("inside: a change in the spanned block refuses it and writes nothing", func(t *testing.T) {
@@ -170,13 +144,6 @@ func TestAHeldRejectIsRefusedOnAChangeInsideTheBlockItsSuggestionStandsIn(t *tes
 	})
 }
 
-// The held reject's answer and the accept's answer say what each did to the document's tokens:
-// the paragraph the suggestion stands in at the token it carried before the write, the one the
-// reader read, and at the token it carries after, as the blocks read answers it then; and the
-// document's token before and after.
-//
-// Control: commentActionAs answering without the write's tokens (`Tokens` left nil in
-// `heldRejection` and `acceptedComment`) fails at "want the paragraph's tokens before and after".
 func TestAHeldRejectAndAnAcceptAnswerTheTokensTheirWriteChanged(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -223,15 +190,6 @@ func TestAHeldRejectAndAnAcceptAnswerTheTokensTheirWriteChanged(t *testing.T) {
 	}
 }
 
-// The reject routes that take no precondition are unchanged: a body carrying one to POST
-// /api/v1/comments/{id}/reject or to PUT /api/v2/comments/{id}/state {state: rejected} is decoded
-// without it, as every member those routes do not declare is, so a reject held to a token the
-// document no longer carries still applies, and writes no version, leaving that to the settlement,
-// as the reject always has.
-//
-// Control: either route taking the member - its body type declaring precondition and commentAction
-// or putCommentStateV2 passing it to commentActionAs - refuses the reject 409 PRECONDITION_FAILED,
-// and its row fails at its 200 expectation.
 func TestTheRejectRoutesWithoutAPreconditionIgnoreOneSent(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
@@ -265,18 +223,10 @@ func TestTheRejectRoutesWithoutAPreconditionIgnoreOneSent(t *testing.T) {
 	}
 }
 
-// joinedRuns is a spec whose insert suggestion's two runs, "QQ" and "ZZ", meet across the end of
-// one paragraph and the start of the next: one span of the mark, across both paragraphs.
 const joinedRuns = "Intro paragraph.\n\nHelloQQ\n\nZZ world."
 
-// splitRuns is a spec whose insert suggestion's two runs sit in two paragraphs with unmarked text
-// after the first: two spans of the mark, one in each paragraph.
 const splitRuns = "Intro paragraph.\n\nHelloQQ more\n\nZZ world."
 
-// joinSuggestion is an insert suggestion whose two marked runs, "QQ" and "ZZ", sit in two
-// document-level paragraphs of spec, the shape of a suggestion that split a block: its reject
-// takes both runs out. spanned is those two paragraphs, each at the token it carried once the
-// suggestion was made.
 type joinSuggestion struct {
 	documentService *docs.Service
 	handler         http.Handler
@@ -320,8 +270,6 @@ func newJoinSuggestion(t *testing.T, spec string) joinSuggestion {
 	}
 }
 
-// refusedAndUnwritten fails t unless the join suggestion is still pending, the spec reads want,
-// and the latest version is before: what a refused reject leaves.
 func (f joinSuggestion) refusedAndUnwritten(t *testing.T, want string, before int) {
 	t.Helper()
 	text, err := f.documentService.Text(context.Background(), f.artifactID)
@@ -336,15 +284,6 @@ func (f joinSuggestion) refusedAndUnwritten(t *testing.T, want string, before in
 	}
 }
 
-// A held reject of a suggestion across two paragraphs, held to both of them at the tokens the
-// reader's view read. Another writer's change in the second paragraph after that read refuses it
-// 409 PRECONDITION_FAILED, naming that paragraph, and it writes nothing: the document keeps both
-// paragraphs with the change, the suggestion stays pending and no version is written.
-//
-// Control: the same reject sent with no precondition, to PUT /api/v2/comments/{id}/state
-// {state: rejected} as every reject was sent before, is applied over the change it was never
-// shown - it answers 200 and joins the paragraphs into "Hello earth." - so this row, sent that
-// way, fails at its 409 expectation.
 func TestAHeldRejectThatJoinsBlocksIsHeldToEveryBlockItSpans(t *testing.T) {
 	t.Parallel()
 	f := newJoinSuggestion(t, joinedRuns)
@@ -370,13 +309,6 @@ func TestAHeldRejectThatJoinsBlocksIsHeldToEveryBlockItSpans(t *testing.T) {
 	f.refusedAndUnwritten(t, "Intro paragraph.\n\nHelloQQ\n\nZZ earth.\n", before)
 }
 
-// A held reject whose block guard leaves out a block the suggestion spans is refused 400
-// INVALID_PRECONDITION and writes nothing, judged on the live tree the reject is computed from (a
-// guard written from a list of blocks read before a paragraph split is one such): here it names
-// only the first of the two paragraphs the suggestion spans, at the token that paragraph carries.
-//
-// Control: applySuggestion with its requireRejectCoverage call dropped takes the guard as met and
-// joins the paragraphs, and the row fails at its 400 expectation, the reject answering 200.
 func TestAHeldRejectWhoseGuardLeavesOutABlockItSpansIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newJoinSuggestion(t, joinedRuns)
@@ -390,12 +322,6 @@ func TestAHeldRejectWhoseGuardLeavesOutABlockItSpansIsRefused(t *testing.T) {
 	f.refusedAndUnwritten(t, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n", before)
 }
 
-// An insert whose runs are split by unmarked text into two paragraphs is two spans of one mark,
-// and its reject takes out both. A guard naming only the paragraph of the first span is refused
-// 400 INVALID_PRECONDITION, naming the paragraph of the second, and writes nothing.
-//
-// Control: requireRejectCoverage judging the first span only (`spans[:1]`) takes the guard as
-// covering the reject, which then takes both runs out, and the row fails at its 400 expectation.
 func TestAHeldRejectIsHeldToEverySpanOfItsSuggestion(t *testing.T) {
 	t.Parallel()
 	f := newJoinSuggestion(t, splitRuns)
@@ -409,18 +335,8 @@ func TestAHeldRejectIsHeldToEverySpanOfItsSuggestion(t *testing.T) {
 	f.refusedAndUnwritten(t, splitRuns+"\n", before)
 }
 
-// gappedRuns is a spec whose insert suggestion's two runs, "QQ" and "ZZ", sit in two paragraphs
-// with a block that holds no text between them, a thematic break: no text without the mark lies
-// between the runs, so they are one span of the mark (pmdoc.MarkSpans), across all three blocks.
 const gappedRuns = "Intro paragraph.\n\nHelloQQ\n\n***\n\nZZ world."
 
-// A held reject of a suggestion whose one span runs across a block holding none of its text, as
-// an empty paragraph between its runs does, is held to that block too: the reject rewrites every
-// block its span runs across. A guard naming only the two paragraphs that hold the suggestion's
-// text is refused 400 INVALID_PRECONDITION and writes nothing.
-//
-// Control: requireRejectCoverage skipping the blocks that hold no text takes the guard as
-// covering the reject, which then takes both runs out, and the row fails at its 400 expectation.
 func TestAHeldRejectIsHeldToABlockItsSpanRunsAcrossThatHoldsNoText(t *testing.T) {
 	t.Parallel()
 	f := newJoinSuggestion(t, gappedRuns)
@@ -443,13 +359,6 @@ func TestAHeldRejectIsHeldToABlockItsSpanRunsAcrossThatHoldsNoText(t *testing.T)
 	}
 }
 
-// A held reject with a missing or malformed precondition is refused 400 INVALID_PRECONDITION
-// before it writes anything, the reject of a suggestion with no anchor among them, which writes no
-// document for the write to judge the precondition on: the suggestion stays pending.
-//
-// Control: postCommentRejectionV2 with its ValidateEditPrecondition call skipped takes each reject
-// of the suggestion with no anchor, and the rows fail at their 400 expectation, the reject
-// answering 200.
 func TestAHeldRejectWithAMalformedPreconditionIsRefusedBeforeItWrites(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

@@ -136,8 +136,6 @@ func TestOneSlowReadDoesNotCancelOtherCausesAndKeepsCompletedReads(t *testing.T)
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
-	// The slow group sorts first, while the independent fast group is ahead in
-	// the queue and therefore does not include the slow member's changes.
 	queueRead(t, pool, botRepo, botPassAt.Add(-time.Minute), group("z-fast", 1, 2), group("a-slow", 2, 1))
 	for _, r := range []struct {
 		group string

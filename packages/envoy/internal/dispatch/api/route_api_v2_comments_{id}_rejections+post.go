@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/comments/{id}/rejections", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Reject a suggestion held to what the caller read {actor?, precondition}: precondition, as an " +
 			"edit's, names every block the suggestion spans at the token the caller read ({blocks: [{id, token}]}), " +
 			"or the whole document's token ({document}) where the caller cannot name them. A missing or malformed " +
@@ -30,9 +31,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body: requestBody{Kind: bodyJSON, Type: commentRejectionInput{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: heldRejection{},
-			// A precondition the live document no longer meets (docs.ErrPreconditionFailed), and
-			// kept text the reject wrote again that a concurrent change removed first
-			// (docs.ErrEditLost).
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: editPreconditionError{}},
 				{Status: http.StatusConflict, Body: editLostError{}},
@@ -41,8 +39,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
-		// The reject takes its mark out, and an insert's text with it (docs.RejectSuggestion),
-		// projects the margin record again and writes the document's next version.
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal, documentPreconditionRefusal, editPreconditionMalformedRefusal,

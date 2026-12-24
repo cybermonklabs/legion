@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// autopilotPod is a pod Autopilot sizes: its main container, whose request and limit the inputs
-// cpuInput and memoryInput set (cpu and memory, nil when unset for defaultCPU and defaultMemory),
-// and the sidecars beside it at fixed sizes, none for a pod of one container. name is the pod as
-// a refusal names it, such as "the hub pod", and memoryExamples the quantities a refusal of
-// memoryInput suggests.
 type autopilotPod struct {
 	name                      string
 	cpuInput, memoryInput     string
@@ -21,28 +16,10 @@ type autopilotPod struct {
 	sidecars                  []autopilotSidecar
 }
 
-// autopilotSidecar is a sidecar's fixed size, request and limit, and its name as a refusal writes
-// it before 's, such as "the reloader".
 type autopilotSidecar struct{ name, cpu, memory string }
 
-// clusteredHubPodMinCPU is the least CPU Autopilot runs one of the clustered hub's pods at without
-// raising its request: 250m, the general-purpose compute class's minimum for a pod with neither pod
-// anti-affinity nor the safe-to-evict annotation, without bursting
-// (https://cloud.google.com/kubernetes-engine/docs/concepts/autopilot-resource-requests,
-// "Minimums and maximums for compute classes"). The hub's pods and its tailnet hosts carry
-// neither: they spread by topology spread constraints alone. gcp:Dispatch's pods carry pod
-// anti-affinity, so its floor is autopilotPodMinCPU, 500m. The memory floor, 512Mi, is the same for
-// both shapes (autopilotPodMinMemory). A cluster with bursting runs pods as small as 50m and 52Mi,
-// so these floors hold on a cluster with or without it.
 var clusteredHubPodMinCPU = big.NewRat(1, 4)
 
-// autopilotPodSize resolves pod's main container's CPU and memory (appQuantity's rules) and
-// refuses a size at which Autopilot would not run the pod as rendered: the pod's total, with its
-// sidecars', below clusteredHubPodMinCPU or autopilotPodMinMemory or outside the memory-per-CPU
-// ratio (Autopilot raises the smaller of the two, so the refusal names that one's input), or above
-// autopilotPodMaxCPU or autopilotPodMaxMemory (Autopilot rejects the pod). Each refusal is a
-// core.InputError naming cpuInput or memoryInput, and quotes the sidecars' sizes it counted,
-// where the pod has any.
 func autopilotPodSize(pod autopilotPod) (cpu, memory string, err error) {
 	cpu, podCPU, err := appQuantity(pod.cpuInput, pod.cpu, pod.defaultCPU, "1, 1500m or 2")
 	if err != nil {
@@ -61,8 +38,6 @@ func autopilotPodSize(pod autopilotPod) (cpu, memory string, err error) {
 	}
 	podCPU = new(big.Rat).Add(podCPU, sidecarCPU)
 	podMemory = new(big.Rat).Add(podMemory, sidecarMemory)
-	// subject is the refusal's subject: the pod as a sentence names it, with each sidecar's size
-	// before it as size writes it, and the pod's name alone for a pod of one container.
 	subject := func(size func(autopilotSidecar) string) string {
 		if len(pod.sidecars) == 0 {
 			return pod.name
@@ -94,7 +69,7 @@ func autopilotPodSize(pod autopilotPod) (cpu, memory string, err error) {
 	if gibPerCPU.Cmp(autopilotMinGiBPerCPU) >= 0 && gibPerCPU.Cmp(autopilotMaxGiBPerCPU) <= 0 {
 		return cpu, memory, nil
 	}
-	smaller := pod.cpuInput // too much memory per CPU: Autopilot raises the CPU
+	smaller := pod.cpuInput
 	if gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0 {
 		smaller = pod.memoryInput
 	}
