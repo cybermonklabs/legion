@@ -16,15 +16,16 @@ import (
 // Each arm's session rows are held to rules.MaxSessionAddresseeBytes, Envoy's bound on a session
 // id: event_recipients_session keys a session's addressee, and no session id that a row of the
 // database names carries a length bound of its own, so a longer one would fail the write that
-// names it. Such a session gets no row. A role gets its row at any length, since
-// event_recipients_key keys the addressee by its md5.
+// names it. Each arm's role rows are held to rules.MaxRoleAddresseeBytes, so that the role's
+// subject fits the index of the published_destinations the outbox records its copy in. Such an
+// addressee gets no row, and so no copy.
 //
 // The rows are inserted in (event_id, addressee_kind, addressee) order, as every writer of
 // event_recipients inserts them, so two writers of one event's keys cannot deadlock.
 //
 // The statement answers one row, the event's id, its issue and its route, where the event admits
 // the route arm and its route is set but names nobody, and no row otherwise. Such a route does not
-// parse, or names a session past the bound, which the route's check at its write lets through;
+// parse, or names an addressee past its bound, which the route's check at its write lets through;
 // the row lets the caller name it. Every event's statement has this one shape, since its insert is
 // a data-modifying CTE, which runs whether or not the outer select reads it.
 func Statement(event Event, rules Rules, latestEventID string, bind func(value any) string) (sql string, ok bool) {
@@ -32,7 +33,7 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	if len(arms) == 0 {
 		return "", false
 	}
-	bound := strconv.Itoa(rules.MaxSessionAddresseeBytes)
+	sessionBound, roleBound := strconv.Itoa(rules.MaxSessionAddresseeBytes), strconv.Itoa(rules.MaxRoleAddresseeBytes)
 	var statement strings.Builder
 	statement.WriteString(`
 	with e as (
@@ -51,7 +52,8 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 			statement.WriteString("\n\tunion all")
 		}
 		statement.WriteString("\n\tselect " + strconv.Itoa(arm.Order) + ", chosen.rank, chosen.reason, chosen.kind, chosen.addressee from (" +
-			arm.Select + "\n\t) as chosen where chosen.kind <> 'session' or octet_length(chosen.addressee) <= " + bound)
+			arm.Select + "\n\t) as chosen where octet_length(chosen.addressee) <= case chosen.kind when 'session' then " +
+			sessionBound + " else " + roleBound + " end")
 	}
 	routed := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Order == routeOrder })
 	statement.WriteString(`

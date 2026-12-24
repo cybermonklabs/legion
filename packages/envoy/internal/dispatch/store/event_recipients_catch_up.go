@@ -24,8 +24,8 @@ import (
 // keys a session's addressee, and a btree entry holds at most 2,704 bytes on an 8 KiB page; the
 // API bounds no session id, so each writer of a row (the write at its commit, through
 // recipients.Statement, the outbox's lookup path and CatchUpRecipients) leaves a longer session out
-// rather than fail the statement it is part of. A role's row has no bound: event_recipients_key
-// keys its addressee by md5.
+// rather than fail the statement it is part of. A role's row is bounded by
+// model.MaxRoleAddresseeBytes, which the index of a role's subject in published_destinations sets.
 const MaxSessionAddresseeBytes = native.NativeSessionIDMaxBytes
 
 // CatchUp is what one pass of CatchUpRecipients came to: the published events its batches read,

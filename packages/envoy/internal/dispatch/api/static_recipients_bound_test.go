@@ -23,7 +23,7 @@ import (
 
 // Neither route validation, a role's name nor a follow bounds an addressee's length. A session's
 // update notifies nobody, so only a comment exercises the route arm for an oversized stored address.
-func TestEveryRecipientButASessionPastTheBoundGetsItsRowAndItsCopy(t *testing.T) {
+func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
 	published := &recordingOutboxPublisher{}
 	handler, database, _ := newTestServer(t, testServerOptions{outboxPublisher: published, relay: true})
@@ -104,27 +104,42 @@ func TestEveryRecipientButASessionPastTheBoundGetsItsRowAndItsCopy(t *testing.T)
 		t.Errorf("the follower's answers hold %d item(s) %+v, want the reply %s on the ask it follows", listed.Total, listed.Items, reply)
 	}
 
-	// Only a person's event notifies the route, and a person's comment records each subject it
-	// reached in published_destinations, which events_person_words_destinations keys, so a person's
-	// edit of the issue's title, of which no index keys the subjects, reaches a role this long.
-	role := randText(3000)
-	routeTo("role:" + role)
-	if retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
-		"title": "A route to a long role",
-	}, "alice"); retitled.Code != http.StatusOK {
-		t.Fatalf("a person retitles the issue routed to a role of %d bytes: status=%d body=%.300s, with the errors %.2000q",
-			len(role), retitled.Code, strings.TrimSpace(retitled.Body.String()), logs.Lines("level=ERROR"))
-	}
-	retitledEvent := latestMarkedEventOf(t, database, issue.Key)
-	if reason := recordedReasonOf(t, database, retitledEvent, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
-		t.Errorf("the title's event records the role of %d bytes with the reason %q, want %q", len(role), reason, model.RecipientReasonRoute)
+	atBound := randText(model.MaxRoleAddresseeBytes)
+	toRole := commentOn("role:" + atBound)
+	if reason := recordedReasonOf(t, database, toRole, model.RecipientKindRole, atBound); reason != model.RecipientReasonRoute {
+		t.Errorf("the comment's event records the role of %d bytes with the reason %q, want %q", len(atBound), reason, model.RecipientReasonRoute)
 	}
 	awaitOutboxSettled(t, database, issue.Key, reply)
-	if !slices.ContainsFunc(published.handedOn(contracts.RoleTopicPrefix+role), func(item contracts.Envelope) bool {
-		return item.SourceEventID == strconv.FormatInt(retitledEvent, 10)
-	}) {
-		t.Errorf("the title's event was forwarded to no holder of the role of %d bytes", len(role))
+	if !forwardedTo(published, atBound, toRole) {
+		t.Errorf("the comment's event was forwarded to no holder of the role of %d bytes", len(atBound))
 	}
+
+	// The shortest role whose subject, in the legacy form the outbox records, an entry of
+	// events_person_words_destinations refuses: 2,697 bytes of subject (measured on PostgreSQL 18).
+	refused := 2697 - len(contracts.RoleTopicPrefix)
+	for _, bytes := range []int{model.MaxRoleAddresseeBytes + 1, refused} {
+		role := randText(bytes)
+		event := commentOn("role:" + role)
+		if reasons := recordedReasons(t, database, event); slices.Contains(reasons, model.RecipientReasonRoute) {
+			t.Errorf("routed to a role of %d bytes, the comment's event records rows of the reasons %v, want no row of its route", bytes, reasons)
+		}
+		warnings := logs.Lines("level=WARN")
+		if !strings.Contains(warnings, "event_id="+strconv.FormatInt(event, 10)) || !strings.Contains(warnings, "route=role:"+role) {
+			t.Errorf("routed to a role of %d bytes, the warnings %.300q do not name event %d and its route", bytes, warnings, event)
+		}
+		// awaitOutboxSettled waits for every event of the issue to publish, this later one included.
+		commentOn("session:" + randText(32))
+		awaitOutboxSettled(t, database, issue.Key, reply)
+		if forwardedTo(published, role, event) {
+			t.Errorf("the comment's event was forwarded to the holder of the role of %d bytes", bytes)
+		}
+	}
+}
+
+func forwardedTo(published *recordingOutboxPublisher, role string, event int64) bool {
+	return slices.ContainsFunc(published.handedOn(contracts.RoleTopicPrefix+role), func(item contracts.Envelope) bool {
+		return item.SourceEventID == strconv.FormatInt(event, 10)
+	})
 }
 
 // An answer's parties are the references its text cites, and a party's target id, its name, is at
@@ -157,22 +172,6 @@ func boundEventOf(t *testing.T, database *store.Store, eventType, id string) int
 	}
 	if !marked {
 		t.Fatalf("the %s event %d holds no mark, want the write's", eventType, event)
-	}
-	return event
-}
-
-func latestMarkedEventOf(t *testing.T, database *store.Store, issueKey string) int64 {
-	t.Helper()
-	var event int64
-	var marked bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select e.id, exists (select 1 from event_recipients_written w where w.event_id = e.id)
-		from events e where e.issue_key = $1 order by e.id desc limit 1
-	`, issueKey).Scan(&event, &marked); err != nil {
-		t.Fatalf("read the latest event of %s: %v", issueKey, err)
-	}
-	if !marked {
-		t.Fatalf("the latest event %d of %s holds no mark, want the write's", event, issueKey)
 	}
 	return event
 }

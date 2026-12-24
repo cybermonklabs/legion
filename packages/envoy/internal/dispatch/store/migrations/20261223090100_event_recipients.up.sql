@@ -13,10 +13,11 @@
 -- the catch-up pass writes from published_destinations, which names no route, is never written at
 -- the event's commit, and a role is an addressee only of an issue's route or of an answer's party.
 -- event_recipients_key is the table's key, (event_id, addressee_kind, md5(addressee)), and every
--- writer's on conflict names it: a role's name has no length bound and a btree entry holds at most
--- 2,704 bytes, so the key holds the addressee's md5, as graph_tuples_value_once holds md5(to_id).
--- A primary key cannot hold an expression, so the table has none. A session's addressee is at most
--- Envoy's bound on a session id (store.MaxSessionAddresseeBytes), which every writer holds it to.
+-- writer's on conflict names it: the key holds the addressee's md5, as graph_tuples_value_once
+-- holds md5(to_id), so no entry of it depends on an addressee's length. A primary key cannot hold
+-- an expression, so the table has none. Every writer holds a session's addressee to Envoy's bound
+-- on a session id (store.MaxSessionAddresseeBytes) and a role's to the bound that keeps its
+-- subject within the index of published_destinations (model.MaxRoleAddresseeBytes).
 -- event_recipients_session serves the answers view's read of a session's rows of a person's words
 -- by time, and holds no row that read cannot list; event_recipients_unlisted serves the deletion
 -- pass, which reads the rows that read cannot list. All three indexes are built plainly here, on a

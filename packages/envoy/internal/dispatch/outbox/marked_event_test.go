@@ -257,8 +257,10 @@ func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T
 	}
 }
 
-// Use edits: events_person_words_destinations rejects an oversized subject for comment.created.
-func TestTheLookupPathRecordsNoRowForASessionPastTheBoundAndOneForARoleOfAnyLength(t *testing.T) {
+// T-1's events are edits: events_person_words_destinations refuses the subject of its 3,000-byte
+// session in a comment.created, and the lookup path still sends to that session. Each role's issue
+// gets a person's comments, whose subjects that index keys.
+func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -272,13 +274,32 @@ func TestTheLookupPathRecordsNoRowForASessionPastTheBoundAndOneForARoleOfAnyLeng
 		ids[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString()}}).ID
 	}
-	long := randRole(3000)
-	seedSecondIssue(t, database, "T-2")
-	if _, err := database.Pool.Exec(ctx, `update issues set route = $2 where key = $1`, "T-2", "role:"+long); err != nil {
-		t.Fatalf("route T-2 to a role of %d bytes: %v", len(long), err)
+	routeIssue := func(key string, number int, role string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, route, created_by, rank)
+			values ($1, 'TT', $2, 'A routed issue', $3, '{"kind":"user","id":"alice"}', $4)
+		`, key, number, "role:"+role, fmt.Sprintf("W%d", number)); err != nil {
+			t.Fatalf("route %s to a role of %d bytes: %v", key, len(role), err)
+		}
 	}
-	routed := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-2"), Type: "comment.edited", Actor: alice,
-		Payload: map[string]any{"id": uuid.NewString()}}).ID
+	personsComment := func(key string) int64 {
+		t.Helper()
+		return insertUnmarkedEvent(t, database, model.Event{IssueKey: new(key), Type: "comment.created", Actor: alice,
+			Payload: map[string]any{"id": uuid.NewString()}}).ID
+	}
+	atBound := randRole(model.MaxRoleAddresseeBytes)
+	routeIssue("T-2", 2, atBound)
+	routed := personsComment("T-2")
+	// The shortest role whose subject, in the legacy form the outbox records, an entry of
+	// events_person_words_destinations refuses: 2,697 bytes of subject (measured on PostgreSQL 18).
+	pastRoles := []string{randRole(model.MaxRoleAddresseeBytes + 1), randRole(2697 - len(contracts.RoleTopicPrefix))}
+	var pastEvents [][2]int64
+	for index, role := range pastRoles {
+		key := fmt.Sprintf("T-%d", index+3)
+		routeIssue(key, index+3, role)
+		pastEvents = append(pastEvents, [2]int64{personsComment(key), personsComment(key)})
+	}
 
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -308,21 +329,45 @@ func TestTheLookupPathRecordsNoRowForASessionPastTheBoundAndOneForARoleOfAnyLeng
 	}
 
 	if row := readEventRow(t, database, routed); row.publishedAt == nil {
-		t.Fatalf("the batch did not publish the edit %d on the role's issue", routed)
+		t.Fatalf("the batch did not publish the comment %d on the issue of the role at the bound", routed)
 	}
-	var rows []string
-	for _, recipient := range storetest.ReadRecipientRows(t, database, []int64{routed})[routed] {
-		rows = append(rows, recipient.Kind+" "+recipient.Reason+" of "+strconv.Itoa(len(recipient.Addressee))+" bytes")
-		if recipient.Kind == model.RecipientKindRole && recipient.Addressee != long {
-			t.Errorf("the edit %d records a role row naming another role", routed)
+	if rows := rowsInBrief(t, database, routed); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", model.MaxRoleAddresseeBytes)}) {
+		t.Errorf("the comment %d on the issue of the role at the bound has the rows %v, want its route's", routed, rows)
+	}
+	if !roleForwarded(publisher, routed) {
+		t.Errorf("the comment %d was forwarded to no holder of the role of %d bytes", routed, len(atBound))
+	}
+	for index, events := range pastEvents {
+		for _, id := range events {
+			row := readEventRow(t, database, id)
+			if row.publishedAt == nil {
+				t.Errorf("the batch did not publish the comment %d on the issue of the role of %d bytes", id, len(pastRoles[index]))
+				continue
+			}
+			if slices.ContainsFunc(row.destinations, func(subject string) bool { return strings.HasPrefix(subject, contracts.RoleTopicPrefix) }) {
+				t.Errorf("the comment %d records a role's subject among its destinations, want none past the bound", id)
+			}
+			if rows := rowsInBrief(t, database, id); len(rows) != 0 {
+				t.Errorf("the comment %d on the issue of the role of %d bytes has the rows %v, want none", id, len(pastRoles[index]), rows)
+			}
+			if roleForwarded(publisher, id) {
+				t.Errorf("the comment %d was forwarded to the holder of the role of %d bytes", id, len(pastRoles[index]))
+			}
 		}
 	}
-	if want := []string{"role route of 3000 bytes"}; !slices.Equal(rows, want) {
-		t.Errorf("the edit %d on the role's issue has the rows %v, want %v", routed, rows, want)
+}
+
+func rowsInBrief(t *testing.T, database *store.Store, event int64) []string {
+	t.Helper()
+	var rows []string
+	for _, recipient := range storetest.ReadRecipientRows(t, database, []int64{event})[event] {
+		rows = append(rows, recipient.Kind+" "+recipient.Reason+" of "+strconv.Itoa(len(recipient.Addressee))+" bytes")
 	}
-	if !slices.ContainsFunc(publisher.all(), func(item contracts.Envelope) bool {
-		return item.SourceEventID == fmt.Sprint(routed) && strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
-	}) {
-		t.Errorf("the edit %d was forwarded to no holder of the role of %d bytes", routed, len(long))
-	}
+	return rows
+}
+
+func roleForwarded(publisher *recordingPublisher, event int64) bool {
+	return slices.ContainsFunc(publisher.all(), func(item contracts.Envelope) bool {
+		return item.SourceEventID == fmt.Sprint(event) && strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	})
 }

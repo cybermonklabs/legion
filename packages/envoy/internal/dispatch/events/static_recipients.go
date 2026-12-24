@@ -18,6 +18,7 @@ var staticRecipientRules = recipients.Rules{
 	SessionRoutePattern:      model.SessionRoutePattern,
 	PersonWordsTypes:         model.PersonWordsEventTypesSQL,
 	MaxSessionAddresseeBytes: store.MaxSessionAddresseeBytes,
+	MaxRoleAddresseeBytes:    model.MaxRoleAddresseeBytes,
 }
 
 // The statement finds the event as store.LatestEventID, so it is queued right after
@@ -49,7 +50,7 @@ func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Even
 			if err := rows.Scan(&id, &issue, &route); err != nil {
 				return err
 			}
-			b.log().Warn("dispatch: the route of an event's issue does not parse or names a session past the session bound, so the route reaches nobody",
+			b.log().Warn("dispatch: the route of an event's issue does not parse or names an addressee past its bound, so the route reaches nobody",
 				"event_id", id, "issue", issue, "route", route)
 		}
 		return nil

@@ -762,7 +762,7 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 		// event_recipients_session keys a session's row by its addressee, and Postgres refuses an
 		// index row past about 2,704 bytes: one such row would fail the batch's one record
 		// statement and hold back every event of the owner. The write leaves the same sessions out
-		// of its rows; a role's row has no bound, since event_recipients_key keys it by md5.
+		// of its rows; a role past its bound is no destination at all (addRole).
 		if row.Kind == model.RecipientKindSession && len(row.Addressee) > store.MaxSessionAddresseeBytes {
 			continue
 		}
@@ -1657,7 +1657,14 @@ func addRoute(d *destinations, route *string) error {
 	return nil
 }
 
+// addRole adds a copy to role, unless role is past model.MaxRoleAddresseeBytes, the bound that
+// keeps a role's subject within the index of published_destinations, into which the record of a
+// person's event writes each destination's subject: a refused subject fails the batch's record on
+// every try and holds back every later event of the owner.
 func (d *destinations) addRole(role, label, id, route, reason string) {
+	if len(role) > model.MaxRoleAddresseeBytes {
+		return
+	}
 	dest := destination{
 		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
