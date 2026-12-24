@@ -167,10 +167,6 @@
 #                                         which no other address cures. Where the row names a
 #                                         `primary_member`, what reaches <dest> is that member
 #                                         of the primary's archive.
-#   ci_tools_fetch_primary <row> <dest>   the primary alone, and the archive rather than the
-#                                         member: the bytes that URL serves, held to the row's
-#                                         `primary_digest` where it names one and to its own
-#                                         `digest` where it does not. It reads no second source.
 #   ci_tools_fetch_fallback <row> <dest>  the second source alone, for a row whose primary bytes a
 #                                         third party fetches: setup-bun fetches Bun's zip, so
 #                                         there is no primary here to try.
@@ -245,7 +241,7 @@ ci_tools__damaged_archive=4
 # the live shape of it, since runners fill up, and a fetch that meets it reads no second source,
 # since no other address serves a file this runner will not let it write.
 # ci_tools__curl_report below writes the one sentence for it and hands this number back, and
-# ci_tools_fetch, ci_tools__second_source and ci_tools_fetch_primary read it to refuse.
+# ci_tools_fetch and ci_tools__second_source read it to refuse.
 ci_tools__write_error=23
 
 # ci_tools__manifest: the manifest this call reads.
@@ -594,13 +590,13 @@ ci_tools__hold() {
   return 0
 }
 
-# ci_tools__verify_as <row> <file> <source> <digest> <what that digest is of>: that comparison
+# ci_tools__verify_as <row> <file> <source> <digest>: that comparison
 # and the line that names <source>. ci_tools_verify below answers a row's own `digest` with it,
-# ci_tools__place writes the line of every fetch with it, and ci_tools_fetch_primary names the
-# primary's own digest through it, so one spelling of that line serves every exit.
+# and ci_tools__place writes the line of every fetch with it, so one spelling of that line serves
+# every exit.
 ci_tools__verify_as() {
-  local row=$1 file=$2 source=$3 want=$4 of=$5
-  ci_tools__hold "$row" "$file" "$source" "$want" "$of" || return 1
+  local row=$1 file=$2 source=$3 want=$4
+  ci_tools__hold "$row" "$file" "$source" "$want" '' || return 1
   printf 'ci-tools: %s: %s served the bytes, sha256 %s\n' "$row" "$source" "$want"
 }
 
@@ -614,7 +610,7 @@ ci_tools_verify() {
   fi
   local row=$1 file=$2 source=$3 want
   ci_tools__read want "$row" digest || return 1
-  ci_tools__verify_as "$row" "$file" "$source" "$want" ''
+  ci_tools__verify_as "$row" "$file" "$source" "$want"
 }
 
 ci_tools__tempfile() {
@@ -766,19 +762,17 @@ ci_tools__seamed_url() {
   printf '%s%s\n' "${base%/}" "$path"
 }
 
-# ci_tools__place <row> <file> <dest> <source> [<digest> [<what that digest is of>]]: the one end
-# of a successful fetch. It verifies the digest before the bytes reach <dest>, so a mismatch
-# leaves nothing there, and it removes <file> on every path that does not move it.
-# With no digest it is the row's own, which is the digest every fetch of a row's bytes places
-# them under. ci_tools_fetch_primary names the primary's own digest instead, because the archive
-# it places is not the file that row's `digest` is of.
+# ci_tools__place <row> <file> <dest> <source>: the one end of a successful fetch. It verifies the
+# row's own `digest`, the digest every fetch of a row's bytes places them under, before the bytes
+# reach <dest>, so a mismatch leaves nothing there, and it removes <file> on every path that does
+# not move it.
 ci_tools__place() {
-  local row=$1 file=$2 dest=$3 source=$4 digest=${5:-} of=${6:-}
-  if [ -z "$digest" ] && ! ci_tools__read digest "$row" digest; then
+  local row=$1 file=$2 dest=$3 source=$4 digest
+  if ! ci_tools__read digest "$row" digest; then
     rm -f -- "$file"
     return 1
   fi
-  if ! ci_tools__verify_as "$row" "$file" "$source" "$digest" "$of"; then
+  if ! ci_tools__verify_as "$row" "$file" "$source" "$digest"; then
     rm -f -- "$file"
     return 1
   fi
@@ -1307,30 +1301,6 @@ ci_tools__second_source() {
   ci_tools__place "$row" "$file" "$dest" "$source"
 }
 
-# ci_tools__primary_digest <row> <digest variable> <prose variable>: the digest the bytes the
-# primary serves are held to, and the prose saying what it is of, into those two variables.
-# A row whose `primary_digest` is not empty pins the archive there, because its own `digest` is
-# of something inside that archive: uv's `digest` is of the binary, which GitHub's tarball and
-# PyPI's wheel each hold, so the bytes GitHub serves have a digest of their own and that field
-# is it. A row that leaves it empty is served exactly the bytes it pins, so the digest of what
-# the primary serves is the row's own `digest` and the prose is empty.
-# It is the one statement of that rule, and ci_tools_fetch_primary is its one caller: that is
-# the fetch whose destination holds the archive itself, so it is the one place the fallback to
-# the row's own `digest` is needed. ci_tools__primary_open below holds the archive to the
-# `primary_digest` a row names and to nothing where a row names none, since a row that names
-# none has nothing to take out either.
-ci_tools__primary_digest() {
-  local __row=$1 __digest=$2 __of=$3 __named
-  ci_tools__read __named "$__row" primary_digest || return 1
-  if [ -n "$__named" ]; then
-    printf -v "$__digest" '%s' "$__named"
-    ci_tools__read "$__of" "$__row" primary_digest_of || return 1
-    return 0
-  fi
-  printf -v "$__of" '%s' ''
-  ci_tools__read "$__digest" "$__row" digest
-}
-
 # ci_tools__primary_open <row> <file> <url> <the primary's word>: what stands between the bytes
 # the primary served and the digest check of the row, for a row that names one or both of two
 # fields. <url> is the address those bytes came from: it decides how an archive is read, and it
@@ -1454,7 +1424,7 @@ except (OSError, ValueError, KeyError, TypeError):
       return 1
     fi
   fi
-  if ! ci_tools__verify_as "$row" "$file" ar-remote "$digest" '' >/dev/null 2>&1; then
+  if ! ci_tools__verify_as "$row" "$file" ar-remote "$digest" >/dev/null 2>&1; then
     printf 'remote bytes failed digest verification\n'
     return 1
   fi
@@ -1534,44 +1504,6 @@ ci_tools_fetch() {
   printf 'ci-tools: %s: %s did not serve the bytes (%s); trying the second source\n' \
     "$row" "$word" "$report"
   ci_tools__second_source "$row" "$dest" "$word" "$report"
-}
-
-# ci_tools_fetch_primary <row> <dest>: the row's primary bytes at <dest>, as the primary serves
-# them: the archive and not the member, held to the row's `primary_digest` where it names one
-# and to its own `digest` where it does not, and fetched through whichever word the row's
-# `primary_source` names. It reads no second source, because the question it answers is what
-# that one URL served.
-ci_tools_fetch_primary() {
-  if [ "$#" -ne 2 ]; then
-    ci_tools__error "ci_tools_fetch_primary takes a row and a destination, and this call gave $#"
-    return 1
-  fi
-  local row=$1 dest=$2 primary word fetch max_time digest of file report status=0
-  ci_tools__read primary "$row" primary || return 1
-  if [ -z "$primary" ]; then
-    ci_tools__error "$row: a third party fetches this row's primary bytes, so this file has no primary URL to read them from — refusing"
-    return 1
-  fi
-  ci_tools__read word "$row" primary_source || return 1
-  ci_tools__read max_time "$row" max_time || return 1
-  ci_tools__source_fetch "$row" primary "$word" fetch || return 1
-  ci_tools__primary_digest "$row" digest of || return 1
-  file=$(ci_tools__tempfile "$row") || {
-    ci_tools__error "$row: this run could not make a temporary file to fetch into"
-    return 1
-  }
-  report=$("$fetch" "$row" primary "$max_time" "$file") || status=$?
-  if [ "$status" -ne 0 ]; then
-    rm -f -- "$file"
-    [ -n "$report" ] || report="the fetch failed (exit $status)"
-    if [ "$status" -eq "$ci_tools__write_error" ]; then
-      ci_tools__error "$row: $report — refusing"
-      return 1
-    fi
-    ci_tools__error "$row: $word did not serve the bytes ($report) — refusing"
-    return 1
-  fi
-  ci_tools__place "$row" "$file" "$dest" "$word" "$digest" "$of"
 }
 
 # ci_tools_fetch_fallback <row> <dest>: the second source alone, for the rows whose primary bytes a
