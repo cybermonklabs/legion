@@ -462,6 +462,12 @@ test(
       containment: { contains: 20, lacks: 0, unknown: 0 },
       verdict: "met",
     });
+    // A later push of main back to a revision without the change resets it: runs from five
+    // minutes after that push are not placed by their base.
+    const reset = { branch: "main", head: repo.merged, created_ms: at(100 * minute) };
+    expect(
+      (await measure(110 * minute, [lacking, mainReceipt, reset], afterArrival)).containment
+    ).toEqual({ contains: 0, lacks: 0, unknown: 20 });
     model.close();
   },
   gitRowGuardMs

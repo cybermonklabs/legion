@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import {
-  branchesHolding,
+  branchStates,
   type ChangePoint,
   classifyAttempt,
   type EvidenceContext,
@@ -381,13 +381,13 @@ test("a pull request run tests its base, so its creation time can place it", () 
     otherRevision,
     "c".repeat(40),
   ]);
-  const reached = branchesHolding(change, [], mirror);
-  expect([...reached]).toEqual([["main", changeMs]]);
+  const states = branchStates(change, [], mirror);
+  expect([...states]).toEqual([["main", [{ at: changeMs, holds: true }]]]);
   const classify = (
     attempt: Parameters<typeof classifyAttempt>[0],
     event: string,
     seen: MirrorView | null
-  ) => classifyAttempt(attempt, event, change, seen, bases, reached);
+  ) => classifyAttempt(attempt, event, change, seen, bases, states);
   const place = (head: string, created: number | null, pulls: number[], event = "pull_request") =>
     classify({ head, created, pulls }, event, mirror);
   const later = changeMs + mergeRefMarginMs;
@@ -411,6 +411,40 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(place(otherRevision, later, [30, 34])).toBe("unknown");
   expect(place(otherRevision, later, [30, 31])).toBe("unknown");
   expect(place(otherRevision, later, [30, 30])).toBe("contains");
+  // A push on main of a revision without the change, after the merge, shows main was reset: runs
+  // from five minutes after it are not placed by their base until a later push holds the change.
+  // A push whose revision the mirror cannot place says nothing.
+  const holding = "f".repeat(40);
+  const resetMirror = view({ [unrelatedRevision]: 9, [holding]: 10, [otherRevision]: 9 }, [
+    unrelatedRevision,
+    holding,
+    otherRevision,
+  ]);
+  const reset = branchStates(
+    change,
+    [
+      { branch: "main", head: unrelatedRevision, created: changeMs + 30 * minute },
+      { branch: "main", head: "c".repeat(40), created: changeMs + 40 * minute },
+      { branch: "main", head: holding, created: changeMs + 60 * minute },
+    ],
+    resetMirror
+  );
+  const afterReset = (offset: number) =>
+    classifyAttempt(
+      { head: otherRevision, created: changeMs + offset * minute, pulls: [30] },
+      "pull_request",
+      change,
+      resetMirror,
+      bases,
+      reset
+    );
+  expect([34, 36, 50, 64, 66].map(afterReset)).toEqual([
+    "contains",
+    "unknown",
+    "unknown",
+    "unknown",
+    "contains",
+  ]);
   expect(place(otherRevision, later, [])).toBe("unknown");
   expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");

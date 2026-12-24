@@ -246,8 +246,9 @@ const nativeRows = [
       pulls: [number],
     })
   ),
-  // After the 00:00 merge into main: #43 targets stable, which a push first shows holding the
-  // change at 02:00; #42 has a delivery without a base. Runs at 23:30 and 06:30 are the edges.
+  // After the 00:00 merge into main: #43 targets stable, which pushes show without the change at
+  // 01:00, holding it at 02:00 and reset without it at 03:00; #42 has a delivery without a base.
+  // Runs at 23:30 and 06:30 are the edges.
   ...(
     [
       [600, "2026-01-01 23:30:00", 41, earlier],
@@ -257,6 +258,7 @@ const nativeRows = [
       [604, "2026-01-02 04:00:00", 42, withoutChange],
       [605, "2026-01-02 05:00:00", 42, withoutChange],
       [606, "2026-01-02 06:30:00", 41, withoutChange],
+      [607, "2026-01-02 04:30:00", 43, withoutChange],
     ] as const
   ).map(([id, at, number, head]) =>
     run(id, at, at, at, {
@@ -267,23 +269,26 @@ const nativeRows = [
       pulls: [number],
     })
   ),
-  // Receipts of stable: a push of a revision without the change at 01:00, a pull request run
-  // whose head branch is named stable at 00:30, and the push that holds it at 02:00.
-  run(610, "2026-01-02 01:00:00", "2026-01-02 01:00:00", "2026-01-02 01:00:00", {
+  // Receipts of stable, the push runs at 01:00, 02:00 and 03:00; between the first two, rows that
+  // must not count: a pull request run whose head branch is named stable, a push the store wrote
+  // after the cutoff, and another repository's push.
+  ...(
+    [
+      [610, "2026-01-02 01:00:00", "2026-01-02 01:00:00", earlier, {}],
+      [611, "2026-01-02 01:05:00", "2026-01-02 01:05:00", holder, { event: "pull_request" }],
+      [613, "2026-01-02 01:10:00", "2026-01-02 08:30:00", holder, {}],
+      [614, "2026-01-02 01:15:00", "2026-01-02 01:15:00", holder, { repository: "example/other" }],
+      [612, "2026-01-02 02:00:00", "2026-01-02 02:00:00", holder, {}],
+      [615, "2026-01-02 03:00:00", "2026-01-02 03:00:00", earlier, {}],
+    ] as const
+  ).map(([id, at, written, head, extra]) =>
+    run(id, at, at, written, { path: deploys, branch: "stable", revision: head, ...extra })
+  ),
+  // Main's push of "d…" at 00:06 shows it without the change (the fake mirror places "d…" before
+  // it); this push at 03:00 shows main holding it again.
+  run(616, "2026-01-02 03:00:00", "2026-01-02 03:00:00", "2026-01-02 03:00:00", {
     path: deploys,
-    branch: "stable",
-    revision: earlier,
-  }),
-  run(611, "2026-01-02 00:30:00", "2026-01-02 00:30:00", "2026-01-02 00:30:00", {
-    path: deploys,
-    event: "pull_request",
-    branch: "stable",
-    revision: holder,
-  }),
-  run(612, "2026-01-02 02:00:00", "2026-01-02 02:00:00", "2026-01-02 02:00:00", {
-    path: deploys,
-    branch: "stable",
-    revision: holder,
+    revision: "b".repeat(40),
   }),
 ];
 
@@ -701,7 +706,7 @@ sqlTest(
 );
 
 sqlTest(
-  "a pull request run counts from a push showing its base held the change, and never with a missing base",
+  "a pull request run counts while its base's latest push holds the change, and never with a missing base",
   async () => {
     const evidence = await readEvidence(
       store,
@@ -719,9 +724,10 @@ sqlTest(
       new AbortController().signal,
       context
     );
-    // #43's runs at 01:30 and 02:03 are before release held the change for five minutes, and the
-    // one at 02:10 is after; #42's two runs have a delivery without a base.
-    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 4 });
+    // #43's runs at 01:30 and 02:03 come before stable held the change for five minutes, the one
+    // at 02:10 after, and the one at 04:30 after stable was reset without it; #42's two runs have
+    // a delivery without a base.
+    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 5 });
     expect(evidence.comparison.total).toBe(1);
   }
 );
