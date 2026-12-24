@@ -170,9 +170,10 @@ func TestNewerMainPushReleasesSupersededAncestorChanges(t *testing.T) {
 	released := expressionText(pin.outputs["release_sha"])
 	want(t, "promoted release pins its event SHA, not the older checkout", released, repo.newest)
 	wantNames(t, w.reachedBuilds(t, ctx, gates, roots, pin), roots)
-	repo.git(t, "merge-base", "--is-ancestor", prefix.sha, released)
-	want(t, "released tree retains superseded push's change", repo.git(t, "show", released+":retained.txt"), "from the superseded push")
-	want(t, "released tree includes newer push's change", repo.git(t, "show", released+":library.txt"), "newest")
+	want(t, "newest push alone did not change retained.txt", repo.git(t, "diff", "--name-only", prefix.sha, released, "--", "retained.txt"), "")
+	want(t, "release versions a path changed only by the superseded push", repo.version(t, released, "retained.txt"), "1.0.1")
+	repo.git(t, "tag", "legion-envoy-v1.0.1", prefix.sha)
+	want(t, "the same path needs no new version once its change has a tag", repo.version(t, released, "retained.txt"), "")
 	wantFinished(t, q, newerSlot)
 }
 
@@ -252,7 +253,7 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 				repo.git(t, "fetch", "--no-tags", "--depth=1", "origin", pin)
 				history := repo.listenerStep(t, "release_build", "", "Fetch the run's history and the legion-envoy-v* tags")
 				repo.shellStep(t, history, pin, true, map[string]string{"RELEASE_SHA": pin}, nil)
-				receipts = append(receipts, receipt{req.run.id, repo.version(t, pin)})
+				receipts = append(receipts, receipt{req.run.id, repo.version(t, pin, "library.txt")})
 			}
 			arrive := func(req request) string {
 				t.Helper()
@@ -324,13 +325,13 @@ func TestRealOffMainCandidateReceiverHasNoProductionSlot(t *testing.T) {
 
 func TestTakenTagRefusalAndFreshVersionUseGitState(t *testing.T) {
 	repo := newGitReceipts(t, loadWorkflows(t))
-	want(t, "older version selection", repo.version(t, repo.older), "1.0.1")
-	stale := repo.version(t, repo.newest)
+	want(t, "older version selection", repo.version(t, repo.older, "library.txt"), "1.0.1")
+	stale := repo.version(t, repo.newest, "library.txt")
 	want(t, "newer version while tag is absent", stale, "1.0.1")
 	repo.tag(t, repo.older, "1.0.1", true)
 	want(t, "tag refuses a version taken by the earlier commit", repo.tag(t, repo.newest, stale, false), 1)
 	want(t, "taken tag unchanged", repo.git(t, "rev-parse", "legion-envoy-v1.0.1"), repo.older)
-	want(t, "fresh version selection", repo.version(t, repo.newest), "1.0.2")
+	want(t, "fresh version selection", repo.version(t, repo.newest, "library.txt"), "1.0.2")
 	repo.tag(t, repo.newest, "1.0.2", true)
 	want(t, "new tag names newer commit", repo.git(t, "rev-parse", "legion-envoy-v1.0.2"), repo.newest)
 }

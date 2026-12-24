@@ -61,7 +61,7 @@ A dispatch or whole-run rerun skips builds only if a different run completed all
 A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
 Pushes and manual dispatches to `main` share `release-production`. The group holds one running and one pending run; a new arrival replaces the pending one, but never the running one.
 The source job checks the exact `refs/heads/main` spelling before any publisher starts. GitHub matches the concurrency group condition without regard to case, so do not dispatch to a case variant of `main`.
-The newer commit covers earlier changes still present in it. Each publisher selects unreleased changes using its own paths and last release tag.
+The newer commit covers earlier changes still present in it. Versioned packages compare their release paths with their last tag; image publishers can reuse an already attested digest.
 Neither a staging CI completion nor a merge-queue CI completion can displace a pending release.
 
 The build has no prerequisites outside this repository.

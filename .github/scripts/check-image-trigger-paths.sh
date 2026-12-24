@@ -73,9 +73,8 @@
 #     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
 #     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
 #     and in any shape but `== ''`.
-#     The production release's tested-source output is not a changed-path condition. It
-#     keeps untested commits from publishing; the same-commit read-only intake and the
-#     push path into the release are still checked below.
+#     The release source is empty off main or when another run already finished all publishers
+#     at the same commit. Neither case filters by path.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
 #     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES below lists a gate by
 #     (workflow, job, the term's exact text) with the argument that makes it sound, and a

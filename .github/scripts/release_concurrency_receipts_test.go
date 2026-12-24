@@ -204,10 +204,10 @@ func (r gitReceipts) shellStep(t *testing.T, step workflowStep, commit string, r
 	return status, out
 }
 
-func (r gitReceipts) version(t *testing.T, commit string) string {
+func (r gitReceipts) version(t *testing.T, commit, path string) string {
 	t.Helper()
 	step := r.listenerStep(t, "release_build", "version", "")
-	_, out := r.shellStep(t, step, commit, true, map[string]string{"LEGION_ENVOY_VERSION_ARGS": "-- library.txt"}, nil)
+	_, out := r.shellStep(t, step, commit, true, map[string]string{"LEGION_ENVOY_VERSION_ARGS": "-- " + path}, nil)
 	return expressionText(out["version"])
 }
 
