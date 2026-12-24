@@ -22,20 +22,23 @@ set +x
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-private-names-test-lib.sh"
 
 assert_each_refused() {
-  local prefix=$1 label=$2 index
+  local prefix=$1 label=$2 index root path
   local -n lines=$3
   local line=${4:-1}
+  root=$(fixture "$prefix")
   for index in "${!lines[@]}"; do
-    root=$(fixture "$prefix-$index")
+    path="$root/docs/note-$index.md"
     if [ "$line" = 2 ]; then
-      printf 'line one\n%s\n' "${lines[index]}" > "$root/docs/notes.md"
+      printf 'line one\n%s\n' "${lines[index]}" > "$path"
     else
-      printf '%s\n' "${lines[index]}" > "$root/docs/notes.md"
+      printf '%s\n' "${lines[index]}" > "$path"
     fi
-    run_check "$root"
-    check "$prefix-$index fails" "$(is "$status" 1)"
+  done
+  run_check "$root"
+  check "$prefix spellings are refused" "$(is "$status" 1)"
+  for index in "${!lines[@]}"; do
     check "$prefix-$index is named at its file and line" \
-      "$(contains "$out" "docs/notes.md:$line: $label")"
+      "$(contains "$out" "docs/note-$index\\.md:$line: $label")"
   done
 }
 
