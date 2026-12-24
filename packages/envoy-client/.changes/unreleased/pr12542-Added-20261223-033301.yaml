@@ -1,0 +1,5 @@
+kind: Added
+body: Use dispatch result --carried-from and --reason to record that an earlier check pass still holds at a new commit.
+time: 2026-12-23T03:33:01.425138699Z
+custom:
+    Issue: pr12542

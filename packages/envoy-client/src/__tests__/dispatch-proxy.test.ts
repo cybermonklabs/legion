@@ -2260,6 +2260,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   reviewArtifact: "review",
   recordResult: "result",
   dryRunResult: "result",
+  carryResult: "result",
+  dryRunCarryResult: "result",
   retractResult: "result",
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",

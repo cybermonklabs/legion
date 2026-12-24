@@ -76,6 +76,7 @@ type CheckResult struct {
 	Run             string                      `json:"run"`
 	Observed        string                      `json:"observed"`
 	CommitSHA       string                      `json:"commit_sha"`
+	CarriedFrom     *string                     `json:"carried_from,omitempty" description:"The earlier pull request head of a carried pass."`
 	NegativeControl string                      `json:"negative_control"`
 	Failed          int                         `json:"failed"`
 	Skipped         int                         `json:"skipped"`
