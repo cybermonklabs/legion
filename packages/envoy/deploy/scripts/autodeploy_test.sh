@@ -280,6 +280,7 @@ fi
 EOF
 cat >"$bin/timeout" <<'EOF'
 #!/usr/bin/env bash
+[[ "$1" != -k ]] || shift 2
 if [[ "$2 $3" == "docker run" ]]; then
   printf 'timeout %s\n' "$*" >>"$AUTODEPLOY_TEST_ARGV"
 fi

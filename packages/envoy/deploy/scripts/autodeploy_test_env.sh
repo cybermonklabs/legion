@@ -244,7 +244,7 @@ while IFS='|' read -r value why; do
 done <<EOF
 $token_canary|is not an existing directory
 $root/no-such-directory|is not an existing directory
-$root/empty-token-dir|holds no file token, or an empty one
+$root/empty-token-dir|holds no token, or a token link that leads to nothing
 $root/absolute-link-dir|holds a link with an absolute target
 EOF
 fresh_env

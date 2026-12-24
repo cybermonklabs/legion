@@ -2,13 +2,15 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+umask 022
 root=$(mktemp -d)
 open_dir=$(mktemp -d /tmp/compose-nats-token.XXXXXX)
-trap 'rm -rf "$root" "$open_dir"' EXIT
+trap 'chmod -R u+rwx "$root"; rm -rf "$root" "$open_dir"' EXIT
 fail() {
   printf 'compose-nats-token: %s\n' "$1" >&2
   exit 1
 }
+[[ "$(id -u)" != 0 ]] || fail 'UNKNOWN: this test runs as root, which ignores the modes every row turns on'
 # shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
 . "$here/compose-2.12.2_test.sh"
 # shellcheck source=SCRIPTDIR/compose-refusal.sh
@@ -94,8 +96,37 @@ token_dir() {
       ;;
     unreadable-token) printf 'a.b.c\n' >"$dir/token" && chmod 0600 "$dir/token" ;;
     token-outside) ln -sfn "$root/outside-token" "$dir/token" ;;
+    closed-absolute)
+      printf 'a.b.c\n' >"$dir/t1" && chmod 0644 "$dir/t1" && mkdir -p "$dir/s"
+      ln -sfn "$dir/t1" "$dir/s/t" && ln -sfn s/t "$dir/token" && chmod 0311 "$dir/s"
+      ;;
+    closed-stray) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/s" && ln -sfn /etc/hostname "$dir/s/old" && chmod 0311 "$dir/s" ;;
+    closed-top-stray) printf 'a.b.c\n' >"$dir/token" && chmod 0644 "$dir/token" && ln -sfn /etc/hostname "$dir/stray" && chmod 0311 "$dir" ;;
+    unsearchable-absolute) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/s" && ln -sfn /etc/hostname "$dir/s/old" && chmod 0644 "$dir/s" ;;
+    unsearchable-dotdot) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/s" && ln -sfn ../token "$dir/s/up" && chmod 0644 "$dir/s" ;;
+    closed-dotdot-path)
+      printf 'a.b.c\n' >"$dir/t1" && chmod 0644 "$dir/t1" && mkdir -p "$dir/s"
+      ln -sfn "../../${dir##*/}/t1" "$dir/s/t" && ln -sfn s/t "$dir/token" && chmod 0311 "$dir/s"
+      ;;
+    closed-off-walk)
+      mkdir -p "$dir/s" "$dir/u" && printf 'a.b.c\n' >"$dir/u/t1" && chmod 0644 "$dir/u/t1"
+      ln -sfn ../u/t1 "$dir/s/t" && ln -sfn s/t "$dir/token" && chmod 0310 "$dir/s"
+      ;;
+    owner-cannot-list) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/s" && ln -sfn /etc/hostname "$dir/s/old" && chmod 0355 "$dir/s" ;;
+    owner-cannot-search) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/s" && ln -sfn /etc/hostname "$dir/s/old" && chmod 0455 "$dir/s" ;;
+    unlistable-top) printf 'a.b.c\n' >"$dir/token" && chmod 0711 "$dir" ;;
+    unlisted-on-path) mkdir -p "$dir/s" && printf 'a.b.c\n' >"$dir/s/t" && chmod 0644 "$dir/s/t" && ln -sfn s/t "$dir/token" && chmod 0711 "$dir/s" ;;
+    unlisted-off-path) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/s" && chmod 0711 "$dir/s" ;;
+    owner-unreadable-token) printf 'a.b.c\n' >"$dir/token" && chmod 0044 "$dir/token" ;;
+    temporary-beside) printf 'a.b.c\n' >"$dir/token" && printf 'x.y.z\n' >"$dir/.token.tmp" && chmod 0600 "$dir/.token.tmp" ;;
+    dot-slash) printf 'a.b.c\n' >"$dir/t1" && chmod 0644 "$dir/t1" && ln -sfn ./t1 "$dir/token" ;;
+    nested-links)
+      mkdir -p "$dir/s/u" && printf 'a.b.c\n' >"$dir/s/u/t1" && chmod 0644 "$dir/s/u/t1"
+      ln -sfn u/t1 "$dir/s/t" && ln -sfn s/t "$dir/token"
+      ;;
+    dots-name) mkdir -p "$dir/..." && printf 'a.b.c\n' >"$dir/.../t1" && chmod 0644 "$dir/.../t1" && ln -sfn .../t1 "$dir/token" ;;
   esac
-  [[ ! -f "$dir/token" || -L "$dir/token" || "$1" == unreadable-token ]] || chmod 0644 "$dir/token"
+  [[ ! -f "$dir/token" || -L "$dir/token" || "$1" == *unreadable-token ]] || chmod 0644 "$dir/token"
   printf '%s' "$dir"
 }
 
@@ -142,39 +173,76 @@ while os.stat(above).st_mode & stat.S_IXOTH and above != os.path.dirname(above):
     above = os.path.dirname(above)
 sys.exit(not os.stat(above).st_mode & stat.S_IXOTH)
 ' "$open_dir" || fail "UNKNOWN: a directory above $open_dir is closed to other users here, so the case of no closed directory above the token's cannot run"
+copy_reads() {
+  local parent path mode content status=1
+  local -a paths
+  parent=$(mktemp -d)
+  if cp -a "$1" "$parent/d" 2>/dev/null; then
+    mapfile -d '' paths < <(find "$parent/d" -depth ! -type l -print0)
+    for path in "${paths[@]}"; do
+      mode=$(stat -c %a "$path")
+      chmod "$(printf %o $(((8#$mode & 7) * 73)))" "$path"
+    done
+    content=$(cat "$parent/d/token" 2>/dev/null) && [[ "$content" =~ [^[:space:]] ]] && status=0
+  fi
+  chmod -R u+rwx "$parent"
+  rm -rf "$parent"
+  return "$status"
+}
 token_canary='pasted.token.TOKEN-DIR-CANARY'
 : >"$root/a-file"
-refusal_cases="$token_canary|is not an existing directory
-$root/a-file|is not an existing directory
-$root/no-such-directory|is not an existing directory
-$(token_dir no-token)|holds no file token, or an empty one
-$(token_dir empty-token)|holds no file token, or an empty one
-$(token_dir blank-token)|holds no file token, or an empty one
-$(token_dir token-a-directory)|holds no file token, or an empty one
-$(token_dir token-outside)|holds a link with an absolute target
-$(token_dir absolute-link-inside)|holds a link with an absolute target
-$(token_dir absolute-data-link)|holds a link with an absolute target
-$(token_dir relative-link-out)|holds a link whose target has a .. component
-$(token_dir self-loop)|holds no file token, or an empty one
-$(token_dir dotdot-inside)|holds a link whose target has a .. component
-$(token_dir stray-dotdot-link)|holds a link whose target has a .. component
-$(token_dir missing-link-step)|holds no file token, or an empty one
-$(token_dir file-link-step)|holds no file token, or an empty one
-$(token_dir closed-link-step)|is not open to every user
-$(token_dir closed-kubelet)|is not open to every user
-$(token_dir missing-step)|holds a link whose target has a .. component
-$(token_dir file-step)|holds a link whose target has a .. component
-$(token_dir closed-step)|holds a link whose target has a .. component
-$(token_dir dot-leaves)|holds a link whose target has a .. component
-$(token_dir leaves-and-returns)|holds a link whose target has a .. component
-$(token_dir absolute-later)|holds a link with an absolute target
-$(token_dir closed-directory)|is not open to every user
-$(token_dir closed-link-directory)|is not open to every user
-$(token_dir unreadable-token)|holds a token that not every user can read
-$open_dir|has no directory above it closed to other users
-$good|
-$(token_dir kubelet-links)|
-|"
+mkdir -p "$root/sealed/inner"
+chmod 0000 "$root/sealed"
+listing='holds a directory that not every user can list and enter'
+refusal_cases="$token_canary|rule|is not an existing directory
+$root/a-file|rule|is not an existing directory
+$root/no-such-directory|rule|is not an existing directory
+$root/sealed/inner|rule|cannot be reached by the user who runs this script
+$(token_dir no-token)|noread|holds no token, or a token link that leads to nothing
+$(token_dir empty-token)|noread|holds an empty token
+$(token_dir blank-token)|noread|holds an empty token
+$(token_dir token-a-directory)|noread|holds a token that is not a regular file
+$(token_dir token-outside)|rule|holds a link with an absolute target
+$(token_dir absolute-link-inside)|rule|holds a link with an absolute target
+$(token_dir absolute-data-link)|rule|holds a link with an absolute target
+$(token_dir relative-link-out)|rule|holds a link whose target has a .. component
+$(token_dir self-loop)|noread|holds a token link that loops
+$(token_dir dotdot-inside)|rule|holds a link whose target has a .. component
+$(token_dir stray-dotdot-link)|rule|holds a link whose target has a .. component
+$(token_dir missing-link-step)|noread|holds no token, or a token link that leads to nothing
+$(token_dir file-link-step)|noread|holds a token link that runs through a file
+$(token_dir closed-link-step)|noread|$listing
+$(token_dir closed-kubelet)|noread|$listing
+$(token_dir missing-step)|rule|holds a link whose target has a .. component
+$(token_dir file-step)|rule|holds a link whose target has a .. component
+$(token_dir closed-step)|rule|$listing
+$(token_dir dot-leaves)|rule|holds a link whose target has a .. component
+$(token_dir leaves-and-returns)|rule|holds a link whose target has a .. component
+$(token_dir absolute-later)|rule|holds a link with an absolute target
+$(token_dir closed-directory)|noread|is not open to every user
+$(token_dir closed-link-directory)|noread|$listing
+$(token_dir unreadable-token)|noread|holds a token that not every user can read
+$(token_dir closed-absolute)|rule|$listing
+$(token_dir closed-stray)|rule|$listing
+$(token_dir closed-top-stray)|rule|is not open to every user
+$(token_dir unsearchable-absolute)|rule|$listing
+$(token_dir unsearchable-dotdot)|rule|$listing
+$(token_dir closed-dotdot-path)|rule|$listing
+$(token_dir closed-off-walk)|noread|$listing
+$(token_dir owner-cannot-list)|rule|cannot be listed in full by the user who runs this script
+$(token_dir owner-cannot-search)|rule|holds an entry the user who runs this script cannot stat or read
+$(token_dir unlistable-top)|rule|is not open to every user
+$(token_dir unlisted-on-path)|rule|$listing
+$(token_dir unlisted-off-path)|rule|$listing
+$(token_dir owner-unreadable-token)|rule|could not be checked
+$open_dir|rule|has no directory above it closed to other users
+$good|accept|
+$(token_dir kubelet-links)|accept|
+$(token_dir temporary-beside)|accept|
+$(token_dir dot-slash)|accept|
+$(token_dir nested-links)|accept|
+$(token_dir dots-name)|accept|
+|accept|"
 judged=0
 for docker in "$root/docker-2.40" "$root/docker-2.12"; do
   target=
@@ -188,21 +256,31 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
       fail "Compose ($docker) with compose/.env holding $line: Dispatch's process reads '$got', want no NATS_SERVICE_TOKEN_FILE and $target bound from /dev/null, which every Linux host has"
   done
   judged=$((judged + 3))
-  while IFS='|' read -r value why; do
+  while IFS='|' read -r value kind why; do
     render "$docker" "DISPATCH_NATS_TOKEN_DIR=$value" >"$root/config.json"
     # shellcheck disable=SC2016 # the inner bash expands $1 and $2
-    refusal=$(timeout 30 bash -c '. "$1" && nats_token_dir_refusal <"$2"' _ "$here/compose-refusal.sh" "$root/config.json") ||
-      fail "Compose ($docker): the check of DISPATCH_NATS_TOKEN_DIR=$value did not answer within 30 s (exit $?): a link loop it does not end hangs up-dispatch.sh and the deployer"
-    if [[ -z "$why" ]]; then
+    refusal=$(timeout 45 bash -c '. "$1" && nats_token_dir_refusal <"$2"' _ "$here/compose-refusal.sh" "$root/config.json" 2>"$root/stderr") ||
+      fail "Compose ($docker): the check of DISPATCH_NATS_TOKEN_DIR=$value did not answer within 45 s (exit $?): its own time bound did not end it"
+    if [[ -n "$value" && ("$refusal" == *"$value"* || "$(<"$root/stderr")" == *"$value"*) ]] ||
+      [[ "$refusal$(<"$root/stderr")" == *CANARY* || "$refusal$(<"$root/stderr")" == *outside.token* ]]; then
+      fail "Compose ($docker): the check of a DISPATCH_NATS_TOKEN_DIR that ${why:-is taken} prints the value or a token: '$refusal', stderr '$(<"$root/stderr")'"
+    fi
+    if [[ "$kind" == accept ]]; then
       [[ -z "$refusal" ]] || fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is refused: $refusal"
-      [[ -z "$value" ]] || { [[ -s "$value/token" ]] && cat "$value/token" >/dev/null; } ||
-        fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is taken, but the kernel reads no token through it"
-    elif [[ "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* || "$refusal" == *CANARY* || "$refusal" == *outside.token* ]] ||
-      [[ "$refusal" == *"$value"* ]]; then
-      fail "Compose ($docker): a DISPATCH_NATS_TOKEN_DIR that $why is answered '$refusal', where it is refused by its name alone"
+      [[ -z "$value" ]] || { [[ -s "$value/token" ]] && cat "$value/token" >/dev/null && { [[ "$docker" != "$root/docker-2.40" ]] || copy_reads "$value"; }; } ||
+        fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR=$value is taken, but the kernel reads no token through it, or other users read none through a copy of it at another path"
+    elif [[ "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* ]]; then
+      fail "Compose ($docker): a DISPATCH_NATS_TOKEN_DIR that $why is answered '$refusal'"
+    elif [[ "$kind" == noread && "$docker" == "$root/docker-2.40" ]] && copy_reads "$value"; then
+      fail "Compose ($docker): a DISPATCH_NATS_TOKEN_DIR refused because it $why reads its token as other users would through a copy at another path"
     fi
     judged=$((judged + 1))
   done <<<"$refusal_cases"
+  render "$docker" "DISPATCH_NATS_TOKEN_DIR=$good" | jq '.services.dispatch.volumes |= map(select(.target != "/run/dispatch-nats"))' >"$root/config.json"
+  refusal=$(nats_token_dir_refusal <"$root/config.json")
+  [[ "$refusal" == "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, is bound nowhere: the dispatch service has no bind at /run/dispatch-nats"* ]] ||
+    fail "Compose ($docker): a compose file that sets NATS_SERVICE_TOKEN_FILE with no bind at /run/dispatch-nats is answered '$refusal'"
+  judged=$((judged + 1))
   for row in "../../token-dirs/good|$root/token-dirs/good|" "token-dirs/good|$root/deploy/compose/token-dirs/good|is not an existing directory"; do
     IFS='|' read -r value source why <<<"$row"
     json=$(render "$docker" "DISPATCH_NATS_TOKEN_DIR=$value" "$root" deploy/compose/dispatch.compose.yml)
@@ -216,7 +294,14 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done
 done
-[[ "$judged" == 72 ]] || fail "UNKNOWN: judged $judged cases, want 72"
+[[ "$judged" == 110 ]] || fail "UNKNOWN: judged $judged cases, want 110"
+mkdir -p "$root/expired"
+printf '#!/bin/sh\nexit 124\n' >"$root/expired/timeout"
+chmod +x "$root/expired/timeout"
+render "$root/docker-2.40" "DISPATCH_NATS_TOKEN_DIR=$good" >"$root/config.json"
+refusal=$(PATH="$root/expired:$PATH" nats_token_dir_refusal <"$root/config.json")
+[[ "$refusal" == "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, could not be checked;"* ]] ||
+  fail "a check that its time bound ends is answered '$refusal', want the fixed reason that it could not be checked"
 
 if output=$(up_with "DISPATCH_NATS_TOKEN_DIR=$token_canary"); then
   fail 'up-dispatch.sh started Dispatch with a pasted token in DISPATCH_NATS_TOKEN_DIR'
