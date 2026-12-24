@@ -46,7 +46,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		cluster := testnats.StartCluster(t, 3)
 		url := cluster.Servers[0].URL()
 		conn, js := jetStreamOf(t, url)
-		if _, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t), reconcile.FixedNames); err != nil {
+		if _, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t)); err != nil {
 			t.Fatalf("apply the row of %s: %v", redeliveryStream, err)
 		}
 		cluster.AwaitStream(t, redeliveryStream, "$KV."+bus.WebhookRedeliveryBucket+".topology-settled")
@@ -64,7 +64,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		if _, err := OpenState(testwait.Context(t), conn, js, 1); err != nil {
 			t.Fatalf("OpenState on an empty hub: %v", err)
 		}
-		changes, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t), reconcile.FixedNames)
+		changes, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t))
 		if err != nil {
 			t.Fatalf("apply the row of %s over the bucket OpenState made: %v", redeliveryStream, err)
 		}
