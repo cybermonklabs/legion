@@ -7,9 +7,9 @@ body: |-
     its session: the process, or the launch under way, goes, the recorded session is kept, and the
     claim stands queued, so no stored state keeps an agent stopped. What runs is the desired state's
     to say: an issue in backlog wants no agents, a paused project starts and delivers nothing until
-    its resume, and a start of a queued claim resumes its recorded session. The end of a stop in
-    backlog, icebox or triage cuts the running turn, as a person's stop does; an issue's close, a
-    left tree's end and every other end answer `ErrInTurn`, and their rows ask
+    its resume, and a start of a queued claim resumes its recorded session. The end of an issue's
+    stop (backlog, icebox, triage or done, a close included) cuts the running turn, as a person's
+    stop does; a left tree's end and every other end answer `ErrInTurn`, and their rows ask
     again. The supervise outbox op that ends a session is `end_session`, which
     migration 20261224080635 renames a pending `suspend` row to; that migration also releases every
     claim a database holds suspended (queued, no process, its session kept), drops the two columns
