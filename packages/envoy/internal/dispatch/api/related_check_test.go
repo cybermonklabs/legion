@@ -395,7 +395,8 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 }
 
 // A held embedder ends at the meaning deadline, not at the check's later allowance.
-// The fake clock exposes all three timers and the embedder exposes its context.
+// The embedding's own deadline falls after the meaning deadline, so the fake clock arms no timer
+// for it and the embedder exposes its context.
 func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -418,7 +419,10 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	meaningEnd := started.Add(relatedMeaningAllowance)
 	embedEnd := fakeClockEpoch.Add(searchEmbedTimeout)
 	defer clk.Set(embedEnd)
-	clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
+	if !embedEnd.After(meaningEnd) {
+		t.Fatalf("the embedding's own deadline %v is not after the meaning deadline %v", embedEnd, meaningEnd)
+	}
+	clk.AwaitArmed(t, "the check and meaning deadlines", 2)
 	clk.Set(meaningEnd.Add(-time.Nanosecond))
 	if err := embedding.Err(); err != nil {
 		t.Fatalf("embedding ended before the meaning deadline: %v", err)
@@ -429,10 +433,10 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	default:
 	}
 	armed, moved := clk.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-		return meaningEnd, slices.ContainsFunc(armed, embedEnd.Equal)
+		return meaningEnd, slices.ContainsFunc(armed, meaningEnd.Equal)
 	})
 	if !moved {
-		t.Fatalf("armed deadlines before the meaning deadline = %v, want the embedding timer still armed for %v", armed, embedEnd)
+		t.Fatalf("armed deadlines before the meaning deadline = %v, want the meaning deadline %v armed", armed, meaningEnd)
 	}
 	testwait.Receive(t, "the meaning deadline to end the embedding before its own timer fires", embedding.Done())
 	if err := embedding.Err(); !errors.Is(err, context.DeadlineExceeded) {
