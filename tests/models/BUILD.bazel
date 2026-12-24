@@ -23,6 +23,7 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
+    "//packages/envoy/modelreplay/nativeclient:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",

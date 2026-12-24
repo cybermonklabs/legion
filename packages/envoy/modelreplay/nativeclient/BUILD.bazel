@@ -32,6 +32,7 @@ go_test(
         anchored(sorted(_MODULE_TESTS.values())),
     ],  # keep
     data = [
+        "//:bazel_pins",  # keep
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
     tags = ["block-network"],  # keep
