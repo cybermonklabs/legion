@@ -31,6 +31,7 @@ awk '
 /^ZZMAIN decode-cap room_open=true/ { key = "decode-cap/open" }
 /^ZZMAIN comment-while-spelling path=room / { key = "comment/room" }
 /^ZZMAIN comment-while-spelling path=upload / { key = "comment/upload" }
+/^ZZMAIN renderer-12 / { for (i = 1; i <= NF; i++) if ($i ~ /^paragraphs=/) { n = $i; sub(/^paragraphs=/, "", n); key = "renderer-12/" n } }
 key != "" {
 	for (i = 1; i <= NF; i++) {
 		if ($i ~ /^hold_ms=/) {
