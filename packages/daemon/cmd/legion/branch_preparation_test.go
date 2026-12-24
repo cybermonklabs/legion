@@ -52,6 +52,7 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 	tmuxGit := filepath.Join(tmuxBin, "git")
 	for _, script := range []struct{ path, body string }{
 		{legion, "#!/bin/sh\n" + testMainEnv + "=1 exec " + shellprefix.Literal(legionCopy(t)) + " \"$@\"\n"},
+		{filepath.Join(bin, "gh"), "#!/bin/sh\nexec " + shellprefix.Literal(legion) + " gh \"$@\"\n"},
 		{filepath.Join(hooks, "pre-push"), "#!/bin/sh\nprintf 'ran\\n' >> " + shellprefix.Literal(hookLog) + "\n"},
 		{tmuxGit, "#!/bin/sh\nexec " + shellprefix.Literal(legion) + " git --after " + shellprefix.Literal(tmuxBin) + " -- \"$@\"\n"},
 	} {
