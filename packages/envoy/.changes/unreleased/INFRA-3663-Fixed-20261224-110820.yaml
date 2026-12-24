@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  More stored-message reads no longer make the notification stream's leader walk it block by block
+  under its read lock, which stalls every publish to the stream.
+  - A read at a known sequence names that sequence alone (`bus.Client.StoredMessageAt`): the copy a
+    duplicate publish answers with, a Legion handoff's copy, a relay notice's original and the copy
+    an expiry notice names.
+  - The session reaper counts a reaped session's messages stored after its last registration from
+    the subject's last message and the first message stored since that registration
+    (`start_time`), not by probing the subject from the stream's first message.
+  - A takeover pass that read the replaced session's subject to its end records the stream's end
+    as where its next pass starts, when it writes its record, not the message after the last one it
+    read.
+  - A kept-lane cursor's read-back after a write whose answer was lost starts a minute before the
+    write was sent, not at the cursor's previous write.
+  - Dispatch's handover of a copy it just kept reads the lane's last copy before the keep and then
+    only the copies stored since, not the lane from its drain cursor on.
+  - Dispatch's expiry-notice reader reads where the notices end first, and remembers, and every
+    five minutes records in its cursor, how far the stream holds none.
+  - The CI intake's oldest-pending read (`bus.Client.FirstStoredAfter`) reads each filter's last
+    message first, and reads no further back than 15 minutes before the stream's newest message;
+    a pending message older than that is reported at that bound.
+time: 2026-12-24T11:08:20Z
+custom:
+    Issue: INFRA-3663

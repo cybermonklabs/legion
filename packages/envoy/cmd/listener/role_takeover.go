@@ -489,6 +489,12 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return nil
 	}
+	var streamLast uint64
+	if !bounded {
+		if _, end, err := cfg.client.StreamIDAndLastSequence(ctx); err == nil || errors.Is(err, bus.ErrNoStreamID) {
+			streamLast = end
+		}
+	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
 		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
 		if errors.Is(err, nats.ErrMsgNotFound) {
@@ -540,6 +546,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	reachedEnd = reachedEnd || (bounded && next > last)
 	record.Next = next
 	record.Finished = reachedEnd && lifeOver
+	if reachedEnd && !bounded && !record.Finished && streamLast >= next && (record != stored.Record || started.Sub(stored.Written) >= takeoverRecordRefresh) {
+		record.Next = streamLast + 1
+	}
 	switch {
 	case handover && (copied > 0 || handed > 0 || record.Finished):
 		cfg.logger.Info("listener handover pass copied the replaced session's unread messages to the session that replaced it and to the kept lanes of their roles",

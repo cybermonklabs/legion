@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -85,13 +86,52 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 	}, nil
 }
 
+const firstStoredAfterWindow = 15 * time.Minute
+
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {
+	type stamped struct {
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
+	}
+	var waiting []string
 	for _, filter := range filters {
+		last, err := requestStoredMessage[stamped](ctx, c, lastStoredMessageRequest{LastFor: filter, NoHeader: true})
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+		case err != nil:
+			return time.Time{}, false, fmt.Errorf("bus: read the last message of %s under %s: %w", Stream, filter, err)
+		case last.Sequence > seq:
+			waiting = append(waiting, filter)
+		}
+	}
+	if len(waiting) == 0 {
+		return time.Time{}, false, nil
+	}
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	since := state.lastTime.Add(-firstStoredAfterWindow)
+	start := seq + 1
+	floor, err := requestStoredMessage[stamped](ctx, c, struct {
+		StartTime time.Time `json:"start_time"`
+		NoHeader  bool      `json:"no_hdr"`
+	}{StartTime: since.UTC(), NoHeader: true})
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		start = max(start, state.lastSeq+1)
+	case err != nil:
+		return time.Time{}, false, fmt.Errorf("bus: read the first message of %s since %s: %w", Stream, since, err)
+	default:
+		start = max(start, floor.Sequence)
+	}
+	floored := start > seq+1
+	for _, filter := range waiting {
 		request, err := json.Marshal(struct {
 			Seq      uint64 `json:"seq"`
 			NextFor  string `json:"next_by_subj"`
 			NoHeader bool   `json:"no_hdr"`
-		}{Seq: seq + 1, NextFor: filter, NoHeader: true})
+		}{Seq: start, NextFor: filter, NoHeader: true})
 		if err != nil {
 			return time.Time{}, false, err
 		}
@@ -106,17 +146,20 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 			Error *jetstream.APIError `json:"error"`
 		}
 		if err := json.Unmarshal(reply.Data, &response); err != nil {
-			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
+			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s from %d: %w", Stream, filter, start, err)
 		}
 		switch {
 		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
 		case response.Error != nil:
-			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
+			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s from %d: %w", Stream, filter, start, response.Error)
 		case response.Message == nil || response.Message.Time.IsZero():
-			return time.Time{}, false, fmt.Errorf("bus: first message of %s under %s above %d has no publish time", Stream, filter, seq)
-		case response.Message != nil && (!found || response.Message.Time.Before(published)):
+			return time.Time{}, false, fmt.Errorf("bus: first message of %s under %s from %d has no publish time", Stream, filter, start)
+		case !found || response.Message.Time.Before(published):
 			published, found = response.Message.Time, true
 		}
+	}
+	if floored && !found {
+		return since, true, nil
 	}
 	return published, found, nil
 }

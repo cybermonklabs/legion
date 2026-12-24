@@ -889,16 +889,43 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
+	tail := readLaneTail(ctx, deps.KeptLanes, f.keptFor, item.DedupeKey)
 	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
 		if err == nil {
-			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
+			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed, tail)
 		}
 		answer <- err
 	}()
 	return answer
+}
+
+const laneTailSkew = time.Minute
+
+type laneTail struct {
+	last uint64
+	at   time.Time
+	read bool
+	ours bool
+}
+
+func readLaneTail(ctx context.Context, reader KeptLaneReader, role, dedupeKey string) laneTail {
+	if reader == nil {
+		return laneTail{}
+	}
+	at := time.Now()
+	last, err := reader.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	switch {
+	case errors.Is(err, natsgo.ErrMsgNotFound):
+		return laneTail{at: at, read: true}
+	case err != nil:
+		return laneTail{}
+	}
+	var held contracts.Envelope
+	ours := json.Unmarshal(last.Data, &held) == nil && held.DedupeKey == dedupeKey
+	return laneTail{last: last.Sequence, at: at, read: true, ours: ours}
 }
 
 // errHandoverProbeFailed is in the answer of a keep whose handover failed and whose probe of the
@@ -1015,8 +1042,8 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // unless a drain that read the cursor before this handover reaches the agent subject ahead of it.
 // A keep the outbox retried stamps the retry's own time, the stream having kept the copy the
 // first publish stored.
-func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
-	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed)
+func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers, tail laneTail) error {
+	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed, tail)
 	if err == nil || lostToContextEnd(ctx, err) {
 		return nil
 	}
@@ -1042,7 +1069,7 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
 // a role no live holder can take: the resolution that still finds none ends the handover on one
 // claim read rather than on the lane's two.
-func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
+func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers, tail laneTail) error {
 	if deps.KeptLanes == nil {
 		return nil
 	}
@@ -1054,7 +1081,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
 		return nil
 	}
-	leads, seq, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder))
+	leads, seq, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder), tail)
 	if err != nil || !leads {
 		return err
 	}
@@ -1142,12 +1169,21 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // keptCopyLeadsTheLane), and the expiry pass's reads of the listeners' notices and of the copies
 // they name (readKeptExpiries, readExpiredCopy). The cursor read is the one the listener's own
 // pass over a lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers
-// of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
-// and this the first past the cursor. bus.Client answers the lane and cursor reads over the
+// of a lane decode one body one way; the lane reads differ, the handover reading the lane's last
+// copy before its keep and the copies stored since. bus.Client answers the lane and cursor reads over the
 // stored-message API and the identity with a stream info, both of which the outbox's own grant
 // covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+	// StoredMessageAt is the message the stream holds at seq, nats.ErrMsgNotFound when it holds
+	// none there (bus.Client.StoredMessageAt).
+	StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
+	// LastStoredMessage is the last message the stream holds on subject, nats.ErrMsgNotFound
+	// when it holds none (bus.Client.LastStoredMessage).
+	LastStoredMessage(ctx context.Context, subject string) (bus.StoredMessage, error)
+	// FirstStoredMessageSince is the first message the stream stored on subject at or after
+	// since, nats.ErrMsgNotFound when it stored none (bus.Client.FirstStoredMessageSince).
+	FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (bus.StoredMessage, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
 	ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error)
@@ -1155,6 +1191,9 @@ type KeptLaneReader interface {
 	// stream that carries none (bus.Client.StreamID): what tells the expiry notices' cursor to
 	// start again in a stream created again since it was written (keptExpiryStart).
 	StreamID(ctx context.Context) (string, error)
+	// StreamIDAndLastSequence is the stream's identity and its last sequence
+	// (bus.Client.StreamIDAndLastSequence).
+	StreamIDAndLastSequence(ctx context.Context) (string, uint64, error)
 }
 
 // boundedKeptLanes is the outbox's kept-lane reader: New puts it in front of Deps.KeptLanes, so
@@ -1178,6 +1217,24 @@ func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string,
 	return b.reader.NextStoredMessage(ctx, subject, seq)
 }
 
+func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.StoredMessageAt(ctx, seq)
+}
+
+func (b boundedKeptLanes) LastStoredMessage(ctx context.Context, subject string) (bus.StoredMessage, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.LastStoredMessage(ctx, subject)
+}
+
+func (b boundedKeptLanes) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (bus.StoredMessage, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.FirstStoredMessageSince(ctx, subject, since)
+}
+
 func (b boundedKeptLanes) ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
@@ -1190,23 +1247,32 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 	return b.reader.StreamID(ctx)
 }
 
+func (b boundedKeptLanes) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.StreamIDAndLastSequence(ctx)
+}
+
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one
 // a drain of that lane would hand over next, and the stream sequence it was found at, which the
 // caller records once that copy has reached the holder (handOverKept, keptHandovers.handed).
 //
-// The lane is read from past both the role's drain cursor and handed, the last copy of this role
-// the batch handed to the holder this handover resolved (keptHandovers.handedTo): a handover
-// moves no cursor, so the copies this batch has already delivered to that holder are still on
-// the lane in front of this one and would otherwise hold it back. The cursor is read first - a
-// lane no walk has written one for has none, and its first copy is the first past it
-// (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// which is this one when the lane holds nothing else unreached. The copies carry no header of
-// their own here, so the one found is this copy when its dedupe key is item's:
-// every writer of the lane stores the envelope as its sender sent it, under that key (keep,
-// keepRoleMessage). A copy no read can decode is not this one either - the lane takes the raw
-// role publishes the listener kept as well, and this copy was decoded to be sent - so it is a
-// lane this copy does not lead rather than a failure, and it is the drain that passes such a copy
-// over and logs it, once (walkKeptRole).
+// The lane is read past both the role's drain cursor and handed, the last copy of this role the
+// batch handed to the holder this handover resolved (keptHandovers.handedTo): a handover moves no
+// cursor, so the copies this batch has already delivered to that holder are still on the lane in
+// front of this one and would otherwise hold it back. The lane's last copy was read before the
+// keep was published (readLaneTail): one past both is unreached and in front of this one, so the
+// copy does not lead, and neither does a lane whose last copy is this one's earlier keep or whose
+// read failed, since nothing then says what lies in front of it. Otherwise every copy in front of
+// this one was stored after that read began, and the lane is read from laneTailSkew before then
+// rather than from the cursor: a read from the cursor of a lane idle for hours walks every block
+// of the stream behind the lane's last copy, under the stream's read lock. The first copy found
+// past both is this copy when its dedupe key is item's: every writer of the lane stores the
+// envelope as its sender sent it, under that key (keep, keepRoleMessage). A copy no read can
+// decode is not this one either - the lane takes the raw role publishes the listener kept as
+// well, and this copy was decoded to be sent - so it is a lane this copy does not lead rather
+// than a failure, and it is the drain that passes such a copy over and logs it, once
+// (walkKeptRole).
 //
 // A claim outstanding on the cursor is one walk's hold on the lane, judged by the rule the
 // listener judges it by (bus.KeptRoleCursor.ClaimOutstanding): that walk may be forwarding the
@@ -1219,7 +1285,10 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // after them, leaves the handover forwarding a copy that walk is forwarding too, which the
 // stream's duplicate window and the holder's dedupe key collapse as they collapse the two writers'
 // copies.
-func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role string, item contracts.Envelope, handed uint64) (bool, uint64, error) {
+func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role string, item contracts.Envelope, handed uint64, tail laneTail) (bool, uint64, error) {
+	if !tail.read || tail.ours {
+		return false, 0, nil
+	}
 	cursor, err := reader.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
 		return false, 0, err
@@ -1228,7 +1297,14 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
-	next, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), after+1)
+	if tail.last > after {
+		return false, 0, nil
+	}
+	subject := bus.KeptRoleSubject(role)
+	next, err := reader.FirstStoredMessageSince(ctx, subject, tail.at.Add(-laneTailSkew))
+	for err == nil && next.Sequence <= after {
+		next, err = reader.NextStoredMessage(ctx, subject, next.Sequence+1)
+	}
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return false, 0, nil
 	}

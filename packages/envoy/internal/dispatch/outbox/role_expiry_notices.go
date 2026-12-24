@@ -34,14 +34,25 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 	if !proceed {
 		return false, failed
 	}
+	start, news, err := stream.unread(ctx, deps.KeptLanes, after)
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: read where the expiry notices end", "after", after, "error", err)
+		}
+		return false, true
+	}
+	if !news {
+		o.persistExpirySkip(ctx, after)
+		return false, false
+	}
 	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
+		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, start+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return false, false
 		}
 		if err != nil {
 			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: read the expiry notices", "after", after, "error", err)
+				slog.Error("dispatch outbox: read the expiry notices", "after", start, "error", err)
 			}
 			return false, true
 		}
@@ -56,7 +67,7 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 			}
 			return false, true
 		}
-		after = stored.Sequence
+		start = stored.Sequence
 	}
 	return true, false
 }
@@ -101,8 +112,60 @@ func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 }
 
 type keptStreamRead struct {
-	id string
-	at time.Time
+	id          string
+	at          time.Time
+	scanned     uint64
+	scannedFrom uint64
+	persisted   time.Time
+}
+
+func (r *keptStreamRead) unread(ctx context.Context, reader KeptLaneReader, after uint64) (uint64, bool, error) {
+	if after < r.scannedFrom {
+		r.scanned, r.scannedFrom = 0, 0
+	}
+	start := max(after, r.scanned)
+	id, last, err := reader.StreamIDAndLastSequence(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	if id != r.id {
+		return 0, false, fmt.Errorf("the stream's identity is %s, not %s", id, r.id)
+	}
+	newest, err := reader.LastStoredMessage(ctx, keptExpiryNotices)
+	switch {
+	case errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && newest.Sequence <= start:
+		r.scanned, r.scannedFrom = max(start, last), after
+		return r.scanned, false, nil
+	case err != nil:
+		return 0, false, err
+	}
+	return start, true, nil
+}
+
+func (o *Outbox) persistExpirySkip(ctx context.Context, after uint64) {
+	stream := &o.keptStream
+	if stream.persisted.IsZero() {
+		stream.persisted = time.Now()
+	}
+	if stream.scanned <= after || time.Since(stream.persisted) < keptExpirySkipPersistEvery {
+		return
+	}
+	scanned, id := stream.scanned, stream.id
+	err := inHolderTransaction(ctx, o.deps, o.instance, func(tx pgx.Tx) ([]model.Event, error) {
+		_, err := tx.Exec(ctx, `
+			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
+			on conflict (id) do update set sequence = greatest(outbox_kept_expiry_cursor.sequence, excluded.sequence)
+			where outbox_kept_expiry_cursor.stream_id = excluded.stream_id
+		`, int64(scanned), id)
+		return nil, err
+	})
+	if err != nil {
+		if !errors.Is(err, errNotTheHolder) && !lostToContextEnd(ctx, err) {
+			slog.Warn("dispatch outbox: move the expiry notices' cursor past the stream read without a notice", "sequence", scanned, "error", err)
+		}
+		return
+	}
+	stream.persisted = time.Now()
 }
 
 func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, force bool) error {
@@ -113,7 +176,10 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	if err != nil {
 		return err
 	}
-	*r = keptStreamRead{id: id, at: time.Now()}
+	if id != r.id {
+		*r = keptStreamRead{id: id}
+	}
+	r.at = time.Now()
 	return nil
 }
 
@@ -366,8 +432,8 @@ type laneCopy struct {
 }
 
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
-	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
-	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
+	stored, err := reader.StoredMessageAt(ctx, seq)
+	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Subject != bus.KeptRoleSubject(role) {
 		return laneCopy{state: laneCopyNone}, nil
 	}
 	if err != nil {

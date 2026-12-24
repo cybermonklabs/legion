@@ -24,6 +24,8 @@ const maxRoleKeeps = roleholder.MaxRoleKeeps
 
 const keptExpiryReadEvery = 30 * time.Second
 
+const keptExpirySkipPersistEvery = 5 * time.Minute
+
 const (
 	expiryKept        = "kept"
 	expiryForwarded   = "forwarded"

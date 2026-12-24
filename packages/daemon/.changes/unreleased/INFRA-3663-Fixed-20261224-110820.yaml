@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The daemon's intake no longer makes the notification stream's leader walk it block by block
+  under its read lock, which stalls every publish to the stream. Whether a consumer is idle is read
+  from each filter's last message. The oldest waiting message and the GitHub catch-up are read from
+  no further back than 15 minutes ago; with a message waiting from before then, the oldest is
+  reported as 15 minutes old and the catch-up as not caught up until the consumer's ack floor moves.
+time: 2026-12-24T11:08:20Z
+custom:
+    Issue: INFRA-3663

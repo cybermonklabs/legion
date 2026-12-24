@@ -191,6 +191,7 @@ type unsettledConfirm struct {
 	kept                  uint64
 	endID                 string
 	after                 uint64
+	sent                  time.Time
 	err, readErr          error
 	report                func()
 	landed                bool
@@ -204,7 +205,7 @@ func (e *unsettledConfirm) Unwrap() []error { return []error{e.err, e.readErr} }
 
 func (e *unsettledConfirm) stored(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bool, error) {
 	if e.endID != "" {
-		stored, err := cfg.client.NextStoredMessage(ctx, e.subject, e.after+1)
+		stored, err := keptCursorWriteAfter(ctx, cfg.client, e.subject, e.after, e.sent)
 		if err != nil {
 			return false, err
 		}
@@ -342,7 +343,7 @@ func cursorWriteSettled(err error) bool {
 
 func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	cursor := bus.KeptRoleCursor{Kept: kept, EndID: id.New()}
-	expected := c.seq
+	expected, sent := c.seq, time.Now()
 	err := c.write(ctx, cursor)
 	if err == nil {
 		return nil
@@ -350,9 +351,9 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return err
 	}
-	stored, readErr := c.cfg.client.NextStoredMessage(ctx, c.subject, expected+1)
+	stored, readErr := keptCursorWriteAfter(ctx, c.cfg.client, c.subject, expected, sent)
 	if lostConnection(readErr) != nil {
-		return &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: kept, endID: cursor.EndID, after: expected, err: err, readErr: readErr}
+		return &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: kept, endID: cursor.EndID, after: expected, sent: sent, err: err, readErr: readErr}
 	}
 	if readErr != nil {
 		return err
@@ -378,6 +379,16 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 		slog.Uint64("claiming", landed.Claiming),
 		slog.String("error", err.Error()))
 	return fmt.Errorf("role %s's kept-lane cursor holds another walk's write after %d, where this walk's end at kept %d went unanswered: %w", c.role, expected, kept, bus.ErrCursorMoved)
+}
+
+const keptCursorWriteSkew = time.Minute
+
+func keptCursorWriteAfter(ctx context.Context, client *bus.Client, subject string, expected uint64, sent time.Time) (bus.StoredMessage, error) {
+	stored, err := client.FirstStoredMessageSince(ctx, subject, sent.Add(-keptCursorWriteSkew))
+	for err == nil && stored.Sequence <= expected {
+		stored, err = client.NextStoredMessage(ctx, subject, stored.Sequence+1)
+	}
+	return stored, err
 }
 
 func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirmed uint64, failure error) error {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -508,11 +509,12 @@ func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCa
 	}
 	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
+	found, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
 	if err != nil {
 		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the GitHub consumer's first message after its ack floor: %w", err)
 	}
-	return GitHubCatchUp{CaughtUp: first == nil || int64(first.Sequence) > through, Waiting: waiting}, nil
+	unread := found.floored && info.AckFloor.Stream < uint64(max(through, 0))
+	return GitHubCatchUp{CaughtUp: !unread && (found.first == nil || int64(found.first.Sequence) > through), Waiting: waiting}, nil
 }
 
 func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, info *jetstream.ConsumerInfo, unconfirmed, err error) {
@@ -527,14 +529,14 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	stored, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
+	waitingOn, err := c.filtersStoredAfter(read, info, info.Delivered.Stream)
 	if err != nil {
 		if ctx.Err() != nil {
 			return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read the %s consumer's next stored message: %w", label, err)
 		}
 		return position, waiting, info, err, nil
 	}
-	position.Idle = stored == nil
+	position.Idle = len(waitingOn) == 0
 	return position, waiting, info, nil, nil
 }
 
@@ -549,6 +551,8 @@ const (
 	consumerOldestBound = time.Second
 
 	consumerOldestReads = 8
+
+	consumerOldestWindow = 15 * time.Minute
 
 	consumerStallAfter = 60 * time.Second
 )
@@ -628,29 +632,44 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 }
 
 func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerInfo) (time.Time, error) {
-	oldest, err := c.firstStoredAfter(ctx, info, info.AckFloor.Stream)
-	if err != nil || oldest == nil {
+	found, err := c.firstStoredAfter(ctx, info, info.AckFloor.Stream)
+	switch {
+	case err != nil:
 		return time.Time{}, err
+	case found.first != nil:
+		return found.first.Time, nil
+	case found.floored:
+		return found.floorAt, nil
 	}
-	return oldest.Time, nil
+	return time.Time{}, nil
 }
 
-func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
+type firstStored struct {
+	first   *jetstream.RawStreamMsg
+	floored bool
+	floorAt time.Time
+}
+
+func consumerFilters(info *jetstream.ConsumerInfo) []string {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
 	}
+	return filters
+}
+
+func (c *Consumers) filtersStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) ([]string, error) {
 	var (
-		mu     sync.Mutex
-		first  *jetstream.RawStreamMsg
-		failed error
+		mu      sync.Mutex
+		waiting []string
+		failed  error
 	)
 	stream := c.stream
 	group, reading := errgroup.WithContext(ctx)
 	group.SetLimit(consumerOldestReads)
-	for _, filter := range filters {
+	for _, filter := range consumerFilters(info) {
 		group.Go(func() error {
-			message, err := stream.GetMsg(reading, after+1, jetstream.WithGetMsgSubject(filter))
+			last, err := stream.GetLastMsgForSubject(reading, filter)
 			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 				return nil
 			}
@@ -661,10 +680,54 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 				if failed == nil {
 					failed = err
 				}
-			case first == nil || message.Sequence < first.Sequence:
-				first = message
+			case last.Sequence > after:
+				waiting = append(waiting, filter)
 			}
-			if first != nil && first.Sequence == after+1 {
+			return nil
+		})
+	}
+	_ = group.Wait()
+	if failed != nil {
+		return nil, failed
+	}
+	return waiting, nil
+}
+
+func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (firstStored, error) {
+	filters, err := c.filtersStoredAfter(ctx, info, after)
+	if err != nil || len(filters) == 0 {
+		return firstStored{}, err
+	}
+	floor, floorAt, err := c.windowStart(ctx)
+	if err != nil {
+		return firstStored{}, err
+	}
+	found := firstStored{floored: floor > after+1, floorAt: floorAt}
+	start := max(after+1, floor)
+	var (
+		mu     sync.Mutex
+		failed error
+	)
+	stream := c.stream
+	group, reading := errgroup.WithContext(ctx)
+	group.SetLimit(consumerOldestReads)
+	for _, filter := range filters {
+		group.Go(func() error {
+			message, err := stream.GetMsg(reading, start, jetstream.WithGetMsgSubject(filter))
+			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
+				return nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				if failed == nil {
+					failed = err
+				}
+			case found.first == nil || message.Sequence < found.first.Sequence:
+				found.first = message
+			}
+			if found.first != nil && found.first.Sequence == start {
 				return errFirstStoredFound
 			}
 			return nil
@@ -672,12 +735,46 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	}
 	_ = group.Wait()
 	switch {
-	case first != nil && first.Sequence == after+1:
-		return first, nil
+	case found.first != nil && found.first.Sequence == start:
+		return found, nil
 	case failed != nil:
-		return nil, failed
+		return firstStored{}, failed
 	}
-	return first, nil
+	return found, nil
+}
+
+func (c *Consumers) windowStart(ctx context.Context) (uint64, time.Time, error) {
+	since := time.Now().Add(-consumerOldestWindow)
+	body, err := json.Marshal(struct {
+		StartTime time.Time `json:"start_time"`
+		NoHeader  bool      `json:"no_hdr"`
+	}{StartTime: since.UTC(), NoHeader: true})
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	reply, err := c.js.Conn().RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+notificationStream, body)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("read the first message of the last %s: %w", consumerOldestWindow, err)
+	}
+	var answer struct {
+		Message *struct {
+			Sequence uint64    `json:"seq"`
+			Time     time.Time `json:"time"`
+		} `json:"message"`
+		Error *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return 0, time.Time{}, fmt.Errorf("read the first message of the last %s: %w", consumerOldestWindow, err)
+	}
+	switch {
+	case answer.Error != nil && answer.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+		return uint64(math.MaxInt64), since, nil
+	case answer.Error != nil:
+		return 0, time.Time{}, fmt.Errorf("read the first message of the last %s: %w", consumerOldestWindow, answer.Error)
+	case answer.Message == nil:
+		return 0, time.Time{}, fmt.Errorf("read the first message of the last %s: the answer holds no message", consumerOldestWindow)
+	}
+	return answer.Message.Sequence, answer.Message.Time, nil
 }
 
 var errFirstStoredFound = errors.New("the first stored message was found")

@@ -232,7 +232,8 @@ func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, l
 	if outcome != storedFound {
 		return 0, outcome != storedNone
 	}
-	for seq := first; seq <= stream.LastSeq; {
+	count = 1
+	for seq := first.Sequence + 1; seq <= stream.LastSeq; {
 		stored, outcome := walk.next(ctx, seq)
 		if outcome != storedFound {
 			return count, outcome == storedStopped
@@ -260,14 +261,14 @@ const (
 	storedStopped
 )
 
-func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
+func (w *storedWalk) read(ctx context.Context, read func(context.Context) (bus.StoredMessage, error)) (bus.StoredMessage, storedOutcome) {
 	if w.reads >= reapStoredMessageCap || time.Now().After(w.deadline) || ctx.Err() != nil {
 		return bus.StoredMessage{}, storedStopped
 	}
 	w.reads++
 	readCtx, cancel := context.WithDeadline(ctx, w.deadline)
 	defer cancel()
-	stored, err := w.reaper.Client.NextStoredMessage(readCtx, w.subject, seq)
+	stored, err := read(readCtx)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return bus.StoredMessage{}, storedNone
@@ -279,42 +280,23 @@ func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, s
 	return stored, storedFound
 }
 
-func (w *storedWalk) firstAfter(ctx context.Context) (uint64, storedOutcome) {
-	lo, stride := w.stream.FirstSeq, uint64(1)
-	var hi uint64
-	for hi == 0 {
-		if lo > w.stream.LastSeq {
-			return lo, storedFound
-		}
-		seq := w.stream.LastSeq
-		if gap := w.stream.LastSeq - lo; stride-1 < gap {
-			seq = lo + stride - 1
-		}
-		stored, outcome := w.next(ctx, seq)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			if seq == lo {
-				return lo, storedFound
-			}
-			hi = seq
-		default:
-			lo = stored.Sequence + 1
-			stride *= 2
-		}
+func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
+	return w.read(ctx, func(ctx context.Context) (bus.StoredMessage, error) {
+		return w.reaper.Client.NextStoredMessage(ctx, w.subject, seq)
+	})
+}
+
+func (w *storedWalk) firstAfter(ctx context.Context) (bus.StoredMessage, storedOutcome) {
+	last, outcome := w.read(ctx, func(ctx context.Context) (bus.StoredMessage, error) {
+		return w.reaper.Client.LastStoredMessage(ctx, w.subject)
+	})
+	if outcome == storedFound && !last.Time.After(w.after) {
+		return bus.StoredMessage{}, storedNone
 	}
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		stored, outcome := w.next(ctx, mid)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			hi = mid
-		default:
-			lo = stored.Sequence + 1
-		}
+	if outcome == storedStopped {
+		return bus.StoredMessage{}, storedStopped
 	}
-	return lo, storedFound
+	return w.read(ctx, func(ctx context.Context) (bus.StoredMessage, error) {
+		return w.reaper.Client.FirstStoredMessageSince(ctx, w.subject, w.after.Add(time.Nanosecond))
+	})
 }
