@@ -116,4 +116,4 @@ GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRule
 ```
 
 In CI, `//packages/envoy/alerts:test_rules`, the script's Bazel target, runs on an x86_64 test leg, which its tag `x86_64` chooses.
-There it takes the promtool row's release as data, which `MODULE.bazel`'s `promtool_linux_amd64` fetches from either source the row names and holds to the row's digest, and the script runs that promtool, named by `PROMTOOL_RUNFILE`, and fetches nothing.
+The sandbox runs the pinned `promtool` and Go SDK from Bazel inputs. Go reads the workspace and check module dependencies from declared local module proxies; the test does not fetch them.

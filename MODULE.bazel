@@ -89,6 +89,16 @@ go_module_proxy_repository(
 )
 
 go_module_proxy_repository(
+    name = "go_module_proxy_alerts_check",
+    srcs = [
+        "@@//packages/envoy:go.mod",
+        "@@//packages/envoy:go.sum",
+        "@@//packages/envoy/alerts/check:go.mod",
+        "@@//packages/envoy/alerts/check:go.sum",
+    ],
+)
+
+go_module_proxy_repository(
     name = "go_module_proxy_served",
     srcs = [
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
