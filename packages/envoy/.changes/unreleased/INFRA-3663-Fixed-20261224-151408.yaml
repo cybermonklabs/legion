@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window's checks no longer read the merge window's or the merge bot's own run as another App's check where another App posted a newer run of the same name: Dispatch's CI reconcile keeps the runs of the App `DISPATCH_APP_ID` names and of the merge bot's App (5341240) out of a record's runs by App, and the listener's copy of such a run takes it out where an earlier Dispatch put it.
+time: 2026-12-24T15:14:08Z
+custom:
+  Issue: INFRA-3663
