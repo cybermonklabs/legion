@@ -37,7 +37,6 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 		{"control without the relay", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			tx := formsOwedFixture(t)
 			ctx := context.Background()
 			body := "Run `CORE-2` first, then read dispatch://CORE-1."
