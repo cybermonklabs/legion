@@ -73,6 +73,7 @@ Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`):
 a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
 For an earlier version, `templateLadder` builds one template from the nearest earlier template it has, unless that template predates a shipped baseline that the requested version includes.
 Without a template at or above that baseline, it runs the baseline and the uncovered migrations through the requested version.
+It records the applied checksums that a file-by-file run of the test fixture would record, rather than keeping the baseline's pinned checksums.
 At the newest version, it starts with an empty template and runs `Store.Migrate` so the production baseline supplies the old schema in one step.
 Templates before the baseline and the down-file walk still apply individual migrations.
 The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.

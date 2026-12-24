@@ -1516,8 +1516,23 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if l.migrateHead != nil && rung.version == latestVersion {
 		l.migrateHead(t, database)
 	} else if base == nil && useBaseline {
-		if err := database.applyPending(ctx, l.migrations(t), pgmigrate.Through(rung.version)); err != nil {
+		migrations := l.migrations(t)
+		if err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
+		}
+		versions := make([]int64, 0, len(migrations))
+		applied := make([]string, 0, len(migrations))
+		for _, migration := range migrations {
+			if migration.Version > rung.version {
+				break
+			}
+			versions = append(versions, int64(migration.Version))
+			applied = append(applied, migration.AppliedChecksum())
+		}
+		if _, err := database.Pool.Exec(ctx, `update schema_migrations m set applied_checksum = f.applied
+			from unnest($1::bigint[], $2::text[]) f (version, applied)
+			where m.version = f.version and m.applied_checksum is distinct from f.applied`, versions, applied); err != nil {
+			t.Fatalf("record applied checksums for the template through version %d: %v", rung.version, err)
 		}
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
