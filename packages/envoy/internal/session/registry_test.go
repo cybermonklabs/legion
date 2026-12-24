@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -833,50 +832,6 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-type interleavingSessionGetKeyValue struct {
-	natsgo.KeyValue
-
-	key         string
-	value       []byte
-	interleaves int
-
-	mu       sync.Mutex
-	gets     int
-	firstGot []byte
-}
-
-func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := kv.KeyValue.Get(key)
-	if key != kv.key || err != nil {
-		return entry, err
-	}
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	kv.gets++
-	if kv.firstGot == nil {
-		kv.firstGot = append([]byte(nil), entry.Value()...)
-	}
-	if kv.gets > kv.interleaves {
-		return entry, nil
-	}
-	if _, err := kv.KeyValue.Put(key, kv.value); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
-func (kv *interleavingSessionGetKeyValue) reads() int {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.gets
-}
-
-func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.firstGot
-}
-
 // historyFailSessionJS is a bucket's jetstream handle whose watch of key alone fails with err,
 // counted in failed: that watch is the read of key's history (bus.KeyValue.ReadHistory) a delete
 // makes as it reconciles its copy (reconcileDeleted). A watch of any other keys, the watcher's own
@@ -917,7 +872,4 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 	})
 }
 
-// TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
-// JetStream account of its own on that server (setupNATS, testnats.URL), so no test reads another
-// test's buckets.
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }

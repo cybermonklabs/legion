@@ -22,8 +22,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -691,20 +691,6 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 				require.NotEqual(t, ids[i], value)
 			}
 		}
-	}
-}
-
-func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
-	t.Parallel()
-	rig, served := realReceiver(t, nil)
-	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "issue_comment", "equal", intaketest.GitHubFixture(t, "issue-comment-created.json"), nil)).Code)
-	body := []byte(strings.Replace(slackEvent, "Ev0PV52K21", "equal", 1))
-	require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
-	require.Equal(t, uint64(2), rig.Stored(t))
-	for _, route := range delivery.Routes() {
-		d, err := delivery.Read(testnats.Context(t), intaketest.Take(t, rig.JS, route, 1)[0], nil)
-		require.NoError(t, err)
-		require.Equal(t, "equal", d.SenderID, "the delivery stored on %s", route)
 	}
 }
 

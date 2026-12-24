@@ -5,7 +5,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
