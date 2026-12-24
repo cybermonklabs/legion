@@ -541,14 +541,18 @@ yet built), or naming only `database` when that read fails.
 After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
 `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
 connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
-check the release prerequisites again, and neither NATS nor the file store decides readiness.
+check the release prerequisites again, and the file store does not decide readiness.
+NATS decides it only through the outbox's own connection: while the server refuses the
+subscription under that connection's inbox, which Dispatch's grant for `ENVOY_MACHINE_ID` admits,
+`/readyz` answers `503` with `"missing":["outbox_inbox"]` and the outbox sends nothing.
+A NATS that is down or unreachable does not decide readiness.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox_refused":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -557,6 +561,12 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `outbox_nats` is whether the outbox's own NATS connection is connected, or `null` when NATS is
+  turned off. It never decides `ok` or the status.
+- `outbox_inbox_refused` is the server's refusal of the subscription under the outbox
+  connection's inbox, or `null` while the server takes it or NATS is turned off. While it is set,
+  `/readyz` answers `503` and the outbox sends nothing; it does not decide `ok` or the status of
+  `/healthz`.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
@@ -739,6 +749,8 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200.
 `1` sends one publish at a time and hands nothing to a batch; a value outside the permitted range refuses startup.
 A stopped run's rest goes again at once, one publish at a time.
+So does every event that an earlier pass or holder may have sent, one whose form was recorded before the pass read it: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+After a take of the publisher hold from an earlier build, or the first take after a deploy, the revert records today's form on every unsent event, so that backlog goes one publish at a time and events committed after the take go in runs again.
 `one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
 When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 

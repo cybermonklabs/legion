@@ -83,7 +83,10 @@ The three share one module, which pins their dependency versions, and one image;
   The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.
   A run of fewer than three sends goes one at a time, since a batch costs two round trips.
   The outbox sends a batch only to nats-server 2.14 or later on a stream that allows fast batches, and one send at a time otherwise.
+  An event whose form an earlier pass or holder recorded goes by a single publish, never in a batch: it may be in flight, and on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet.
   Each topic send goes under the `Nats-Msg-Id` form recorded on its row at its first topic send, so a resend by any process or build is a repeat the stream drops.
+  The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
+  While the server refuses that inbox's subscription the outbox sends nothing and Dispatch reports itself not ready.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
