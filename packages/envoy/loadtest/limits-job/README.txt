@@ -882,12 +882,18 @@ and runs the base's and the head's dry passes (forms, forms-head) with log_min_d
 v1same-base, base-load, coverage, v1same-head and boot-read and stops after forms-head (STOP_AFTER),
 before any window; a timed run reads none of its files, and a timed run's dry passes log as ever.
 Each pass keeps what the Postgres log gained during it (statements.log.zst) and each distinct text
-the server logged once, with its count, total milliseconds and first parameters (statements.jsonl;
-session and transaction commands are counted, not kept). CompareRule's plan_statements.py plan then
-plans each pass's texts on the clone its server ran on (plans/scan-list.txt, plan-relations.tsv,
-plan-failures.tsv; a text that does not plan stops the run), and forms-head's scan-list.txt is the
-union of both passes': every table and index the generic plans scan, with each table's TOAST table
-and TOAST index, the carry proof's relation list. To run it, as a restoring run with
+the server logged once, with its count, total milliseconds and first parameters (statements.jsonl).
+One predicate, plan_statements.py's plannable(), decides which texts are planned, for the pass's
+statements.jsonl, for plan_statements.py extract and for its plan step: it leaves out session,
+transaction and server-setting commands (UTILITY, ALTER SYSTEM among them, which capture.sh's own
+reset logs) and a text that is wholly SQL comments once whitespace is stripped, an empty query, such
+as pgx's ping "-- ping". A real statement that begins with a comment line is still planned. The pass
+counts the texts it leaves out (utility=). CompareRule's plan_statements.py plan then plans each
+pass's texts on the clone its server ran on (plans/scan-list.txt, plan-relations.tsv,
+plan-failures.tsv, and plan-left-out.tsv for any text plannable() leaves out; a text that does not
+plan stops the run), and forms-head's scan-list.txt is the union of both passes': every table and
+index the generic plans scan, with each table's TOAST table and TOAST index, the carry proof's
+relation list. To run it, as a restoring run with
   --env STATEMENT_CAPTURE=1 --env "TEMPLATE_SNAPSHOT=<object> <generation> <sha256>"
 and the restoring run's inputs (skeletons.json included: readback runs).
 
@@ -939,10 +945,12 @@ object, a wrong generation, a short copy-gate count, an unsettled kept count), a
 stubs for stack.sh and psql, the readings (measures on the clone, absent relations, a producing run
 without the extensions) and the file store's round trip through two moto servers; tests/test-capture.sh
 runs the statement log of a pass, the plan step and the plan shapes against a psql that answers as
-Postgres would; tests/test-parts.sh runs the part check, run.sh's phase section for each part and for
-today's one Job in a sandbox of stubs (the phases and their order, the control build, a failed gate
-stopping the Job in its template phase, L-6916's route list and pair comparison), the maker and the
-control judge with no head report; tests/test-pair.sh runs v1same_pair.py on constructed captures
+Postgres would, comment-only texts and an ALTER SYSTEM among the texts left out; CompareRule's
+test_carry_proof.py also tests plannable() through extract and plan; tests/test-parts.sh runs the
+part check, run.sh's phase section for each part and for today's one Job in a sandbox of stubs (the
+phases and their order, the control build, a failed gate stopping the Job in its template phase,
+L-6916's route list and pair comparison), the maker and the control judge with no head report;
+tests/test-pair.sh runs v1same_pair.py on constructed captures
 (equal bodies and refusals, a refusal with the same status and another body failing, statuses or
 Content-Types that differ, the referenced_by_count mask, a missing side, a required cell with no
 equal read); tests/test-v1same.sh runs run.sh's v1same_capture against tests/fake-dispatch.py (the

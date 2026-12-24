@@ -63,7 +63,10 @@ control filestore-sha256 $T copy.sh 's/if digest.hexdigest() != entry\["sha256"\
 C=test-capture.sh
 control statement-log-reset $C capture.sh "s/'alter system reset log_min_duration_statement'/'select 1'/" statement_log
 control statement-log-window $C capture.sh 's/tail -c "+$((${from:-0} + 1))" "$f"/cat "$f"/' statement_log
-control utility-left-out $C capture.sh 's/    if hit and " ".join(hit.group(3).split()).lower().startswith(UTILITY):/    if False:/' statement_log
+control utility-left-out $C capture.sh 's/    if hit and not plannable(hit.group(3)):/    if False:/' statement_log
+control empty-query-left-out $C plan_statements.py 's/return bool(COMMENT.sub("", text).strip()) and/return bool(text.strip()) and/' statement_log plan_step
+control alter-system-utility $C plan_statements.py 's/, "alter system")/)/' statement_log plan_step
+control comment-led-planned $C plan_statements.py 's/return bool(COMMENT.sub("", text).strip()) and/return not text.lstrip().startswith(("--", "\/*")) and/' statement_log plan_step
 control plan-failure-stops $C capture.sh 's/fail "plan the \$PHASE pass/say "plan the $PHASE pass/' plan_step
 control plan-shapes-figure $C copy.sh 's/say "PLAN-SHAPES-FAILED/fail "PLAN-SHAPES-FAILED/' plan_shapes
 control evidence-names-copy $T copy.sh 's/> "\$PHASE_DIR\/copy-restored.json"/> \/dev\/null/' restore_ok

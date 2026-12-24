@@ -200,6 +200,66 @@ class PlanStatementsTest(unittest.TestCase):
                                  ("public.comments", "public.comments", "table"),
                                  ("public.comments_issue_created", "public.comments", "index")})
 
+    COMMENT_ONLY = ("-- ping", "/* a block */\n  -- and a line\n")
+    ALTER_SYSTEM = ("alter system reset log_min_duration_statement", "ALTER SYSTEM SET log_min_duration_statement = 0")
+    AFTER_COMMENT = "-- note\n\tselect 1 from refs where to_key = $1"
+
+    @staticmethod
+    def log_of(texts):
+        """Postgres log lines that logged each of texts as a statement, its later lines continuing it."""
+        lines = []
+        for i, text in enumerate(texts):
+            first, *rest = text.split("\n")
+            lines.append(f"2026-12-22 14:21:{i:02d}.000 UTC [98148] [unknown] LOG:  duration: 0.012 ms  statement: {first}\n")
+            lines += [line + "\n" for line in rest if line]
+        return "".join(lines)
+
+    def extracted(self, texts):
+        with tempfile.TemporaryDirectory() as root:
+            log, out = os.path.join(root, "postgresql.log"), os.path.join(root, "statements.jsonl")
+            with open(log, "w") as f:
+                f.write(self.log_of(texts))
+            with contextlib.redirect_stdout(io.StringIO()):
+                plan_statements.extract(out, [log])
+            with open(out) as f:
+                return [json.loads(line)["query"] for line in f]
+
+    def planned(self, texts):
+        """plan() over a statements file of texts: its result, the texts it sent to EXPLAIN, the texts
+        plan-left-out.tsv names and its output."""
+        explained = []
+
+        def explain(psql, text):
+            explained.append(text)
+            return {"Node Type": "Seq Scan", "Relation Name": "refs", "Schema": "public"}, None
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "statements.jsonl")
+            with open(path, "w") as f:
+                f.writelines(json.dumps({"text": t}) + "\n" for t in texts)
+            out = io.StringIO()
+            with mock.patch.object(plan_statements, "psql_rows", return_value=[]), \
+                    mock.patch.object(plan_statements, "explain_json", side_effect=explain), contextlib.redirect_stdout(out):
+                ok = plan_statements.plan(path, root, ["psql"])
+            with open(os.path.join(root, "plan-left-out.tsv")) as f:
+                left_out = [json.loads(line.rstrip("\n").split("\t", 1)[1]) for line in f]
+        return ok, explained, left_out, out.getvalue()
+
+    def test_a_text_of_comments_alone_is_left_out(self):
+        self.assertEqual(self.extracted([*self.COMMENT_ONLY, "select 2"]), ["select 2"])
+        ok, explained, left_out, out = self.planned([*self.COMMENT_ONLY, "select 2"])
+        self.assertEqual((ok, explained, left_out), (True, ["select 2"], list(self.COMMENT_ONLY)))
+        self.assertIn("PLAN-SUMMARY statements=3 left_out=2 failed=0", out)
+
+    def test_alter_system_is_left_out_with_the_utility_commands(self):
+        self.assertEqual(self.extracted([*self.ALTER_SYSTEM, "select 2"]), ["select 2"])
+        ok, explained, left_out, _ = self.planned([*self.ALTER_SYSTEM, "select 2"])
+        self.assertEqual((ok, explained, left_out), (True, ["select 2"], list(self.ALTER_SYSTEM)))
+
+    def test_a_statement_after_a_comment_line_is_planned(self):
+        self.assertEqual(self.extracted([self.AFTER_COMMENT, "select '-- not a comment'"]), [self.AFTER_COMMENT, "select '-- not a comment'"])
+        ok, explained, left_out, _ = self.planned([self.AFTER_COMMENT, "select '-- not a comment'"])
+        self.assertEqual((ok, explained, left_out), (True, [self.AFTER_COMMENT, "select '-- not a comment'"], []))
+
 
 if __name__ == "__main__":
     unittest.main()

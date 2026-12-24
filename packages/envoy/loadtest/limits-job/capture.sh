@@ -28,9 +28,10 @@ statement_log_begin() {
 # statement_log_end OUT: log_min_duration_statement set back (alter system reset, read back until it
 # reads what it read before), then what each Postgres log file gained since statement_log_begin, as
 # OUT.log.zst, and each distinct statement text in it once, with its count, its total milliseconds
-# and the parameters of its first logged execution, as OUT.jsonl; session and transaction commands
-# (plan_statements.py's UTILITY: begin, set, savepoint and the like) are counted, not kept, since
-# they scan nothing and plan as nothing. Prints a STATEMENT-LOG line.
+# and the parameters of its first logged execution, as OUT.jsonl; the texts plan_statements.py's
+# plannable() leaves out (session, transaction and server-setting commands, and texts of comments
+# alone) are counted as utility, not kept, since they scan nothing and EXPLAIN cannot wrap some of
+# them. Prints a STATEMENT-LOG line.
 statement_log_end() {
   local out=$1 f from now tries summary
   q postgres 'alter system reset log_min_duration_statement' > /dev/null && q postgres 'select pg_reload_conf()' > /dev/null ||
@@ -50,7 +51,7 @@ statement_log_end() {
   summary=$(python3 - "$out.log.zst" "$out.jsonl" "$here" <<'STATEMENTS'
 import json, re, subprocess, sys
 sys.path.insert(0, sys.argv[3])
-from plan_statements import UTILITY
+from plan_statements import plannable
 # stack.sh's log_line_prefix, '%m [%p] %a ': a line that starts with it starts an entry; others continue one.
 start = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ \S+ \[\d+\] ")
 logged = re.compile(r"LOG:  duration: ([0-9.]+) ms  (statement|execute [^:]*): (.*)\Z", re.S)
@@ -62,7 +63,7 @@ def take(text):
     entries += 1
     body = start.sub("", text, count=1).rstrip("\n")
     hit = logged.search(body)
-    if hit and " ".join(hit.group(3).split()).lower().startswith(UTILITY):
+    if hit and not plannable(hit.group(3)):
         utility += 1
         last = None
         return

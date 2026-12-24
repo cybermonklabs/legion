@@ -40,7 +40,8 @@ capture_env() {
   sleep() { :; }
   # psql as CompareRule's tools call it: -c reads (the index map, which tables have TOAST), or an
   # EXPLAIN on standard input, answered with a generic plan of an index scan of public.issues; a
-  # text holding FAILPLAN answers an error, as a text that does not plan would.
+  # text holding FAILPLAN answers an error, as a text that does not plan would, and so do a text of
+  # comment lines alone and an ALTER SYSTEM, with the errors Postgres gives when EXPLAIN wraps them.
   cat > "$PGBIN/psql" << 'PSQL'
 #!/bin/bash
 for a in "$@"; do last=$a; done
@@ -54,6 +55,10 @@ case " $* " in
 esac
 sql=$(cat)
 case $sql in *FAILPLAN*) echo 'ERROR:  relation "nope" does not exist' >&2; exit 3 ;; esac
+text=${sql#*$'explain (generic_plan, format json)\n'}
+text=${text%$';\nrollback;'}
+case ${text,,} in 'alter system'*) echo 'ERROR:  syntax error at or near "alter"' >&2; exit 3 ;; esac
+grep -qvE '^[[:space:]]*(--.*)?$' <<< "$text" || { echo 'ERROR:  syntax error at or near "rollback"' >&2; exit 3; }
 case $sql in *'explain (generic_plan, format json)'*)
   echo '[{"Plan": {"Node Type": "Index Scan", "Scan Direction": "Forward", "Relation Name": "issues", "Schema": "public", "Index Name": "issues_pkey"}}]' ;;
 esac
@@ -78,6 +83,10 @@ pass_log() {
 2026-12-23 06:00:04.000 UTC [14]  LOG:  duration: 0.300 ms  statement: select 1
 2026-12-23 06:00:04.100 UTC [14]  LOG:  duration: 0.010 ms  statement: BEGIN
 2026-12-23 06:00:04.200 UTC [14]  LOG:  duration: 0.010 ms  statement: commit
+2026-12-23 06:00:04.300 UTC [15]  LOG:  duration: 0.008 ms  statement: -- ping
+2026-12-23 06:00:04.400 UTC [16]  LOG:  duration: 0.020 ms  statement: -- note
+	select c FROM comments WHERE id = $1
+2026-12-23 06:00:04.500 UTC [14]  LOG:  duration: 0.100 ms  statement: alter system reset log_min_duration_statement
 LOG
 }
 
@@ -90,24 +99,30 @@ case_statement_log() {
   [ "$(cat "$ROOT/setting")" = 0 ] || { echo "log_min_duration_statement is not 0 during the pass"; return 1; }
   pass_log
   out=$( (statement_log_end "$PHASE_DIR/statements") 2>&1) || { echo "$out"; return 1; }
-  want "$out" "STATEMENT-LOG off after the forms pass: entries=12 statements=4 distinct=3 utility=2" && want "$out" "log_min_duration_statement 50ms" || return 1
+  want "$out" "STATEMENT-LOG off after the forms pass: entries=15 statements=5 distinct=4 utility=4" && want "$out" "log_min_duration_statement 50ms" || return 1
   [ "$(cat "$ROOT/setting")" = 50ms ] || { echo "log_min_duration_statement was not set back"; return 1; }
   ! zstd -q -dc "$PHASE_DIR/statements.log.zst" | grep -q 'SELECT old' || { echo "the kept log holds a line from before the pass"; return 1; }
-  [ "$(zstd -q -dc "$PHASE_DIR/statements.log.zst" | wc -l)" = 14 ] || { echo "the kept log is not the pass's 14 lines"; return 1; }
+  [ "$(zstd -q -dc "$PHASE_DIR/statements.log.zst" | wc -l)" = 18 ] || { echo "the kept log is not the pass's 18 lines"; return 1; }
   got=$(jq -c '[.text, .count, .total_ms, .parameters, .kind]' "$PHASE_DIR/statements.jsonl")
   want "$got" '["SELECT a FROM issues WHERE key = $1",2,4.0,"$1 = '"'"'PRJA-1'"'"'","execute"]' &&
     want "$got" '["SELECT b\n\tFROM refs\n\tWHERE to_key = $1",1,4.0,"$1 = '"'"'PRJA-3'"'"'","execute"]' &&
-    want "$got" '["select 1",1,0.3,null,"statement"]' || return 1
+    want "$got" '["select 1",1,0.3,null,"statement"]' &&
+    want "$got" '["-- note\n\tselect c FROM comments WHERE id = $1",1,0.02,null,"statement"]' || return 1
   ! grep -qi '"begin"\|"commit"' "$PHASE_DIR/statements.jsonl" || { echo "a transaction command was kept as a text to plan"; return 1; }
+  ! grep -q '"-- ping"\|alter system' "$PHASE_DIR/statements.jsonl" || { echo "a comment-only text or an ALTER SYSTEM was kept as a text to plan"; return 1; }
   [ "$(grep -c 'alter system' "$ROOT/calls")" = 2 ] || { cat "$ROOT/calls"; echo "not one set and one reset"; return 1; }
 }
 
 case_plan_step() {
   local out st
   capture_env plan_step
-  printf '%s\n' '{"text": "SELECT a FROM issues WHERE key = $1", "kind": "execute", "count": 2}' > "$PHASE_DIR/statements.jsonl"
+  printf '%s\n' '{"text": "SELECT a FROM issues WHERE key = $1", "kind": "execute", "count": 2}' '{"text": "-- ping"}' \
+    '{"text": "alter system reset log_min_duration_statement"}' '{"text": "-- note\n\tselect c FROM comments WHERE id = $1"}' > "$PHASE_DIR/statements.jsonl"
   out=$( (statement_plans "$PHASE_DIR/statements.jsonl" "$PHASE_DIR/plans") 2>&1) || { echo "$out"; return 1; }
-  want "$out" "SCAN-LIST forms: 4 relations from the generic plans of 1 texts ($PHASE_DIR/plans/scan-list.txt)" || return 1
+  want "$out" "SCAN-LIST forms: 4 relations from the generic plans of 4 texts ($PHASE_DIR/plans/scan-list.txt)" &&
+    want "$(cat "$PHASE_DIR/plans/plan.log")" "PLAN-SUMMARY statements=4 left_out=2 failed=0" &&
+    [ "$(cut -f2 "$PHASE_DIR/plans/plan-left-out.tsv" | tr '\n' ' ')" = '"-- ping" "alter system reset log_min_duration_statement" ' ] ||
+    { cat "$PHASE_DIR/plans/plan.log" "$PHASE_DIR/plans/plan-left-out.tsv"; return 1; }
   [ "$(grep -v '^#' "$PHASE_DIR/plans/scan-list.txt" | tr '\n' ' ')" = 'public.issues public.issues_pkey toast:public.issues toast-index:public.issues ' ] ||
     { cat "$PHASE_DIR/plans/scan-list.txt"; return 1; }
   printf '%s\n' 'public.refs' 'public.issues' > "$ROOT/head-scan-list.txt"
