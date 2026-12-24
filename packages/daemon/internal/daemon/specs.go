@@ -43,7 +43,6 @@ type specs struct {
 	secrets                 map[string]string
 	prompts                 *prompts.Composer
 	gitBase                 string
-	rolePromptFiles         map[claim.Role]config.RolePromptFile
 	models                  []string
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
@@ -56,7 +55,7 @@ type specs struct {
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	log                     *slog.Logger
 	repository              func(ctx context.Context, issue string) (launchRepository, error)
-	appOwners               func(app appauth.AppRole, role claim.Role) []string
+	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
@@ -76,11 +75,11 @@ func rolePromptPath(stateDir string, token claim.Token) string {
 	return filepath.Join(stateDir, "prompts", string(token)+".md")
 }
 
-func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
+func (s specs) ownersOf(app appauth.AppRole) []string {
 	if s.appOwners == nil {
 		return nil
 	}
-	return s.appOwners(app, role)
+	return s.appOwners(app)
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -93,7 +92,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec, err = s.workerSpawnSpec(ctx, c)
 	}
 	if err != nil {
-		return runtime.SpawnSpec{}, err
+		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
@@ -210,7 +209,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c.Role), corrected)
+	reach := ""
+	if s.runtimeName != "kubernetes" {
+		reach = RepositoriesClause(s.ownersOf(resolved.app))
+	}
+	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)
@@ -275,8 +278,7 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		pr, reviews, assigned = nil, false, false
-		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews ||
-			(pr != nil && pr.State == record.PullRequestOpen) {
+		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews {
 			return err
 		}
 		pr, assigned, err = w.assignedReviewPR(ctx, tx, issue, pr)
@@ -333,20 +335,9 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 }
 
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	own, err := w.records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil || (own != nil && own.State == record.PullRequestOpen) {
-		return selected, false, err
-	}
-	assignment, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
+	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
 	if err != nil || assignment == nil {
 		return selected, false, err
-	}
-	ownNumber := 0
-	if own != nil {
-		ownNumber = own.Number
-	}
-	if assignment.OwnPullRequest != ownNumber {
-		return selected, false, nil
 	}
 	assignedPR := assignment.PullRequest()
 	return &assignedPR, true, nil
@@ -564,7 +555,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
+	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
@@ -595,8 +586,6 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 			compose := s.prompts.Compose
 			if mode == prompts.Replace {
 				compose = s.prompts.WorkingWithLegion
-			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 			}
 			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err
@@ -631,10 +620,10 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 	if err != nil {
 		return "", fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	return addressingFragment(project, c, architect, repo, defaultBranch, owners, nil), nil
+	return addressingFragment(project, c, architect, repo, defaultBranch, RepositoriesClause(owners), nil), nil
 }
 
-func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, owners []string,
+func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, reach string,
 	corrected *RepositoryCorrection) string {
 	owner := "the architect that owns your issue is"
 	if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
@@ -682,8 +671,12 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	if repo.IsZero() {
 		return fragment
 	}
-	fragment += " " + fmt.Sprintf("Your issue's repository is %s (default branch %s); %s",
-		repo.String(), defaultBranch, RepositoriesClause(owners))
+	fragment += " " + fmt.Sprintf("Your issue's repository is %s (default branch %s)", repo.String(), defaultBranch)
+	if reach == "" {
+		fragment += "."
+	} else {
+		fragment += "; " + reach
+	}
 	if corrected == nil {
 		return fragment
 	}

@@ -108,7 +108,7 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, row, nil); err != nil {
+	if err := machine.StartedBy(ctx, row, nil, nil); err != nil {
 		t.Fatalf("record the first-message start against the reviewer's claim: %v", err)
 	}
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Generation: 1}}); !errors.Is(err, supervise.ErrLaunchWaits) {
@@ -171,7 +171,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 		t.Fatalf("visible claim = %+v, want launching with the pull request wait", view)
 	}
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}
-	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, issue.Key, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: reviewWaitBase, Landed: reviewWaitHead, Base: "main", Phase: phase.Reviewing, PullRequest: 86}, time.Now()))
+	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, issue.Key, record.RoleMessage{Role: string(token), Body: message}, time.Now()))
 	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, claimEnded: "ended", delivered: "delivered"}
 	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("delivery before launch = %v, want wait", err)
@@ -501,7 +501,7 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	if err := machine.StartedBy(ctx, step, nil, nil); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
 	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
@@ -538,7 +538,7 @@ func TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain(t *testing.T) {
 	noReviewPullRequest(t, pool)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
 	machine := releasedClaim(t, sup, claim.RoleReviewer)
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	if err := machine.StartedBy(ctx, step, nil, nil); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
 	launched := machine.Handle(ctx, supervise.RequestRuleResume{Claim: machine.Claim().Token, Reason: "start row of LEGION-208 (phase \"reviewing\")",

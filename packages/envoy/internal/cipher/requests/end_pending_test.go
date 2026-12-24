@@ -43,7 +43,7 @@ func TestTheEndOfAnEnrollmentEndsItsPendingRequestsInItsTransaction(t *testing.T
 	other, otherKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 	pending := func(enrollmentID string, key *ecdsa.PrivateKey, name string) string {
 		t.Helper()
-		r, err := m.Create(ctx, enrollmentID, signRequest(t, m, key, "the end of an enrollment", name), "")
+		r, err := m.Create(ctx, fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, "the end of an enrollment", name), "")
 		if err != nil || r.State != "pending" || r.RecordID == nil {
 			t.Fatalf("Create(%s) = %+v, %v; want it pending on a record", name, r, err)
 		}

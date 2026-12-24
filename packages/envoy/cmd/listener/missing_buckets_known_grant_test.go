@@ -196,7 +196,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 			quoted[i] = fmt.Sprintf("%q", subject)
 		}
 		entry := fmt.Sprintf("{nkey: %q, permissions: {publish: {allow: [%s]}}}", user, strings.Join(quoted, ", "))
-		return "trace: true\n" + nkeyAuthorization(admin, entry)
+		return "trace: true\n" + nkeyAuthorization(t, admin, entry)
 	}
 	cluster := testnats.StartClusterConfig(t, 3, config(before))
 	bustest.ProvisionURL(t, cluster.URL(), 3)

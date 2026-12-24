@@ -657,7 +657,7 @@ func (e *Engine) branchStartOf(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	var newest *record.PullRequest
 	for _, pr := range merges {
-		if pr.MergedIntoIssueBase || !e.sameRepository(pr.Repo, issue.Repo) {
+		if !e.sameRepository(pr.Repo, issue.Repo) {
 			continue
 		}
 		if newest == nil || e.mergedAfter(pr, newest, snapshot) {
