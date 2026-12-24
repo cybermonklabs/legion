@@ -474,9 +474,14 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 	return migrations, nil
 }
 
-func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) (err error) {
+func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
 	run.GiveWayTo = IndexBuildApplication
+	return run
+}
+
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) (err error) {
+	run := s.migrationRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
@@ -623,7 +628,7 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 				}
 				_, err := conn.Exec(ctx, "vacuum (index_cleanup on) "+name, pgx.QueryExecModeSimpleProtocol)
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-					return errors.Join(err, locking.GiveWayOn(ctx, conn, "baseline "+baseline.Name, name, "ShareUpdateExclusiveLock"))
+					return errors.Join(err, locking.GiveWayOn(ctx, conn, "baseline "+baseline.Name, name, pgmigrate.ShareUpdateExclusiveLock))
 				}
 				return err
 			})
@@ -815,20 +820,6 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 }
 
-func lockGivingWay(ctx context.Context, tx pgx.Tx, locking pgmigrate.Locking, migration, table string) error {
-	if _, err := tx.Exec(ctx, "savepoint nowait_lock"); err != nil {
-		return fmt.Errorf("set the savepoint before the lock of %s: %w", table, err)
-	}
-	_, err := tx.Exec(ctx, "lock table "+pgx.Identifier{table}.Sanitize()+" in access exclusive mode nowait")
-	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return err
-	}
-	if _, rollbackErr := tx.Exec(ctx, "rollback to savepoint nowait_lock"); rollbackErr != nil {
-		return errors.Join(err, rollbackErr)
-	}
-	return errors.Join(err, locking.GiveWayOn(ctx, tx, migration, table, "AccessExclusiveLock"))
-}
-
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
@@ -861,7 +852,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			return fmt.Errorf("take the migration's transaction id and resolved search_path: %w", err)
 		}
 		if migration.Name == documentBlockPositionMigration {
-			if err := lockGivingWay(ctx, tx, locking, migration.Name, "document_blocks"); err != nil {
+			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
 				return executeError{err}
 			}
 		}
