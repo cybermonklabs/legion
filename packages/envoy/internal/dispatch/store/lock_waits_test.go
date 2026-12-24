@@ -148,8 +148,9 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 // waiter runs on a pool of its own, opened after the role's default, so its connection is cold.
 // Sent with only pgx's own preparation, which runs ahead of the lift under the role's default,
 // each row fails at that default with SQLSTATE 57014 (error preprocessing batch (prepare)).
+//
+//nolint:paralleltest // every statement of each row runs under the role's default of 200 ms.
 func TestALockWaitWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement of each row runs under the role's default of 200 ms.
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
 	var name string

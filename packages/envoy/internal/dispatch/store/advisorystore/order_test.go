@@ -13,7 +13,7 @@ func recordedGraph(t *testing.T) Graph {
 	t.Helper()
 	dir := os.Getenv(RecordEnv)
 	if dir == "" {
-		t.Skipf("%s is unset: the records come from the concurrent write tests run with it set, as CI's //packages/envoy:dispatch_lock_order runs them", RecordEnv)
+		t.Skipf("%s is unset: the records come from the concurrent write tests run with it set, as .github/scripts/dispatch-lock-order.sh runs them", RecordEnv)
 	}
 	records, binaries, err := ReadRecords(dir)
 	if err != nil {
@@ -31,6 +31,7 @@ func recordedGraph(t *testing.T) Graph {
 }
 
 func TestTheLockOrderHasNoCycle(t *testing.T) {
+	t.Parallel()
 	g := recordedGraph(t)
 	for _, c := range g.Cycles(exemptEdges()) {
 		t.Errorf("the lock order has a cycle that KnownCycles does not hold:\n%s", c)
@@ -38,6 +39,7 @@ func TestTheLockOrderHasNoCycle(t *testing.T) {
 }
 
 func TestEveryRecordedEdgeFollowsThePublishedOrder(t *testing.T) {
+	t.Parallel()
 	g := recordedGraph(t)
 	problems := g.Inversions(Order, exemptEdges())
 	for _, p := range problems {
@@ -51,6 +53,7 @@ func TestEveryRecordedEdgeFollowsThePublishedOrder(t *testing.T) {
 }
 
 func TestEveryKnownCycleStillOccurs(t *testing.T) {
+	t.Parallel()
 	g := recordedGraph(t)
 	for _, c := range KnownCycles {
 		for i, from := range c.Classes {
@@ -75,6 +78,7 @@ func took(site string, held []string, takes ...string) Record {
 
 // c-lock-order's negative control: two writes that take two rows in opposite orders.
 func TestTheOrderGraphNamesAPlantedInversion(t *testing.T) {
+	t.Parallel()
 	g := NewGraph([]Record{
 		took("api/planted.go:10 writeA", []string{IssueRank.Name}, SpecTerms.Name),
 		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, IssueRank.Name),
@@ -96,6 +100,7 @@ func TestTheOrderGraphNamesAPlantedInversion(t *testing.T) {
 
 // One statement takes its keys in the order of their hashes, so it orders its rows both ways.
 func TestAStatementOverTwoRowsOrdersThemBothWays(t *testing.T) {
+	t.Parallel()
 	g := NewGraph([]Record{took("store/ownerlock.go LockOwnerRows", nil, OwnerArtifact.Name, OwnerIssue.Name)})
 	for _, e := range []Edge{{OwnerArtifact.Name, OwnerIssue.Name}, {OwnerIssue.Name, OwnerArtifact.Name}} {
 		if _, ok := g[e]; !ok {
@@ -111,6 +116,7 @@ func TestAStatementOverTwoRowsOrdersThemBothWays(t *testing.T) {
 // a new document no issue owns, which no other transaction can hold yet: those takes are classes
 // of their own, so a create's project-then-issue order meets no read mark's issue-then-project.
 func TestTheCreatedIssueAndItsDocumentAreClassesOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	created := func(row *Row) string { return row.Name + createdSuffix }
 	records := []Record{
 		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, created(&OwnerIssue)),
@@ -137,6 +143,7 @@ func TestTheCreatedIssueAndItsDocumentAreClassesOfTheirOwn(t *testing.T) {
 // transaction can wait for a room another one created. The same records with the room's created
 // class taken off close one through the listed cycle's exempt edge.
 func TestATakeOfACreatedClassClosesNoCycle(t *testing.T) {
+	t.Parallel()
 	room := DocumentRoom.Name + createdSuffix
 	records := []Record{
 		took("api/artifacts.go storeArtifact", []string{OwnerIssue.Name}, room),
@@ -161,6 +168,7 @@ func TestATakeOfACreatedClassClosesNoCycle(t *testing.T) {
 
 // A cycle that KnownCycles does not hold fails; the listed one does not.
 func TestAnUnlistedCycleFails(t *testing.T) {
+	t.Parallel()
 	listed := []Record{
 		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
 		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),

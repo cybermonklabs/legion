@@ -74,8 +74,9 @@ func takeOf(lock Take) func(context.Context, pgx.Tx) error {
 // waitPastTheDefault after the waiter queued behind it; the wait answers nil, and its transaction
 // reads waitRoleDefault again. The batch row reads the bound inside its own batch, behind the
 // takes, where the restore has already run.
+//
+//nolint:paralleltest // every statement of each row runs under a 200 ms default that the load of parallel tests could push a statement past.
 func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement of each row runs under a 200 ms default that the load of parallel tests could push a statement past.
 	slow := slowPool(t, testPool(t, true))
 	for _, row := range []struct {
 		name       string
@@ -176,8 +177,9 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 // back that bound. A take behind a statement that failed - its save and lift fail in an aborted
 // transaction - answers that failure, times no wait and starts no hold: its attempt ends there
 // (attempt.abandon), through Exec, Scan, Query and a batch's Close alike.
+//
+//nolint:paralleltest // it installs the process's lock timers and measures waits against 100 ms bounds.
 func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
-	// Not parallel: it installs the process's lock timers and measures waits against 100 ms bounds.
 	met := metrics.New()
 	Instrument(met)
 	t.Cleanup(func() { activeMetrics.Store(nil) })
@@ -312,8 +314,9 @@ func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
 // through Exec and through a batch, and every lock, the holder's and the waiter's, is a take of the
 // registry's. It is the registry's side of store's
 // TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault.
+//
+//nolint:paralleltest // each case measures waits against bounds from 150 ms to 500 ms that the load of parallel tests could push a statement past.
 func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *testing.T) {
-	// Not parallel: each case measures waits against bounds from 150 ms to 500 ms that the load of parallel tests could push a statement past.
 	const (
 		beforeDefault = 200 * time.Millisecond
 		afterDefault  = 300 * time.Millisecond
@@ -469,8 +472,9 @@ func init() { timed[prepareBlockedSQL] = timedStatement(prepareBlockedSQL) }
 // only pgx's own preparation, which runs ahead of the lift under the session's default, each row but
 // the two at a bound of their own fails at that default with 57014 (error preprocessing batch
 // (prepare)).
+//
+//nolint:paralleltest // every statement of each row runs under a 200 ms default.
 func TestATakeWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement of each row runs under a 200 ms default.
 	ctx := t.Context()
 	base := testPool(t, true)
 	_, err := base.Exec(ctx, `create table prepare_blocker (one int); insert into prepare_blocker values (1)`)
