@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/programfile"
 
-	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -31,8 +30,8 @@ import (
 
 const testHeldLinesEnv = "LEGION_APP_TEST_HELD_LINES"
 
-//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T) {
+	t.Parallel()
 	const (
 		window      = standInStop + 7*time.Second
 		heldStart   = 3 * time.Second
@@ -54,7 +53,7 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 		{name: "a Serve failure, then a SIGTERM whose kill comes sooner", signal: syscall.SIGTERM, fails: true, grace: 3500 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			legiontest.LegionState(t)
+			t.Parallel()
 			body := fmt.Sprintf("project: LEGION\nport: 13370\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n", testtmp.Dir(t, control.SocketName))
 			config := filepath.Join(t.TempDir(), "legion.yaml")
 			if row.held {
@@ -65,7 +64,9 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 				t.Fatal(err)
 			}
 			command := exec.Command(legiond, "start", "--config", config)
-			command.Env = append(os.Environ(), testHeldLinesEnv+"="+row.grace.String())
+			// Its own state home, so that no row reads or writes the box's record of running
+			// legions or another row's.
+			command.Env = append(os.Environ(), "XDG_STATE_HOME="+t.TempDir(), testHeldLinesEnv+"="+row.grace.String())
 			var logs testlog.Buffer
 			command.Stdout, command.Stderr = &logs, &logs
 			if err := command.Start(); err != nil {

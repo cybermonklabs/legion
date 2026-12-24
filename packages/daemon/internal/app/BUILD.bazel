@@ -43,7 +43,6 @@ go_test(
     ],
     embed = [":app"],
     deps = [
-        "//packages/daemon/internal/app/legiontest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/execfile",
