@@ -7,7 +7,7 @@ import (
 )
 
 func (s *server) bindExecution() {
-	s.deliverySettings = execution.NewDeliverySettings(execution.DeliverySettingsDeps{
+	s.deliverySettingsRoutes = execution.NewDeliverySettings(execution.DeliverySettingsDeps{
 		Store: s.deps.Store,
 		GitHub: s.deps.GitHub,
 		RequireAuthenticated: s.requireAuthenticated,
@@ -33,11 +33,11 @@ func (s *server) bindExecution() {
 }
 
 var _ = declareRow(func(s *server) routeRow {
-	return bindDomainRow(execution.DeliverySettingsReadRoute(s.deliverySettings.Get))
+	return bindDomainRow(execution.DeliverySettingsReadRoute(s.deliverySettingsRoutes.Get))
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	row := bindDomainRow(execution.DeliverySettingsWriteRoute(s.deliverySettings.Put))
+	row := bindDomainRow(execution.DeliverySettingsWriteRoute(s.deliverySettingsRoutes.Put))
 	row.OAuthScopes = settingsScope
 	return row
 })

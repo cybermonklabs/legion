@@ -940,7 +940,7 @@ type server struct {
 	ciVerification reviewresults.CIVerification
 	attestations   issues.Attestations
 	projectPipeline issues.ProjectPipeline
-	deliverySettings execution.DeliverySettings
+	deliverySettingsRoutes execution.DeliverySettings
 	sessionLookup execution.SessionLookup
 	goingRunEvents *GoingRunEventSignal
 	agentReads     http.Handler
