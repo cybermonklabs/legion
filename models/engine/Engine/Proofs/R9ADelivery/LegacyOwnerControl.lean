@@ -381,8 +381,8 @@ private theorem noEngine {s : RuleRunner.State} {part : Part} {e : Engine.V7.Act
       · exact noAdmittedOwner ask.key held owner
       · cases mutant
     case nudgeArchitect =>
-      simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      obtain ⟨_, ⟨owed, _, _, current, _, native, _⟩, _⟩ := permit
+      simp only [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
+      obtain ⟨_, ⟨owed, _, _, _, current, _, native⟩, _⟩ := permit
       exact noCurrentOwner owed.key current native.1
     case commitAsk =>
       expose_names

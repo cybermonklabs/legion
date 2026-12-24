@@ -191,7 +191,7 @@ theorem reverseDrainHasNoParentRows (r : Runner Original) (boot : Boots r)
       (r.state k).native.dutyDrain.dispositions (issue, old, .parent parent) = none ∧
       (r.state k).native.dutyDrain.successors (issue, old, .parent parent) = none :=
   freshDrainHasNoRows r boot configured fenced (.parent parent) (fun different => by cases different)
-    (fun _ empty => by simpa only [NativeDutyDrain.State.fence] using empty) draining epochs
+    (fun _ empty => by simp [NativeDutyDrain.State.fence, empty]) draining epochs
 
 #print axioms reverseDrainHasNoParentRows
 
