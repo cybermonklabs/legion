@@ -64,50 +64,39 @@ func TestSourceErrorsNameTheUnreadFile(t *testing.T) {
 	}
 }
 
-func TestStartClassesRemainSeparateAndFindNamedGoArguments(t *testing.T) {
+func TestGoroutineStartsFindNamedGoArguments(t *testing.T) {
 	t.Parallel()
 	root := writeSources(t, map[string]string{"main.go": `package main
 func main() {
-	// Boot fill.
 	go fill()
-	// Woken loop.
 	start()
 	wg.Go(pump)
 	wg.Go(func() { defer cleanup(); drain() })
 	go callbacks[name]()
 }
 `})
-	for _, tc := range []struct {
-		options StartOptions
-		want    []string
-	}{
-		{StartOptions{Classes: []string{"Boot fill", "Boot pass"}}, []string{"main: fill"}},
-		{StartOptions{Classes: []string{"Woken loop"}, Goroutines: true}, []string{"main: callbacks[name]", "main: drain", "main: fill", "main: pump", "main: start"}},
-	} {
-		fset := token.NewFileSet()
-		files, err := ParseDir(fset, root, BuildSelected)
-		if err != nil {
-			t.Fatal(err)
-		}
-		starts, err := Starts(fset, files, tc.options)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var keys []string
-		for _, start := range starts {
-			keys = append(keys, start.Key)
-		}
-		slices.Sort(keys)
-		if !slices.Equal(keys, tc.want) {
-			t.Errorf("starts = %q, want %q", keys, tc.want)
-		}
+	fset := token.NewFileSet()
+	files, err := ParseDir(fset, root, BuildSelected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts, err := Starts(fset, files, StartOptions{Goroutines: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, start := range starts {
+		keys = append(keys, start.Key)
+	}
+	slices.Sort(keys)
+	if want := []string{"main: callbacks[name]", "main: drain", "main: fill", "main: pump"}; !slices.Equal(keys, want) {
+		t.Errorf("starts = %q, want %q", keys, want)
 	}
 }
 
 func TestUnresolvedStartsAreErrors(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
-		"// Boot fill.\nvar unused int",
 		"wg.Go(func() {})",
 		"wg.Go()",
 	} {
@@ -116,7 +105,7 @@ func TestUnresolvedStartsAreErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if starts, err := Starts(fset, []*ast.File{file}, StartOptions{Classes: []string{"Boot fill"}, Goroutines: true}); err == nil {
+		if starts, err := Starts(fset, []*ast.File{file}, StartOptions{Goroutines: true}); err == nil {
 			t.Errorf("unresolved start %q returned %v without an error", body, starts)
 		}
 	}
@@ -147,7 +136,7 @@ func ChannelJoined() { done := make(chan struct{}); go func() { close(done) }();
 func pump() {}
 `,
 	})
-	starts, err := BackgroundStarts(root, "example.test/app", filepath.Join(root, "cmd/server"), nil)
+	starts, err := BackgroundStarts(root, "example.test/app", filepath.Join(root, "cmd/server"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,5 +150,64 @@ func pump() {}
 	slices.Sort(keys)
 	if want := []string{"main: starter.Indirect", "main: starter.Selected", "main: starter.Start", "main: starter.Unrelated"}; !slices.Equal(keys, want) {
 		t.Errorf("starts = %q, want %q", keys, want)
+	}
+}
+
+func TestReachingFindsEachCallThatReachesATargetThroughTheModule(t *testing.T) {
+	t.Parallel()
+	root := writeSources(t, map[string]string{
+		"cmd/server/main.go": `package main
+import (
+	"example.test/app/internal/fills"
+	"example.test/app/internal/other"
+)
+func main() {
+	go fills.RunNamed()
+	go func() {
+		fills.RunDeep()
+		other.Relay()
+	}()
+	wg.Go(fills.RunNamed)
+	go fills.RunSweep()
+	go fills.RunStarted()
+	fills.Loop()
+}
+`,
+		"internal/fills/fills.go": `package fills
+func RunNamed() { Loop() }
+func RunDeep() { deeper() }
+func deeper() { if err := Loop(); err != nil { return } }
+func RunSweep() { for { sweep() } }
+func RunStarted() { go sweep() }
+func sweep() {}
+`,
+		"internal/other/other.go": `package other
+import "example.test/app/internal/fills"
+func Relay() { fills.RunDeep() }
+`,
+	})
+	starts, err := Reaching(root, "example.test/app", filepath.Join(root, "cmd/server"), []string{"example.test/app/internal/fills.Loop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, start := range starts {
+		found = append(found, start.Key+" reaching "+start.Via)
+	}
+	slices.Sort(found)
+	want := []string{
+		"main: fills.Loop reaching Loop",
+		"main: fills.RunDeep reaching Loop via deeper via RunDeep",
+		"main: fills.RunNamed reaching Loop via RunNamed",
+		"main: fills.RunNamed reaching Loop via RunNamed",
+		"main: other.Relay reaching Loop via deeper via RunDeep via Relay",
+	}
+	if !slices.Equal(found, want) {
+		t.Errorf("Reaching found %q, want %q", found, want)
+	}
+	for _, target := range []string{"Loop", "example.test/elsewhere.Loop"} {
+		if starts, err := Reaching(root, "example.test/app", filepath.Join(root, "cmd/server"), []string{target}); err == nil {
+			t.Errorf("the target %q, which names no function of the module, returned %v without an error", target, starts)
+		}
 	}
 }

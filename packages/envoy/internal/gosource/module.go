@@ -11,24 +11,52 @@ import (
 	"strings"
 )
 
-func BackgroundStarts(root, module, dir string, classes []string) ([]Start, error) {
+func BackgroundStarts(root, module, dir string) ([]Start, error) {
+	return newModuleCalls(root, module).commandStarts(dir, StartOptions{Goroutines: true})
+}
+
+// Reaching returns each call that a function of the package in dir makes, started or in line, of
+// a function of module that reaches one of targets through the module's own functions. A target is
+// an import path in module, a dot, and the name of a function of the package at that path.
+func Reaching(root, module, dir string, targets []string) ([]Start, error) {
+	calls := newModuleCalls(root, module)
+	calls.targets = map[string]bool{}
+	for _, target := range targets {
+		dot := strings.LastIndex(target, ".")
+		if dot < 0 {
+			return nil, fmt.Errorf("target %q names no function", target)
+		}
+		targetDir, ok := calls.dir(target[:dot])
+		if !ok {
+			return nil, fmt.Errorf("target %q is outside module %s", target, module)
+		}
+		calls.targets[targetDir+"."+target[dot+1:]] = true
+	}
+	return calls.commandStarts(dir, StartOptions{})
+}
+
+func newModuleCalls(root, module string) *moduleCalls {
+	return &moduleCalls{root: root, module: module, fset: token.NewFileSet(), packages: map[string]map[string]moduleFunc{}, names: map[string]string{}, starts: map[string]string{}}
+}
+
+func (m *moduleCalls) commandStarts(dir string, options StartOptions) ([]Start, error) {
 	fset := token.NewFileSet()
 	files, err := ParseDir(fset, dir, BuildSelected)
 	if err != nil {
 		return nil, err
 	}
-	calls := &moduleCalls{root: root, module: module, fset: token.NewFileSet(), packages: map[string]map[string]moduleFunc{}, names: map[string]string{}, starts: map[string]string{}}
 	imports := map[*ast.File]map[string]string{}
 	for _, file := range files {
-		names, err := calls.imports(file)
+		names, err := m.imports(file)
 		if err != nil {
 			return nil, err
 		}
 		imports[file] = names
 	}
-	return Starts(fset, files, StartOptions{Classes: classes, Goroutines: true, reaches: func(file *ast.File, call *ast.CallExpr) (string, error) {
-		return calls.reaches(imports[file], call)
-	}})
+	options.reaches = func(file *ast.File, call *ast.CallExpr) (string, error) {
+		return m.reaches(imports[file], call)
+	}
+	return Starts(fset, files, options)
 }
 
 type moduleCalls struct {
@@ -37,6 +65,7 @@ type moduleCalls struct {
 	packages     map[string]map[string]moduleFunc
 	names        map[string]string
 	starts       map[string]string
+	targets      map[string]bool
 }
 
 type moduleFunc struct {
@@ -122,7 +151,7 @@ func (m *moduleCalls) load(dir string) (map[string]moduleFunc, error) {
 }
 
 func (m *moduleCalls) reaches(imports map[string]string, call *ast.CallExpr) (string, error) {
-	selector, ok := call.Fun.(*ast.SelectorExpr)
+	selector, ok := startedFunc(call).(*ast.SelectorExpr)
 	if !ok {
 		return "", nil
 	}
@@ -142,6 +171,10 @@ func (m *moduleCalls) startsWork(dir, name string) (string, error) {
 	if where, seen := m.starts[key]; seen {
 		return where, nil
 	}
+	if m.targets[key] {
+		m.starts[key] = name
+		return name, nil
+	}
 	m.starts[key] = ""
 	funcs, err := m.load(dir)
 	if err != nil {
@@ -158,18 +191,18 @@ func (m *moduleCalls) startsWork(dir, name string) (string, error) {
 		}
 		switch node := node.(type) {
 		case *ast.GoStmt:
-			if !joined(fn.decl.Body, node) {
+			if m.targets == nil && !joined(fn.decl.Body, node) {
 				where = m.fset.Position(node.Pos()).String()
 			}
 		case *ast.CallExpr:
-			if methodGo(node) {
+			if methodGo(node) && m.targets == nil {
 				if !joined(fn.decl.Body, node) {
 					where = m.fset.Position(node.Pos()).String()
 				}
 				break
 			}
 			var inner string
-			switch callee := node.Fun.(type) {
+			switch callee := startedFunc(node).(type) {
 			case *ast.Ident:
 				inner, err = m.startsWork(dir, callee.Name)
 			case *ast.SelectorExpr:
@@ -185,9 +218,6 @@ func (m *moduleCalls) startsWork(dir, name string) (string, error) {
 	return where, err
 }
 
-// joined reports whether body, after start, waits for the goroutine start begins: a Wait on the
-// group whose Go starts it or whose Done it calls, or a plain receive from a channel it closes or
-// sends on. A receive inside a select can return on another case, so it proves no join.
 func joined(body *ast.BlockStmt, start ast.Node) bool {
 	groups, channels := map[string]bool{}, map[string]bool{}
 	switch start := start.(type) {

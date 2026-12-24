@@ -109,7 +109,14 @@ var copyBootWork = map[string]copyBootWorkRun{
 		_, err := database.BuildMeaningVectorIndexes(ctx)
 		return err
 	}},
-	"search_items_fill":            copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillSearchItems }),
+	"search_items_fill": copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillSearchItems }),
+	"search_items_bm25_terms_fill": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
+		if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
+			return err
+		}
+		_, err := database.FillBM25CountsWhen(ctx, nil)
+		return err
+	}},
 	"search_text_versions_fill":    {run: runCopyKeywordFill},
 	"priority_members_fill":        copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillPriorityMembers }),
 	"issue_resolved_fill":          copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillIssueResolved }),

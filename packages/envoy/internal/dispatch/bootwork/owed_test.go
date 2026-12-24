@@ -30,6 +30,7 @@ func settle(t *testing.T, database *store.Store) {
 		database.FillSessionTitles, database.FillIssueSessions,
 		database.FillEmbeddingProjectKeys, database.FillSearchItems, database.FillPriorityMembers,
 		database.FillIssueResolved, database.FillPriorityMembersFields, database.FillPriorityMembersOrder,
+		func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, nil) },
 	} {
 		if _, err := fill(ctx); err != nil {
 			t.Fatal(err)
@@ -107,6 +108,7 @@ var owe = map[string][]string{
 	"embeddings_project_key_backfill": {`update embeddings_project_key_backfill set done = false`},
 	"meaning_vectors":                 {`update meaning_vectors_fill set done = false, paused = false`},
 	"search_items_fill":               {`update search_items_fill set done = false`},
+	"search_items_bm25_terms_fill":    {`update search_items_bm25_terms_fill set done = false`},
 	"search_text_versions_fill": {`insert into events (seq, type, actor, payload, notify)
 		values (1, 'bootwork.planted', '{"kind":"user","id":"alice"}', '{}', false)`},
 	"priority_members_fill":        {`update priority_members_fill set done = false`},
@@ -170,7 +172,7 @@ func TestOwedNamesEachBootWorkTheDatabaseStillOwes(t *testing.T) {
 func TestABuildWithoutAWorksTableOwesNoneOfIt(t *testing.T) {
 	t.Parallel()
 	for _, table := range []string{
-		"text_tree_rebuild", "document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
+		"text_tree_rebuild", "document_search_backfill", "embeddings_project_key_backfill", "search_items_fill", "search_items_bm25_terms_fill",
 		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
 	} {
 		t.Run(table, func(t *testing.T) {
@@ -230,7 +232,7 @@ func TestOwedAnswersTheErrorOfAReadThatFails(t *testing.T) {
 func TestAFillWhoseRecordIsMissingOrNullStillOwes(t *testing.T) {
 	t.Parallel()
 	for _, table := range []string{
-		"document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
+		"document_search_backfill", "embeddings_project_key_backfill", "search_items_fill", "search_items_bm25_terms_fill",
 		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
 	} {
 		for _, state := range []struct{ name, prepare string }{

@@ -144,7 +144,7 @@ func inventoryClasses() map[string][]string {
 
 func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 	t.Parallel()
-	starts, err := gosource.BackgroundStarts("..", envoyModule, serverCommand, backgroundStartClasses)
+	starts, err := gosource.BackgroundStarts("..", envoyModule, serverCommand)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,8 +245,6 @@ func main() {
 	starter.Start()
 	starter.Indirect()
 	starter.Read()
-	// Woken loop.
-	starter.Marked()
 }
 
 func pump()  {}
@@ -267,8 +265,6 @@ func Read() {
 	<-done
 }
 
-func Marked() {}
-
 func loop() {}
 `,
 	} {
@@ -279,7 +275,7 @@ func loop() {}
 			t.Fatal(err)
 		}
 	}
-	starts, err := gosource.BackgroundStarts(root, envoyModule, filepath.Join(root, "cmd", "server"), backgroundStartClasses)
+	starts, err := gosource.BackgroundStarts(root, envoyModule, filepath.Join(root, "cmd", "server"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +284,7 @@ func loop() {}
 		keys = append(keys, s.Key)
 	}
 	slices.Sort(keys)
-	want := []string{"main: drain", "main: pump", "main: serve", "main: starter.Indirect", "main: starter.Marked", "main: starter.Start"}
+	want := []string{"main: drain", "main: pump", "main: serve", "main: starter.Indirect", "main: starter.Start"}
 	if !slices.Equal(keys, want) {
 		t.Errorf("the reading found the starts %q, want %q", keys, want)
 	}
@@ -297,5 +293,3 @@ func loop() {}
 var codeCited = regexp.MustCompile(`(?:cmd|internal)/[a-z0-9_/]+\.go`)
 
 const envoyModule = "github.com/sjawhar/envoy"
-
-var backgroundStartClasses = []string{"Woken loop", "Timer that stays", "Held dut", "Per-process worker"}
