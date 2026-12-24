@@ -523,7 +523,7 @@ func takeTurnOnLocks(ctx context.Context, tx pgx.Tx) error {
 	if err := processes.LockRegistry(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, store.NativeRemovalGateNamespace, store.NativeRemovalGateKey); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1, $2)`, store.NativeRemovalGateNamespace, store.NativeRemovalGateKey); err != nil {
 		return fmt.Errorf("take the native removal step's gate: %w", err)
 	}
 	return nil
