@@ -3846,62 +3846,82 @@ func waitRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store
 		})
 }
 
+const (
+	bm25WaitsLine = `msg="dispatch: BM25 count fill waits for the search items fill to finish"`
+	bm25BeganLine = `msg="dispatch: BM25 count fill began"`
+)
+
 func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 4)
 	database := storetest.Open(t)
-	for _, statement := range []string{`update search_items_fill set done = false`, `update search_items_bm25_terms_fill set done = false`} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+	ctx := testwait.Context(t)
+	for _, statement := range []string{
+		`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		 select 'document', 'bm25-' || i, now(), 'document', 'bm25-' || i, repeat('orchard ', 600), ''::tsvector from generate_series(1, 2) i`,
+		`delete from search_items_bm25_terms where kind = 'document'`,
+		`update search_items_fill set done = false`,
+		`update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatal(err)
 		}
 	}
-	holder, err := pgx.Connect(t.Context(), databaseURLOf(t, database))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Close(context.Background()) })
-	if _, err := holder.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "search-items-fill"); err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"}
-	var api, workers []*dispatchProcess
+	options := dispatchOptions{Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}, SigningKey: multiprocessSigningKey}
+	var api []*dispatchProcess
 	for _, tag := range []string{"bm25-a", "bm25-b"} {
-		api = append(api, startTaggedRole(t, database, tag, "api,rooms", dispatchOptions{Env: env, SigningKey: multiprocessSigningKey}))
+		api = append(api, startTaggedRole(t, database, tag, "api,rooms", options))
 	}
-	for _, tag := range []string{"bm25-c", "bm25-d"} {
-		workers = append(workers, startTaggedRole(t, database, tag, "worker", dispatchOptions{Env: env, SigningKey: multiprocessSigningKey}))
-	}
-	for _, p := range slices.Concat(api, workers) {
+	for _, p := range api {
 		p.waitHealthy(t)
 	}
-	testwait.Until(t, "each worker to find the search items fill's lease held three times", func() (string, bool) {
-		for i, p := range workers {
-			if n := countLease(p, leaseSkipped, "search-items-fill"); n < 3 {
-				return fmt.Sprintf("worker %d skipped the lease %d times", i, n), false
+	noPassYet := func() {
+		t.Helper()
+		for i, p := range api {
+			if began := p.logLines(bm25BeganLine); len(began) > 0 {
+				t.Fatalf("with no worker running, api process %d started a BM25 pass while the search items fill's record reads not done: %s", i, began[0])
+			}
+		}
+	}
+	testwait.Until(t, "each api process's BM25 job to read the search items fill's record twice", func() (string, bool) {
+		noPassYet()
+		for i, p := range api {
+			if reads := len(p.logLines(bm25WaitsLine)); reads < 2 {
+				return fmt.Sprintf("api process %d read it %d times", i, reads), false
 			}
 		}
 		return "", true
 	})
-	for i, p := range api {
-		if n := countLease(p, leaseSkipped, "search-items-fill") + countLease(p, leaseRan, "search-items-fill"); n != 0 {
-			t.Fatalf("api process %d tried the search items fill's lease %d times while that fill's record read not done", i, n)
-		}
+	noPassYet()
+	if holder, _ := roleSweepLeaseHolder(t, ctx, database, "search-items-fill"); holder != "" {
+		t.Fatalf("with no worker running, %s holds the lease search-items-fill", holder)
 	}
-	if err := holder.Close(t.Context()); err != nil {
-		t.Fatal(err)
+	if done, err := database.BM25CountsFillDone(ctx); err != nil || done {
+		t.Fatalf("with no worker running, the BM25 fill's record reads done %v (error %v), want not done", done, err)
+	}
+
+	for _, tag := range []string{"bm25-c", "bm25-d"} {
+		startTaggedRole(t, database, tag, "worker", options).waitHealthy(t)
 	}
 	testwait.Until(t, "the BM25 counts fill's record to read done", func() (string, bool) {
-		done, err := database.BM25CountsFillDone(t.Context())
+		done, err := database.BM25CountsFillDone(ctx)
 		if err != nil {
 			return err.Error(), false
 		}
 		return "not done", done
 	})
-	ran := 0
-	for _, p := range api {
-		ran += countLease(p, leaseRan, "search-items-fill")
+	var counted int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_bm25_terms where kind = 'document' and id like 'bm25-%'`).Scan(&counted); err != nil {
+		t.Fatal(err)
 	}
-	if ran == 0 {
-		t.Fatal("no api process ran the BM25 counts fill after the search items fill's record read done")
+	if counted != 2 {
+		t.Fatalf("the long items have %d rows of BM25 counts, want 2", counted)
+	}
+	passes := 0
+	for _, p := range api {
+		passes += len(p.logLines(bm25BeganLine))
+	}
+	if passes == 0 {
+		t.Fatal("no api process started the BM25 pass that counted the long items")
 	}
 }

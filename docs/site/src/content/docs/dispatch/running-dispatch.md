@@ -1253,6 +1253,7 @@ Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the 
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
 The BM25 counts fill takes the search items fill's lease name, and only once that fill's record reads done, so it never holds the lease while search waits for the search items fill.
+Until then, each read of that record logs `dispatch: BM25 count fill waits for the search items fill to finish`, so the log says why the BM25 counts fill has not started.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.

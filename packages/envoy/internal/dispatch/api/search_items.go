@@ -168,6 +168,8 @@ func awaitSearchItemsFill(ctx context.Context, c clock.Clock, database *store.St
 			return true
 		case err != nil:
 			slog.Warn("dispatch: BM25 count fill could not read whether the search items fill is done", "error", err)
+		default:
+			slog.Info("dispatch: BM25 count fill waits for the search items fill to finish")
 		}
 		if c.Sleep(ctx, duty.Jittered(retry)) != nil {
 			return false

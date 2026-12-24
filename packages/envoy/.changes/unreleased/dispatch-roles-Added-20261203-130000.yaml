@@ -6,8 +6,8 @@ body: |-
   document socket (`/ws/doc/{room}`) and its schema admission; `worker` runs fleet background
   loops. The keyword fill (`search-text-versions-fill`) stays on `api` until it moves to `worker`,
   and the BM25 counts fill runs on `api` too, on a lease caller of its own under the search items
-  fill's lease name once that fill's record reads done, since both pause on the answers reads
-  their process serves.
+  fill's lease name once that fill's record reads done, logging each read that finds it not done,
+  since both pause on the answers reads their process serves.
   Every role runs room sync and serves `/healthz`, `/livez` and `/metrics`. A process reserves only
   the lease callers and opens only the pools of its roles. An unknown role stops the boot
   and names the word it refused. Each pool size is a
