@@ -2,14 +2,17 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,7 +29,20 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 		{name: "control: a not passed again, c keeps waiting", passedAgain: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
+			var compares atomic.Int64
+			var adjust func(*Options)
+			if tc.passedAgain {
+				endpoint := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/compare/source-a2..."+attesterJoinedHead {
+						githubtest.Unexpected(t, w, r)
+						return
+					}
+					compares.Add(1)
+					_, _ = io.WriteString(w, `{"status":"behind","ahead_by":0,"behind_by":1}`)
+				}})
+				adjust = func(o *Options) { o.GitHubAPI = endpoint }
+			}
+			h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, adjust)
 			lateReviewOfReturnedInput(t, h, key, tc.passedAgain)
 			req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
 			completion(t, h.complete(req))
@@ -52,8 +68,8 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c running at its step and the row completed", c, row)
 			}
 			switch {
-			case tc.passedAgain && (c.StepWait != record.StepWaitJoin || c.JoinAttempt != 2 || row.HandoffRecord != "" || row.HandoffCommit != "" || row.Decision != nil):
-				t.Fatalf("c = %+v with its reviewer's row %+v, want c joined again at attempt 2 and the row cleared to its completion", c, row)
+			case tc.passedAgain && (c.StepWait != record.StepWaitNone || c.JoinAttempt != 2 || row.HandoffRecord != "" || row.HandoffCommit != "" || row.Decision != nil):
+				t.Fatalf("c = %+v with its reviewer's row %+v, want c started again at attempt 2 with no step wait and the row cleared to its completion", c, row)
 			case !tc.passedAgain && (c.StepWait != record.StepWaitAttestation || c.JoinAttempt != 1 || row.HandoffRecord != "handoff-LEGION-211-review-v1" ||
 				row.HandoffCommit != attesterJoinedHead || row.Decision == nil || row.Decision.State != "changes_requested"):
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c waiting for attestation at attempt 1 and the row holding the report", c, row)
@@ -62,9 +78,9 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			req.GrantID = reviewer.grant(t)
 			retry := h.complete(req)
 			if tc.passedAgain {
-				says := refused(t, retry, http.StatusConflict, "ATTESTATION_WAITING")
-				if !strings.Contains(says, "stands") || !strings.Contains(says, "recorded nothing") || strings.Contains(says, "nothing was recorded") {
-					t.Fatalf("the retry after the rejoin is told %q, want the run's earlier completion standing and this call recording nothing", says)
+				refused(t, retry, http.StatusConflict, "ATTESTATION_OLD_HEAD")
+				if got := compares.Load(); got != 1 {
+					t.Fatalf("the retry at the old head compared a's new pass %d times, want once", got)
 				}
 			} else {
 				refused(t, retry, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")

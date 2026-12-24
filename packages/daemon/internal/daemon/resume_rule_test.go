@@ -111,6 +111,12 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	return task
 }
 
+func implementerStartHolds(task, resume, branch string) bool {
+	line, rest, ok := strings.Cut(resume, "\n")
+	return ok && strings.HasPrefix(task, line+"\n") && strings.HasSuffix(task, rest) &&
+		strings.Contains(task, "`legion working-copy --branch "+branch+" ")
+}
+
 func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
