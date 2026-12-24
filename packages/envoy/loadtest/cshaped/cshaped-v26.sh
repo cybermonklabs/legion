@@ -220,14 +220,14 @@ def change(path, old, new):
     open(root + path, "w").write(s.replace(old, new))
 note = "\taccesslog.NoteCountSource(ctx, countSource)\n"
 delay = "\t\ttime.Sleep(300 * time.Millisecond)\n"
-read = "\tread, err := s.readIssue(r.Context(), who, r.PathValue(\"key\"), trees, form)\n"
+read = "\tread, err := s.readIssue(r.Context(), who, r.PathValue(\"key\"), trees, parts)\n"
 if name == "stored-delay":
     change("api/issue_queries.go", note, note + "\tif countSource == accesslog.CountSourceStored && parts.countForm == backlinkCountStored {\n" + delay + "\t}\n")
 elif name == "live-delay-per-read":
     change("api/issue_queries.go", read,
            "\tctx := r.Context()\n\tif ms, err := strconv.Atoi(r.Header.Get(\"X-Cshaped-Delay-Ms\")); err == nil && ms > 0 {\n"
            "\t\tctx = context.WithValue(ctx, cShapedSecondControl{}, time.Duration(ms)*time.Millisecond)\n\t}\n"
-           "\tread, err := s.readIssue(ctx, who, r.PathValue(\"key\"), trees, form)\n")
+           "\tread, err := s.readIssue(ctx, who, r.PathValue(\"key\"), trees, parts)\n")
     change("api/issue_queries.go", note, note + "\tif d, ok := ctx.Value(cShapedSecondControl{}).(time.Duration); ok && countSource == accesslog.CountSourceLive {\n\t\ttime.Sleep(d)\n\t}\n")
     with open(root + "api/issue_queries.go", "a") as f:
         f.write("\ntype cShapedSecondControl struct{}\n")
@@ -241,7 +241,7 @@ elif name == "sweep-stop":
 elif name == "noform-delay":
     change("api/issue_queries.go", read,
            "\tctx := r.Context()\n\tif len(r.URL.Query()[\"referenced_by_count\"]) == 0 {\n\t\tctx = context.WithValue(ctx, cShapedSixthControl{}, true)\n\t}\n"
-           "\tread, err := s.readIssue(ctx, who, r.PathValue(\"key\"), trees, form)\n")
+           "\tread, err := s.readIssue(ctx, who, r.PathValue(\"key\"), trees, parts)\n")
     change("api/issue_queries.go", "\tcase stored.Stored:\n", "\tcase stored.Stored:\n\t\tif ctx.Value(cShapedSixthControl{}) != nil {\n\t" + delay + "\t\t}\n")
     with open(root + "api/issue_queries.go", "a") as f:
         f.write("\ntype cShapedSixthControl struct{}\n")
@@ -919,6 +919,7 @@ for kind in $LIVE_KINDS; do
   esac
   say "LIVE kind=$kind ended"
 done
+for db in live live_b $([ "$ALTERNATE_SLOTS" = 0 ] || echo "$ALT_HEAD_DB $ALT_BASE_DB"); do drains after-runs "$db"; done
 if [ "$ATTRIBUTION_BLOCKS" = 0 ]; then
   /work/loadgen cshaped-judge -plan /work/plan.json -starts /work/live-starts.jsonl -reads /work/live-reads.jsonl -out /work/live-judgement.json |
     sed "s/^/$P-/"
@@ -1410,6 +1411,7 @@ stored_set set_control_noform_delay
 c=$(p 90 < /work/set-control-noform-delay.txt)
 say "CONTROL sixth noform-delay p90=$c bound=200 $([ "$c" != - ] && [ "$c" -gt 200 ] && echo 'fails the bound, as it must' || echo 'PASSES the bound, so the check cannot see it')"
 kill "$stub" 2> /dev/null
+for db in cs_stored cs_unfilled cs_fill; do drains after-runs "$db"; done
 
 # ---- The verdicts of the sets above; the live sets' are the LIVE- lines that follow.
 for form in $FORMS; do

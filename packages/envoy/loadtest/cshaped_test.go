@@ -1485,11 +1485,12 @@ BASE_NEWEST=7 DUMP_SCHEMA=3
 	}
 }
 
-// TestCshapedPieceSettleReadsUnversionedAtItsStartAndEnd runs copy-templates-h6.sh's settle_traced:
-// it reads the block index owed to documents with no version (corpus.sh's owed_unversioned) before
-// its first read of what the database owes, and again, against the count at its start, before it
-// says the database settled.
-func TestCshapedPieceSettleReadsUnversionedAtItsStartAndEnd(t *testing.T) {
+// TestCshapedPieceSettleReadsUnversionedAndDrainsAtItsStartAndEnd runs copy-templates-h6.sh's
+// settle_traced: it reads the block index owed to documents with no version (corpus.sh's
+// owed_unversioned) and the drain tables (corpus.sh's drains) before its first read of what the
+// database owes, and both again, the first against the count at its start, before it says the
+// database settled.
+func TestCshapedPieceSettleReadsUnversionedAndDrainsAtItsStartAndEnd(t *testing.T) {
 	t.Parallel()
 	fn := strings.ReplaceAll(cshapedScriptFunc(t, "cshaped/copy-templates-h6.sh", "settle_traced"), "/work/", t.TempDir()+"/")
 	const stubs = `
@@ -1498,6 +1499,7 @@ owed() { echo owed; }
 owed_zero() { :; }
 sleep() { :; }
 owed_unversioned() { echo "unversioned $*"; OWED_UNVERSIONED=5; }
+drains() { echo "drains $*"; }
 fail() { echo "FAILED $*"; exit 1; }
 `
 	out, err := exec.Command("bash", "-c", stubs+fn+"settle_traced copy\n").Output()
@@ -1505,8 +1507,121 @@ fail() { echo "FAILED $*"; exit 1; }
 		t.Fatalf("settle_traced: %v: %s", err, out)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) != 3 || lines[0] != "unversioned copy start" || lines[1] != "unversioned copy end 5" || !strings.HasPrefix(lines[2], "SETTLED copy ") {
-		t.Errorf("settle_traced said %q, want the start read, the end read held to the start's count 5, then SETTLED", lines)
+	want := []string{"unversioned copy start", "drains settle-start copy", "unversioned copy end 5", "drains settle-end copy"}
+	if len(lines) != 5 || !slices.Equal(lines[:4], want) || !strings.HasPrefix(lines[4], "SETTLED copy ") {
+		t.Errorf("settle_traced said %q, want %q, then SETTLED", lines, want)
+	}
+}
+
+// cshapedCorpusOwed is corpus.sh's owed and the functions and tables it and drains read, for a run
+// with q stubbed.
+func cshapedCorpusOwed(t *testing.T) string {
+	t.Helper()
+	const path = "frozen/inputs/freeze/shaped/jobs/corpus.sh"
+	script, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(script)
+	start := strings.Index(text, "\nDRAIN_TABLES=(")
+	end := strings.Index(text[max(start, 0):], "\n)\n")
+	if start < 0 || end < 0 {
+		t.Fatalf("%s declares no DRAIN_TABLES and UNWAITED", path)
+	}
+	fns := text[start+1 : start+end+3]
+	for _, name := range []string{"window_owed", "block_index_version", "block_index_owed", "rows_of", "one_source_owed", "owed", "owed_zero", "drains"} {
+		if name == "owed_zero" {
+			line := text[strings.Index(text, "\nowed_zero() {")+1:]
+			fns += line[:strings.Index(line, "\n")+1]
+			continue
+		}
+		fns += cshapedScriptFunc(t, path, name)
+	}
+	return fns
+}
+
+// TestCshapedPieceOwedWaitsForTheOneSourceDrains runs corpus.sh's owed, owed_zero and drains with q
+// stubbed: owed counts the one source rule's two queues and its seed's unread kinds where the
+// database holds their tables and answers absent where it holds none; owed_zero takes 0 or absent
+// there and nothing else; drains names each drain table's rows, or its absence, and whether a settle
+// waits on it, with the reason where none does; and owed fails where it cannot read which tables
+// the database holds.
+func TestCshapedPieceOwedWaitsForTheOneSourceDrains(t *testing.T) {
+	t.Parallel()
+	fns := cshapedCorpusOwed(t)
+	const stubs = `
+say() { echo "$*"; }
+q() {
+  case $2 in
+    *unnest*)
+      [ -z "${Q_FAILS:-}" ] || return 1
+      local t out=''
+      for t in refs_one_source_owed refs_one_source_seed_cursor refs_one_source_seed_owed; do [[ " $PRESENT " != *" $t "* ]] || out+="${out:+ }$t"; done
+      echo "$out" ;;
+    *to_regclass*) local t=${2#*public.}; t=${t%%\'*}; [[ " $PRESENT " != *" $t "* ]] || echo "$t" ;;
+    "select count(*) from public.refs_one_source_seed_cursor where done_at is null") echo 1 ;;
+    "select count(*) from public.refs_one_source_owed") echo 3 ;;
+    "select count(*) from public.refs_one_source_seed_owed") echo 2 ;;
+    "select count(*) from public."*) echo 4 ;;
+    *) echo "SQL $2" ;;
+  esac
+}
+`
+	run := func(present, fails, body string) string {
+		cmd := exec.Command("bash", "-c", stubs+fns+body)
+		cmd.Env = append(os.Environ(), "PRESENT="+present, "Q_FAILS="+fails)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s with PRESENT=%q: %v: %s", body, present, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	const all = "refs_one_source_owed refs_one_source_seed_cursor refs_one_source_seed_owed delivery_owed_envelopes merge_window_base_moves_owed"
+	sum := "(select count(*) from public.refs_one_source_owed) + (select count(*) from public.refs_one_source_seed_cursor where done_at is null) + (select count(*) from public.refs_one_source_seed_owed)"
+	if got := run(all, "", "owed db\n"); !strings.HasSuffix(got, "|| ' one_source=' || ("+sum+")") {
+		t.Errorf("owed over a database with the one source tables sent %q, want its one_source term %q", got, sum)
+	}
+	if got := run("delivery_owed_envelopes", "", "owed db\n"); !strings.HasSuffix(got, "|| ' one_source=' || ('absent')") {
+		t.Errorf("owed over a database without the one source tables sent %q, want one_source absent", got)
+	}
+	if got := run(all, "1", "owed db && echo read || echo failed\n"); got != "failed" {
+		t.Errorf("owed where q cannot read the tables said %q, want it failed", got)
+	}
+	const settled = "grammar=0 forms=0 block_grammar=0 excerpts=0 search_queue=0 search_fill=0 priority_fill=0 document_index=0 windows=0"
+	for _, c := range []struct {
+		line, want string
+	}{
+		{settled + " one_source=0", "zero"},
+		{settled + " one_source=absent", "zero"},
+		{settled + " one_source=1", "owes"},
+		{settled + " one_source=10", "owes"},
+		{settled, "owes"},
+		{strings.Replace(settled, "forms=0", "forms=2", 1) + " one_source=0", "owes"},
+	} {
+		if got := run("", "", "owed_zero '"+c.line+"' && echo zero || echo owes\n"); got != c.want {
+			t.Errorf("owed_zero %q said %s, want %s", c.line, got, c.want)
+		}
+	}
+	unwaitedEnvelopes := "not waited on: its drain, the delivery reconcile, idles without a GitHub App key"
+	unwaitedMoves := "not waited on: its drain, the merge window reconcile, starts only with DISPATCH_MERGE_WINDOW_REPOS"
+	got := strings.Split(run("refs_one_source_owed refs_one_source_seed_cursor refs_one_source_seed_owed delivery_owed_envelopes", "", "drains settle-start db\n"), "\n")
+	want := []string{
+		"DRAIN settle-start db refs_one_source_owed=3 waited on",
+		"DRAIN settle-start db refs_one_source_seed_owed=2 seed_kinds_unread=1 waited on",
+		"DRAIN settle-start db delivery_owed_envelopes=4 " + unwaitedEnvelopes,
+		"DRAIN settle-start db merge_window_base_moves_owed absent",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("drains said %q, want %d lines", got, len(want))
+	}
+	for i := range want {
+		if !strings.HasPrefix(got[i], want[i]) {
+			t.Errorf("drains line %d %q, want it to start %q", i, got[i], want[i])
+		}
+	}
+	if got := run("merge_window_base_moves_owed", "", "drains after-runs db_b\n"); !strings.Contains(got, "merge_window_base_moves_owed=") || !strings.Contains(got, unwaitedMoves) ||
+		strings.Count(got, " absent") != 3 {
+		t.Errorf("drains over a database with one unwaited table said %q, want three absent and that table with its reason", got)
 	}
 }
 

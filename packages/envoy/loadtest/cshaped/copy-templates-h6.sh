@@ -4,8 +4,8 @@
 # migrations at its first start. Before any timed read the record shows main's change from
 # DUMP_BASE to BASE in the paths that write what the copy holds or owes, the copy's gate, and for
 # each server's first start the migrations it applied, the rows it and its settle wrote, every read
-# of what the copy owed until it settled, and the ask kept count once settled. Lines start
-# MAIN-CHANGE, BOOT and KEPT-SETTLED.
+# of what the copy owed until it settled, the drain tables at the settle's start and end, and the ask
+# kept count once settled. Lines start MAIN-CHANGE, BOOT, DRAIN and KEPT-SETTLED.
 : "${DUMP_BASE:?DUMP_BASE names the base whose server drained the dump}"
 : "${DUMP_SCHEMA:?DUMP_SCHEMA names the dump's newest migration}"
 : "${BASE_NEWEST:?BASE_NEWEST names the base's newest migration}"
@@ -59,12 +59,14 @@ table_writes() {
 
 # settle_traced <db> [fill]: settle's wait, with each read of what db owed written to
 # /work/settle-<db>.trace and each read that found work printed (at most one a minute), so a start
-# that drains real work is named with its time; reads owed_unversioned at its start and its end.
+# that drains real work is named with its time; reads owed_unversioned and the drain tables
+# (drains) at its start and its end.
 settle_traced() {
   local db=$1 calm=0 started=$SECONDS now ended last=-60 first_owing=none last_owing=none unversioned
   : > "/work/settle-$db.trace"
   owed_unversioned "$db" start
   unversioned=$OWED_UNVERSIONED
+  drains settle-start "$db"
   for _ in $(seq 1 "${SETTLE_TRIES:-2400}"); do
     ended=1
     now=$(owed "$db") || fail "read what $db is owed"
@@ -80,6 +82,7 @@ settle_traced() {
     if owed_zero "$now" && [ "${ended:-0}" -ge 1 ]; then calm=$((calm + 1)); else calm=0; fi
     [ "$calm" -ge 3 ] && {
       owed_unversioned "$db" end "$unversioned"
+      drains settle-end "$db"
       say "SETTLED $db seconds=$((SECONDS - started)) reads=$(wc -l < "/work/settle-$db.trace") first_owing=$first_owing last_owing=$last_owing"
       return 0
     }
@@ -88,6 +91,7 @@ settle_traced() {
     sleep 5
   done
   owed_unversioned "$db" end "$unversioned"
+  drains settle-end "$db"
   fail "settle $db ($(owed "$db"))"
 }
 

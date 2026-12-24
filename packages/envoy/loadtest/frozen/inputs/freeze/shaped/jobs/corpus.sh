@@ -95,19 +95,76 @@ version_read() {
   say "VERSION-READ $1 db=$2 rows=$rows seconds=$((took / 1000)).$(printf '%03d' $((took % 1000)))"
 }
 
+# The drain tables that main's migrations past 5b70d2ad add. The one source rule's two queues, and
+# its seed's kinds still unread (refs_one_source_seed_cursor), which owe the bootstrap queue rows
+# not written yet, are drained by the forms duty (internal/dispatch/docs/refs_forms.go:29-35,
+# 110-164, refs_one_source_seed.go:70), which every server starts (cmd/dispatch/
+# startup_store_loops.go:86), the same lines at c565fefa and 26f89f1b, so owed counts them on both
+# sides. The other two have drains that this Job's servers cannot run, so drains counts them and no
+# settle waits on them: rows that the timed runs add to them are their side's own write cost.
+DRAIN_TABLES=(refs_one_source_owed refs_one_source_seed_owed delivery_owed_envelopes merge_window_base_moves_owed)
+declare -A UNWAITED=(
+  [delivery_owed_envelopes]="not waited on: its drain, the delivery reconcile, idles without a GitHub App key, which start_server and live_start do not give, and its one writer is the NATS intake, which every server here runs without, DISPATCH_NATS_DISABLED=1 (internal/dispatch/delivery/reconcile.go:179-190, owed_deliveries.go:42-101)"
+  [merge_window_base_moves_owed]="not waited on: its drain, the merge window reconcile, starts only with DISPATCH_MERGE_WINDOW_REPOS, which needs NATS, and its one writer is the NATS intake (cmd/dispatch/startup_github_loops.go:123-132, settings.go:218-225; internal/dispatch/delivery/window_apply.go:471-499)"
+)
+
+# rows_of <db> <table> [where]: the table's rows in db that match where, or absent where db holds no
+# such table (a schema before the migration that makes it).
+rows_of() {
+  if [ -z "$(q "$1" "select pg_catalog.to_regclass('public.$2')")" ]; then
+    echo absent
+  else
+    q "$1" "select count(*) from public.$2${3:+ where $3}"
+  fi
+}
+
+# one_source_owed <db>: the SQL term of the one source rule's work left in db, its two queues' rows
+# and its seed's unread kinds summed, or 'absent' where db holds none of the three tables.
+one_source_owed() {
+  local present t term=''
+  present=$(q "$1" "select string_agg(t, ' ' order by t) from unnest(array['refs_one_source_owed', 'refs_one_source_seed_cursor', 'refs_one_source_seed_owed']) t
+    where pg_catalog.to_regclass('public.' || t) is not null") || return 1
+  for t in $present; do
+    if [ "$t" = refs_one_source_seed_cursor ]; then
+      term+="${term:+ + }(select count(*) from public.$t where done_at is null)"
+    else
+      term+="${term:+ + }(select count(*) from public.$t)"
+    fi
+  done
+  echo "${term:-'absent'}"
+}
+
 # owed <db> [every]: what the server still owes the corpus before a measurement may read it, by kind:
 # the re-index queues, the mentions owed an excerpt, the search queue and fill, the priority fill,
-# the block index the loop can drain (every: all of it) and the windows.
+# the block index the loop can drain (every: all of it), the windows and the one source rule's work.
 owed() {
+  local one_source
+  one_source=$(one_source_owed "$1") || return 1
   q "$1" "select 'grammar=' || (select count(*) from refs_grammar_owed) || ' forms=' || (select count(*) from refs_forms_owed)
     || ' block_grammar=' || (select count(*) from block_grammar_owed)
     || ' excerpts=' || (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)
     || ' search_queue=' || (select count(*) from search_items_queue) || ' search_fill=' || (select count(*) from search_items_fill where not done)
     || ' priority_fill=' || (select count(*) from priority_members_fill where not done)
     || ' document_index=' || $(block_index_owed "${2:-versioned}")
-    || ' windows=' || ($(window_owed documents) + $(window_owed comments) + $(window_owed messages) + $(window_owed asks))"
+    || ' windows=' || ($(window_owed documents) + $(window_owed comments) + $(window_owed messages) + $(window_owed asks))
+    || ' one_source=' || ($one_source)"
 }
-owed_zero() { [[ $1 =~ ^grammar=0\ forms=0\ block_grammar=0\ excerpts=0\ search_queue=0\ search_fill=0\ priority_fill=0\ document_index=0\ windows=0$ ]]; }
+owed_zero() { [[ $1 =~ ^grammar=0\ forms=0\ block_grammar=0\ excerpts=0\ search_queue=0\ search_fill=0\ priority_fill=0\ document_index=0\ windows=0\ one_source=(0|absent)$ ]]; }
+
+# drains <when> <db>: each drain table's rows in db, or its absence, and whether a settle waits on it,
+# as DRAIN lines.
+drains() {
+  local t n
+  for t in "${DRAIN_TABLES[@]}"; do
+    n=$(rows_of "$2" "$t")
+    if [ "$n" = absent ]; then
+      say "DRAIN $1 $2 $t absent"
+      continue
+    fi
+    [ "$t" != refs_one_source_seed_owed ] || n="$n seed_kinds_unread=$(rows_of "$2" refs_one_source_seed_cursor 'done_at is null')"
+    say "DRAIN $1 $2 $t=$n ${UNWAITED[$t]:-waited on}"
+  done
+}
 
 # owed_unversioned <db> <start|end> [count at the start]: the block index owed to documents with no
 # document version, which owed leaves out, as the line OWED-UNVERSIONED, its count kept in
@@ -157,11 +214,12 @@ stop_server() {
 
 # settle <db> [fill]: waits until the server over db owes no work of owed's (three reads 5 s apart
 # in a row), and with fill, until the head's definition recorded its fill's end; reads
-# owed_unversioned at its start and its end.
+# owed_unversioned and the drain tables (drains) at its start and its end.
 settle() {
   local db=$1 calm=0 started=$SECONDS now last=0 unversioned
   owed_unversioned "$db" start
   unversioned=$OWED_UNVERSIONED
+  drains settle-start "$db"
   for _ in $(seq 1 "${SETTLE_TRIES:-2400}"); do
     local ended=1
     now=$(owed "$db") || fail "read what $db is owed"
@@ -169,11 +227,12 @@ settle() {
       ended=$(q "$db" "select count(*) from issue_backlink_count_definitions where fill_ended_at is not null")
     fi
     if owed_zero "$now" && [ "${ended:-0}" -ge 1 ]; then calm=$((calm + 1)); else calm=0; fi
-    [ "$calm" -ge 3 ] && { owed_unversioned "$db" end "$unversioned"; say "SETTLED $db seconds=$((SECONDS - started))"; return 0; }
+    [ "$calm" -ge 3 ] && { owed_unversioned "$db" end "$unversioned"; drains settle-end "$db"; say "SETTLED $db seconds=$((SECONDS - started))"; return 0; }
     [ $((SECONDS - last)) -lt 60 ] || { say "SETTLE $db seconds=$((SECONDS - started)) $now fill_ended=${ended:-0}"; last=$SECONDS; }
     sleep 5
   done
   owed_unversioned "$db" end "$unversioned"
+  drains settle-end "$db"
   fail "settle $db ($(owed "$db"))"
 }
 
