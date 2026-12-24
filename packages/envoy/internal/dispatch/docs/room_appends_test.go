@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1034,6 +1035,70 @@ func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.
 		}
 		return !running
 	})
+}
+
+type endAfterRoomLock struct {
+	room  string
+	end   context.CancelFunc
+	ended atomic.Bool
+}
+
+type roomLockStatementKey struct{}
+
+func (e *endAfterRoomLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "pg_advisory_lock(hashtext(") && (tracedStatement{sql: data.SQL, args: data.Args}).names(e.room) {
+		return context.WithValue(ctx, roomLockStatementKey{}, true)
+	}
+	return ctx
+}
+
+func (e *endAfterRoomLock) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(roomLockStatementKey{}) != nil && data.Err == nil && e.ended.CompareAndSwap(false, true) {
+		e.end()
+	}
+}
+
+// An append whose context ends once the room's lock is granted, before its opening batch goes out,
+// leaves no connection of the room-appends pool holding that lock. pgx sends nothing on a context
+// that has already ended, so the connection is still open, idle and holding the lock.
+//
+// Control: the append's cleanup deferred only once its opening batch is sent, and the
+// room-appends pool keeps the backend that holds the room's lock.
+func TestARoomAppendEndedOnceItHoldsTheRoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "one")
+	appendCtx, endAppend := context.WithCancel(ctx)
+	testcleanup.Add(t, endAppend)
+	tracer := &endAfterRoomLock{room: artifactID, end: endAppend}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	appends, err := traced.Pool.RoomAppends()
+	if err != nil {
+		t.Fatalf("open the room-appends pool: %v", err)
+	}
+
+	_, err = NewPgVersioned(traced).AppendUpdate(appendCtx, artifactID, newProofHistory(t, 406).write("one\n"))
+	if !tracer.ended.Load() {
+		t.Fatalf("the append answered %v without taking the room's lock", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the append ended once it held the room's lock answered %v, want context.Canceled", err)
+	}
+
+	kept := aborttest.KeptBackends(appends)
+	for _, holder := range aborttest.AdvisoryLockHolders(t, database.Pool) {
+		if slices.Contains(kept, holder) {
+			t.Fatalf("backend %d of the room-appends pool still holds an advisory lock after the ended append", holder)
+		}
+	}
+	if failed := testwait.Until(t, "another session to take the room's lock", func() (error, bool) {
+		var took bool
+		err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, artifactID).Scan(&took)
+		return err, err != nil || took
+	}); failed != nil {
+		t.Fatalf("try the room's lock from another session: %v", failed)
+	}
 }
 
 type blockingProxy struct {

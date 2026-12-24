@@ -187,17 +187,14 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
 		return 0, fmt.Errorf("lock document room: %w", err)
 	}
+	defer finish()
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
 	open = true
 	if err := send(ctx, opening); err != nil {
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			finish()
-		}
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
-	defer finish()
 	opened := time.Now()
 	read, err := gate.result()
 	if err != nil {
