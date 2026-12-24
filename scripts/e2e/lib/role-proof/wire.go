@@ -17,22 +17,14 @@ import (
 	"strings"
 )
 
-// updateFlag is how a producer test of this repository declares the flag under which it rewrites
-// the committed fixture it holds its output to.
 var updateFlag = regexp.MustCompile(`flag\.Bool\(\s*"update"`)
 
-// fixtureRef is one place a file names a committed fixture under packages/contracts/fixtures: a
-// //ci:reads pattern, a TypeScript import, or a string literal of a test file, repository-relative
-// or relative to the file's directory.
 type fixtureRef struct {
 	file, target, via string
 	line              int
 	glob              bool
 }
 
-// covers reports whether the reference names fixture: the fixture itself, the directory that
-// holds it, or a pattern that matches it. A directory names the files directly in it, as a test
-// joins one file name to it; a directory further up names no fixture by itself.
 func (ref fixtureRef) covers(fixture string) bool {
 	if ref.glob {
 		return globMatch(ref.target, fixture)
@@ -40,15 +32,11 @@ func (ref fixtureRef) covers(fixture string) bool {
 	return fixture == ref.target || path.Dir(fixture) == ref.target
 }
 
-// fileRefs is what one file says of the fixtures: its references, and whether it is a producer
-// test, a _test.go file that declares -update or guards writes with the shared flag's if *update.
 type fileRefs struct {
 	refs   []fixtureRef
 	writer bool
 }
 
-// reads are the references by which a file reads fixtures: its //ci:reads lines where it has
-// any, since they are its declared reads, and its imports and test-file literals otherwise.
 func (f fileRefs) reads() []fixtureRef {
 	var declared, other []fixtureRef
 	for _, ref := range f.refs {
@@ -64,7 +52,6 @@ func (f fileRefs) reads() []fixtureRef {
 	return other
 }
 
-// literals are the references a producer test writes through: its string literals.
 func (f fileRefs) literals() []fixtureRef {
 	var literal []fixtureRef
 	for _, ref := range f.refs {
@@ -75,30 +62,18 @@ func (f fileRefs) literals() []fixtureRef {
 	return literal
 }
 
-// readsFixture reports whether a file's reads name fixture.
 func (f fileRefs) readsFixture(fixture string) bool {
 	return slices.ContainsFunc(f.reads(), func(ref fixtureRef) bool { return ref.covers(fixture) })
 }
 
-// writesFixture reports whether a file is a producer test whose literal names fixture.
 func (f fileRefs) writesFixture(fixture string) bool {
 	return f.writer && slices.ContainsFunc(f.literals(), func(ref fixtureRef) bool { return ref.covers(fixture) })
 }
 
-// names reports whether a file has any reference to target as written.
 func (f fileRefs) names(target string) bool {
 	return slices.ContainsFunc(f.refs, func(ref fixtureRef) bool { return ref.target == target })
 }
 
-// wireEdges inventories the wire writer/reader edges of the change. A fixture under
-// packages/contracts/fixtures is in scope when the range changes it or a changed file names it.
-// For each one in scope, each reader (a file that names it and does not write it) has an edge to
-// each producer test that writes it through the most specific literal; a fixture no producer test
-// writes gives each reader an edge to the fixture itself. An edge is listed when the range
-// changes its reader, its writer or its fixture, and it is changed when the base's reader did not
-// read the fixture, the base's writer did not write it, or the fixture is new. A name in a changed
-// file that names nothing the head holds, and a name of a fixture the range deleted, are
-// unresolved edges.
 func (r *runner) wireEdges(changes []change, present []string) []edge {
 	refs := map[string]fileRefs{}
 	var files []string
@@ -123,8 +98,6 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 			added[c.path] = true
 		}
 	}
-	// before is what a file said of the fixtures at the base: an unchanged file what it says now,
-	// a changed one its base version's text, read once, an added one nothing.
 	baseRefs := map[string]fileRefs{}
 	before := func(file string) fileRefs {
 		if !changed[file] {
@@ -189,7 +162,6 @@ func (r *runner) wireEdges(changes []change, present []string) []edge {
 		}
 	}
 	for _, fixture := range slices.Sorted(maps.Keys(inScope)) {
-		// The producer tests of the fixture: those whose literal names it most closely.
 		var writers []fixtureRef
 		for _, file := range files {
 			if !refs[file].writer {
@@ -252,8 +224,6 @@ func dedupeEdges(edges []edge) []edge {
 	return kept
 }
 
-// isTestFile reports whether a file is a test: a Go _test.go file, or a TypeScript file whose
-// name holds .test. before its extension.
 func isTestFile(file string) bool {
 	if strings.HasSuffix(file, "_test.go") {
 		return true
@@ -261,10 +231,6 @@ func isTestFile(file string) bool {
 	return isTypeScript(file) && strings.Contains(path.Base(file), ".test.")
 }
 
-// fixtureRefsOf reads one source file's text, at path file, for its fixture references: a
-// //ci:reads line, a TypeScript import, and a string literal of a test file. A literal of a
-// non-test source names no read: the runner's own fixtureRoot is such a literal. Only a text
-// that holds the word "fixtures" is read token by token.
 func fixtureRefsOf(file string, src []byte) fileRefs {
 	if !strings.Contains(string(src), "fixtures") {
 		return fileRefs{}
@@ -319,9 +285,6 @@ func fixtureRefsOf(file string, src []byte) fileRefs {
 	return found
 }
 
-// sharedUpdateGuard reports whether a file has an if *update guard whose identifier is declared
-// in another file of its package. Parsing excludes comments, strings and locally shadowed names.
-// Merely sharing a package with the flag's declaration makes no fixture reader a writer.
 func sharedUpdateGuard(file string, src []byte) bool {
 	if !strings.Contains(string(src), "update") {
 		return false
@@ -350,8 +313,6 @@ func sharedUpdateGuard(file string, src []byte) bool {
 	return guarded
 }
 
-// fixturePath reads a literal as a path under packages/contracts/fixtures: written from the
-// repository's root, or relative to the directory of the file that holds it, where a test runs.
 func fixturePath(file, literal string) (string, bool) {
 	if !strings.Contains(literal, "fixtures") || strings.ContainsAny(literal, " \t\n") {
 		return "", false
@@ -371,8 +332,6 @@ func fixturePath(file, literal string) (string, bool) {
 	return "", false
 }
 
-// globMatch matches a //ci:reads pattern: path.Match for each segment, and ** for any number of
-// segments.
 func globMatch(pattern, name string) bool {
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(name, "/"))
 }

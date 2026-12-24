@@ -1,10 +1,3 @@
-# The rows of roles-v-notice-meaning (lib/role-proof/notice-meaning.sh). Its inputs, each a
-# one-element array as --slurpfile gives it, are the capture's manifest ($manifest) and reader input
-# ($input), the semantic report ($report), and what the shell read of the files they name ($read:
-# the head, the head's facts table with its SHA-256 and its cases, each named file's SHA-256
-# now, each captured envelope, the transcript's path and SHA-256). It judges no English: every
-# finding compares ids, hashes, the reader's own verdicts, and whether a quote is part of its
-# case's captured summary or body. It prints notice-meaning.json.
 
 def q: tojson;
 def filled: type == "string" and test("\\S");
@@ -12,18 +5,11 @@ def row($name; $findings):
   {row: $name, verdict: (if ($findings | length) == 0 then "pass" else "fail" end), findings: $findings};
 def read_state:
   if type == "object" and has("read_state") then {present: true, value: .read_state} else {present: false} end;
-# What a blind reader is told of a case's facts, from the probe's facts of it.
 def reader_facts:
   {reason: .reason, read_state: read_state} + (if (.facts // "") != "" then {recovery: .facts} else {} end);
-# What a blind reader is told of a case, from the head's facts table's row of it, whose recovery
-# the probe takes as its facts field.
 def table_facts: . + {facts: .recovery} | reader_facts;
-# The meanings a case's facts call for: loss for a lost message, uncertainty for a present read
-# state, native for an absent one.
 def required:
   (if .reason == "lost" then ["loss"] else [] end) + (if .read_state.present then ["uncertainty"] else ["native"] end);
-# The verdict the manifest's private map calls for: every meaning of the head's own build passes,
-# each control fails the meaning its patch breaks, and no other verdict of a control is judged.
 def expected($build; $meaning):
   if $build == "correct" then "pass"
   elif $build == "lost-as-expiry" and $meaning == "loss" then "fail"
@@ -36,7 +22,6 @@ def string_list: type == "array" and all(.[]; type == "string");
 def envelope($mby; $rd; $id):
   ([($mby[$id].files // [])[] | objects | select(.role == "envelope") | .path][0]) as $p
   | if ($p | type) == "string" then ($rd.envelopes[$p] // null) else null end;
-# The findings of one list of hashes the report copies from hashes.json against the manifest's.
 def hash_list($what; $got; $want):
   if ($got | string_list | not) then ["the report's builds.\($what) is no list of SHA-256 strings"]
   else
@@ -60,8 +45,6 @@ $manifest[0] as $m
 | ($rcases | by_id) as $rby
 | [$rd.facts_table.cases[].name] as $table_names
 
-# ---- capture: the capture is whole, of every case of the head's facts table with that table's
-# facts, unchanged since it was written, and its reader input blind --------------------------------
 | [
     (if $m.kind != "notice-meaning" then "the manifest's kind is \($m.kind | q), not \"notice-meaning\"" else empty end),
     (if $m.complete != true then "the manifest says the capture is incomplete: \(($m.failures // []) | q)" else empty end),
@@ -102,7 +85,7 @@ $manifest[0] as $m
      | . as $c
      | "\($c.id) (\($c.build) \($c.case))" as $at
      | if ($c.id | type) != "string" or ($c.facts | type) != "object" or ($c.notice_id | type) != "string"
-          or $c.facts.notice_id != $c.notice_id or $c.facts.name != $c.case or ([$c.build] | inside($builds) | not) then
+          or $c.facts.notice_id != $c.notice_id or $c.facts.name != $c.case or (any($builds[]; . == $c.build) | not) then
          "\($at): the manifest's case is no {id, build, case, notice_id, facts} whose facts name that case and that notice id"
        else
          envelope($mby; $rd; $c.id) as $e
@@ -135,7 +118,6 @@ $manifest[0] as $m
     (($in | keys) - ["about", "meanings", "report", "cases"] | .[] | "reader-input.json carries the key \(q), which a blind input holds none of")
   ] as $capture_findings
 
-# ---- binding: the report is about this head, this capture and these builds ------------------------
 | ($r.builds | if type == "object" then . else {} end) as $rb
 | [
     (if $r.head != $rd.head then "the report binds to the head \($r.head | q), not \($rd.head)" else empty end),
@@ -148,7 +130,6 @@ $manifest[0] as $m
     (hash_list("patches"; $rb.patches; ([($m.patches // {}) | objects | .[] | objects | .sha256] | unique))[])
   ] as $binding_findings
 
-# ---- provenance: who read, and the transcript of the reading as the report names it -------------
 | ($r.reader | if type == "object" then . else {} end) as $who
 | [
     (if ($r.reader | type) != "object" then "the report has no reader object {agent, model, transcript, transcript_sha256}" else empty end),
@@ -162,7 +143,6 @@ $manifest[0] as $m
        "the transcript's SHA-256 is \($rd.transcript.sha256), and the report names \($who.transcript_sha256 | q)" else empty end)
   ] as $provenance_findings
 
-# ---- completeness: one row for each case, with every verdict its facts call for ------------------
 | [
     (($r | keys) - ["head", "reader_input_sha256", "manifest_sha256", "builds", "reader", "cases"] | .[]
      | "the report holds the key \(q), which its format has none of"),
@@ -197,7 +177,6 @@ $manifest[0] as $m
           end))
   ] as $completeness_findings
 
-# ---- quotes: each quote is part of its own case's captured summary or body ------------------------
 | [
     $rby | to_entries[]
     | select($mby[.key] != null)
@@ -214,7 +193,6 @@ $manifest[0] as $m
       end
   ] as $quote_findings
 
-# ---- the verdicts, through the manifest's private map ---------------------------------------------
 | [
     $icases | sort_by(.id)[]
     | .id as $id

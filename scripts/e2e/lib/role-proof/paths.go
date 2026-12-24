@@ -13,13 +13,10 @@ import (
 	"strings"
 )
 
-// change is one entry of git diff -z --name-status -M: a status letter and its score, the path,
-// and for a rename or a copy the path it came from.
 type change struct {
 	status, path, old string
 }
 
-// readDiff reads the NUL-delimited name-status output, which keeps both ends of a rename.
 func readDiff(file string) ([]change, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -54,8 +51,6 @@ func readDiff(file string) ([]change, error) {
 	return changes, nil
 }
 
-// presentPaths are the paths the head holds of the changed ones: added, modified, type-changed,
-// and the new end of a rename or a copy.
 func presentPaths(changes []change) []string {
 	var present []string
 	for _, c := range changes {
@@ -77,8 +72,6 @@ type pathEntry struct {
 	Score    string  `json:"score,omitempty"`
 }
 
-// pathInventory maps every changed path to its owner: a path the head no longer holds by the
-// base's notes, one it holds by the head's, each by the longest paths entry that holds it.
 func (r *runner) pathInventory(changes []change) []pathEntry {
 	var entries []pathEntry
 	add := func(p, kind string, set *noteSet, other, score string) {
@@ -126,9 +119,6 @@ func (r *runner) pathInventory(changes []change) []pathEntry {
 	return entries
 }
 
-// note is what the inventory reads of one component note's front matter. The existing checker
-// judges the whole note; this reads only the fields that decide ownership and declared
-// dependencies, and leaves every other key, and the prose, to the checker.
 type note struct {
 	id               string
 	dependsOn, paths []string
@@ -141,8 +131,6 @@ type noteSet struct {
 	problems []string
 }
 
-// readNotes reads every note of root's .dispatch/architecture: each regular *.md entry directly
-// in it, as the checker's notes.IsNote takes them, with the lower-cased file name as its id.
 func readNotes(side, root string) *noteSet {
 	set := &noteSet{side: side, notes: map[string]*note{}}
 	dir := filepath.Join(root, ".dispatch", "architecture")
@@ -175,8 +163,6 @@ func readNotes(side, root string) *noteSet {
 	return set
 }
 
-// owner names the note whose paths hold p by the longest entry, that entry, and every note that
-// holds p by an entry of that length.
 func (s *noteSet) owner(p string) (string, string, []string) {
 	best, match := "", ""
 	var ties []string
@@ -197,18 +183,11 @@ func (s *noteSet) owner(p string) (string, string, []string) {
 	return best, match, ties
 }
 
-// declares reports whether component from names to in its own depends_on. No rule of the
-// checker's notes package makes a child take its parent's depends_on or makes containment a
-// dependency, so only the source component's own list counts.
 func (s *noteSet) declares(from, to string) bool {
 	n, ok := s.notes[from]
 	return ok && slices.Contains(n.dependsOn, to)
 }
 
-// readFrontMatter reads the leading --- block of a note: depends_on and paths, in the flow ([a, b])
-// and block (- a) forms the notes use, passing over parent, which decides no owner or dependency.
-// A note without the block has neither. A line of the block this reader cannot read is a problem,
-// since an owner or a dependency it skipped would be missing evidence.
 func readFrontMatter(n *note, text string) []string {
 	lines := strings.Split(text, "\n")
 	for i := range lines {
@@ -277,7 +256,6 @@ func readFrontMatter(n *note, text string) []string {
 		case "paths":
 			target = &n.paths
 		default:
-			// title, external and any key the checker refuses are the checker's to judge.
 			ignoring = value == ""
 			continue
 		}
@@ -300,7 +278,6 @@ func readFrontMatter(n *note, text string) []string {
 	return problems
 }
 
-// flowItems reads the items of a one-line flow sequence, [a, "b", 'c'].
 func flowItems(value string) []string {
 	inner := strings.TrimSpace(value)
 	inner = strings.TrimSuffix(strings.TrimPrefix(inner, "["), "]")
@@ -313,7 +290,6 @@ func flowItems(value string) []string {
 	return items
 }
 
-// scalar reads a plain, single-quoted or double-quoted scalar.
 func scalar(value string) string {
 	value = strings.TrimSpace(value)
 	switch {
@@ -328,7 +304,6 @@ func scalar(value string) string {
 	return value
 }
 
-// stripComment drops a " #" comment that stands outside quotes.
 func stripComment(value string) string {
 	quote := byte(0)
 	for i := range len(value) {

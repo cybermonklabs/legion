@@ -135,8 +135,10 @@ role_proof_architecture() {
     sources+=("./${file##*/}")
   done
   [ "${#sources[@]}" -gt 0 ] || role_proof_setup_failed "no Go file of the inventory is in $role_proof_root/scripts/e2e/lib/role-proof"
-  printf 'module roleproofinventory\n\ngo 1.23\n' 2>/dev/null >"$role_proof_work/src/go.mod" ||
-    role_proof_setup_failed "the inventory's go.mod could not be written in $role_proof_work/src"
+  cp "$role_proof_root/scripts/e2e/lib/role-proof/go.mod.txt" "$role_proof_work/src/go.mod" 2>/dev/null ||
+    role_proof_setup_failed "the inventory's go.mod could not be copied to $role_proof_work/src"
+  cp "$role_proof_root/scripts/e2e/lib/role-proof/go.sum.txt" "$role_proof_work/src/go.sum" 2>/dev/null ||
+    role_proof_setup_failed "the inventory's go.sum could not be copied to $role_proof_work/src"
   role_proof_logged head-go-version env -u GOWORK go -C "$role_proof_work/head" env GOVERSION ||
     role_proof_setup_failed "go env GOVERSION in the head tree failed (logs/head-go-version.err)"
   local head_go
@@ -157,6 +159,8 @@ role_proof_architecture() {
     head_go=go$newest_go
   fi
   printf 'roles-v-architecture: the head'\''s Go toolchain is %s\n' "$head_go"
+  role_proof_logged inventory-download env GOWORK=off GOFLAGS= GOTOOLCHAIN="$head_go" go -C "$role_proof_work/src" mod download golang.org/x/tools ||
+    role_proof_setup_failed "the inventory's module golang.org/x/tools did not download (logs/inventory-download.err)"
   role_proof_logged inventory-build env GOWORK=off GOFLAGS= GOTOOLCHAIN="$head_go" go -C "$role_proof_work/src" build -trimpath -o "$role_proof_work/bin/role-proof-inventory" "${sources[@]}" ||
     role_proof_setup_failed "the inventory program did not build (logs/inventory-build.err)"
 

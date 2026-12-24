@@ -14,9 +14,6 @@ import (
 	"strings"
 )
 
-// The import forms of a TypeScript module, read over its text once its comments are blanked:
-// import and export ... from, a bare import, and a dynamic import and a require, each of the two
-// with a quoted specifier or a template literal, such as Bun's cache-busting `./envoy.ts?${query}`.
 var tsImportForms = []*regexp.Regexp{
 	regexp.MustCompile("(?s)\\b(?:import|export)\\b[^'\"`;]*?\\bfrom\\s*(['\"])([^'\"\\n]+)['\"]"),
 	regexp.MustCompile("\\bimport\\s*(['\"])([^'\"\\n]+)['\"]"),
@@ -26,8 +23,6 @@ var tsImportForms = []*regexp.Regexp{
 	regexp.MustCompile("\\brequire\\s*\\(\\s*(`)([^`\\n]+)`"),
 }
 
-// tsText is a TypeScript file with its comments blanked (each byte of a comment but a line break
-// becomes a space, so offsets and lines hold) and the string literals it holds.
 type tsText struct {
 	blanked []byte
 	strings []tsString
@@ -38,15 +33,10 @@ type tsString struct {
 	line  int
 }
 
-// lexTypeScript blanks the comments of src and collects its string literals: quoted strings, and
-// template literals with no substitution. It follows template substitutions so that a brace or a
-// quote inside one ends nothing. It does not tell a regular expression literal from a division.
 func lexTypeScript(src []byte) tsText {
 	out := slices.Clone(src)
 	var found []tsString
 	line := 1
-	// braces counts the open braces of code; templates holds, for each open template
-	// substitution, the count at which its closing brace returns to the template's text.
 	braces := 0
 	var templates []int
 	blank := func(from, to int) {
@@ -58,8 +48,6 @@ func lexTypeScript(src []byte) tsText {
 			}
 		}
 	}
-	// quoted reads a '…' or "…" literal whose quote is at i: the index after it, its value, and
-	// whether a quote closed it before the line ended.
 	quoted := func(i int) (int, string, bool) {
 		quote := src[i]
 		var b strings.Builder
@@ -81,8 +69,6 @@ func lexTypeScript(src []byte) tsText {
 		}
 		return len(src), b.String(), false
 	}
-	// template reads template text from i up to its closing backquote or its next ${: the index
-	// after either, the text, and which of the two ended it.
 	template := func(i int) (next int, value string, closed, substitution bool) {
 		var b strings.Builder
 		for j := i; j < len(src); j++ {
@@ -172,7 +158,6 @@ type tsSpec struct {
 	line int
 }
 
-// tsImports reads the import specifiers of a blanked TypeScript text, each once with its line.
 func tsImports(text tsText) []tsSpec {
 	seen := map[int]bool{}
 	var specs []tsSpec
@@ -203,11 +188,6 @@ func isTypeScript(file string) bool {
 	return false
 }
 
-// tsEdges reads the imports of every changed TypeScript file the head holds and resolves each:
-// a relative specifier to the file it names, a workspace package (@legion/..., @sjawhar/...) to
-// the directory whose package.json carries its name, and the file its exports name for a
-// subpath where one does. An import is changed when the base's version of the file, at its old
-// path for a rename, imported no module of the same name; every import of an added file is.
 func (r *runner) tsEdges(present []string) []edge {
 	packages, problems := r.workspacePackages()
 	var edges []edge
@@ -235,9 +215,6 @@ func (r *runner) tsEdges(present []string) []edge {
 	return edges
 }
 
-// tsSpecifier is the module part of a specifier: a ?query and a #fragment are taken off, as
-// Bun's cache-busting imports (./envoy.ts?case) carry one. A specifier that starts with # is a
-// package's subpath import and keeps it.
 func tsSpecifier(spec string) string {
 	spec, _, _ = strings.Cut(spec, "?")
 	if at := strings.Index(spec, "#"); at > 0 {
@@ -246,9 +223,6 @@ func tsSpecifier(spec string) string {
 	return spec
 }
 
-// tsModule names the module a file's specifier imports, to compare a file's imports with its
-// base version's: a relative specifier as the path it names from the file's directory, any other
-// as written.
 func tsModule(file, spec string) string {
 	spec = tsSpecifier(spec)
 	if isRelative(spec) {
@@ -266,9 +240,6 @@ type workspacePackage struct {
 	exports json.RawMessage
 }
 
-// workspacePackages maps each package name to the directory of the one package.json, outside
-// node_modules and testdata, that carries it. A name two directories carry maps to neither, and
-// its problem is kept for an edge that imports it.
 func (r *runner) workspacePackages() (map[string]workspacePackage, map[string]string) {
 	packages := map[string]workspacePackage{}
 	dirs := map[string][]string{}
@@ -297,8 +268,6 @@ func (r *runner) workspacePackages() (map[string]workspacePackage, map[string]st
 	return packages, problems
 }
 
-// tsCandidates are the files a TypeScript specifier without an extension, or with a .js one that
-// names its .ts source, may name.
 func tsCandidates(p string) []string {
 	candidates := []string{p}
 	for _, ext := range []string{".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json"} {
@@ -385,8 +354,6 @@ func (r *runner) resolveTS(e *edge, packages map[string]workspacePackage, proble
 	}
 }
 
-// exportTarget reads the file a package.json exports map gives a subpath: a string, or the first
-// string of its conditions, a key with one * taking the subpath's matching part.
 func exportTarget(raw json.RawMessage, subpath string) (string, bool) {
 	var exports map[string]json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &exports) != nil {

@@ -27,8 +27,10 @@ It takes the head's and the base's whole trees with `git archive` into a `mktemp
 It reads the base's root tree id with `git rev-parse --verify <base>^{tree}`.
 It never reads the working tree and checks nothing out.
 
-The inventory is a Go program, `lib/role-proof/*.go`, that imports the standard library alone.
-The run copies those files into a module of their own in its scratch directory and builds them there by name with `-trimpath`, since the `//go:build ignore` line each one carries keeps Gazelle and every package build off them.
+The inventory is a Go program, `lib/role-proof/*.go`, that imports the standard library and `golang.org/x/tools` (`go/ssa` and `go/types/typeutil`).
+The run copies those files into a module of their own in its scratch directory, with `lib/role-proof/go.mod.txt` and `go.sum.txt` as the module's `go.mod` and `go.sum`, which pin `golang.org/x/tools` v0.54.0 and need Go 1.26.0 or newer.
+The module files are `.txt` so that no tool of the repository reads the directory as a module: `go mod tidy` reads no file whose build constraint is `ignore`, and the inventory lists every `go.mod` of the tree it reads.
+It downloads the module with `go mod download`, from `GOPROXY` or the module cache, checked against that `go.sum`, and builds the files there by name with `-trimpath`, since the `//go:build ignore` line each one carries keeps Gazelle and every package build off them.
 With `-trimpath`, the same files and toolchain give the same program in any scratch directory.
 
 ## What it writes
@@ -37,7 +39,7 @@ With `-trimpath`, the same files and toolchain give the same program in any scra
 No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
-`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `base-tree`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
+`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `base-tree`, `architecture-check`, `head-go-version`, `inventory-download`, `inventory-build` and `inventory`.
 Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-rdeps-<module>.*` and `go-list-rdeps-<build>-<module>.*` for the listings that select the tests, `go-list-logic-<module>.*` and `go-list-logic-<build>-<module>.*` for the default build's listing that first reads each selected directory's logic status (see "boundary"), `go-list-deps-<module>.*` for the default build's listing of the selected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
 An extended build (see "The test and helper inventory") leaves its own selection listing as `go-list-rdeps-extended-<build>-<module>.*` and its listing of the tests it reads as `go-list-deps-extended-<build>-<module>.*`, so an extended build that is a declared build too, as `tags=a,b` is where a test file says `//go:build a && b`, overwrites no log of the declared build's listings.
@@ -49,6 +51,7 @@ The base's own listings (see "Against the base"), `go-list-logic-<module>.*`, `g
 The run exits 0 when every row passes.
 It exits 1 when a row fails, and prints each finding as `<row>: <finding>`, and each finding a row lists but does not fail on as `<row> pre-existing: <finding>`.
 It exits 2, with one line naming the input or the step and its log, when it refuses its input or a step it needs fails.
+It exits 2 too when the inventory meets a fault of its own, code its analysis has no rule for or a package whose SSA cannot be built: `logs/inventory.err` names it on a `runner defect:` line, with the function and position, and no `architecture.json` is written.
 
 ## The rows
 
@@ -135,9 +138,11 @@ A bubble the walk cannot see cannot be judged, so three more are findings:
 
 - A call outside a bubble that does not resolve, where a function used as a value, with the signature of the call's callee, reaches `synctest.Test` or `synctest.Run`.
   The functions are those of the reach the finding takes its candidates from (see "Against the base"): the test's own fixpoint for a test-keyed finding, the binary's `TestMain` and initializer reach for a binary-keyed one, which the base counts over.
-  A function used as a value is one named and not called, `synctest.Test` and `synctest.Run` included, or a function literal not called where it is written.
+  A function used as a value is one a reached body uses as a value, as "Against the base" says for candidates, `synctest.Test` and `synctest.Run` included.
   It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls that reach's fixpoint resolved, calls one or names one as a value.
   So a table entry of type `func(*testing.T)` whose body calls `synctest.Test`, called through a value the walk cannot see, is a finding, though its type is neither of `synctest`'s signatures.
+
+A call outside a bubble that does not resolve because one of its callees is a repository function whose body the walk cannot enter, such as one written in assembly, is a finding of this row too, since what it reaches cannot be judged, unless the boundary row lists it or it may start a bubble the walk cannot see.
 
 A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:
 
@@ -162,6 +167,7 @@ A socket operation is a call of a function or method outside the repository, by 
   A `nats.Connect` to a server's address in a bubble is a finding.
 
 Inside a bubble, a call of code outside the repository (a function or method outside it, a function value made outside it, or one the walk cannot see) that takes a socket value, as its receiver or an argument, is a socket operation too, and so is a call of a method of an interface the repository declares whose receiver holds one.
+A method value of an interface outside the repository, such as `w.Write`, keeps the value it was taken from as its receiver, so a call of it takes the values that receiver holds, as a call of the method does.
 A socket value is:
 
 - the result of a socket operation, such as the conn `net.Dial` returns or the response `http.Get` returns;
@@ -215,6 +221,7 @@ Each repository package of the listing, one whose `Dir` is in the head tree, is 
 Every other package is read from the export data `go list` wrote, with one `go/importer` importer for the listing.
 Only the toolchain that wrote export data reads it, so `architecture.sh` takes `go env GOVERSION` in the head tree (`logs/head-go-version.*`), prints it, and builds and runs the inventory with `GOTOOLCHAIN` set to it.
 Where a module of the head tree (a `go.mod` outside `testdata`) has a `go` line newer than that version, `go list` refuses that module under it, so the run takes the newest such line instead, `1.N` read as `go1.N.0`, and go fetches that toolchain.
+The inventory's own module needs Go 1.26.0 or newer, so where that toolchain is older the run stops at `inventory-build` with exit 2.
 The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where the listing exits nonzero or writes no JSON stream, a package of the listing that a listed directory's test binary links carries an `Error`, a listed directory's package carries `DepsErrors`, such a package does not type-check, or export data does not read.
 
 A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GOOS` or `_GOARCH` file name, is read in a build that brings it in:
@@ -255,7 +262,7 @@ The resolver and unseen-value rules below define what the inventory can judge.
 
 ### The reach of a test
 
-The reach is computed by Rapid Type Analysis with context-insensitive fixpoints, written with the standard library alone, one test binary at a time.
+The reach is computed by Rapid Type Analysis with context-insensitive fixpoints, by the inventory's own rules below, over each body's SSA form (`golang.org/x/tools/go/ssa`, built from the type-checked packages, with each generic body built once and no instance built), one test binary at a time.
 Each test binary, the listing's `P.test`, has one fixpoint, from every body `go test` can start the binary at: each test, benchmark, fuzz target and example of its `_test.go` files (`TestXxx`, `BenchmarkXxx` and `FuzzXxx` with one parameter, `ExampleXxx` with none), its `TestMain`, and each `init` function and the package-level variable initializers of each repository package the binary links, by the listing of `P.test`'s `Deps`.
 A fixpoint's reach is each body its roots reach through calls, the bodies handed to code outside the repository, and the methods of the types converted to an interface in it.
 A function named or written as a value and never called, or handed to no code outside the repository, adds nothing to it.
@@ -263,10 +270,12 @@ A function named or written as a value and never called, or handed to no code ou
 Each selected test is walked: its walk holds each body the binary's call graph reaches from the test, from its `TestMain` and from the initializers.
 The test's helpers are the functions and methods of its own directory in the walk, each as its name or `Receiver.Name`, with its `file:line`.
 The walk reads the test's evidence too.
-Where the walk starts a bubble, or its evidence gives the boundary or the clock row a finding, the test's own fixpoint, from the test, its `TestMain` and the initializers, reads its evidence again, and the rows judge that evidence; the test's helpers stay the walk's.
-The binary's fixpoint holds what each test's own fixpoint holds, so the boundary row's evidence, and the clock row's findings in a walk that starts no bubble, can only be larger in the walk.
+The test's own fixpoint, from the test, its `TestMain` and the initializers, reads its evidence again, and the rows judge that evidence, where the walk starts a bubble, where its evidence gives the boundary or the clock row a finding, where its bodies hold a call through a function value or of an interface's method whose candidates (see "Against the base") can start a bubble, and, in a logic package whose test binary links NATS, where its bodies hold any call through a function value or of a method of an interface the repository declares; the test's helpers stay the walk's.
+Whether a call's candidates can start a bubble is read once for each binary, over every body of the repository packages it links, reached or not: a body can start one when it calls or names `synctest.Test` or `synctest.Run`, or calls, names as a value or hands to code outside the repository a body that can, or converts to an interface a type whose method can, or holds a call that can.
+A call through a function value can where a function of its signature that those bodies use as a value can, or where `synctest.Test` or `synctest.Run` has its signature and those bodies use it as a value; a call of an interface's method can where that method of a type those bodies convert to an interface, or instantiate a type parameter with, and that implements the interface, can.
+Without candidates, the binary's fixpoint holds what each test's own fixpoint holds, so the boundary row's evidence, and the clock row's findings in a walk that starts no bubble, can only be larger in the walk.
 A bubble's verdict can be smaller in the walk: a connection counts as in-process only while every option it is given is `nats.InProcessServer`'s, and another test can fill the location a callback is read from.
-So a test whose walk starts no bubble and gives no finding has none in its own fixpoint either, and its evidence is the walk's.
+A test's own fixpoint takes a candidate only for a call it finds empty or unknown, and the first such call is one the walk holds, so a test whose walk meets none of these conditions has no evidence in its own fixpoint that the walk lacks, and its evidence is the walk's.
 
 A binary's walks run one after another, and then its per-test fixpoints run at once, up to `GOMAXPROCS` at a time.
 Each reads only what the program and the binary built before them: every body's template, the binary's fixpoint, the seed every test's own fixpoint starts from and the places of the binary's shared package state.
@@ -274,6 +283,7 @@ The tables of locations and values they still fill are shared under locks, and t
 
 The fixpoint runs over calls, stores and conversions together, until no location gains a value.
 It follows every value of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
+An interface the repository declares is an interface type declared in a repository package, or one written with no name that has methods, none of them an unexported method of a package outside the repository; which package declares an exported method is no part of a type's identity, so identical types, such as `interface{ io.Closer }` and `interface{ Close() error }`, are judged alike.
 Of every other interface but `error`, `context.Context` and `fmt.Stringer`, and of each pointer to a struct type declared outside the repository, it follows the socket values (see "clock") alone: a location of such a type holds socket values and NATS connections and nothing else.
 Its locations are each variable, parameter and result; each struct field, one location for that field of every value of the struct type; one location for each element or key type, by type identity as `types.Identical` reads it, so a parameter name or an alias makes no second location, shared by the elements of every slice, array, map and channel and the keys of every map of that type, so aliasing, `copy`, `slices.Clone`, a comma-ok lookup and passing a container to a callee hide no value; and each call's results.
 Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares, a value the walk cannot see, with why, and a socket value, with where it comes from.
@@ -295,8 +305,8 @@ A call resolves through these rules, and through nothing else:
   It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
   A function value that a call of code outside the repository returns may call each function value that call was handed, so a body handed to `sync.OnceFunc` runs where the function `sync.OnceFunc` returns is called.
 
-Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address a package the test binary links takes, a value a range over a function yields, a call of a value of a type parameter's type, and what code outside the repository passes a parameter of a function it is handed.
-A call through such a value does not resolve, and neither does a call of a method of an interface the repository declares on such a value, since the walk cannot see its dynamic type.
+Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address a package the test binary links takes, a value a range over a function yields, a call of a value of a type parameter's type, the result of a call that does not resolve, and what code outside the repository passes a parameter of a function it is handed.
+A call through such a value does not resolve, and neither does a call of a method of an interface the repository declares on such a value or on one code outside the repository made, since the walk cannot see its dynamic type; that call's results do not resolve either, whatever other types' methods it reaches.
 A type assertion, a map index and a receive in the comma-ok form give their value as the single-value form does, and each result of a call passed as all of another call's arguments, `f(g())`, is an argument of its own.
 A call through a function value that holds no value the walk can see, or through a method of an interface the repository declares on a value that holds no dynamic type the walk can see, reaches no callee and does not resolve either, and takes its candidates (see "Against the base") as any call that does not resolve does.
 
@@ -326,9 +336,10 @@ A test's own fixpoint judges such a call with the functions its own reach uses a
 The inventory writes timestamped phase-start, progress and phase-end lines to standard error, which `architecture.sh` streams live and keeps as `logs/inventory.err`.
 Each line identifies the head or base, module and build, and the binary or test where the phase has one, with completed units, a total where known and elapsed time.
 Long phases report progress every 15 seconds; the runtime line records the toolchain, effective `GOMAXPROCS`, available CPUs and compared commits, and the base pass records cache hits and misses.
-For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, and for each test binary the roots and bodies its fixpoint reaches and how many of the calls it reaches reach no callee (`; N calls reach no callee`), the tests walked and selected and the per-test fixpoints run, each with its time.
+For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, for each SSA build the bodies and repository packages built (`ssa <listing>: N bodies of M repository packages`), and for each test binary the roots and bodies its fixpoint reaches and how many of the calls it reaches reach no callee (`; N calls reach no callee`), the tests walked and selected and the per-test fixpoints run, each with its time.
+Each phase-end line is followed by the process's peak resident size so far (`event=memory ... vmhwm=`), and each per-test fixpoint's start and end lines name the worker that runs it.
 The line before the last, `calls the binaries' fixpoints reach that reach no callee: N (base M)`, counts the calls the binaries' fixpoints reach that reach no callee, at the head and at the base.
-Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's per-test fixpoints took running at once).
+Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check`, `ssa` (each listing's SSA build, with the indexing of each body and its constraints), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's per-test fixpoints took running at once), and then the process's peak resident size (`; peak resident N`).
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 
 ### Against the base
@@ -384,6 +395,7 @@ A key the base holds fails its row however many occurrences the base holds, with
 For a value read through a pointer, the place is any target of a pointer of that type: a write there is a store through such a pointer, `*p = v`, or a `Store`, `Swap` or `CompareAndSwap` of `&v` into a `sync/atomic` `Pointer` of it.
 Otherwise the place is the variable, field or element whose address a package the test binary links takes, and a write there is a store into it.
 An address-taken variable, field or element is a target of a pointer of its type, wherever a package the test binary links takes the address: a store into it writes every target of such a pointer, and a store through such a pointer writes it.
+A package takes the address of a variable, a field or an element where an instruction of the SSA form of one of its functions, reached or not, uses that address other than to load from it, store into it, take a field's or an element's address through it, or capture the variable in a function literal or a range-over-func loop body: `&x` that is used, slicing an array, a method with a pointer receiver called on it or on its embedded field or taken as a value, and storing or passing its address all take it.
 A parameter flows to the place where its function writes the parameter's value there, directly or through the locations the value reaches in two steps of that function's body, as `setRefused` stores its parameter into an `atomic.Pointer` that `knownRefused` reads.
 The finding's own fixpoint is the test's own for a test-keyed finding, and the binary's `TestMain` and initializer reach for a binary-keyed one.
 Shared package state, where another test or `TestMain` can leave a value, is every target of a pointer, since a read through a pointer names no target; an address-taken package-level variable of a package the binary links; and an address-taken field, and the elements and keys of a type, that the binary's package-level variables hold, through pointers, struct fields and containers, as a test's own fixpoint takes them from the binary's (see "The reach of a test").
@@ -391,16 +403,20 @@ So a write through a pointer that code the range adds or alters makes, in any te
 Such a write fails a correct change too where the read it fails can only see another target; the run lists that failure as a finding like any other, for the reader of the result to decide.
 A changed candidate that no write routes fails by its count alone, since the fixpoint walks it.
 Code the range adds or alters is each function or method whose text the range adds or changes, each function literal the range adds or changes, and the initializer of each package-level variable specification whose text the range adds or changes: that specification's initializer expressions, not the package's other specifications.
-A function, a method or a specification matches an unused base declaration of the same name, a specification by its names, with identical text, and each base declaration matches once.
+A function, a method or a specification matches an unused base declaration of the same name, a specification by its names, with identical text, in any base file of its package, the files of its directory with the same package clause, so a declaration the range moves to another file of its package is not altered; each base declaration matches once, by the unchanged files first, then by the changed files in path order.
 A function or a specification the range edits counts as altered as a whole, so each unchanged write in it counts as the range's write, apart from the function literals the next sentence matches; such a failure of a correct change is listed as a finding like any other, for the reader of the result to decide.
 A literal matches an unused base literal with identical text in the same enclosing declaration, a function or method or a package-level variable specification, and each base literal matches once; a literal that matches none is altered, so neither the literals' order nor a change elsewhere in their declaration alters one.
 
 The candidates of a call that does not resolve are what Rapid Type Analysis takes as its callees, and the fixpoint walks them as callees, so what they reach is keyed and counted like any other finding.
 A test-keyed finding's candidates come from the test's own fixpoint, the test-body reach with the binary's `TestMain` and initializer reach; a binary-keyed finding's from the `TestMain` and initializer reach alone.
 The candidates of a call through a method of an interface are that method of each runtime type of the reach that implements the interface (`types.Implements`).
-Those of a call through a function value the walk cannot see or that holds no value the walk can see, and of a bubble's callback the walk cannot see, are the functions, method values and function literals of an identical signature, as `types.Identical` reads it, that the reach uses as values, and such a bubble runs each of them.
+Those of a call through a function value the walk cannot see or that holds no value the walk can see, and of a bubble's callback the walk cannot see, are the functions, method values, method expressions and function literals of an identical signature, as `types.Identical` reads it, that the reach uses as values, and such a bubble runs each of them.
+A body uses a value as a value where an instruction of its SSA form takes a function, of the repository or outside it, as an operand other than the function a call calls, or makes a closure of a function literal or a method value; and where a body, or a package-level declaration, gives a function, a method expression or a function literal to the blank identifier, by `_ = f`, `_, _ = f, g`, `var _ = f` or `var _ T = f`, which SSA drops; no other form is read from the source.
+Each is filed by the signature of the value: a method value's has no receiver, a method expression's takes the receiver as its first parameter, and an instance's is the instance's.
+A candidate outside the repository is classified as a callee outside it, as a call of it would be.
+Each round of a fixpoint reads every call it files candidates for, and every call whose results then do not resolve, before it walks any of them.
 The binary's own fixpoint, which the walks read, takes no candidates.
-A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or with the signature of a function that reaches `synctest.Test` or `synctest.Run`, and each of those gives the test its own fixpoint.
+A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or whose candidates can start a bubble, and each of those gives the test its own fixpoint.
 
 A finding of no test, such as an incomplete inventory, a directory in no module, or a changed file whose functions cannot be told, fails its row whatever the base holds.
 Where the base's tree cannot be read at all, every piece of the head's evidence fails as new.
@@ -554,7 +570,7 @@ It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prin
 ## What it needs
 
 `roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
-It needs `go`, `git`, `tar`, `tee`, `date`, `find`, `grep`, `awk`, `sort` and `tail` on `PATH`, with a `sort` that takes `-V`, as GNU `sort` does: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`; where a module's `go` line is newer than the toolchain go picks in the head tree, `go` fetches that newer toolchain through the module proxy.
+It needs `go`, `git`, `tar`, `tee`, `date`, `find`, `grep`, `awk`, `sort` and `tail` on `PATH`, with a `sort` that takes `-V`, as GNU `sort` does: `go` downloads `golang.org/x/tools` v0.54.0 from the module proxy or the module cache and builds the inventory with it, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`; where a module's `go` line is newer than the toolchain go picks in the head tree, `go` fetches that newer toolchain through the module proxy.
 `find`, `grep`, `awk`, `sort -V` and `tail` read the `go` line of each module of the head tree, to pick that toolchain.
 A head tree with a test file that needs the `odatrace` tag needs `jq` and `patch` too, since the selection lists that build, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
 It needs about 1.1 GB under `${TMPDIR:-/tmp}` for the head's and the base's trees, and about 1.6 GB at its peak, while the base's archive unpacks beside them.

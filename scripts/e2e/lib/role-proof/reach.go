@@ -14,8 +14,6 @@ import (
 	"strings"
 )
 
-// The kinds of evidence a test's reach holds. A kindBubbleSocket item is a call that takes a
-// socket value, which is a socket operation only inside a bubble.
 const (
 	kindSocket = iota
 	kindNATS
@@ -26,12 +24,6 @@ const (
 	kindBubbleSocket
 )
 
-// item is one piece of evidence: its kind, where it is, what it is, and the declaration whose
-// body holds it; and, as the boundary and clock rows compare it with the base's, the call site it
-// is an occurrence at, its callee (a resolved callee's full name, a marker's name, or an
-// unresolved call's expression), the reason the runner gives for a call it cannot judge, whether
-// one of the call's callees is a repository function whose body the walk cannot enter, and, for
-// a call that does not resolve, the call, or the bubble start whose callback the walk cannot see.
 type item struct {
 	kind     int
 	pos      token.Pos
@@ -45,22 +37,6 @@ type item struct {
 	callback bool
 }
 
-func markCalled(called map[ast.Node]bool, fun ast.Expr) {
-	switch f := ast.Unparen(fun).(type) {
-	case *ast.Ident:
-		called[f] = true
-	case *ast.SelectorExpr:
-		called[f.Sel] = true
-	case *ast.IndexExpr:
-		markCalled(called, f.X)
-	case *ast.IndexListExpr:
-		markCalled(called, f.X)
-	case *ast.FuncLit:
-		called[f] = true
-	}
-}
-
-// markerKind is the boundary a reference to a package-level name crosses, or -1.
 func markerKind(obj types.Object) int {
 	pkg := obj.Pkg()
 	if pkg == nil || obj.Parent() != pkg.Scope() {
@@ -86,11 +62,8 @@ func markerKind(obj types.Object) int {
 	return -1
 }
 
-// netSocketTypes are the types of package net whose values are sockets.
 var netSocketTypes = []string{"Conn", "Listener", "PacketConn", "TCPConn", "UDPConn", "IPConn", "UnixConn", "TCPListener", "UnixListener"}
 
-// socketOp names a function or method of the standard library that operates a socket, or "".
-// The concrete conns of package net take their I/O methods from its unexported conn.
 func socketOp(fn *types.Func) string {
 	if fn.Pkg() == nil {
 		return ""
@@ -126,8 +99,6 @@ func socketOp(fn *types.Func) string {
 	return funcLabel(fn)
 }
 
-// inProcess reports whether a nats.Connect call has an option argument that holds only values
-// nats.InProcessServer made. Options.Connect never is.
 func (s *state) inProcess(conn *object) bool {
 	site := conn.site
 	if !slices.ContainsFunc(site.callee, func(src source) bool { return src.obj != nil && isNATSFunc(src.obj.fn, "Connect") }) {
@@ -135,7 +106,7 @@ func (s *state) inProcess(conn *object) bool {
 	}
 	for i := 1; i < len(site.argExprs); i++ {
 		objs := s.sourceObjects(site.args[i])
-		if site.call.Ellipsis.IsValid() && i == len(site.argExprs)-1 && site.argElems[i] != nil {
+		if site.ellipsis && i == len(site.argExprs)-1 && site.argElems[i] != nil {
 			objs = s.objects(site.argElems[i])
 		}
 		if len(objs) > 0 && !slices.ContainsFunc(objs, func(o *object) bool { return o.kind != objMade || !isNATSFunc(o.fn, "InProcessServer") }) {
@@ -145,9 +116,6 @@ func (s *state) inProcess(conn *object) bool {
 	return false
 }
 
-// onRealConnection reports whether NATS values belong to a connection nats.InProcessServer did
-// not make, to one the walk cannot see, or are a socket value. A value of no connection, such as a
-// message the test builds, is on none.
 func (s *state) onRealConnection(srcs []source) bool {
 	for _, o := range s.sourceObjects(srcs) {
 		switch o.kind {
@@ -162,8 +130,6 @@ func (s *state) onRealConnection(srcs []source) bool {
 	return false
 }
 
-// socketCall names the socket operation a call of a function outside the repository is, or "".
-// Every method of the NATS client's packages on a connection that is not in-process is one.
 func (s *state) socketCall(site *callSite, fn *types.Func) string {
 	if label := socketOp(fn); label != "" {
 		return label
@@ -178,7 +144,7 @@ func (s *state) socketCall(site *callSite, fn *types.Func) string {
 		}
 	case recv == "Options" && fn.Name() == "Connect":
 	case recv != "":
-		if site.recvExpr != nil && !s.onRealConnection(site.recv) {
+		if site.hasRecv && !s.onRealConnection(site.recv) {
 			return ""
 		}
 	default:
@@ -191,7 +157,6 @@ func isNATSFunc(fn *types.Func, name string) bool {
 	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == natsPath && recvTypeName(fn) == "" && fn.Name() == name
 }
 
-// socketType names a socket type of a value passed to code outside the repository, or "".
 func socketType(t types.Type) string {
 	if t == nil {
 		return ""
@@ -207,7 +172,6 @@ func socketType(t types.Type) string {
 	return types.TypeString(t, func(p *types.Package) string { return p.Name() })
 }
 
-// recvTypeName is the name of a method's receiver type, or "" for a function.
 func recvTypeName(fn *types.Func) string {
 	recv := fn.Type().(*types.Signature).Recv()
 	if recv == nil {
@@ -219,7 +183,6 @@ func recvTypeName(fn *types.Func) string {
 	return types.TypeString(recv.Type(), nil)
 }
 
-// funcLabel names a function as pkg.Name and a method as (pkg.Type).Name or (*pkg.Type).Name.
 func funcLabel(fn *types.Func) string {
 	qualifier := ""
 	if fn.Pkg() != nil {
@@ -236,38 +199,27 @@ func funcLabel(fn *types.Func) string {
 	return fmt.Sprintf("(%s%s%s).%s", star, qualifier, recvTypeName(fn), fn.Name())
 }
 
-// withoutRecv is a signature as the type of its method value.
 func withoutRecv(sig *types.Signature) *types.Signature {
 	return types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
 }
 
-// reached is what one test's reach holds: the helpers of its own directory, each kind of
-// evidence, each as the inventory prints it, whether it starts a bubble, and, for each list of
-// evidence the boundary and clock rows judge, each piece's keys.
 type reached struct {
 	helpers, nats, socket, synctest, clock     map[string]bool
 	bubbleSocket, unresolved, bubbleUnresolved map[string]bool
+	defect                                     map[string]bool
 	bubbles                                    bool
 	ev                                         map[string]map[string]*evidenceOf
 }
 
-// evidenceKey is a piece of evidence of a test as the rows compare it with the base's, with no
-// position in it: whether the test's own reach holds it, which keys it by the test and otherwise
-// by the test binary; the function that holds it, qualified by its package; for the clock row,
-// the bubble that reaches it, its holder and callee; the callee; and the reason for a call the
-// runner cannot judge.
 type evidenceKey struct {
 	own                    bool
 	holder, bubble, callee string
 	reason                 string
 }
 
-// evidenceOf is one printed piece of evidence: its occurrences under each of its keys, and why it
-// fails whatever the base holds, where it does. A clock occurrence is a bubble start and a call
-// site; any other, a call site.
 type evidenceOf struct {
 	keys   map[evidenceKey]map[string]bool
-	always string
+	always map[evidenceKey]string
 }
 
 type heldItem struct {
@@ -285,9 +237,6 @@ type bubbleStart struct {
 	pos      token.Pos
 }
 
-// unresolvedCall is a call that does not resolve: why, as its evidence prints it, the reasons it
-// is keyed by, one for each distinct reason with its positions taken out, and whether one of its
-// callees is a repository function whose body the walk cannot enter.
 type unresolvedCall struct {
 	site    *callSite
 	why     string
@@ -295,38 +244,27 @@ type unresolvedCall struct {
 	defect  bool
 }
 
-// bodyRead is what one body contributes to the evidence of every reach that holds it: its items,
-// the bubbles it starts and its calls that do not resolve.
 type bodyRead struct {
 	items      []heldItem
 	bubbles    []bubbleStart
 	unresolved []unresolvedCall
 }
 
-// bubbleRead is what one bubble contributes: the items its callback gives, the socket operations
-// its callback is itself, and the bodies that run in it.
 type bubbleRead struct {
 	items   []heldItem
 	sockets []heldItem
 	in      []*funcNode
 }
 
-// bubbleRef is a bubble as a key names it, its holder and callee, and where it starts.
 type bubbleRef struct {
 	name  string
 	start token.Pos
 }
 
-// helper is how a body of a test's own directory is listed among its helpers.
 type helper struct {
 	label, dir string
 }
 
-// reader reads the evidence of reaches from one solved state, reading each body and each bubble
-// once however many reaches hold it. A binary's reader reads the calls that may start a bubble
-// the walk cannot see from the binary's signatures in sigs; a test's own reader from the
-// functions its reach uses as values. bin is the test binary a test's own reader, or the reader of
-// the binary's seed, reads within.
 type reader struct {
 	s       *state
 	binary  bool
@@ -367,8 +305,6 @@ func (r *reader) helper(fn *funcNode) helper {
 	return h
 }
 
-// bubble reads one bubble: its callback's values, and each body the call graph reaches from the
-// bodies among them.
 func (r *reader) bubble(b bubbleStart) *bubbleRead {
 	if read := r.bubbles[b.site]; read != nil {
 		return read
@@ -381,7 +317,12 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 		reason := "its callback holds no value the walk can see"
 		read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: types.ExprString(b.site.call) + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
 	}
-	queue := s.callbackCandidates(b.site)
+	var queue []*funcNode
+	for _, o := range s.sourceObjects(s.callbackCandidates(b.site)) {
+		if body := s.p.bodyOf(o); body != nil {
+			queue = append(queue, body)
+		}
+	}
 	var unseen []string
 	for _, o := range objs {
 		switch o.kind {
@@ -424,9 +365,10 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 	return read
 }
 
-// holderName names the function that holds a body, qualified by its package's import path, and a
-// package's initializers as its initializers.
 func holderName(fn *funcNode) string {
+	if fn.thunk != nil {
+		return thunkName(fn.thunk)
+	}
 	pkg, _, _ := strings.Cut(fn.pkg.id, " ")
 	if decl := fn.holder(); decl != nil {
 		return pkg + "." + funcKey(decl)
@@ -434,15 +376,12 @@ func holderName(fn *funcNode) string {
 	return pkg + ": the package-level variable initializers"
 }
 
-// positions are the positions a reason or a literal's name holds: " (file:line)", " at
-// file:line", and a line and column after a Go file's name.
 var positions = []*regexp.Regexp{
 	regexp.MustCompile(` \([^()]*\.go:[0-9]+(:[0-9]+)?\)`),
 	regexp.MustCompile(` at [^ ;,()]*\.go:[0-9]+(:[0-9]+)?`),
 	regexp.MustCompile(`\.go:[0-9]+(:[0-9]+)?`),
 }
 
-// noPositions is text with each position taken out.
 func noPositions(text string) string {
 	for i, re := range positions {
 		replace := ""
@@ -454,8 +393,6 @@ func noPositions(text string) string {
 	return text
 }
 
-// reasonKeys are the distinct reasons of a call's whys, each with its positions taken out, sorted:
-// a call is keyed once by each, so a reason that joins a call adds a key and changes no other.
 func reasonKeys(whys []string) []string {
 	keys := make([]string, 0, len(whys))
 	for _, why := range whys {
@@ -465,14 +402,11 @@ func reasonKeys(whys []string) []string {
 	return slices.Compact(keys)
 }
 
-// reachOf reads a test's evidence from the bodies its reach holds, or with no test the evidence
-// of the bodies every test of the binary runs with. A bubble's callback starts the clock
-// question: the bodies reachable from it in the call graph run in the bubble.
 func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	s := r.s
 	found := reached{
 		helpers: map[string]bool{}, nats: map[string]bool{}, socket: map[string]bool{}, synctest: map[string]bool{}, clock: map[string]bool{},
-		bubbleSocket: map[string]bool{}, unresolved: map[string]bool{}, bubbleUnresolved: map[string]bool{},
+		bubbleSocket: map[string]bool{}, unresolved: map[string]bool{}, bubbleUnresolved: map[string]bool{}, defect: map[string]bool{},
 		ev: map[string]map[string]*evidenceOf{"real_nats": {}, "unresolved": {}, "synctest_socket": {}, "synctest_unresolved": {}},
 	}
 	fset := s.p.fset
@@ -483,7 +417,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	var items []heldItem
 	var bubbles []bubbleStart
 	var unresolved []unresolvedCall
-	var uses []*funcNode
+	var uses []valueUse
 	var starts []*types.Func
 	for _, fn := range bodies {
 		if test != nil && fn.decl != nil && fn.decl != test.decl {
@@ -539,9 +473,6 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			}
 		}
 	}
-	// seed is the binary's reach, its TestMain and initializers, in a test's own fixpoint: a piece
-	// outside the test-body reach is keyed by the binary where the seed holds it, and by the test
-	// otherwise.
 	seed := s
 	for seed.parent != nil {
 		seed = seed.parent
@@ -549,6 +480,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	keyedByTest := func(holder *funcNode) bool {
 		return own[holder] || (seed != s && !seed.reached(holder))
 	}
+	hidden := map[*callSite]bool{}
 	for _, u := range unresolved {
 		if inBubble[u.site.holder] != nil {
 			continue
@@ -560,11 +492,10 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		case seed == s || keyedByTest(u.site.holder):
 			c = s.hiddenBubble(u.site, uses, starts)
 		default:
-			// A binary-keyed finding takes its candidates from the binary's TestMain and
-			// initializers alone, as the base pass counts it.
 			c = r.bin.seedHiddenBubble(u.site)
 		}
 		if c != "" {
+			hidden[u.site] = true
 			const hides = "%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see"
 			text := types.ExprString(u.site.call) + ": " + fmt.Sprintf(hides, u.why, c)
 			for _, why := range u.reasons {
@@ -575,38 +506,41 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	record := func(list, text string, it item, holder *funcNode, bubbles []bubbleRef) {
 		e := found.ev[list][text]
 		if e == nil {
-			e = &evidenceOf{keys: map[evidenceKey]map[string]bool{}}
+			e = &evidenceOf{keys: map[evidenceKey]map[string]bool{}, always: map[evidenceKey]string{}}
 			found.ev[list][text] = e
 		}
 		byTest := keyedByTest(holder)
-		if e.always == "" {
-			if it.defect {
-				e.always = "a runner defect: a repository function whose body the walk cannot enter"
-			} else if byTest {
-				e.always = r.countedTarget(it, s)
-			} else {
-				e.always = r.countedTarget(it, seed)
-			}
+		var always string
+		switch {
+		case it.defect:
+			always = "a runner defect: a repository function whose body the walk cannot enter"
+		case byTest:
+			always = r.countedTarget(it, s)
+		default:
+			always = r.countedTarget(it, seed)
 		}
 		site := it.site
 		if !site.IsValid() {
 			site = it.pos
 		}
-		at := fset.Position(site).String()
+		at := fset.PositionFor(site, false).String()
 		key := evidenceKey{own: byTest, holder: holderName(holder), callee: noPositions(it.callee), reason: noPositions(it.reason)}
-		if bubbles == nil {
-			if e.keys[key] == nil {
-				e.keys[key] = map[string]bool{}
+		occur := func(k evidenceKey, occurrence string) {
+			if e.keys[k] == nil {
+				e.keys[k] = map[string]bool{}
 			}
-			e.keys[key][at] = true
+			e.keys[k][occurrence] = true
+			if e.always[k] == "" {
+				e.always[k] = always
+			}
+		}
+		if bubbles == nil {
+			occur(key, at)
 			return
 		}
 		for _, b := range bubbles {
 			key.bubble = b.name
-			if e.keys[key] == nil {
-				e.keys[key] = map[string]bool{}
-			}
-			e.keys[key][fset.Position(b.start).String()+" "+at] = true
+			occur(key, fset.PositionFor(b.start, false).String()+" "+at)
 		}
 	}
 	for _, b := range sockets {
@@ -648,6 +582,9 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			text := fmt.Sprintf("%s:%d: %s", at.Filename, at.Line, h.it.text)
 			found.unresolved[text] = true
 			record("unresolved", text, h.it, h.holder, nil)
+			if h.it.defect && !inside && !hidden[h.it.call] {
+				found.defect[text] = true
+			}
 			if inside {
 				found.bubbleUnresolved[text] = true
 				record("synctest_unresolved", text, h.it, h.holder, bubbles)
@@ -662,16 +599,6 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	return found
 }
 
-// countedTarget names code the range adds or alters that assigns a value to the place a call that
-// does not resolve reads the value it calls through, or passes a value as an argument to a
-// repository parameter that flows to that place, or is "". The code is the finding's own
-// fixpoint st's, and for a place of shared package state also the binary's fixpoint's, since
-// another test or TestMain can leave a value there. The place is any target of a pointer of the
-// type a value is read through, and otherwise the variable, field or element whose address is
-// taken. An address-taken variable, field or element is a target of a pointer of its type, so a
-// write through such a pointer is a write to it too, and a write to it is a write to every target
-// of such a pointer. st is the test's own fixpoint for a test-keyed finding and the binary's
-// TestMain and initializer reach for a binary-keyed one.
 func (r *reader) countedTarget(it item, st *state) string {
 	if it.call == nil {
 		return ""
@@ -711,8 +638,6 @@ func (r *reader) countedTarget(it item, st *state) string {
 	return why[0]
 }
 
-// writesTo describes each write to one of places by code the range adds or alters that st holds:
-// an assignment, or an argument passed to a repository parameter that flows there.
 func writesTo(st *state, places map[place]bool) []string {
 	p := st.p
 	var why []string
@@ -756,10 +681,6 @@ func writesTo(st *state, places map[place]bool) []string {
 	return why
 }
 
-// writtenPlaces lists the places a body's template writes in st's binary: every place it writes,
-// or with from set, the places it writes a value of from to, directly or through the locations
-// from flows to in two steps. A read of a variable or field whose address no package the binary
-// links takes is that variable's or field's own location here.
 func writtenPlaces(st *state, t *template, from *node) []place {
 	own := map[*node]*node{}
 	for _, r := range t.unseen {
@@ -800,6 +721,11 @@ func writtenPlaces(st *state, t *template, from *node) []place {
 			out = append(out, w.place)
 		}
 	}
+	if from == nil {
+		for _, n := range t.stores {
+			out = append(out, st.placesOf(n)...)
+		}
+	}
 	for _, f := range t.flows {
 		if holds([]source{f.from}) {
 			out = append(out, st.placesOf(f.to)...)
@@ -808,7 +734,6 @@ func writtenPlaces(st *state, t *template, from *node) []place {
 	return out
 }
 
-// callbackIndex is the index of the callback argument of a call that starts a bubble, or -1.
 func callbackIndex(s *state, site *callSite) int {
 	for _, o := range s.siteCallees(site) {
 		if o.kind == objFunc && isSynctestStart(o.fn) {
@@ -821,8 +746,6 @@ func callbackIndex(s *state, site *callSite) int {
 	return -1
 }
 
-// where prints one piece of evidence, naming the declaration that holds it unless it is the
-// test's own.
 func (s *state) where(it item, test *funcNode) string {
 	at := s.p.fset.Position(it.pos)
 	text := fmt.Sprintf("%s:%d: %s", at.Filename, at.Line, it.text)
@@ -832,23 +755,18 @@ func (s *state) where(it item, test *funcNode) string {
 	return text
 }
 
-// calleeSig is the signature of a call's callee as the type of a function value, or nil.
 func calleeSig(site *callSite) *types.Signature {
-	callee := site.holder.pkg.info.TypeOf(site.call.Fun) // a call's callee is one value, never a tuple
-	if callee == nil {
+	if site.fnType == nil {
 		return nil
 	}
-	sig, ok := callee.Underlying().(*types.Signature)
+	sig, ok := site.fnType.Underlying().(*types.Signature)
 	if !ok {
 		return nil
 	}
 	return withoutRecv(sig)
 }
 
-// hiddenBubble names a function the reach uses as a value, of the signature of a call that does
-// not resolve, that may start a synctest bubble: testing/synctest's Test or Run itself, or a
-// repository function that reaches one of them. It is "" where there is none.
-func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.Func) string {
+func (s *state) hiddenBubble(site *callSite, uses []valueUse, starts []*types.Func) string {
 	sig := calleeSig(site)
 	if sig == nil {
 		return ""
@@ -860,11 +778,13 @@ func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.F
 	}
 	var found *funcNode
 	for _, use := range uses {
-		if use.sig == nil || !types.Identical(withoutRecv(use.sig), sig) || !s.startsBubble(use) {
+		if use.sig == nil || !types.Identical(use.sig, sig) {
 			continue
 		}
-		if found == nil || use.id < found.id {
-			found = use
+		for _, body := range s.useBodies(use) {
+			if s.startsBubble(body) && (found == nil || body.id < found.id) {
+				found = body
+			}
 		}
 	}
 	if found == nil {
@@ -873,12 +793,6 @@ func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.F
 	return found.name(s.p.fset)
 }
 
-// startsBubble reports whether a body reaches testing/synctest's Test or Run: by a call of one,
-// or by naming one as a value, in itself or in a body it reaches through its direct calls, the
-// function values it names, and the calls the test's fixpoint resolved. A search that finds none
-// has walked all a body reaches, so no body it saw reaches one either; and a body that reaches an
-// answered body has that body's answer among its own, so a search stops there. The state is
-// settled before its evidence is read, so each answer holds for the state's life.
 func (s *state) startsBubble(n *funcNode) bool {
 	if found, ok := s.startsMemo[n]; ok {
 		return found
@@ -916,7 +830,9 @@ func (s *state) startsBubble(n *funcNode) bool {
 			break
 		}
 		for _, use := range t.uses {
-			push(use)
+			for _, body := range s.useBodies(use) {
+				push(body)
+			}
 		}
 		for _, site := range t.calls {
 			for _, src := range site.callee {
@@ -946,25 +862,17 @@ func (s *state) startsBubble(n *funcNode) bool {
 	return false
 }
 
-// classify reads one call of the reach: a callee the walk cannot see, an interface value whose
-// dynamic type it cannot see, a call that reaches no callee at all, a socket operation, a method of
-// an interface the repository declares called on a NATS value of a real connection, a socket
-// handed to code outside the repository, a call that takes a socket value, a natsd process, a
-// synctest bubble, and synctest's own start handed to code outside. A call is keyed once by each
-// distinct reason, and by each callee, so no key of it changes when another reason or callee
-// joins it.
 func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleStart, unresolved *[]unresolvedCall) {
 	holder := site.holder
-	info := holder.pkg.info
 	in := holder.holder()
 	expr := types.ExprString(site.call.Fun)
-	operates := false
+	operating := map[string]bool{}
 	add := func(kind int, pos token.Pos, text, callee, reason string) {
 		*items = append(*items, heldItem{item{kind: kind, pos: pos, text: text, in: in, site: site.call.Pos(), callee: callee, reason: reason}, holder})
-		operates = operates || kind == kindSocket
+		if kind == kindSocket {
+			operating[callee] = true
+		}
 	}
-	// nameOf is the name a callee is keyed by: a function's full name, a value code outside the
-	// repository made by its maker, and otherwise the call's expression.
 	nameOf := func(o *object) string {
 		switch {
 		case o.kind == objFunc:
@@ -1005,9 +913,6 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			add(kindSocket, site.call.Pos(), funcLabel(site.method)+" on a NATS value of a connection that is not in-process", site.method.FullName(), "")
 		}
 	}
-	// A call reaches no callee only through a function value or an interface the repository
-	// declares, where the walk sees no value: every other call has its function or method. The
-	// candidates a state that walks them takes for such a call leave it one that does not resolve.
 	if s.reachesNoCallee(site) && len(unseen) == 0 {
 		reason := "a function value that holds no value the walk can see"
 		if site.iface != nil {
@@ -1019,8 +924,8 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		slices.Sort(unseen)
 		reasons := reasonKeys(unseen)
 		why := unseen[0]
-		if len(unseen) > 1 {
-			why += fmt.Sprintf(" (and %d more)", len(slices.Compact(unseen))-1)
+		if len(reasons) > 1 {
+			why += fmt.Sprintf(" (and %d more)", len(reasons)-1)
 		}
 		text := types.ExprString(site.call) + ": " + why
 		for _, reason := range reasons {
@@ -1062,9 +967,9 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 				add(kindSocket, site.call.Pos(), label, name, "")
 			}
 			if fn.Pkg() != nil && fn.Pkg().Path() == "os/exec" && recvTypeName(fn) == "" && (fn.Name() == "Command" || fn.Name() == "CommandContext") {
-				for _, arg := range site.argExprs {
-					if tv := info.Types[arg]; tv.Value != nil && tv.Value.Kind() == constant.String { // a constant is never a tuple
-						if value := constant.StringVal(tv.Value); path.Base(value) == "natsd" || path.Base(value) == "nats-server" {
+				for i := range site.argExprs {
+					if c := site.argConst[i]; c != nil && c.Kind() == constant.String {
+						if value := constant.StringVal(c); path.Base(value) == "natsd" || path.Base(value) == "nats-server" {
 							add(kindNATS, site.call.Pos(), fmt.Sprintf("exec.%s(%q)", fn.Name(), value), name, "")
 						}
 					}
@@ -1102,7 +1007,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			}
 		}
 	}
-	if !operates && (callsOutside || site.iface != nil) {
+	if callsOutside || site.iface != nil {
 		if taken := s.socketTaken(site, !callsOutside); taken != "" {
 			var names []string
 			if callsOutside {
@@ -1112,15 +1017,14 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 				names = []string{site.method.FullName()}
 			}
 			for _, name := range names {
-				add(kindBubbleSocket, site.call.Pos(), fmt.Sprintf("%s takes a socket value: %s", expr, taken), name, "")
+				if !operating[name] {
+					add(kindBubbleSocket, site.call.Pos(), fmt.Sprintf("%s takes a socket value: %s", expr, taken), name, "")
+				}
 			}
 		}
 	}
 }
 
-// socketTaken names the socket value a call takes as its receiver or, unless recvOnly, an
-// argument, or "": a socket value, or a NATS connection that is not in-process, held by a value of
-// a type that is not one of the NATS client's, which the NATS rules judge.
 func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 	var origins []string
 	look := func(t types.Type, srcs []source) {
@@ -1133,8 +1037,13 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 			}
 		}
 	}
-	if site.recvExpr != nil {
+	if site.hasRecv {
 		look(site.recvType, site.recv)
+	}
+	for _, o := range s.siteCallees(site) {
+		if o.recv != nil {
+			look(o.recv.typ, []source{{node: o.recv}})
+		}
 	}
 	if !recvOnly {
 		for i, srcs := range site.args {
@@ -1158,8 +1067,6 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 	return taken
 }
 
-// socketOrigin names where a socket value comes from, or a NATS connection that is not
-// in-process, and is "" for any other value.
 func (s *state) socketOrigin(o *object) string {
 	switch {
 	case o.kind == objSocket:

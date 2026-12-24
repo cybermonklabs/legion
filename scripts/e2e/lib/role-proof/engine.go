@@ -17,13 +17,11 @@ import (
 	"strings"
 )
 
-// consumerCalls are the JetStream calls that create or update a consumer.
 var consumerCalls = []string{
 	"CreateConsumer", "CreateOrUpdateConsumer", "UpdateConsumer", "AddConsumer",
 	"CreatePushConsumer", "CreateOrUpdatePushConsumer", "OrderedConsumer", "PullSubscribe",
 }
 
-// consumeCalls are the calls that read stored messages from a consumer.
 var consumeCalls = []string{"Consume", "Messages", "Fetch", "FetchNoWait", "FetchBytes", "Next"}
 
 type consumer struct {
@@ -35,8 +33,6 @@ type consumer struct {
 	PerRole bool   `json:"per_role"`
 }
 
-// delivery is a changed non-test file that reads stored messages or publishes to a session's
-// agent subject, with what it does of each.
 type delivery struct {
 	File      string   `json:"file"`
 	Listener  bool     `json:"in_the_listener"`
@@ -44,10 +40,6 @@ type delivery struct {
 	Publishes []string `json:"publishes_to_agent_subject"`
 }
 
-// engineInventory reads every changed non-test Go file the head holds for consumer creations and
-// for stored-message reads and agent-subject publishes. A durable whose name is built from a role
-// token, and a file outside the listener that both reads stored messages and publishes to a
-// session's agent subject, are findings of the engine row.
 func (r *runner) engineInventory(present []string) ([]consumer, []delivery) {
 	consumers := []consumer{}
 	deliveries := []delivery{}
@@ -184,8 +176,6 @@ func identName(expr ast.Expr) string {
 	return ""
 }
 
-// consumerConfig answers the ConsumerConfig composite literal expr builds, directly or by
-// address, or nil.
 func consumerConfig(expr ast.Expr) *ast.CompositeLit {
 	if unary, ok := expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
 		expr = unary.X
@@ -207,8 +197,6 @@ func consumerConfig(expr ast.Expr) *ast.CompositeLit {
 	return nil
 }
 
-// configFields reads a ConsumerConfig literal's durable name (Durable, else Name) and filter
-// (FilterSubject, else FilterSubjects) as their source text.
 func configFields(lit *ast.CompositeLit, text func(ast.Expr) string) (string, string) {
 	fields := map[string]string{}
 	for _, element := range lit.Elts {
@@ -227,9 +215,6 @@ func configFields(lit *ast.CompositeLit, text func(ast.Expr) string) (string, st
 	return durable, filter
 }
 
-// namesARole reports whether a durable name's expression is built from a role: an identifier,
-// a selector element or a string literal of it that holds "role", in any case. A daemon project
-// durable, legion-go-<project>-<lane>, holds none.
 func namesARole(expr string) bool {
 	return strings.Contains(strings.ToLower(expr), "role")
 }
