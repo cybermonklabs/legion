@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -45,6 +46,30 @@ func bridgeNATS(name string) (string, bool) {
 		return "1", true
 	}
 	return "", false
+}
+
+// failInContainer ends the test with the container's state and output beside its message: an exec
+// into a container that stopped answers only that it stopped, and those say why. It reads them past
+// ctx's end, since the test's deadline can be what ended the exec.
+func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Container, format string, args ...any) {
+	t.Helper()
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if state, err := c.State(read); err != nil {
+		t.Logf("read the container's state: %v", err)
+	} else {
+		t.Logf("the container is %s, exit code %d, out of memory %t, error %q", state.Status, state.ExitCode, state.OOMKilled, state.Error)
+	}
+	if logs, err := c.Logs(read); err != nil {
+		t.Logf("read the container's output: %v", err)
+	} else {
+		printed, err := io.ReadAll(logs)
+		if closeErr := logs.Close(); closeErr != nil {
+			t.Logf("close the container's output: %v", closeErr)
+		}
+		t.Logf("the container's output (read error %v):\n%s", err, printed)
+	}
+	t.Fatalf(format, args...)
 }
 
 func TestSmoke(t *testing.T) {
@@ -160,7 +185,7 @@ func assertImageNotices(t *testing.T, listener testcontainers.Container) {
 	for _, path := range []string{combined, web} {
 		reader, err := listener.CopyFileFromContainer(t.Context(), path)
 		if err != nil {
-			t.Fatalf("copy image notices %s: %v", path, err)
+			failInContainer(t, t.Context(), listener, "copy image notices %s: %v", path, err)
 		}
 		data, err := io.ReadAll(reader)
 		if err := errors.Join(err, reader.Close()); err != nil {

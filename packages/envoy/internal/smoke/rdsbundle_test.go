@@ -52,7 +52,7 @@ func TestRDSBundle(t *testing.T) {
 
 	shipped, err := container.CopyFileFromContainer(ctx, rdsBundleInImage)
 	if err != nil {
-		t.Fatalf("read %s from the image: %v", rdsBundleInImage, err)
+		failInContainer(t, ctx, container, "read %s from the image: %v", rdsBundleInImage, err)
 	}
 	defer shipped.Close()
 	got, err := io.ReadAll(shipped)
@@ -69,7 +69,7 @@ func TestRDSBundle(t *testing.T) {
 
 	code, output, err := container.Exec(ctx, []string{"/tmp/systemroots", rdsBundleInImage}, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatalf("run the systemroots probe in the image: %v", err)
+		failInContainer(t, ctx, container, "run the systemroots probe in the image: %v", err)
 	}
 	printed, err := io.ReadAll(output)
 	if err != nil {

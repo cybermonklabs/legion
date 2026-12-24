@@ -42,6 +42,9 @@ func TestDispatchEventStore(t *testing.T) {
 	t.Run("TestDispatchAppliesTheEventStoreAtBoot", func(t *testing.T) {
 		dispatchAppliesTheEventStoreAtBoot(t, store)
 	})
+	t.Run("TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", func(t *testing.T) {
+		testRepositoriesNamedAfterBoot(t, store)
+	})
 	t.Run("TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", func(t *testing.T) {
 		testPrivateRepositoryReads(t, store)
 	})
