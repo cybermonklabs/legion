@@ -52,8 +52,10 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 					t.Errorf("%s: %s answered %d %s, want its scopes' 403 %s", token.name, name, response.Code, response.Body.String(), readWalkScopeCode)
 				}
 			case readWalkRuleRefusal:
-				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) {
-					t.Errorf("%s: %s answered %d %s, want its caller rule's 403 %s", token.name, name, response.Code, response.Body.String(), route.Caller.refusalCode())
+				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) ||
+					response.Header().Get("WWW-Authenticate") != "" {
+					t.Errorf("%s: %s answered %d %s (challenge %q), want its caller rule's 403 %s with no challenge",
+						token.name, name, response.Code, response.Body.String(), response.Header().Get("WWW-Authenticate"), route.Caller.refusalCode())
 				}
 			default:
 				if why := notTheGatesRefusal(response, want, token.cut); why != "" {

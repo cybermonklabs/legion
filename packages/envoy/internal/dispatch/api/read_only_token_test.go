@@ -293,9 +293,10 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
 				}
 			case readWalkRuleRefusal:
-				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) {
-					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its caller rule's 403 %s and no handler",
-						token.name, name, ran, response.Code, response.Body.String(), route.Caller.refusalCode())
+				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) ||
+					response.Header().Get("WWW-Authenticate") != "" {
+					t.Errorf("%s: %s ran its handler %d times and answered %d %s (challenge %q), want its caller rule's 403 %s with no challenge and no handler",
+						token.name, name, ran, response.Code, response.Body.String(), response.Header().Get("WWW-Authenticate"), route.Caller.refusalCode())
 				}
 			default:
 				if ran != 0 {
