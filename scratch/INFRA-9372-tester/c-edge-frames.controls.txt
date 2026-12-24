@@ -1,0 +1,11 @@
+1. Take the edge rule off: each direct post frame is withheld, and its row fails.
+2. Drop the check of direct_session_id: the frame that names another session passes, and its row fails.
+3. Drop the payload key list: the frame with a key outside the list passes, and its row fails.
+4. Drop the comment_id check: the frame whose delivery names another comment passes, and its row fails.
+5. Drop the event key check: the frame with an event key outside directMessageEventKeys passes, and its row fails.
+6. Drop the event issue_key check: the frame whose event issue_key is the empty string passes, and its row fails.
+7. Drop the broadcast_id type check: the frame whose broadcast_id is a number passes, and its row fails.
+8. Drop the subject check: the frames on a topic of P whose envelope names S's new-form subject or that topic of P pass and reach S, and their rows fail; the frame on another session's agent subject and the frame whose envelope names S's old-form agent subject are withheld under project_not_held by the topic rule in place of dispatch_project_unread, and their rows fail.
+9. Read a missing event artifact_id as null, or a missing payload broadcast_id as null or as the empty string: the frame without the key passes, and its row fails.
+10. The frame schema already requires the event's issue_key and the payload's issue_key, artifact_id, ask_id and artifact_name, so for each of those the same control also removes the key from the schema's required list; then the frame without it passes, and its row fails.
+11. Remove attempt from the delivery line's required keys in the frame schema that the edge reads (contracts.DispatchPayloadIsEvent): the frame whose delivery line leaves out attempt passes, and its row fails.

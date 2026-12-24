@@ -1,0 +1,3 @@
+1. Leave the replay as main's: the repeat answers 500, 404, or for a broadcast 201 with no recipients, in place of 503, and the row fails.
+2. Let the replay answer 503 for an existing message too: the control row fails.
+3. Probe comments.broadcast_id with no catalog check: the repeat in a database without the column answers 500, and its row fails.

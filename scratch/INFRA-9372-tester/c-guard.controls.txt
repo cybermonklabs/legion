@@ -1,0 +1,25 @@
+1. Take the guard off at all three of its runs (the first, the one after the body and the innermost read): each route answers the ownerless comment as main does, for example DELETE /api/v1/comments/ID with 400 OWNER_INVALID and GET /api/v1/comments/ID with 200 and both markers, and (1) fails.
+2. Take the refusal off one route, for example the state route: PUT /api/v2/comments/ID/state with the body state open, sent to the open ownerless comment, answers 200 with both markers, and (1) fails.
+3. Skip the comment in refs.Edges but not in the closure read: K's references list the ownerless comment, and (2) fails.
+4. Leave the comment block loader without the skip: the references with to= the issue comment whose block the post's block after the cut cites give the text of that block, and (2) fails.
+5. Leave loadCommentNodes without the skip: references with to= the comment answer 200 with the post's node and its reply's text, the references of issue K and of document D list the ownerless comment's node with its text, and (2) fails.
+6. Leave itemPrefixCandidates without the skip: the route id by a short id shared with one issue comment answers 409, the 409 of the question map read lists the ownerless comment's first line, and (3) fails.
+7. Give one comment route a reason in place of its kind: the two route sets of (1) differ, and (1) fails.
+8. Make one route of another kind answer the comment that its {id} names, with its body: the sends of (1) to each other route whose pattern holds {id} get the post's markers from that route, and (1) fails.
+9. Put the refusal inside the keyed-write layer: the run check, which wraps that layer, answers the write that names an unrecorded Dispatch-Going-Run 404 GOING_REQUEST_NOT_FOUND before the guard can, and (1) fails.
+10. Let the guard refuse every comment: the control rows of (4) answer 403, and (4) fails.
+11. Let the guard refuse an id that no row has: the 404 rows of (1) answer 403, and (1) fails.
+12. Make the answers view list a comment with no owner to every viewer (readablePost): S's answers hold the post's markers, and (1) fails.
+13. Let the refusal also take the writes that the sight gate leaves to the project check: the writes under the project-naming credential answer THREAD_FORBIDDEN in place of PROJECT_SCOPE, and (1) fails.
+14. Let the guard refuse the read mark: its row answers 403, and (1) fails.
+15. Put the refusal back inside the sight gate: with the private project, those rows answer the route's not-found answer, and (1) fails.
+16. Probe before the caller resolves: the no-credential row answers 403 THREAD_FORBIDDEN, and (1) fails.
+17. Drop the second run: a held unkeyed PATCH /api/v1/comments/{id} answers the 404 of an id that no row holds in place of 403, and the held keyed write's key is claimed before its 403 (the tracer sees the claim), and (1) fails.
+18. Let the second run read the body itself, outside the layer that reads it: the oversized follower body answers 204, the unsent Expect body gets 100 Continue first and a cut-short edit answers 500, and (1) fails.
+19. Run the second run's read of the row on the request's context: both half-close rows answer 500, and (1) fails.
+20. Send the key-alone path's digest read of the in-flight repeat down its error branch: the repeat answers 409 KEY_IN_FLIGHT in place of 422, and (1) fails.
+21. Drop the probe of messages: the read whose copy the tracer commits after the first run's read answers 200 with the post's body, and (1) fails.
+22. Answer the probe from the first run in place of innermost: the write that names an unrecorded Dispatch-Going-Run, a malformed /api/v2 body or a handler's input check answers a message's id differently from an id that no row holds, and (1) fails.
+23. Keep the innermost refusal's answer under its key, or send its Idempotency-Key echo: the keyed write whose copy commits after the second run leaves a request_keys row or carries the echo, and (1) fails.
+24. Let the probe write an answer of its own in place of the route's answer for an id that no comment has: a message's id answers differently from an id that no row holds, and (1) fails.
+25. Refuse a browser's sign-in that resolves a person in the guard on the reply routes: the browser rows answer 403 THREAD_FORBIDDEN, and (1) fails.

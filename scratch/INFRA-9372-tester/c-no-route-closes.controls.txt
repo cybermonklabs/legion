@@ -1,0 +1,2 @@
+1. Take the header off the no-route answer: the second request reuses the connection, and the test fails.
+2. A change of the no-route answer's status, code or body fails the first assertion, on which a client's no-route retry depends.

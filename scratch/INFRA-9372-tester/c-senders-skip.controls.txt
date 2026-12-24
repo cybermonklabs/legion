@@ -1,0 +1,32 @@
+1. Take every skip of this change off (each later-release predicate names no row): the lane behind each of the direct post's intents is held, behind the backed-off one by its back-off and behind the due one by the relay, which takes it up and cannot load it, so the base direct message behind each one is not sent, and the rows fail.
+2. Take the skip off earlierUnreadIntentSQL: the ordinary intent behind the skipped intent in back-off waits, and its row fails.
+3. Take the skip off the due read's past-bound arm: the lane stops at the 30-hour skipped intent, the ordinary intent behind it waits, and its row fails.
+4. Take the skip off adoption's comment arm: the Retry's mirrored comment attempt is adopted, and its row fails.
+5. Leave adoption's comment arm without the carried-post skip: the carried issue post's lapsed comment attempt that no comment intent names is adopted (claimed, with a comment intent written for it), and its row fails.
+6. Take the message arm's predicate off adoption: the message attempt that the comment intent names is adopted, and its row fails.
+7. Leave adoption's message arm without the skip: the lapsed-claim message attempt that a comment intent names is adopted (claimed, with a message intent written for it), though the relay's own skip leaves it unsent, and its row fails.
+8. Take the skip off either arm of adoption's read and keep the claim's: the read is full before it reaches the base attempt behind that arm's batch, which is not adopted, and its row fails.
+9. Leave undeliverableDeliveries without the skip: the pass stops on the batch of direct post attempts, the issue attempt behind them stays pending, and its row fails.
+10. Write the probe as a join that scans comments: the plan row fails.
+11. Drop only the relay destination of the skipped intent and keep its post-intent copy rule: the copy to the issue's session waits (decidePostIntentCopy), and its row fails.
+12. Drop the events probe: the release-1 reply's intent is skipped and the session's copy of its event waits, and its row fails.
+13. Leave nextIntentPass without the skip: it names the skipped intent's back-off, and its row fails.
+14. Leave claim renewal without the skip: the same-mode Retry's intent and attempt, and the comment-side pair's comment intent and attempt, get a new claimed_at, and their row fails.
+15. Keep the 24-hour give-up for an untried intent: the 30-hour intent is recorded failed, and its row fails.
+16. Send it from the past-bound arm: it goes out of its lane's order, and its row fails.
+17. Keep the removed Retry rule that answers a release-1 attempt as it stands: the same-mode Retry seed commits no intent, and its row fails.
+18. Leave a message intent whose attempt a comment intent names unskipped: the lane stops behind the same-mode Retry's intent and behind the rollback shape's, and their rows fail.
+19. Skip only intents of kind message in the due read: the broadcast intent stops its lane, and its row fails.
+20. Leave a comment intent whose attempt a message intent names unskipped in the due read: the relay reaches it, answers it laterRelease and leaves it unsettled, which stops its lane, so the ordinary intent behind the pair is not sent, and its row fails.
+21. Skip every message attempt of a moved post: the carried message's attempt that no comment intent names is never sent, and its row fails.
+22. Send the early-tried intent once more past its commit plus 24 hours: the early-tried row fails.
+23. Send an intent past its window bound once more: it is sent, and its row fails.
+24. Take the classification off the kept-role expiry pass: the pass stops at the ownerless carried post's owner lock, the ordinary notices behind it stay unsettled, and their rows fail.
+25. Write no kept record for a carried post: the row that reads that record fails.
+26. Take the owner lock for a post left to release 1: the pass waits on the held lock, and its row fails.
+27. Let the prune delete a release-1 post's row: the row that reads it after 73 hours fails.
+28. Tell a message notice apart as a post left to release 1: the ordinary message notice's attempt stays queued, and its row fails.
+29. Record a carried post's end with forward_unconfirmed false: the row of the notice that carries it true fails.
+30. Drop the comment relay's re-read of the predicate after its lock: the comment intent read before the message intent committed is sent, and its row fails.
+31. Read the predicate inside the relay's locked select again: the relay that waited on that transaction defers the comment intent, its next_attempt_at moves, and the row fails.
+32. Let the delete treat no attempt as release 1's: it fails release 1's attempt with a receipt, and each delete row fails.
