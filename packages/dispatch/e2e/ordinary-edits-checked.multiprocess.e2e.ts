@@ -155,7 +155,10 @@ async function storedBlock(artifactId: string, blockId: string) {
 }
 
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  const issue = await kindIssue(kind, { project: "ORDINARY", title: `Ordinary edits of ${kind}` });
+  const issue = await kindIssue(browser, kind, {
+    project: "ORDINARY",
+    title: `Ordinary edits of ${kind}`,
+  });
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
-import type { BlockSchema } from "@legion/contracts";
+import { type BlockSchema, DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts";
+import type { Browser } from "@playwright/test";
 
 import { baseUrl } from "./api";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./harness-processes";
 import { sql } from "./psql";
 import { expect } from "./test";
+import { openRoomProbe } from "./witness/room-probe";
 
 export const ADDED_TYPE = "claim";
 
@@ -159,7 +161,12 @@ async function writeCreatableSince(
   );
 }
 
-export async function whileKindCreatable<T>(kind: string, act: () => Promise<T>): Promise<T> {
+export async function whileKindCreatable<T>(
+  browser: Browser,
+  probedArtifactId: string,
+  kind: string,
+  act: () => Promise<T>
+): Promise<T> {
   const shipped = shippedSchema.types.find((type) => type.name === kind);
   if (shipped === undefined) throw new Error(`blocks.json declares no ${kind}`);
   const shippedCreatable = shipped.creatable_since ?? 1;
@@ -172,13 +179,47 @@ export async function whileKindCreatable<T>(kind: string, act: () => Promise<T>)
             ?.creatable_since ?? 1
       )
     );
-  await writeCreatableSince("supertag", kind, builtSchemaVersion);
+  const switchTo = async (creatable: number, written: () => void) => {
+    const probes = await Promise.all(
+      processes.map((process) => openRoomProbe(browser, process ?? "a", probedArtifactId, "alice"))
+    );
+    try {
+      await expect
+        .poll(
+          () =>
+            probes.every(
+              (probe) => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0
+            ),
+          { message: `every switch probe of ${kind} took its room's state` }
+        )
+        .toBe(true);
+      for (const probe of probes) {
+        expect(probe.failure(), `the switch probe on ${probe.process}`).toBeUndefined();
+        expect(probe.closes, `the switch probe on ${probe.process}`).toEqual([]);
+      }
+      await writeCreatableSince("supertag", kind, creatable);
+      written();
+      await expect.poll(served).toEqual(processes.map(() => creatable));
+      for (const probe of probes) {
+        await expect
+          .poll(
+            () => probe.closes.some((close) => close.code === DOCUMENT_SCHEMA_CLOSE_CODE),
+            `the switch of ${kind} to creatable_since ${creatable} closed the document sockets of process ${probe.process}`
+          )
+          .toBe(true);
+      }
+    } finally {
+      await Promise.all(probes.map((probe) => probe.close()));
+    }
+  };
+  let lowered = false;
   try {
-    await expect.poll(served).toEqual(processes.map(() => builtSchemaVersion));
+    await switchTo(builtSchemaVersion, () => {
+      lowered = true;
+    });
     return await act();
   } finally {
-    await writeCreatableSince("supertag", kind, shippedCreatable);
-    await expect.poll(served).toEqual(processes.map(() => shippedCreatable));
+    if (lowered) await switchTo(shippedCreatable, () => undefined);
   }
 }
 
