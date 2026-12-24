@@ -747,12 +747,16 @@ type headComparisons struct {
 	headColumn, baseColumn, stateColumn, merged string
 }
 
-// headLaying is headLaidRules' answer: rules, one for each of headLaidColumns, the guard, and
+// headLaying is headLaidRules' answer: rules, one for each of headLaidColumns, the guard,
 // unmoved, the SQL that the row ends at the head and base it held, which each caller's commit keys
-// follow (upsertHeadKeys, laid_heads' keys_kept).
+// follow (upsertHeadKeys, laid_heads' keys_kept), and facts, the rule of facts_at for a laying that
+// names it: the read time of the write that last carried the pull request's facts. facts follows
+// checked_at's rule branch for branch, taking the write's checked_at exactly where checked_at takes
+// it and keeping the stored facts_at on every other branch, so a write the row keeps its own read
+// time for proves nothing new.
 type headLaying struct {
-	rules          []string
-	guard, unmoved string
+	rules                 []string
+	guard, unmoved, facts string
 }
 
 func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead string, compare headComparisons) headLaying {
@@ -771,6 +775,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead strin
 	laying.unmoved = "(" + sameHeadAndBase + ")"
 	state := "excluded.state"
 	checked := "case when " + readConflict + " then null else excluded.checked_at end"
+	laying.facts = "case when " + readConflict + " then stored.facts_at else excluded.checked_at end"
 	rule := "case when excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
 	headSHA, baseRef, headRef := "excluded.head_sha", "excluded.base_ref", "excluded.head_ref"
 	readVia := "case when " + hasReadVia + " then excluded.read_via else stored.read_via end"
@@ -781,6 +786,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead strin
 		state = "case when " + unordered + " then 'open' else excluded.state end"
 		moved := "(" + noNewer + " and " + headDiffers + ")"
 		checked = "case when " + unordered + " or " + moved + " or " + readConflict + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
+		laying.facts = "case when " + unordered + " or " + moved + " or " + readConflict + " then stored.facts_at when " + noNewer + " then stored.facts_at else excluded.checked_at end"
 		rule = "case when " + noNewer + " or excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
 		if replacedHead != "" {
 			replaced := headCopyOfReplaced(fromEvent, replacedHead, compare.headColumn)
@@ -849,8 +855,8 @@ func upsertHeadKeys(column string) string {
 // so the reconcile would read the pull request again.
 const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
-		event_at, checked_at, attribution_rule, issue_key, attribution_source, attribution_complete)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false) on conflict (repo, number) do nothing`
+		event_at, checked_at, facts_at, attribution_rule, issue_key, attribution_source, attribution_complete)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11, false) on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
 // (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
@@ -895,16 +901,17 @@ var upsertHeadQuery = `
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
 		attribution_complete, attribution_whole_read_at, attribution_commit_trailer_keys, attribution_commit_keys,
 		attribution_commit_keys_head, attribution_history_decided,
-		attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at, read_via
+		attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at, read_via, facts_at
 	)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13,
 		case when $13::boolean then clock_timestamp() end,
 		case when $21::boolean then $19::text[] end, case when $21::boolean then $20::text[] end,
 		case when $21::boolean then $3 end, $13::boolean and $21::boolean and $22::boolean,
 		case when not $13::boolean then nullif($23::text, '') end, case when not $13::boolean then nullif($24::text, '') end,
-		case when not $13::boolean then $25::timestamptz end, nullif($26::text, ''))
+		case when not $13::boolean then $25::timestamptz end, nullif($26::text, ''), $12)
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadLaying.rules, ", ") + `),
+		facts_at = ` + upsertHeadLaying.facts + `,
 		ci_head_version = case when ` + upsertHeadPush + `
 			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
 		ci_read_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_sha end,

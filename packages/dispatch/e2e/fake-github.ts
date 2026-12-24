@@ -125,7 +125,7 @@ interface FakeWorkflowRun {
   readonly check_suite_id: number;
   readonly event: string;
   readonly id: number;
-  readonly name: string;
+  readonly path: string;
 }
 
 function pagingOf(url: URL, most = 100): { readonly page: number; readonly perPage: number } {
