@@ -1,9 +1,7 @@
 kind: Changed
 body: >-
-  The worker image's `tar` stage now starts from the tar-build image, which CI builds from
-  `.github/tar-build/tar-build.Dockerfile` and pins by digest, so the stage no longer installs the
-  Alpine packages it builds GNU tar with. The packages are the ones the stage installed before, and
-  they change only when the tar-build image's digest does.
+  The worker image builds GNU tar from a digest-pinned Alpine base in its own `tar` stage.
+  It no longer depends on a separately published CI toolchain image.
 time: 2026-12-16T12:34:46Z
 custom:
     Issue: pr9895

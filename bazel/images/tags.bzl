@@ -1,8 +1,11 @@
 """The labels and tags of Docker image loaders that tests may use.
 
-IMAGE_TAGS ties a pulled image to the tag of its digest in .github/ci-images.yaml. The
-loader and the test that starts it use the same tag. A locally built loader is listed in
-BUILT_IMAGE_LOADERS; its tag is derived from its Bazel label.
+IMAGE_TAGS ties each pulled loader to a tag that contains the first eight hex digits of its
+oci.pull digest in MODULE.bazel. Update the tag and pull together. A locally built loader is
+listed in BUILT_IMAGE_LOADERS and its tag comes from its Bazel label.
+
+The loader and the test that starts it use the same tag. Docker tests in one job share an
+image store, so docker_refusal rejects a tag that names a loader the test did not declare.
 """
 
 IMAGE_TAGS = {
@@ -16,7 +19,7 @@ IMAGE_TAGS = {
     "//bazel/images:ci_nats_2_10": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
     "//bazel/images:ci_nats_2_15_4": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-a1289766",
     "//bazel/images:ci_nats_2_15_4_alpine": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22",
-    "//bazel/images:ci_nats_hub": "ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-19b8b24d8406cd015eec9dcdcb704413f36a697a",
+    "//bazel/images:ci_nats_hub": "ghcr.io/cybermonklabs/legion/ci:nats-hub-7e3a276a",
     "//bazel/images:ci_pgvector_textsearch": "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-9521c4ab",
     "//bazel/images:ci_playwright_v1_64_1_noble": "ghcr.io/cybermonklabs/legion/ci:playwright-v1.64.1-noble-2f05f8a7",
     "//bazel/images:ci_redpanda_connect": "ghcr.io/cybermonklabs/legion/ci:connect-4.123.0-ab320197",

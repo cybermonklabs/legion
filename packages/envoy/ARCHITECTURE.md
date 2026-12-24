@@ -169,8 +169,7 @@ The three share one module, which pins their dependency versions, and one image;
   It does not exempt other imports or members in the file.
   Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
-  Where the change from the run's base, other than a move, changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's.
-  A build constraint that empties or fills a package while its directory keeps a non-test Go file gets plain `check`, which passes; the next pull request that gets `check --exact` fails on that marker.
+  Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
@@ -178,7 +177,7 @@ The three share one module, which pins their dependency versions, and one image;
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 
 - One value stamps nats-server's `gitCommit` in every Go binary and test that links the nats-server `go.mod` names: `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, which Bazel's build of the server takes through `//patches:nats-server-stamp.patch` and a build outside Bazel through `scripts/nats-server-stamp.sh`.
-  `TestTheStampValueIsTheRowsCommit` holds the value equal to the `git_commit` that `testnats.HubImage`'s row records, so the value moves with the `replace` and the row, in the same pull request.
+  `TestTheStampValueIsTheRowsCommit` holds the value equal to the start of the commit that `go.mod` replaces nats-server with, so the value moves with the `replace`, in the same pull request.
   A hooked build of `scripts/forced-order.sh` links a patched copy of the server and takes no stamp.
 
 ## Delegated credentials

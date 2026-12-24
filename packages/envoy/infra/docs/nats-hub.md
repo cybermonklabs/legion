@@ -1140,12 +1140,11 @@ this test decides is checked by a reviewer.
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage` and its row in `.github/ci-images.yaml`; the `services:` NATS image of
-  `ci.yaml`'s test legs; and `testnats.Image` and its row. No test holds those images and rows to
-  the module's release, so the moving pull request makes these edits together and its reviewer
-  checks them. The fault cases need no edit for the release: their backstop holds the first build's
-  servers to the release the head's files link, the cut's `VERSION` under a `replace` and otherwise
-  the release `go.mod` requires, so a raise that no file names fails there. It also ports the
+  `testnats.HubImage`; and `testnats.Image`. No test holds those images to the module's release, so
+  the moving pull request makes these edits together and its reviewer checks them. The fault cases
+  need no edit for the release: their backstop holds the first build's servers to the release the
+  head's files link, the cut's `VERSION` under a `replace` and otherwise the release `go.mod`
+  requires, so a raise that no file names fails there. It also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
   release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a
