@@ -284,11 +284,24 @@ _LEAN_GO_ATTRS = {
     "_allowlist_function_transition": _TRANSITION_ALLOWLIST,
 }
 
+# entry-test.sh runs each binary with Go test flags from its package directory, so it needs the Go
+# test binary itself: a public go_test runs its `_inner` binary through one of these wrappers.
+_TEST_WRAPPERS = ["bazel/sh/deadline.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh", "bazel/go/service-test-run.sh"]
+
+def _go_test_executable(target):
+    executable = target[DefaultInfo].files_to_run.executable
+    if executable == None:
+        fail("%s is not an executable" % target.label)
+    wrappers = [f.short_path for f in target[DefaultInfo].default_runfiles.files.to_list() if f.short_path in _TEST_WRAPPERS]
+    if wrappers:
+        fail("%s is a wrapper (%s in its runfiles), not the Go test binary entry-test.sh runs with test flags: name its _inner" % (target.label, ", ".join(wrappers)))
+    return executable
+
 def _lean_go_tests_impl(ctx):
     executables = []
     runfiles = ctx.runfiles()
     for test in ctx.attr.tests:
-        executable = test[DefaultInfo].files_to_run.executable
+        executable = _go_test_executable(test)
         executables.append(executable)
         runfiles = runfiles.merge(ctx.runfiles([executable])).merge(test[DefaultInfo].default_runfiles)
     return [DefaultInfo(files = depset(executables), runfiles = runfiles)]
@@ -303,7 +316,7 @@ lean_go_tests = rule(
 )
 
 def _lean_fuzz_binary_impl(ctx):
-    executable = ctx.attr.test[0][DefaultInfo].files_to_run.executable
+    executable = _go_test_executable(ctx.attr.test[0])
 
     # Under a path of this target's own: the binary has the short path of the uninstrumented one
     # lean_go_tests builds, and a test that holds both would hold two files at one runfiles path.
