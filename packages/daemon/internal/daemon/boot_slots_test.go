@@ -185,6 +185,9 @@ const sharedReturnReportsFenceMigration = 20261222161205
 const workerEventsFenceMigration = 20261223023410
 
 const flowRunsMigration = 20261223063823
+
+const mergedIntoBaseRowsRemovedMigration = 20261223090502
+
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
