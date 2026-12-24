@@ -30,8 +30,6 @@ func privateProjectsClient(t *testing.T, uri, seed, name string) *bus.Client {
 	return client
 }
 
-// On a real server, Dispatch's granted user binds the provisioned bucket, puts, deletes and lists
-// keys, while a listener reads them but cannot write. Static grants cannot open the bucket.
 func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	const machine = "private-projects-machine"

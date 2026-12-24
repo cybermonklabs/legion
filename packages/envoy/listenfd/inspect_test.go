@@ -181,8 +181,6 @@ func TestInspectAcceptsAListeningTCPSocket(t *testing.T) {
 	}
 }
 
-// After Adopt only the listener's own close-on-exec copy holds the socket, so no process the server
-// starts inherits it, and that copy serves.
 func TestAdoptLeavesOnlyItsCloseOnExecCopy(t *testing.T) {
 	original := listen(t, "tcp", "127.0.0.1:0")
 	fd := rawFD(t, original.(*net.TCPListener))
@@ -233,7 +231,6 @@ func TestAdoptLeavesOnlyItsCloseOnExecCopy(t *testing.T) {
 	_ = accepted.Close()
 }
 
-// A descriptor Adopt cannot serve on is closed all the same.
 func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
