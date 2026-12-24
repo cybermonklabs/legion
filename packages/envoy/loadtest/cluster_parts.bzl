@@ -1,5 +1,4 @@
-"""The parts of cluster/cluster.test.sh, in the order --parts lists them; BUILD.bazel gives each
-its own test target, cluster_<part>_test."""
+"""A list of cluster/cluster.test.sh's parts, which cluster_part_lists.bzl registers."""
 
 CLUSTER_TEST_PARTS = [
     "refusals",

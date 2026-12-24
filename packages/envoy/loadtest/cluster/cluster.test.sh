@@ -2,22 +2,44 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-# The parts are CLUSTER_TEST_PARTS of ../cluster_parts.bzl, which BUILD.bazel reads too, giving
-# each part a test target of its own: Bazel holds each new test to one shard (CONTRIBUTING.md).
-mapfile -t cluster_test_parts < <(sed -n 's/^    "\([a-z0-9-]*\)",$/\1/p' "$(dirname -- "${BASH_SOURCE[0]}")/../cluster_parts.bzl")
+# The parts are the lists of ../cluster_parts*.bzl, one list a file, each of which
+# ../cluster_part_lists.bzl registers; BUILD.bazel gives each part a test target of its own, since
+# Bazel holds each new test to one shard (CONTRIBUTING.md).
+cluster_test_lists_dir=$(dirname -- "${BASH_SOURCE[0]}")/..
+declare -A cluster_test_list_of=()
+cluster_test_parts=()
+cluster_test_list_problems=()
+for cluster_test_file in "$cluster_test_lists_dir"/cluster_parts*.bzl; do
+  [ -f "$cluster_test_file" ] || continue
+  cluster_test_name=${cluster_test_file##*/}
+  mapfile -t cluster_test_vars < <(sed -n 's/^\([A-Z][A-Z0-9_]*\) = \[$/\1/p' "$cluster_test_file")
+  if [ "${#cluster_test_vars[@]}" -ne 1 ]; then
+    cluster_test_list_problems+=("$cluster_test_name defines ${#cluster_test_vars[@]} lists of parts: define one")
+    continue
+  fi
+  grep -qxF "load(\":$cluster_test_name\", \"${cluster_test_vars[0]}\")" "$cluster_test_lists_dir/cluster_part_lists.bzl" &&
+    grep -qxF "    ${cluster_test_vars[0]}," "$cluster_test_lists_dir/cluster_part_lists.bzl" ||
+    cluster_test_list_problems+=("$cluster_test_name's ${cluster_test_vars[0]} is not in CLUSTER_PART_LISTS: load it and list it in cluster_part_lists.bzl")
+  while IFS= read -r cluster_test_name_part; do
+    if [ -n "${cluster_test_list_of[$cluster_test_name_part]-}" ]; then
+      cluster_test_list_problems+=("part $cluster_test_name_part is in ${cluster_test_list_of[$cluster_test_name_part]} and in $cluster_test_name: list it once, in one list")
+      continue
+    fi
+    cluster_test_list_of[$cluster_test_name_part]=$cluster_test_name
+    cluster_test_parts+=("$cluster_test_name_part")
+  done < <(sed -n 's/^    "\([a-z0-9-]*\)",$/\1/p' "$cluster_test_file")
+done
 readonly -a cluster_test_parts
-if [ "${#cluster_test_parts[@]}" -eq 0 ]; then
-  printf 'cluster.test.sh: ../cluster_parts.bzl lists no part\n' >&2
-  exit 1
-fi
 
 # The part functions are read from the source, not from bash, so that a listing, which every
 # shard runs before its part and which ends before any part is defined, checks them too.
 membership_problems() {
   local self=${BASH_SOURCE[0]} dir file name part
   local -a files=("$self")
-  local -A defined=() listed=()
+  local -A defined=()
   dir=$(dirname -- "$self")
+  ((${#cluster_test_list_problems[@]} == 0)) || printf '%s\n' "${cluster_test_list_problems[@]}"
+  ((${#cluster_test_parts[@]} > 0)) || printf 'no cluster_parts*.bzl lists a part\n'
   # shellcheck disable=SC2016 # this file's source lines, matched as written
   while IFS= read -r file; do
     files+=("$dir/$file")
@@ -26,13 +48,12 @@ membership_problems() {
     defined[${name//_/-}]=1
   done < <(sed -n 's/^part_\([[:alnum:]_]*\)[[:space:]]*().*/\1/p' "${files[@]}")
   for part in "${cluster_test_parts[@]}"; do
-    [ -z "${listed[$part]-}" ] || printf 'part %s is listed twice in CLUSTER_TEST_PARTS: list it once\n' "$part"
-    listed[$part]=1
-    [ -n "${defined[$part]-}" ] || printf 'part %s is in CLUSTER_TEST_PARTS, but no part_%s() is defined\n' "$part" "${part//-/_}"
+    [ -n "${defined[$part]-}" ] ||
+      printf 'part %s is in %s, but no part_%s() is defined\n' "$part" "${cluster_test_list_of[$part]}" "${part//-/_}"
   done
   for part in "${!defined[@]}"; do
-    [ -n "${listed[$part]-}" ] ||
-      printf 'part %s (part_%s) is not in CLUSTER_TEST_PARTS: list it in ../cluster_parts.bzl\n' "$part" "${part//-/_}"
+    [ -n "${cluster_test_list_of[$part]-}" ] ||
+      printf 'part %s (part_%s) is in no list: list it in one cluster_parts*.bzl\n' "$part" "${part//-/_}"
   done
 }
 mapfile -t cluster_test_problems < <(membership_problems | sort)
