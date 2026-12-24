@@ -889,10 +889,12 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.startIntake(t, rig.issue)
 		return rig, linked
 	}
-	wantEachMarkedOnce := func(t *testing.T, rig *ciSettlementRig, linked, what string) {
+	wantEachMarked := func(t *testing.T, rig *ciSettlementRig, linked string, want int, what string) {
 		t.Helper()
-		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != 1 || links != 1 {
-			t.Fatalf("%s left %d marks of %s and %d of %s, want one each", what, attributed, rig.issue, links, linked)
+		rig.awaitDueMarks(t, rig.issue, want)
+		rig.awaitDueMarks(t, linked, want)
+		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != want || links != want {
+			t.Fatalf("%s left %d marks of %s and %d of %s, want %d each", what, attributed, rig.issue, links, linked, want)
 		}
 	}
 	for _, exit := range []struct {
@@ -916,7 +918,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			if standIn.runsRead(eachHeadH1) == 0 {
 				t.Fatal("the pass read nothing of #70's head")
 			}
-			wantEachMarkedOnce(t, rig, linked, "the pass")
+			wantEachMarked(t, rig, linked, 1, "the pass")
 		})
 	}
 	t.Run("a verify pass's permanent refusal at a current head", func(t *testing.T) {
@@ -928,7 +930,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		wantEachMarkedOnce(t, rig, linked, "the refused verify")
+		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the refused verify")
 	})
 	t.Run("a verify pass at a former head", func(t *testing.T) {
 		t.Parallel()
@@ -950,7 +952,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
-		wantEachMarkedOnce(t, rig, linked, "the verify of the former head")
+		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
@@ -966,7 +968,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		wantEachMarkedOnce(t, rig, linked, "the verified settlement, marked by the intake alone,")
+		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the verified settlement")
 	})
 	t.Run("a settlement of a pull request's checks, of a repository outside the merge window", func(t *testing.T) {
 		t.Parallel()
@@ -976,9 +978,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != 1 || links != 1 {
-			t.Fatalf("the settlement of #70 left %d marks of %s and %d of %s, want one each", attributed, rig.issue, links, linked)
-		}
+		wantEachMarked(t, rig, linked, 2, "the run's write of #70, its suite's completion and its settlement")
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(99, eachHeadH2, checkStatesJob, 991, "completed", "success")
 		rig.record(71, eachHeadH3, checkStatesJob, 711, "completed", "success")

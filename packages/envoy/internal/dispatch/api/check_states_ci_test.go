@@ -2493,8 +2493,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatal("the reconcile pass read nothing of H5 from GitHub")
 		}
 		rig.awaitSettlement(t, 70, 1)
-		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
-			t.Fatalf("the settlement of #70 at H5 the reconcile's write brought left %d marks of %s, want 1", marks, rig.issue)
+		rig.awaitDueMarks(t, rig.issue, 2)
+		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
+			t.Fatalf("the reconcile's write of #70's run at H5, its suite's completion and its settlement left %d marks of %s, want 2", marks, rig.issue)
 		}
 		wantCISuccess(t, "the settle after the reconcile pass", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH5), settledH5)
 	})
@@ -3141,9 +3142,9 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	reconciler.Pass(t.Context())
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
-	rig.awaitDueMarks(t, rig.issue, 2)
-	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
-		t.Fatalf("the settlement of #70 at H6 the reconcile's write brought left %d marks of %s, want 2: the record watch's for the suite the write added, and the settlement's", marks, rig.issue)
+	rig.awaitDueMarks(t, rig.issue, 3)
+	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 3 {
+		t.Fatalf("the reconcile's write of #70's run at H6, the suite it added, the suite's completion and the settlement left %d marks of %s, want 3", marks, rig.issue)
 	}
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
