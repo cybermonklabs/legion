@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -21,41 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// captureFixtures is the -capture flag: with it, TestCaptureConsumerNamesPages writes what the
-// server it takes (testnats.URL) answers under testdata/, where
-// TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it, and without it it writes nothing.
-var captureFixtures = flag.Bool("capture", false, "write the nats-server answers this package's fixtures hold under testdata/")
-
-// capturedServerVersion is the nats-server consumerNamesFile was captured from, which the file's
-// name carries, and capturedServer how the file names it. The file's capture command needs
-// LEGION_TEST_NATS_URL to name a nats-server of this version, which writeFixture checks: the
-// servers the test services run, and the one go.mod pins, are v2.15.4, so a capture against them is
-// refused until this version and the file's name move to theirs.
-const (
-	capturedServerVersion = "2.15.1"
-	capturedServer        = "nats-server v" + capturedServerVersion
-)
-
-// writeFixture writes fixture as indented JSON to testdata/name, once conn's server is
-// capturedServerVersion, the version name carries. The lint job holds every JSON file to Biome's
-// layout, so a file written here is laid out before it is checked in, from the repository's root:
-// bunx biome format --write packages/envoy/internal/bus/testdata/<name>, which changes its
-// whitespace and nothing a decode reads.
-func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
-	t.Helper()
-	if version := conn.ConnectedServerVersion(); version != capturedServerVersion {
-		t.Fatalf("the server answering is nats-server %q, want %s, the version %s names", version, capturedServerVersion, name)
-	}
-	data, err := json.MarshalIndent(fixture, "", "  ")
-	if err != nil {
-		t.Fatalf("encode %s: %v", name, err)
-	}
-	if err := os.WriteFile(filepath.Join("testdata", name), append(data, '\n'), 0o644); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-	t.Logf("wrote testdata/%s", name)
-}
 
 // consumerNamesFile holds the answers of nats-server v2.15.1 to the page requests of the
 // stream's consumer names that consumerNamesOn sends: TestCaptureConsumerNamesPages writes it, and
