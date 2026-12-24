@@ -35,8 +35,7 @@ type binary struct {
 	heldState   *heldTypes
 	statePlaces map[place]bool
 	hidden      sync.Mutex
-	seedUses    []valueUse
-	seedStarts  []*types.Func
+	seedIndex   *sigIndex
 	seedHidden  map[*callSite]string
 	holdersMu   sync.RWMutex
 	holders     map[types.Type]bool
@@ -195,15 +194,18 @@ func (b *binary) seedHiddenBubble(site *callSite) string {
 	seed := b.seed()
 	if b.seedHidden == nil {
 		b.seedHidden = map[*callSite]string{}
+		var uses []valueUse
+		var starts []*types.Func
 		for _, fn := range seed.reachable() {
 			t := b.p.template(fn)
-			b.seedUses = append(b.seedUses, t.uses...)
-			b.seedStarts = append(b.seedStarts, t.starts...)
+			uses = append(uses, t.uses...)
+			starts = append(starts, t.starts...)
 		}
+		b.seedIndex = newSigIndex(uses, starts)
 	}
 	c, ok := b.seedHidden[site]
 	if !ok {
-		c = seed.hiddenBubble(site, b.seedUses, b.seedStarts)
+		c = seed.hiddenBubble(site, b.seedIndex)
 		b.seedHidden[site] = c
 	}
 	return c

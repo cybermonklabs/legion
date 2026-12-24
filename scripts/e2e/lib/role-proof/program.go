@@ -208,6 +208,23 @@ type callSite struct {
 	fnType   types.Type
 	ellipsis bool
 	dynamic  bool
+	text     sync.Once
+	funText  string
+	callText string
+}
+
+func (c *callSite) funExpr() string {
+	c.texts()
+	return c.funText
+}
+
+func (c *callSite) callExpr() string {
+	c.texts()
+	return c.callText
+}
+
+func (c *callSite) texts() {
+	c.text.Do(func() { c.funText, c.callText = types.ExprString(c.call.Fun), types.ExprString(c.call) })
 }
 
 type litKey struct {
