@@ -42,7 +42,7 @@ func collectConnectionBudget(env settingValues, set roles.Set, sizes store.PoolS
 		}
 		return connectionBudget{}
 	}
-	perProcess := store.ConnectionsFor(set, sizes)
+	perProcess := store.ConnectionsPerProcess
 	if processes > budget/perProcess {
 		product := new(big.Int).Mul(big.NewInt(int64(processes)), big.NewInt(int64(perProcess)))
 		problems.group("invalid", fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d processes at up to %d connections each may hold %s connections together, more than DISPATCH_CONNECTION_BUDGET=%d: raise the budget to at least %[3]s, or lower the processes",
