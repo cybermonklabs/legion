@@ -31,9 +31,9 @@ It turns the shell's xtrace off for itself (`local -`) before it reads the file,
 With a `STAMP`, the merge order `scripts/daemon-contract-order.sh --stamp` prints, it adds `-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=<STAMP>"`; with none, or an empty one, it adds no flag and the binary numbers its entries by id.
 The `driver` check builds with it, and so does a caller that builds the driver before the run and hands it over as `DRIVER`.
 
-`fetch_head_and_main` fetches the history of `HEAD` and of `main` into `root` with no blobs, unshallowing a shallow clone (CI's checkout), and answers the fetch's status, so its caller names what the failure stops.
+`fetch_head_and_main` fetches the history of `HEAD` and of `main` into `root` with no blobs, unshallowing a shallow clone, and answers the fetch's status, so its caller names what the failure stops.
 A merge order (`scripts/daemon-contract-order.sh --stamp`) and a merge base with `main` read both.
-[`owner-steps-client.sh`](../owner-steps-client.md#owner-steps-clientsh), [`stale-plugin-background.sh`](../stale-plugin-background.md#stale-plugin-backgroundsh), [`stale-plugin-background-controls.sh`](../stale-plugin-background-controls.md#stale-plugin-background-controlssh) and [`stale-plugin-background-limit-controls.sh`](../stale-plugin-background-limit-controls.md#stale-plugin-background-limit-controlssh) call it.
+[`stale-plugin-background.sh`](../stale-plugin-background.md#stale-plugin-backgroundsh), [`stale-plugin-background-controls.sh`](../stale-plugin-background-controls.md#stale-plugin-background-controlssh) and [`stale-plugin-background-limit-controls.sh`](../stale-plugin-background-limit-controls.md#stale-plugin-background-limit-controlssh) call it.
 
 `require_test_pg_dsn` and `require_nats_server` are the two parts of `prerequisites` that [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)'s run makes too, so both runs make them in the same words.
 Each caller hands `require_test_pg_dsn` its own list of the tools that must be on PATH, `python3` among them, since the loopback guard runs it.

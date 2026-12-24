@@ -99,8 +99,7 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-baseline.sh
 . "$root/scripts/e2e/lib/stale-plugin-baseline.sh"
 
-# The store's image: the pinned Postgres the repository's CI tests against, as
-# controller-sweep-kind.sh runs it.
+# The store's image: a Postgres pinned by digest.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 # The driver's test, and the four checks it prints, in the order it runs them.
 test_name=TestStalePluginNoInstallKindLive
