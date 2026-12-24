@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-
 func AbsentPointer(fields []AbsentField, member string) (string, bool) {
 	segments := strings.Split(member, "/")
 	for _, field := range fields {
