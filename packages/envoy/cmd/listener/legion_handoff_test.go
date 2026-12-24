@@ -31,6 +31,21 @@ const (
 	handoffArchitect = "ses-arch"
 )
 
+func TestTheHandOffGateTakesAWorkflowRolesTokenAndNoControllers(t *testing.T) {
+	t.Parallel()
+	h := &legionHandoff{}
+	for token, want := range map[string]bool{
+		handoffRoleToken:          true,
+		"":                        true,
+		"legion-infra-controller": false,
+		"reviewer":                false,
+	} {
+		if got := h.mayHandOff(legionHandoffTarget{roleToken: token}); got != want {
+			t.Errorf("mayHandOff of role token %q = %t, want %t", token, got, want)
+		}
+	}
+}
+
 type handoffRig struct {
 	*legionListener
 	client   *bus.Client
