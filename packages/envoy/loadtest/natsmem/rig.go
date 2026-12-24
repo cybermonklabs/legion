@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +22,9 @@ import (
 type Config struct {
 	NATSURL             string
 	Servers             []ServerConfig
+	ServerBinary        string
+	ServerDir           string
+	Steps               []string
 	Prefix              string
 	Replicas            int
 	PerID               PerIDConfig
@@ -68,6 +73,19 @@ const (
 	paceTick       = 10 * time.Millisecond
 )
 
+const (
+	stepIdle         = "idle"
+	stepBuckets      = "buckets"
+	stepRaft         = "raft"
+	stepConsumers    = "consumers"
+	stepPerID        = "per-id"
+	stepBlockCache   = "block-cache"
+	stepBackup       = "backup"
+	stepSubjectIndex = "subject-index"
+)
+
+var steps = []string{stepBuckets, stepRaft, stepConsumers, stepPerID, stepBlockCache, stepBackup, stepSubjectIndex}
+
 var errCleanup = errors.New("delete the rig's stores")
 
 type rig struct {
@@ -85,6 +103,14 @@ type rig struct {
 func Run(ctx context.Context, cfg Config) (result Result, err error) {
 	if err := cfg.validate(); err != nil {
 		return Result{}, err
+	}
+	if cfg.ServerBinary != "" {
+		cluster, startErr := startCluster(ctx, cfg.ServerBinary, cfg.ServerDir, os.Stderr)
+		if startErr != nil {
+			return Result{}, startErr
+		}
+		defer func() { err = errors.Join(err, cluster.stop()) }()
+		cfg.NATSURL, cfg.Servers = strings.Join(cluster.urls, ","), cluster.servers
 	}
 	nc, err := nats.Connect(cfg.NATSURL, nats.Name("natsmem"))
 	if err != nil {
@@ -114,11 +140,16 @@ func Run(ctx context.Context, cfg Config) (result Result, err error) {
 func (c Config) validate() error {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	if c.NATSURL == "" {
-		add("no NATS URL")
-	}
-	if len(c.Servers) == 0 {
-		add("no server to read")
+	switch {
+	case c.ServerBinary == "":
+		if c.NATSURL == "" {
+			add("no NATS URL")
+		}
+		if len(c.Servers) == 0 {
+			add("no server to read")
+		}
+	case c.NATSURL != "" || len(c.Servers) > 0:
+		add("a server binary to start the cluster from beside a NATS URL or a server to read: the rig reads only the cluster it starts")
 	}
 	profiles := 0
 	for i, server := range c.Servers {
@@ -138,18 +169,31 @@ func (c Config) validate() error {
 	if c.Replicas < 1 {
 		add("%d replicas, fewer than 1", c.Replicas)
 	}
-	if c.PerID.Count < 1 || c.PerID.Scale < 1 || c.PerID.MessageBytes < 1 {
-		add("a per-id count of %d, scale of %d or message size of %d is below 1", c.PerID.Count, c.PerID.Scale, c.PerID.MessageBytes)
-	} else if digits := len(strconv.Itoa(c.PerID.Count * c.PerID.Scale)); c.PerID.IDBytes < digits {
-		add("an id of %d bytes cannot number %d messages: give at least %d", c.PerID.IDBytes, c.PerID.Count*c.PerID.Scale, digits)
+	if len(c.Steps) == 0 {
+		add("no step")
 	}
-	if c.PerID.Window <= 0 {
-		add("the per-id window %s is not positive", c.PerID.Window)
+	for _, step := range c.Steps {
+		if !slices.Contains(steps, step) {
+			add("the unknown step %q, not one of %s", step, strings.Join(steps, ", "))
+		}
 	}
-	if c.Raft.Streams < 1 || c.Raft.Rate <= 0 || c.Raft.For <= 0 {
+	if (c.runs(stepBlockCache) || c.runs(stepBackup)) && !c.runs(stepPerID) {
+		add("the block cache's and the backup's peaks are read on the larger per-id stream, so they need the %s step", stepPerID)
+	}
+	if c.runs(stepPerID) {
+		if c.PerID.Count < 1 || c.PerID.Scale < 1 || c.PerID.MessageBytes < 1 {
+			add("a per-id count of %d, scale of %d or message size of %d is below 1", c.PerID.Count, c.PerID.Scale, c.PerID.MessageBytes)
+		} else if digits := len(strconv.Itoa(c.PerID.Count * c.PerID.Scale)); c.PerID.IDBytes < digits {
+			add("an id of %d bytes cannot number %d messages: give at least %d", c.PerID.IDBytes, c.PerID.Count*c.PerID.Scale, digits)
+		}
+		if c.PerID.Window <= 0 {
+			add("the per-id window %s is not positive", c.PerID.Window)
+		}
+	}
+	if c.runs(stepRaft) && (c.Raft.Streams < 1 || c.Raft.Rate <= 0 || c.Raft.For <= 0) {
 		add("the Raft read's %d streams, rate of %g a second or %s of writes is not positive", c.Raft.Streams, c.Raft.Rate, c.Raft.For)
 	}
-	if len(c.Consumers) == 0 {
+	if c.runs(stepConsumers) && len(c.Consumers) == 0 {
 		add("no consumer count")
 	}
 	for _, count := range c.Consumers {
@@ -157,10 +201,10 @@ func (c Config) validate() error {
 			add("a consumer count of %d is below 1", count)
 		}
 	}
-	if c.Buckets < 1 {
+	if c.runs(stepBuckets) && c.Buckets < 1 {
 		add("%d buckets, fewer than 1", c.Buckets)
 	}
-	if len(c.SubjectIndex) == 0 {
+	if c.runs(stepSubjectIndex) && len(c.SubjectIndex) == 0 {
 		add("no subject-index fill")
 	}
 	named := map[string]bool{}
@@ -197,6 +241,10 @@ func (c Config) validate() error {
 	return nil
 }
 
+func (c Config) runs(step string) bool {
+	return slices.Contains(c.Steps, step)
+}
+
 func storeName(name string) bool {
 	if name == "" {
 		return false
@@ -222,16 +270,22 @@ func (r *rig) run(ctx context.Context) (Result, error) {
 		name string
 		run  func(context.Context, *Result) error
 	}{
-		{"idle", r.idle},
-		{"buckets", r.buckets},
-		{"Raft under write", r.raftUnderWrite},
-		{"consumers", r.consumers},
-		{"per id", r.perID},
-		{"subject index", r.subjectIndex},
+		{stepIdle, r.idle},
+		{stepBuckets, r.buckets},
+		{stepRaft, r.raftUnderWrite},
+		{stepConsumers, r.consumers},
+		{stepPerID, r.perID},
+		{stepSubjectIndex, r.subjectIndex},
 	} {
-		if err := step.run(ctx, &res); err != nil {
-			return Result{}, fmt.Errorf("%s: %w", step.name, err)
+		if step.name != stepIdle && !r.cfg.runs(step.name) {
+			continue
 		}
+		started := time.Now()
+		log.Printf("natsmem: %s", step.name)
+		if err := step.run(ctx, &res); err != nil {
+			return res, fmt.Errorf("%s: %w", step.name, err)
+		}
+		log.Printf("natsmem: %s took %s", step.name, time.Since(started).Round(time.Second))
 	}
 	return res, nil
 }
@@ -476,11 +530,15 @@ func (r *rig) perID(ctx context.Context, res *Result) error {
 	}
 	scaled := res.PerID[len(res.PerID)-1].Stream
 	var err error
-	if res.BlockCache, err = r.wholeRead(ctx, scaled); err != nil {
-		return fmt.Errorf("block cache: %w", err)
+	if r.cfg.runs(stepBlockCache) {
+		if res.BlockCache, err = r.wholeRead(ctx, scaled); err != nil {
+			return fmt.Errorf("block cache: %w", err)
+		}
 	}
-	if res.Backup, err = r.backup(ctx, scaled); err != nil {
-		return fmt.Errorf("backup: %w", err)
+	if r.cfg.runs(stepBackup) {
+		if res.Backup, err = r.backup(ctx, scaled); err != nil {
+			return fmt.Errorf("backup: %w", err)
+		}
 	}
 	return r.deleteStreams(ctx, []string{scaled})
 }
@@ -497,12 +555,14 @@ func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
 		return PerID{}, err
 	}
 	payload := make([]byte, r.cfg.PerID.MessageBytes)
+	started := time.Now()
 	err = r.publishAll(ctx, count, func(i int) (*nats.Msg, []jetstream.PublishOpt) {
 		return &nats.Msg{Subject: subject, Data: payload}, []jetstream.PublishOpt{jetstream.WithMsgID(messageID(i, r.cfg.PerID.IDBytes))}
 	})
 	if err != nil {
 		return PerID{}, fmt.Errorf("fill %s: %w", stream, err)
 	}
+	log.Printf("natsmem: %s took %d messages in %s", stream, count, time.Since(started).Round(time.Second))
 	if err := r.expectStored(ctx, stream, count, 1); err != nil {
 		return PerID{}, err
 	}
@@ -647,6 +707,7 @@ func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectInde
 		return Cost{}, 0, err
 	}
 	var total int64
+	started := time.Now()
 	err = r.publishAll(ctx, fill.Count, func(i int) (*nats.Msg, []jetstream.PublishOpt) {
 		subject := first
 		if distinct {
@@ -658,6 +719,7 @@ func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectInde
 	if err != nil {
 		return Cost{}, 0, fmt.Errorf("fill %s: %w", stream, err)
 	}
+	log.Printf("natsmem: %s took %d messages in %s", stream, fill.Count, time.Since(started).Round(time.Second))
 	if err := r.expectStored(ctx, stream, fill.Count, held); err != nil {
 		return Cost{}, 0, err
 	}
