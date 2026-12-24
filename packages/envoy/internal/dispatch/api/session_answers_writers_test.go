@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -178,16 +179,28 @@ func (l *writersListener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// answersReader is a reader of a session's answers. sinceAgo, where set, is the window's start of
+// its full reads before the rig's now, and sinceAt, where set, that start itself; with neither,
+// its full reads take the default window.
 type answersReader struct {
 	session         string
 	commandOutcomes bool
+	sinceAgo        time.Duration
+	sinceAt         string
 }
 
 func (r answersReader) String() string {
+	name := r.session
 	if r.commandOutcomes {
-		return r.session + " with command_outcomes"
+		name += " with command_outcomes"
 	}
-	return r.session
+	if r.sinceAgo != 0 {
+		name += " since " + r.sinceAgo.String() + " ago"
+	}
+	if r.sinceAt != "" {
+		name += " since " + r.sinceAt
+	}
+	return name
 }
 
 type answersRead struct {
@@ -212,7 +225,9 @@ type writersRigOptions struct {
 type writersRig struct {
 	*answersFixture
 	listener *writersListener
+	clock    clock.Clock
 	session  string
+	document string
 	readers  []answersReader
 	read     map[answersReader]answersRead
 }
@@ -223,7 +238,10 @@ type writersPost struct {
 
 func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	t.Helper()
-	rig := &writersRig{session: cmp.Or(options.session, answersSession), readers: options.readers, read: map[answersReader]answersRead{}}
+	rig := &writersRig{
+		clock: cmp.Or[clock.Clock](options.clock, clock.Real()), session: cmp.Or(options.session, answersSession),
+		readers: options.readers, read: map[answersReader]answersRead{},
+	}
 	if rig.readers == nil {
 		rig.readers = []answersReader{{session: rig.session}, {session: answersOther}}
 	}
@@ -238,6 +256,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
 	rig.answersFixture = &answersFixture{handler: handler, database: database, deps: deps, served: served, issue: issue.Key, title: title}
+	rig.document = issue.PrimaryArtifactID
 	rig.rebase(t)
 	return rig
 }
@@ -276,11 +295,21 @@ func compareAnswerRefs(a, b model.SessionAnswerRef) int {
 
 func (rig *writersRig) fullRead(t *testing.T, reader answersReader) answersRead {
 	t.Helper()
-	query := ""
+	query := url.Values{}
 	if reader.commandOutcomes {
-		query = "?command_outcomes=true"
+		query.Set("command_outcomes", "true")
 	}
-	response := rig.answersRead(t, reader.session, query)
+	if reader.sinceAgo != 0 {
+		query.Set("since", rig.clock.Now().Add(-reader.sinceAgo).UTC().Format(time.RFC3339Nano))
+	}
+	if reader.sinceAt != "" {
+		query.Set("since", reader.sinceAt)
+	}
+	encoded := query.Encode()
+	if encoded != "" {
+		encoded = "?" + encoded
+	}
+	response := rig.answersRead(t, reader.session, encoded)
 	if response.Code != http.StatusOK {
 		t.Fatalf("the full read of %s: status=%d body=%s", reader, response.Code, response.Body.String())
 	}
@@ -408,8 +437,13 @@ func (rig *writersRig) checkListing(t *testing.T, step string, post writersPost,
 
 func (rig *writersRig) requireListed(t *testing.T, session string, post writersPost, listed bool) {
 	t.Helper()
-	if _, ok := rig.read[answersReader{session: session}].items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; ok != listed {
-		t.Errorf("%s's full read lists %s %s: %t, want %t", session, post.kind, post.id, ok, listed)
+	rig.requireListedBy(t, answersReader{session: session}, post, listed)
+}
+
+func (rig *writersRig) requireListedBy(t *testing.T, reader answersReader, post writersPost, listed bool) {
+	t.Helper()
+	if _, ok := rig.read[reader].items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]; ok != listed {
+		t.Errorf("%s's full read lists %s %s: %t, want %t", reader, post.kind, post.id, ok, listed)
 	}
 }
 
@@ -689,13 +723,56 @@ func (rig *writersRig) newIssue(t *testing.T, title string) string {
 	}](t, response).Key
 }
 
-func (rig *writersRig) count(t *testing.T, query string, args ...any) int {
+func (f *answersFixture) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var count int
-	if err := rig.database.Pool.QueryRow(context.Background(), query, args...).Scan(&count); err != nil {
+	if err := f.database.Pool.QueryRow(context.Background(), query, args...).Scan(&count); err != nil {
 		t.Fatalf("count %s: %v", query, err)
 	}
 	return count
+}
+
+func (rig *writersRig) position(t *testing.T, reader answersReader) sessionanswers.Position {
+	t.Helper()
+	position, err := sessionanswers.ParseCursor(rig.read[reader].cursor)
+	if err != nil {
+		t.Fatalf("parse the cursor %q of %s's full read: %v", rig.read[reader].cursor, reader, err)
+	}
+	return position
+}
+
+func (rig *writersRig) editDocument(t *testing.T, actor string, op map[string]string) {
+	t.Helper()
+	rig.post(t, "/api/v1/artifacts/"+rig.document+"/edits", map[string]any{"ops": []map[string]string{op}}, actor)
+}
+
+func (rig *writersRig) sessionAskBlock(t *testing.T) string {
+	t.Helper()
+	rig.editDocument(t, rig.session, map[string]string{"op": "insert", "after": "end", "markdown": transportAsk})
+	awaitIndexedAskBlock(t, rig.handler, rig.document, "decision", "Which transport?")
+	return blockAskID(t, rig.handler, rig.issue, "decision")
+}
+
+func (rig *writersRig) answerBlock(t *testing.T, askID string) model.Ask {
+	t.Helper()
+	read := readBlockAsk(t, rig.handler, askID)
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"selected": []string{"REST"}, "expected_edited_at": read.EditedAt,
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("answer block ask %s: status=%d body=%s", askID, response.Code, response.Body.String())
+	}
+	return readBlockAsk(t, rig.handler, askID)
+}
+
+func (rig *writersRig) restoreBlock(t *testing.T, askID string) model.Ask {
+	t.Helper()
+	rig.editDocument(t, "alice", map[string]string{"op": "insert", "after": "end", "markdown": transportAsk})
+	settleDocument(t, rig.handler, rig.document, rig.issue, "after-restore")
+	ask := readBlockAsk(t, rig.handler, askID)
+	if ask.State != "answered" || ask.Answer == nil {
+		t.Fatalf("the returned block's ask %s is %q with answer %+v, want its answer restored", askID, ask.State, ask.Answer)
+	}
+	return ask
 }
 
 type answersWriterRow struct {
@@ -1220,6 +1297,101 @@ func otherWriterRows() []answersWriterRow {
 			rig.runOutbox(t, "the relay to refuse the mention", rig.settled(t, comment.id))
 			rig.requireAttempts(t, comment.id, model.DeliveryStateFailed)
 			rig.checkListing(t, "the relay's refusal of the mention", comment, false)
+		}},
+		{name: "a targeted message written between a full read's position and its list, then refused by the relay", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			rig.listener.answerSends(rig.session, sendRefused)
+			release := holdEventWrite(t, rig.database)
+			message := rig.issueMessage(t)
+			rig.rebase(t)
+			position := rig.position(t, answersReader{session: rig.session})
+			if above := rig.count(t, `select count(*) from events where type = 'message.created' and payload->>'id' = $1 and id > $2`,
+				message.id, position.ID); above != 1 {
+				t.Fatalf("the event of message %s is at or below the full read's position %+v, want it above, past the held write", message.id, position)
+			}
+			rig.requireListed(t, rig.session, message, false)
+			release()
+			rig.runOutbox(t, "the relay to refuse the message", rig.settled(t, message.id))
+			rig.requireAttempts(t, message.id, model.DeliveryStateFailed)
+			rig.checkListing(t, "the relay's refusal of the message", message, false)
+		}},
+		{name: "a sent message the session's error fails between a full read's position and its list", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			message := rig.issueMessage(t)
+			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
+			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
+			rig.checkListing(t, "the relay's sent settlement", message, true)
+			release := holdEventWrite(t, rig.database)
+			rig.replyTo(t, message, rig.session, sessionError)
+			rig.requireAttempts(t, message.id, model.DeliveryStateFailed)
+			rig.rebase(t)
+			position := rig.position(t, answersReader{session: rig.session})
+			if above := rig.count(t, `select count(*) from events where type = 'message.delivery' and payload->>'message_id' = $1 and id > $2`,
+				message.id, position.ID); above != 1 {
+				t.Fatalf("message %s has %d receipts above the full read's position %+v, want its failure's one", message.id, above, position)
+			}
+			rig.requireListed(t, rig.session, message, true)
+			release()
+			rig.checkListing(t, "the session's error, after the full read's position", message, false)
+		}},
+		{name: "an edit that adds a first mention to a 4-day-old comment, under the default window and under a caller's since", run: func(t *testing.T) {
+			widened := answersReader{session: answersSession, sinceAgo: 5 * 24 * time.Hour}
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{{session: answersSession}, widened}})
+			comment := rig.personComment(t, rig.issue, "The pool needs a resize.")
+			seedExec(t, rig.database, "age the comment by four days", `update comments set created_at = now() - interval '4 days' where id = $1`, comment.id)
+			rig.rebase(t)
+			rig.write(t, http.MethodPatch, "/api/v1/comments/"+comment.id, map[string]any{
+				"body": "The pool needs a resize, [session](dispatch://agent/" + rig.session + ").",
+			}, "alice")
+			rig.requireAttempts(t, comment.id, model.DeliveryStatePending)
+			rig.checkListing(t, "the edit that adds a mention", comment, false)
+			rig.requireListedBy(t, widened, comment, true)
+			rig.runOutbox(t, "the relay to send the mention", rig.settled(t, comment.id))
+			rig.requireAttempts(t, comment.id, model.DeliveryStateSent)
+			rig.checkListing(t, "the relay's sent settlement of the mention", comment, false)
+			rig.requireListedBy(t, widened, comment, true)
+		}},
+		{name: "a sent message edited as it crosses the oldest start a read takes", run: func(t *testing.T) {
+			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+			oldest := answersReader{session: answersSession, sinceAgo: sessionAnswersOldest - time.Minute}
+			rig := newWritersRig(t, writersRigOptions{clock: fake, readers: []answersReader{oldest}})
+			message := rig.issueMessage(t)
+			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
+			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
+			seedExec(t, rig.database, "age the message to an hour inside the oldest start", `update messages set created_at = $2 where id = $1`,
+				message.id, fake.Now().Add(-sessionAnswersOldest+time.Hour))
+			rig.rebase(t)
+			rig.requireListedBy(t, oldest, message, true)
+			fake.Advance(2 * time.Hour)
+			rig.write(t, http.MethodPatch, "/api/v1/messages/"+message.id, map[string]any{"body": "Please look at the pool again."}, "alice")
+			rig.check(t, "the edit of the message past the oldest start")
+			rig.requireListedBy(t, oldest, message, false)
+		}},
+		{name: "an answer an older build's settlement retracted, which its block's return restores, older than the window the cursor carries", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{readers: []answersReader{{session: answersSession}}})
+			askID := rig.sessionAskBlock(t)
+			answered := rig.answerBlock(t, askID)
+			answer := writersPost{kind: model.SessionAnswerKindAnswer, id: askID}
+			rig.checkListing(t, "the person's answer", answer, true)
+			rig.editDocument(t, "alice", map[string]string{"op": "delete", "block": "decision"})
+			settleDocument(t, rig.handler, rig.document, rig.issue, "after-delete")
+			rig.checkListing(t, "the removal of the answered block, which keeps its answer", answer, true)
+			seedExec(t, rig.database, "retract the answer as a settlement before 5858c165d5 did", `
+				update asks
+				set state = 'resolved', answer = null,
+				    resolution = jsonb_build_object(
+				      'kind', 'retracted', 'reason', 'removed from the document in version 3',
+				      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now())
+				where id = $1`, askID)
+			after := answersReader{session: answersSession, sinceAt: answered.Answer.At.Add(time.Microsecond).UTC().Format(time.RFC3339Nano)}
+			rig.readers = []answersReader{after}
+			rig.rebase(t)
+			rig.requireListedBy(t, after, answer, false)
+			if restored := rig.restoreBlock(t, askID); !restored.Answer.At.Equal(answered.Answer.At) {
+				t.Fatalf("the restored answer is at %s, want the answer's own %s", restored.Answer.At, answered.Answer.At)
+			}
+			rig.check(t, "the settlement's restoration of the answer")
+			rig.requireListedBy(t, after, answer, false)
 		}},
 		{name: "the catch-up pass's row for an event an older build's outbox published, after a full read in its lag", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
