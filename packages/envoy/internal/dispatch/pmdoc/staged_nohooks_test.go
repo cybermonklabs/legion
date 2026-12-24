@@ -16,8 +16,6 @@ import (
 // build's version and creates it only from the next, a write that makes that block in a document
 // holding none is refused, naming the block (refuseUncreatable).
 func TestTheProductionBuildRefusesToCreateAStagedElement(t *testing.T) {
-	// The manifest is process-wide: t.Setenv keeps every parallel test away while it is swapped.
-	t.Setenv("PMDOC_TEST_SWAPS_THE_BLOCK_SCHEMA", "1")
 	built := BuiltSchemaVersion()
 	var staged BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &staged); err != nil {
@@ -26,17 +24,9 @@ func TestTheProductionBuildRefusesToCreateAStagedElement(t *testing.T) {
 	staged.Types = append(slices.Clone(staged.Types), BlockTypeSchema{
 		Name: "staged", Content: BlockContentParagraphs, Render: "host", Since: built, CreatableSince: built + 1,
 	})
-	encoded, err := json.Marshal(staged)
-	if err != nil {
-		t.Fatalf("encode the manifest that stages the typed block staged: %v", err)
+	if err := installStoreManifest(t, staged); err != nil {
+		t.Fatalf("install the manifest that stages the typed block staged: %v", err)
 	}
-	compiled, err := compileManifest(encoded)
-	if err != nil {
-		t.Fatalf("compile the manifest that stages the typed block staged: %v", err)
-	}
-	previous := active.Load()
-	compiled.install()
-	t.Cleanup(previous.install)
 
 	made := []*Node{{Type: "doc", Children: []*Node{{Type: "staged", Children: []*Node{
 		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}},
