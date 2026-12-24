@@ -38,7 +38,8 @@ var sessionForms = []string{contracts.LegacyAgentSubject(namedSession), contract
 // fallback copy's delivered graph point their delivered_to at the session and at the role's claim
 // (a free-form role under a project being that project's own claim); a fallback copy waits behind
 // the same earlier event in either form; a fallback copy of a role topic forwards to the Legion
-// role's claim; an event recorded routed to either form of a Legion role's topic was routed to the
+// role's claim; a fallback row of the session's old form holds back the event's own copy to the
+// session; an event recorded routed to either form of a Legion role's topic was routed to the
 // role; an event that reached either form of a session's destination sends it nothing again and
 // owes it nothing; and the write recipients name the session.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
@@ -114,6 +115,30 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				t.Errorf("a fallback copy of %s forwards as %+v, want it kept for %s, the role's claim, which no session holds",
 					form, forward, namedLegion)
 			}
+		}
+	})
+
+	t.Run("a fallback row of the session's old form holds back the event's own copy to the session", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database, written := seedNamedComment(t)
+		commentID := seedComment(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "Held for "+sessionForms[0], nil)
+		if _, err := database.Pool.Exec(ctx, `
+			insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)
+		`, commentID, sessionForms[0], written.event.ID, namedSession); err != nil {
+			t.Fatalf("plant the fallback row of %s: %v", sessionForms[0], err)
+		}
+		deliveries, err := mentionDeliveriesOf(ctx, database.Pool, commentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &destinations{seen: map[string]struct{}{}, mentions: deliveries}
+		if hold := d.leftTo(d.mentions.holds(), namedSession, sessionForms[0], false); hold != copyLeftToTheMention {
+			t.Errorf("with a fallback row of %s, the event's own copy to it is decided %v, want it left to the row", sessionForms[0], hold)
+		}
+		d.addSession(namedSession, "publish route", namedSession)
+		if len(d.list) != 0 {
+			t.Errorf("with a fallback row of %s, the event still sends %+v, want no second copy", sessionForms[0], d.list)
 		}
 	})
 
@@ -423,12 +448,14 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 }
 
 // TestARefusedAddressKeepsItsOwnName holds an agent address the stack refuses to its own name
-// wherever the outbox records a copy to it as refused or as held by a fallback row, beside a valid
-// session whose old form that address would otherwise read as: a follower TT.victim refused on an
-// event's first attempt leaves the follower victim owed, so the retry sends victim its copy once;
-// and a fallback row of notifications.agent.TT.victim, left by a comment's mention of TT.victim,
-// holds back nothing of victim's, so the comment's event sends victim its own copy once and the
-// pass settles the row unsent.
+// wherever the outbox records a copy to it as refused or as held by a fallback row it did not
+// publish, beside a valid session whose old form that address would otherwise read as, and holds
+// a row it published to the session that old form names, as a recorded reach is: a follower
+// TT.victim refused on an event's first attempt leaves the follower victim owed, so the retry
+// sends victim its copy once; a fallback row of notifications.agent.TT.victim, left by a comment's
+// mention of TT.victim, holds back nothing of victim's, so the comment's event sends victim its
+// own copy once and the pass settles the row unsent; and such a row published before the stack
+// refused the address reached victim, so the comment's event sends victim no second copy.
 func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 	t.Parallel()
 	const refused, twin = "TT.victim", "victim"
@@ -481,44 +508,55 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 		}
 	})
 
-	t.Run("a fallback row of a refused address holds back nothing of its twin's", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := storetest.Open(t)
-		broker := events.NewBroker()
-		seedIssue(t, database, "T-1", nil)
-		askID := seedAsk(t, database, "T-1", alice, "Ship it?")
-		seedFollower(t, database, askID, refused)
-		seedFollower(t, database, askID, twin)
-		commentID := seedComment(t, database, "T-1", alice, "Shipping.", nil)
-		event := appendEvent(t, database, broker, model.Event{
-			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-			Payload: model.CommentEventPayload{Comment: model.Comment{
-				ID: commentID, IssueKey: new("T-1"), Body: "Shipping.", Author: alice, AskID: new(askID),
-				Mentions: mentionOf(refused),
-			}},
+	for _, row := range []struct {
+		name      string
+		published bool
+		wantTwin  int
+		why       string
+	}{
+		{"a fallback row of a refused address holds back nothing of its twin's", false, 1, "the unsent row held it back"},
+		{"a published fallback row of a refused address counts as its twin's reach", true, 0, "the published row did not count as its reach"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", nil)
+			askID := seedAsk(t, database, "T-1", alice, "Ship it?")
+			seedFollower(t, database, askID, refused)
+			seedFollower(t, database, askID, twin)
+			commentID := seedComment(t, database, "T-1", alice, "Shipping.", nil)
+			event := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+				Payload: model.CommentEventPayload{Comment: model.Comment{
+					ID: commentID, IssueKey: new("T-1"), Body: "Shipping.", Author: alice, AskID: new(askID),
+					Mentions: mentionOf(refused),
+				}},
+			})
+			if _, err := database.Pool.Exec(ctx, `
+				insert into comment_fallback_copies (comment_id, destination, event_id, session_id, published, settled_at)
+				values ($1, $2, $3, $4, $5, case when $5::boolean then now() end)
+			`, commentID, refusedTopic, event.ID, refused, row.published); err != nil {
+				t.Fatalf("plant the fallback row of %s: %v", refusedTopic, err)
+			}
+			publisher := &recordingPublisher{}
+			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
+			holding(t, deps).scan(ctx, unfenced{})
+			bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
+			if publishedAt(t, database, event.ID) == nil {
+				t.Fatal("the comment's event did not settle")
+			}
+			sent := publisher.all()
+			if got := copiesTo(sent, twinTopic); got != row.wantTwin {
+				t.Errorf("sent %s %d copies of the comment, want %d: %s of %s", twinTopic, got, row.wantTwin, row.why, refusedTopic)
+			}
+			if got := copiesTo(sent, refusedTopic); got != 0 {
+				t.Errorf("sent %d copies to %s, which the stack refuses", got, refusedTopic)
+			}
+			if held := readHeldCopy(t, database, commentID, refusedTopic); !held.settled || held.published != row.published {
+				t.Errorf("the row of %s is %+v, want it settled with published %t", refusedTopic, held, row.published)
+			}
 		})
-		if _, err := database.Pool.Exec(ctx, `
-			insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)
-		`, commentID, refusedTopic, event.ID, refused); err != nil {
-			t.Fatalf("plant the fallback row of %s: %v", refusedTopic, err)
-		}
-		publisher := &recordingPublisher{}
-		deps := Deps{Store: database, Publisher: publisher, Broker: broker}
-		holding(t, deps).scan(ctx, unfenced{})
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-		if publishedAt(t, database, event.ID) == nil {
-			t.Fatal("the comment's event did not settle")
-		}
-		sent := publisher.all()
-		if got := copiesTo(sent, twinTopic); got != 1 {
-			t.Errorf("sent %s %d copies of the comment, want one: the row of %s held it back", twinTopic, got, refusedTopic)
-		}
-		if got := copiesTo(sent, refusedTopic); got != 0 {
-			t.Errorf("sent %d copies to %s, which the stack refuses", got, refusedTopic)
-		}
-		if row := readHeldCopy(t, database, commentID, refusedTopic); !row.settled || row.published {
-			t.Errorf("the row of %s is %+v, want it settled unsent", refusedTopic, row)
-		}
-	})
+	}
 }
