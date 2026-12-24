@@ -258,7 +258,7 @@ func independentItems(m provider.Message, shape promptShape) (int, bool) {
 				return 0, false
 			}
 		case provider.ContentPartTypeToolResult:
-			if b.ProviderExecuted || !independentOutput(b.Output, shape) {
+			if b.ProviderExecuted || !independentOutput(b.Output) {
 				return 0, false
 			}
 			results++
@@ -288,16 +288,16 @@ func independentItems(m provider.Message, shape promptShape) (int, bool) {
 	return len(m.Content), true
 }
 
-// independentOutput is a tool output that encodes inside its tool result: text, or on Anthropic,
-// whose tool results sit in the user turn, text and inline images. Responses and Chat Completions
-// carry a tool result's images in ways of their own, which the SDK keeps.
-func independentOutput(out *provider.ToolResultOutput, shape promptShape) bool {
+// independentOutput is a tool output that encodes inside its tool result: text, and text with
+// inline images. Each protocol keeps an image of a tool result in that result's own item
+// (TestRequestPrefixSendsTheSDKBody, images, with two results in one tool message).
+func independentOutput(out *provider.ToolResultOutput) bool {
 	switch {
 	case out == nil:
 		return false
 	case out.Type == provider.ToolOutputText, out.Type == provider.ToolOutputErrorText:
 		return true
-	case out.Type != provider.ToolOutputContent || shape != shapeTurns:
+	case out.Type != provider.ToolOutputContent:
 		return false
 	}
 	for _, v := range out.Content {

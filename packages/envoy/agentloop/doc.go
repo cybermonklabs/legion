@@ -154,8 +154,7 @@
 // changes included. Cache marks are still placed on the full conversation, and the provider
 // receives the full request. The reuse stops at the first message that can change the request
 // outside itself, which the SDK then encodes with the rest: a tool change's system message, a
-// file that is no inline image, an image in a tool result other than on Anthropic, and a
-// provider-run tool.
+// file that is no inline image, and a provider-run tool.
 //
 // # Fewer tools
 //

@@ -12,8 +12,8 @@ import (
 // The request a cached prefix sends is the SDK's own request byte for byte, call after call: on
 // each protocol the cache serves, with a structured reply asked for, with inline images in user
 // messages and tool results, and with a tool change in the history; and the cache reuses encoded
-// messages each time. Control: a prefix that reuses the messages before a tool change's system
-// message, or one that counts a Chat Completions tool message as one message, sends other bytes.
+// messages each time. Control: a prefix that counts a Chat Completions tool message of two
+// results as one message sends other bytes on openai-chat.
 func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 	t.Parallel()
 	const final = `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`
@@ -65,13 +65,20 @@ func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 					case AnthropicMessages, AzureAnthropic:
 						said = slices.Insert(said, 0, Block{Kind: ThinkingBlock, Signature: "signature-" + id, Text: "thinking"})
 					}
-					result := Block{Kind: ToolResultBlock, ToolCallID: "call_" + id, Name: "read", Text: "file <content> &"}
+					args := []byte(`{ "z": 1.0, "a": "<>&", "obj": {"b":2,"a":3}}`)
+					calls := []Block{{Kind: ToolCallBlock, ToolCallID: "call_" + id, Name: "read", Input: args}}
+					results := []Block{{Kind: ToolResultBlock, ToolCallID: "call_" + id, Name: "read", Text: "file <content> &"}}
+					if i%4 == 1 {
+						// Two calls in one reply: Chat Completions sends one tool message per result.
+						calls = append(calls, Block{Kind: ToolCallBlock, ToolCallID: "call_" + id + "2", Name: "read", Input: args})
+						results = append(results, Block{Kind: ToolResultBlock, ToolCallID: "call_" + id + "2", Name: "read", Text: "second file"})
+					}
 					if variant == "images" && i%2 == 1 {
-						result.Content = []Block{{Kind: TextBlock, Text: "the screen"}, image}
+						results[0].Content = []Block{{Kind: TextBlock, Text: "the screen"}, image}
 					}
 					msgs = append(msgs,
-						Message{Role: Assistant, Blocks: append(said, Block{Kind: ToolCallBlock, ToolCallID: "call_" + id, Name: "read", Input: []byte(`{ "z": 1.0, "a": "<>&", "obj": {"b":2,"a":3}}`)})},
-						Message{Role: ToolRole, Blocks: []Block{result}},
+						Message{Role: Assistant, Blocks: append(said, calls...)},
+						Message{Role: ToolRole, Blocks: results},
 					)
 					if i%3 == 2 {
 						// Anthropic groups adjacent tool and user messages into one wire message.
