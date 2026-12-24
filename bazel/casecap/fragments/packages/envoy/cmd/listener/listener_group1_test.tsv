@@ -294,7 +294,6 @@
 ["TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey"]	270
 ["TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites"]	270
 ["TestAnIdentityTokenOfASilentIssuerIsAnswered503"]	270
-["TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal"]	270
 ["TestAnInProcessResendThatWaitsOutAReconnectNamesIt"]	270
 ["TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry"]	270
 ["TestAnOutboxCopyWhoseHourEndsIsToldToDispatch"]	270
@@ -321,7 +320,6 @@
 ["TestDeleteSessionHandler_RejectsOtherMethods"]	270
 ["TestDependencyHealthStatus"]	270
 ["TestDescribeListenerAPIAuth"]	270
-["TestDispatchClientSendUsesListenerWireContract"]	270
 ["TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer"]	270
 ["TestDurableConsumerRestart"]	270
 ["TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject"]	270
