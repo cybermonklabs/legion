@@ -298,7 +298,12 @@ module task_graph {
       nondet t = ALL_TASKS.oneOf()
       all { canMove(s, { kind: k, task: t }), s' = applyMove(s, { kind: k, task: t }) }
     },
-    all { s.faults < MAX_FAULTS, any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan } },
+    {
+      // Sampling weight only: a fault is tried on about one step in eight, so the simulator
+      // reaches faults late in a run. The reachable states are the same.
+      nondet coin = 0.to(7).oneOf()
+      all { coin == 0, s.faults < MAX_FAULTS, any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan } }
+    },
   }
 
   // ---- named steps for the scripted runs in task_graph_test.qnt ----

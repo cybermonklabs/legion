@@ -222,3 +222,38 @@ module task_graph_test_all {
     .then(M::mv("settle", "R"))
     .expect(M::p4 and M::s.round.get("A") == 1)
 }
+
+module task_graph_test_no_r7 {
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run toldPassStillBlockedTest =
+    M::init
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::failAs("R", Set("A")))
+    .then(M::mv("settle", "R"))
+    .then(M::mv("pass", "T"))
+    .then(M::mv("advance", "R"))
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("advance", "J"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::mv("pass", "R"))
+    .expect(M::p2 and not(M::canMove(M::s, { kind: "save", task: "M" })) and M::canMove(M::s, { kind: "advance", task: "T" }))
+}
