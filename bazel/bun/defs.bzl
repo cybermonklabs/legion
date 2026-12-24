@@ -32,8 +32,9 @@ their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
-absolute paths before the runner copies anything. A test that needs tar for the copy or to
-extract the install archive declares it too.
+absolute paths before the runner copies anything. The macro declares tar for each run whose copy
+needs it: a bun_test, whose copy leaves out its case-cap files, and a run with store_in_copy, an
+overlay, a git_index or a runfile-only file.
 A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
@@ -236,7 +237,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
 
-    if not checkout and "tar" not in tools and (store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+    if not checkout and "tar" not in tools and (junit or store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
     if junit:
         for key in ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET"]:
