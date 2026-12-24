@@ -728,11 +728,15 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				}
 			}
 		})
+		// The tool schemas fill about half of tool-compaction's 2,400-token window. The second prompt
+		// makes the window compact, and soft summarizes the first; soft keeps the second word for word
+		// (Oh My Pi's kept tail), so a follow-up past the compaction size has nothing to summarize and
+		// makes no compaction, and its request still fits the window.
 		t.Run("tools count toward compaction", func(t *testing.T) {
 			start := len(r.model.requests(t))
 			defer assertNoProviderContextRefusals(t, r, start)
 			sid := openSession(t, "mock/tool-compaction", "")
-			for i, text := range []string{strings.Repeat("abcd", 1000), strings.Repeat("efgh", 970)} {
+			for i, text := range []string{strings.Repeat("abcd", 1000), strings.Repeat("efgh", 900)} {
 				got, err := send(t, sid, acp.TextBlock(text))
 				if err != nil || got.Code != string(event.CodeDone) {
 					t.Errorf("prompt %d ended %s (%v), want done", i+1, got.Code, err)
