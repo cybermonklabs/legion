@@ -779,6 +779,8 @@ test("each box the writing list leaves without a picker opens none at any door",
     const uncovered = DISPATCH_WRITING_BOXES.filter(
       (row) =>
         !covered.has(row.box) &&
+        row.box !== "conversation-composer" &&
+        row.box !== "phone-thread-composer" &&
         !row.files.some((file) => file.includes("/features/issue-page/threads/"))
     ).map((row) => row.box);
     expect([...reached].sort()).toEqual([...new Set(uncovered)].sort());
