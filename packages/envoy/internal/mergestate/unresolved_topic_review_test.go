@@ -7,10 +7,9 @@ import (
 	"time"
 )
 
-// A topic whose owner the App is not installed on cannot resolve until someone installs the App,
-// so the reader asks GitHub for the App's installations once per UnresolvedWait for it, not once
-// per LadderWait. Production, before this wait, listed the installations about 600 times an hour
-// for three such topics.
+// TestReviewUnresolvableTopicWaitsUnresolvedWaitBeforeItsNextResolution: a topic whose owner the
+// App is not installed on cannot resolve until someone installs the App, so the reader asks GitHub
+// for the App's installations once per UnresolvedWait for it, not once per LadderWait.
 func TestReviewUnresolvableTopicWaitsUnresolvedWaitBeforeItsNextResolution(t *testing.T) {
 	subject := PullRequest{Owner: "elsewhere", Repo: "tool", Number: "1", TopicOnly: true}
 	listener, bucket, _ := newTestListener(nil)
@@ -48,8 +47,8 @@ func TestReviewUnresolvableTopicWaitsUnresolvedWaitBeforeItsNextResolution(t *te
 	}
 }
 
-// A resolution that fails for any other cause, such as an installations listing GitHub did not
-// answer, is retried after LadderWait as before.
+// TestReviewFailedTopicListingRetriesAfterLadderWait: a resolution that fails for any other cause,
+// such as an installations listing GitHub did not answer, is retried after LadderWait.
 func TestReviewFailedTopicListingRetriesAfterLadderWait(t *testing.T) {
 	subject := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
 	listener, bucket, _ := newTestListener(nil)

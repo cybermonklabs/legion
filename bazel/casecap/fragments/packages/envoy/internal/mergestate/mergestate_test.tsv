@@ -19,7 +19,6 @@
 ["TestReviewDeleteRetainsANewerGenerationOnJetStreamAndInMemory"]	300
 ["TestReviewDepartureBeforeFirstScanStopsRetries"]	300
 ["TestReviewDistinctCanonicalRepositoriesDoNotOverwrite"]	300
-["TestReviewFailedTopicListingRetriesAfterLadderWait"]	300
 ["TestReviewInactiveUnknownClosedPRCreatesNoRecord"]	300
 ["TestReviewInterestExpiryStopsUnknownAndFailedReads"]	300
 ["TestReviewInvalidNumberCannotPoisonValidReadOrStartDiscovery"]	300
@@ -41,7 +40,6 @@
 ["TestReviewTopicRequestRetiredDuringResolutionMakesNoUnsubscribedRead"]	300
 ["TestReviewTopicResolutionKeepsCanonicalStorage"]	300
 ["TestReviewUnknownNeverAbandonsInterestedRead"]	300
-["TestReviewUnresolvableTopicWaitsUnresolvedWaitBeforeItsNextResolution"]	300
 ["TestReviewUnsubscribedObservedReopenCancelsRetirement"]	300
 ["TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession"]	300
 ["TestTheEventAndItsCopyCarryKeysTheStreamDeduplicatesBy"]	300
