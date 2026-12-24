@@ -82,6 +82,7 @@ go_test(
         "agedsession_test.go",
         "answer_test.go",
         "asked_test.go",
+        "attempt_test.go",
         "backgroundturn_test.go",
         "boundwrite_test.go",
         "budgets_test.go",
