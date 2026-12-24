@@ -7,13 +7,16 @@ body: |-
   run check runs or its body, its idempotency key or its handler is read. A credential that did not
   resolve is still answered 401, and a write under a credential that names a project is still
   refused by the project check. A later build copies each message into such a comment under the
-  message's id, so a write rechecks ownership after its body consumer finishes, before an
-  idempotency key is claimed or replayed. The ownership read has its own bounded lifetime, so a
-  client that closes its side after a complete keyed request body does not cancel that read.
-  Ignored bodies, early key refusals, limits, Expect handling and read errors keep their existing
-  behavior, and an undecoded `/api/v1` write that the keyed layer does not take and whose handler
-  reads no body is checked once: a PUT or DELETE, which takes no idempotency key, or a POST or
-  PATCH sent with none. A message's id that no comment holds is answered as an id no row holds.
+  message's id at any moment, so no route's own handler reads a message's id: where no comment
+  holds the id and a message does, the handler answers for an id no row holds and that answer is
+  written under the requested id, so the caller gets exactly the answer of an id no row holds, a
+  key's stored answer and its replay included. A copy found committed by then is refused 403
+  `THREAD_FORBIDDEN` naming no idempotency key, and no key keeps that answer, so the same key sent
+  again runs the request again. A write also rechecks ownership of the requested id after its body
+  consumer finishes, before an idempotency key is claimed or replayed. These reads have their own
+  bounded lifetime, so a client that closes its side after a complete keyed request body does not
+  cancel them. Ignored bodies, early key refusals, limits, Expect handling and read errors keep
+  their existing behavior.
   The reference reads skip the comment's node, its blocks and their texts: `GET /api/v1/references`
   and `GET /api/v2/references` answer a reference to it or to one of its blocks 404 and list no
   edge at it, `reference-targets` answers it gone, and an id a comment route is given short names

@@ -1617,7 +1617,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	// Just around the route's own handler, inside every layer that answers a missing id first, so a
+	// message's id that no comment holds gets exactly the answer of an id no row holds, and a copy of
+	// the message a later build committed meanwhile is refused (answerMessageIDAsMissing).
+	handler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}

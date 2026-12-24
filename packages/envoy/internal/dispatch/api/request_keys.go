@@ -193,6 +193,14 @@ func keepKeyedFailure(ctx context.Context) {
 	}
 }
 
+type dropKeyedAnswerKey struct{}
+
+func dropKeyedAnswer(ctx context.Context) {
+	if drop, ok := ctx.Value(dropKeyedAnswerKey{}).(*atomic.Bool); ok {
+		drop.Store(true)
+	}
+}
+
 type resolvedCallerKey struct{}
 
 type resolvedCaller struct {
@@ -325,14 +333,19 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var keepsFailure atomic.Bool
+		var keepsFailure, dropsAnswer atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
+		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		run(answer, r.WithContext(runs))
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), keepsFailure.Load())
+		if dropsAnswer.Load() {
+			w.Header().Del(contracts.IdempotencyKeyHeader)
+			answer.Header().Del(contracts.IdempotencyKeyHeader)
+		}
 		settled = true
 		answer.deliver()
 	}

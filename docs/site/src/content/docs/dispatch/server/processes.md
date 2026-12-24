@@ -533,13 +533,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **A comment with no issue and no document.**
   No route of this build writes one, and this build holds no rule of who reads one, so it gives none of its text to any reader: every route whose `{id}` names a comment answers such a comment `403 THREAD_FORBIDDEN`, after the request's credential, scope and session checks and before the sight gate, the project check, the delegated-write gate or the run check runs or its body, its `Idempotency-Key` or its handler is read (`refuseOwnerlessComment`, `api/ownerless_comment_guard.go`); a credential that did not resolve gets its 401 as for any other id, and the project check refuses a write of such a comment under a credential that names a project.
   The reads of the reference graph resolve nothing of it: not its node, its blocks, their texts or its id written short (`model.OwnerlessCommentSQL`, `ItemKind.andOwned`, `refs/item_blocks.go`).
-  That build copies each message into such a comment under the message's own id, so a write rechecks ownership once its body has arrived and before it is used (`refuseOwnerlessCommentAfterDecoder`, `checkCommentAfterBody`).
-  A route the `/api/v2` decoder reads checks after the decoder; any other route checks when its JSON reader has decoded the body or when the keyed layer has spooled or digested it, before claiming a key or replaying an answer.
-  A copy that committed while the caller held the body is refused, and no key keeps an answer.
+  That build copies each message into such a comment under the message's own id at any moment, so no route's own handler reads a message's id: just around the handler, inside every layer that answers a missing id first, one read finds whether a comment or a message holds the id (`answerMessageIDAsMissing`).
+  Where no comment holds it and a message does, the handler runs on a fresh id in the requested id's form that no row holds, and its answer is written under the requested id, so the caller gets exactly the answer of an id no row has, the answer a key stores and its replay included.
+  Where the copy has committed by then, the answer is `403 THREAD_FORBIDDEN` naming no `Idempotency-Key`, which a client would take as its key's final answer, and the keyed layer keeps no answer under the request's key, so the same key sent again runs the request again.
+  A write also rechecks ownership once its body has arrived and before the keyed layer claims a key or replays an answer, so a copy that committed while the caller held the body is refused and no key keeps an answer (`refuseOwnerlessCommentAfterDecoder`, `checkCommentAfterBody`).
+  A route the `/api/v2` decoder reads rechecks after the decoder; any other route rechecks when its JSON reader has decoded the body or when the keyed layer has spooled or digested it.
   The recheck reads no body itself: the layer that reads the body answers its limit, `Expect: 100-continue` and a failed read.
-  A write the keyed layer does not take and whose handler reads no body, such as a browser's follow or unfollow or a delete with no body, is checked once, before the sight gate: an undecoded `/api/v1` PUT or DELETE, which takes no `Idempotency-Key`, or an undecoded `/api/v1` POST or PATCH sent with none.
-  The recheck's read runs independently of the client's close, within the keyed layer's bookkeeping deadline, so a client's half-close does not cancel that read before the keyed layer runs the write.
-  A message's id that no comment holds gets the answer of an id no row has.
+  It reads the requested id, also on a write whose handler the read just around it runs for an id no row holds, so a copy that commits while the caller holds the body of a write the keyed layer does not take is refused too.
+  The reads after the request's first run run independently of the client's close, within the keyed layer's bookkeeping deadline, so a client's half-close does not cancel one before the keyed layer runs the write.
   So a later build may write a post to one session as such a comment while this build serves beside it, or after a rollback to this build.
 
 - **Recovery points of a later build.**
@@ -548,7 +549,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Delivery rows of a later build.**
   The delivery senders leave to the later build each row it writes for a comment with no issue and no document, or for a message it carries into comments: the sweep, the adoption, the intent pass, its claim renewal, the message relay and a post's delete send, settle, fail, claim and renew none of them, and none holds back a row of this build on its lane (`model.LaterReleaseIntentSQL`, `LaterReleaseCommentAttemptSQL`, `LaterReleaseMessageAttemptSQL`).
-  The Retries of a comment and of a message are not among them: each takes such an attempt as it takes one of this build.
+  The two Retry routes' own reads and writes are outside this rule: each Retry takes such an attempt as it takes one of this build.
   The outbox's pass over ended role copies records the end of such a comment's copy in `kept_delivery_expiries`, the row that build reads to settle the attempts the copy carried, with no owner lock and no settle of its own, and the prune keeps that row past its retention (`settleKeptDelivery`, `store.PruneKeptDeliveryExpiries`, `model.LaterReleasePostSQL`).
   That build relays an intent of this build only once no process of this build is live or 48 hours after its commit, so an intent a relay did not try within a day of its commit stays in the relay's due read until `contracts.DeliveryDuplicateWindow` after the earlier of its commit and its attempt's creation, and past that bound it is failed with no send (`model.DeliveryIntent.WindowBound`, `RetryDeadline`).
 

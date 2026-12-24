@@ -313,18 +313,35 @@ func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
 // reply holds are each answered the 404 the route's table entry names. The id of a direct message
 // that no comment holds is answered on every route exactly as an id no row has, under a person's
 // credential, a restricted member's and, on a write that sends a body, a person's with a malformed
-// body. Each write of the walk under such an id, its body held until the later build's copy of
-// the message commits, is refused 403 THREAD_FORBIDDEN without a key and, where its route is
-// keyed, under a key of its own, under which request_keys then holds no row; a write the walk
-// sends with no body sends an empty object under a person's token, which its route reads. The
-// state write under the project-naming token is refused 403 PROJECT_SCOPE before its body. The
-// thread routes whose {id} names a thread of no kind, PUT /api/v1/me/threads/{id}/read and the
-// read and write of a thread's mark, answer the ownerless thread as they answer the control on the
+// body; on a keyed write, a person's two sends of it under one key are answered as two sends of an
+// id no row has under a key of its own, the replay included. Each write of the walk under such an
+// id, its body held until the later build's copy of the message commits, is refused 403
+// THREAD_FORBIDDEN without a key and, where its route is keyed, under a key of its own, under which
+// request_keys then holds no row; a write the walk sends with no body sends an empty object under
+// a person's token, which its route reads. The state write under the project-naming token is
+// refused 403 PROJECT_SCOPE before its body. The thread routes whose {id} names a thread of no
+// kind, PUT /api/v1/me/threads/{id}/read and the read and write of a thread's mark, answer the
+// ownerless thread as they answer the control on the
 // issue; the answers of the session the post mentions list neither the post nor the reply; and
 // every other route whose pattern holds {id}, sent either ownerless id, answers no text of the
-// thread. The refusals and the message's answers hold again once a project is private.
+// thread. The refusals and the message's answers hold again once a project is private. With the
+// later build's copy of a message committed just after the first run's read, a read of the
+// message's id is refused 403 THREAD_FORBIDDEN by the read just around the handler; a keyed write
+// held at its body until the copy commits claims no key before its 403; and a keyed write whose
+// copy commits just after the second run's read is refused with no Idempotency-Key named on it and
+// no row in request_keys.
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
+	for name, row := range map[string]func(*testing.T){
+		"a read whose copy commits after the first run":         readOfAMessagesIDWhoseCopyCommitsAfterTheFirstRun,
+		"a keyed write held at its body":                        keyedWriteHeldAtItsBody,
+		"a keyed write whose copy commits after the second run": keyedWriteWhoseCopyCommitsAfterTheSecondRun,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			row(t)
+		})
+	}
 	thread := newOwnerlessThread(t)
 	tour, post, reply := thread.tour, thread.post, thread.reply
 	agent := brokerSession(t, tour, "ownerless-guard-session", nil)
@@ -622,6 +639,29 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 					t.Errorf("%s under %s%s answers a message's id that no comment holds otherwise than an id no row holds:\n%s\nwant\n%s",
 						step.name, send.under, beside, answers[message], answers[absent])
 				}
+			}
+			if !keyedMethod(step.route) {
+				continue
+			}
+			absent := uuid.NewString()
+			repeats := map[string]string{}
+			for _, id := range []string{absent, message} {
+				key := "ownerless-guard-missing-" + uuid.NewString()
+				request := step.request.withID(id)
+				request.As = person
+				var both []string
+				for range 2 {
+					answer := tour.send(t, step.route, request, key)
+					if strings.Contains(answer.Body.String(), messageMarker) {
+						t.Fatalf("%s of the message %s under a key%s answered its text: %s", step.name, id, beside, answer.Body.String())
+					}
+					both = append(both, strings.ReplaceAll(normalizedAnswer(answer, id), key, "<key>"))
+				}
+				repeats[id] = strings.Join(both, "\nsent again under the key:\n")
+			}
+			if repeats[message] != repeats[absent] {
+				t.Errorf("%s under a person's credential and a key%s answers a message's id that no comment holds otherwise than an id no row holds:\n%s\nwant\n%s",
+					step.name, beside, repeats[message], repeats[absent])
 			}
 		}
 	}
