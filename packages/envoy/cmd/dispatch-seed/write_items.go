@@ -522,7 +522,7 @@ func (r *seedRun) drawMessage(message messagePlan) (body, beforeReindex string) 
 }
 
 func (r *seedRun) writeMessages(ctx context.Context) error {
-	hasAnswers, err := r.commentsCarryAnswers(ctx)
+	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
 	if err != nil {
 		return err
 	}
