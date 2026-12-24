@@ -1,10 +1,3 @@
-// A stand-in for whatever answers in front of Dispatch (a load balancer, a proxy, an auth gateway)
-// for driving a client against an answer Dispatch itself never gives. Every request gets the one
-// configured answer (`src/stand-in-gateway.ts`), and each is logged on stderr as
-// `METHOD /path?query`, which shows what the client sent (never its bearer, which travels in a
-// header).
-//   bun bin/stand-in-gateway.ts [--status 502] [--body html|empty|text|json] [--port 0]
-// Prints `listening http://127.0.0.1:<port>` once it serves, then runs until it is killed.
 import { messageFor } from "../src/errors";
 import { parseStandInArguments, type StandInOptions, standInAnswer } from "../src/stand-in-gateway";
 

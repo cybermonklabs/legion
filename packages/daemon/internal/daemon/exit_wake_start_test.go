@@ -11,43 +11,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A task for a tree root's architect its own exit suspended wakes it.
-// The workflow's wake of such a claim (listenerWakeExited) queues a start row in a wake's shape,
-// marked as an exit's wake (record.SuperviseRequest.ExitWake), and the outbox's start executor
-// resumes the claim's kept session for it, since an exit's suspension is one the daemon's rules may
-// lift (supervise.Claim.RuleMayResume). Every other claim the start meets, it finishes without
-// acting: the executor passes over a wake start of a claim the daemon itself suspended, and an
-// exit's wake start of a claim no longer suspended by its exit. So the same start for a root the
-// operator or the controller suspended resumes nothing, since each of their holds waits for its own
-// resume, and one for a root another resume already brought back, as a delivery's exitWake does
-// when this start is queued after its read, resumes nothing, records no start and hands the running
-// session no task that says its own exit stopped it.
-//
-// A task's start, which no wake queued and which carries a task for the root's architect, resumes
-// the root its own exit suspended once too, by the same rule. It names no phase, as main's
-// architect starts name none (workflow's childArchitectStart): an architect's only run is the
-// owner's acceptance, so a start naming another phase stands on no run and finishes unrun
-// (outboxStartStands). For a root the operator
-// or the controller suspended it resumes nothing either, records no start and gives no task: it
-// waits on its row's backoff, its error the hold's (supervise.Claim.RuleHoldError), until a resume
-// lifts that hold.
 func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		state  supervise.ClaimState
-		source supervise.SuspendSource
-		// phaseTask is whether the start is a phase task's start rather than the wake of the
-		// architect's own exit.
+		name      string
+		state     supervise.ClaimState
+		source    supervise.SuspendSource
 		phaseTask bool
-		// resumed is whether the start resumes the architect's session.
-		resumed bool
-		// hold is the hold a start that resumes nothing waits on (supervise.Claim.RuleHoldError),
-		// nil for a start that finishes without acting.
-		hold error
+		resumed   bool
+		hold      error
 	}{
 		{name: "its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, resumed: true},
 		{name: "the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator},
@@ -82,7 +58,7 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				}
 				return
 			}
-			machine.Wait()
+			testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 			held := machine.Claim()
 			if tc.hold != nil && (!errors.Is(err, tc.hold) || !strings.HasSuffix(err.Error(), held.RuleHoldError().Error())) {
 				t.Fatalf("the start of an architect %s by %q: error %v; want it waiting on the hold: %v", tc.state, tc.source, err, held.RuleHoldError())

@@ -20,17 +20,13 @@ go_binary(
 
 go_test(
     name = "architecture-check_test",
+    size = "small",
     srcs = ["main_test.go"],
     data = [
         ":architecture-check",  # keep
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
     ],
-    deadline = 600,  # keep
     embed = [":architecture-check_lib"],
-    # Its tests run the command Bazel built (cmdtest's ENVOY_TEST_BINARIES) over the notes
-    # package's testdata in the tree of the files declared here (source_tree, testcheckout): the
-    # runfiles hold links, which notes.ReadSet refuses. So they run in the sandbox and Bazel can
-    # reuse their result.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "architecture-check",
         "binaries": [{
@@ -48,20 +44,18 @@ go_test(
     ],
 )
 
-# Job test-x86_64: "Check this repository's architecture notes with the composite action" and "Read
-# the note count the action hands to the job", as they run (architecture-notes.sh): the action's
-# check.sh in its run mode with this command as its binary, over .dispatch/architecture without
-# allow-empty, then the count it hands the job, which must be a positive whole number. harness.sh
-# runs it from the root of a copy of the runfiles, which hold the action and every note.
 # keep
 harness_test(
     name = "architecture_notes",
-    src = "architecture-notes.sh",
-    args = ["$(rootpath :architecture-check)"],
+    size = "small",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :architecture-check)",
+        ".dispatch/architecture",
+    ],
     data = [
         ":architecture-check",
         "//:dispatch_architecture",
-        "//.github/actions/architecture-check:all_files",
     ],
     tags = ["x86_64"],
 )

@@ -7,27 +7,17 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func init() { addTourSteps("steps", stepsTourSteps) }
 
-// stepsTourSteps are the route tour's steps of an issue's step records, their rating, their
-// experiment and their commits: the read of the runs of an issue, the end of a run its start has
-// made, as the issue's daemon writes it, the rating of a retro its start has made, the experiment
-// and the variant of a run its start has made, and the commits of a run its start has made. A
-// run's {id} names a stored record only to a write that cannot make one, so the write's missing
-// step is a write that names no identity, the end, the rating, the experiment or the commits, sent
-// to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
-// whatever id it names, so its {id} names no missing object, and the read of a project's finished
-// issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
-// plan of two tasks, b needing a, a run of a, and b unrun.
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []tourStep{
@@ -106,11 +96,39 @@ func stepsTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return attestationWriteOf(tour.issue(t))
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"})
+				if written := tour.send(t, route, attestationWriteOf(issue), ""); written.Code != http.StatusOK {
+					t.Fatalf("write an attestation of %s: %d %s", issue.Key, written.Code, written.Body.String())
+				}
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{issueMissing},
+		},
 	}
 }
 
-// tourStepStart is the start of the implementing step of an issue's first run, as the daemon writes
-// it: the run's identity, which makes its record, and when it started.
+func attestationWriteOf(issue tourIssue) tourRequest {
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key, "generation": "1", "task": "default", "attester": "default", "place": "3"},
+		Body: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+			"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": headX, "read_head": headX, "verdict": "pass",
+		},
+		As: tourBearer("agent-token"),
+	}
+}
+
 func tourStepStart() map[string]any {
 	return map[string]any{
 		"task": "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation",
@@ -118,14 +136,10 @@ func tourStepStart() map[string]any {
 	}
 }
 
-// tourStepEnd is that run's end as the daemon writes it when its start has landed: how it ended
-// and when, and no identity.
 func tourStepEnd() map[string]any {
 	return map[string]any{"result": "passed", "ended_at": "2026-11-16T10:25:00Z"}
 }
 
-// tourRetroStart is the start of the retro of an issue's first run, as the daemon writes it: the
-// run's identity, which makes its record, and when it started.
 func tourRetroStart() map[string]any {
 	return map[string]any{
 		"task": "default", "step": 0, "kind": "retro", "role": "implementer", "generation": 1,
@@ -133,29 +147,18 @@ func tourRetroStart() map[string]any {
 	}
 }
 
-// tourRating is the rating that retro gave the plan, as the daemon writes it when the retro's start
-// has landed: the rating and its reason, and no identity.
 func tourRating() map[string]any {
 	return map[string]any{"rating": 4, "rating_reason": "The plan put the tests before the review."}
 }
 
-// tourExperiment is the experiment a draw put an issue in and the variant it drew there, as the
-// daemon writes them once the run's start has landed: the pair, and no identity.
 func tourExperiment() map[string]any {
 	return map[string]any{"experiment": "planning", "variant": "b"}
 }
 
-// tourCommits is the commits a run's task's head was at when the run started and when it ended,
-// with the check the run fixes, as the daemon writes them once the run's start has landed: the
-// three, and no identity.
 func tourCommits() map[string]any {
 	return map[string]any{"start_commit": headX, "end_commit": headY, "fix_check": "k-ci"}
 }
 
-// tourDefaultPlan is the plan of an issue's first run whose owner gave none, in the shape the
-// daemon writes it: the source default and the one task default, whose steps are the
-// daemon's default steps of a project that names none (config.Project.RunsByDefault), all
-// but acceptance:owner.
 func tourDefaultPlan() map[string]any {
 	return map[string]any{
 		"generation": 1, "source": "default",
@@ -163,9 +166,6 @@ func tourDefaultPlan() map[string]any {
 	}
 }
 
-// tourTwoTaskPlan is the plan of an issue's first run that its owner gave in document, at version
-// 1, in the shape the daemon writes it: task a, an implementer then a reviewer, which needs no
-// task, and task b, a tester, which needs a.
 func tourTwoTaskPlan(document string) map[string]any {
 	return map[string]any{
 		"generation": 1, "source": "owner", "artifact_id": document, "version": 1,
@@ -176,17 +176,12 @@ func tourTwoTaskPlan(document string) map[string]any {
 	}
 }
 
-// tourTaskStart is the start of step place of task in an issue's first run, an implementer's, as
-// the daemon writes it (tourStepStart).
 func tourTaskStart(task string, place int) map[string]any {
 	start := tourStepStart()
 	start["task"], start["step"] = task, place
 	return start
 }
 
-// writeTwoTasks writes tourTwoTaskPlan as the plan of issue's first run, its document the issue's
-// spec, and the start of task a's implementer, and answers that run's id: task b, which needs a,
-// runs nothing.
 func (tour *routeTour) writeTwoTasks(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	tour.writePlan(t, issue, uuid.NewString(), tourTwoTaskPlan(issue.Document))
@@ -195,8 +190,6 @@ func (tour *routeTour) writeTwoTasks(t *testing.T, issue tourIssue) string {
 	return run
 }
 
-// stepWriteOf is the write of body as run of issue, as its project's Legion daemon sends it: the
-// shared token, naming the daemon's session in actor.
 func stepWriteOf(issue tourIssue, run string, body map[string]any) tourRequest {
 	body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)}
 	return tourRequest{
@@ -206,8 +199,6 @@ func stepWriteOf(issue tourIssue, run string, body map[string]any) tourRequest {
 	}
 }
 
-// writeStep writes body as run of issue through the /api/v2 route, answering the record it
-// answered.
 func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body map[string]any) model.StepRecord {
 	t.Helper()
 	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
@@ -218,8 +209,6 @@ func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body
 	return decodeBody[model.StepRecord](t, written)
 }
 
-// writePlan writes body as plan of issue through the /api/v2 route, answering the plan it
-// answered.
 func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, body map[string]any) model.PlanRecord {
 	t.Helper()
 	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
@@ -230,8 +219,6 @@ func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, bod
 	return decodeBody[model.PlanRecord](t, written)
 }
 
-// refusalWithoutExperiment leaves the experiment and the variant out of an experiment write's
-// body, which then names neither.
 func refusalWithoutExperiment(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	body := maps.Clone(request.Body.(map[string]any))
 	delete(body, "experiment")
@@ -240,9 +227,6 @@ func refusalWithoutExperiment(_ *testing.T, _ *routeTour, request tourRequest) t
 	return request
 }
 
-// refusalStepOfAnotherIssue names in {id} a run that another issue's daemon recorded on that
-// issue, made in a project of its own (tour.issue), so the write's issue holds no record of that
-// id and the store holds it as the other's.
 func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	run := uuid.NewString()
@@ -252,14 +236,34 @@ func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourReques
 	return request
 }
 
-// TestV2StepWriteOfWhatTheRecordHoldsWritesNothing: a write of a run every field of which the
-// record already holds as sent is the no-op PUT of decision 8. It answers the record as it stands
-// and makes no write: it answers while another transaction holds the run's row, which a write's
-// lock would wait on. An end the record does not hold yet is a change, and is stored. Sent again
-// beside that end once the record holds it, answers that break a rule of a step record's answers
-// (a model with 0 calls) are refused 400 STEP_INPUT, and a set model, then answers, that the record
-// does not hold yet are each a change, and stored (#6006). The list reads the run as the writes
-// answered it.
+func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, sending *http.Request, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	handler, pid := oneConnectionHandler(t, tour.served.deps)
+	holding, err := tour.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the %s row %s: %v", kind, id, err)
+	}
+	defer func() {
+		if err := holding.Rollback(t.Context()); err != nil {
+			t.Errorf("release the %s row %s: %v", kind, id, err)
+		}
+	}()
+	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`, kind, id); err != nil {
+		t.Fatalf("lock the %s row %s: %v", kind, id, err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sending)
+		answered <- response
+	}()
+	response, early := storetest.WaitForQueuedBehind(t, holding, pid, answered)
+	if !early {
+		t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", name)
+	}
+	return response
+}
+
 func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -268,34 +272,14 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	run := uuid.NewString()
 	started := tour.writeStep(t, issue, run, tourStepStart())
 
-	holding, err := tour.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the run: %v", err)
-	}
-	defer holding.Rollback(t.Context())
-	if _, err := holding.Exec(t.Context(), `select id from workflow_nodes where kind = $1 and id = $2 for update`,
-		workflowstore.KindStep, run); err != nil {
-		t.Fatalf("lock the run's row: %v", err)
-	}
-	answered := make(chan *httptest.ResponseRecorder, 1)
 	again := tour.request(t, route, stepWriteOf(issue, run, tourStepStart()), "")
-	go func() { answered <- tour.serve(again) }()
-	select {
-	case response := <-answered:
-		if response.Code != http.StatusOK {
-			t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
-		}
-		if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
-			answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
-			t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
-		}
-	case <-time.After(10 * time.Second):
-		_ = holding.Rollback(t.Context())
-		<-answered
-		t.Fatal("the start again waited on the lock of the run's row: it wrote, where an equal write writes nothing")
+	response := tour.answeredWhileTheRowIsHeld(t, workflowstore.KindStep, run, again, "the start again")
+	if response.Code != http.StatusOK {
+		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
 	}
-	if err := holding.Rollback(t.Context()); err != nil {
-		t.Fatalf("release the run's row: %v", err)
+	if answer := decodeBody[model.StepRecord](t, response); answer.ID != started.ID || answer.Result != "" ||
+		answer.StartedAt == nil || !answer.StartedAt.Equal(*started.StartedAt) {
+		t.Fatalf("the start again answered %+v, want the record as it was started, %+v", answer, started)
 	}
 
 	ended := tour.writeStep(t, issue, run, tourStepEnd())
@@ -333,12 +317,6 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	}
 }
 
-// TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing: a write of a plan, or of a retro's rating,
-// every member of which the record already holds as sent is the no-op PUT of decision 8, as a
-// step's write is (TestV2StepWriteOfWhatTheRecordHoldsWritesNothing): it answers the record as it
-// stands while another transaction holds the record's row, which a write's lock would wait on. A
-// rating the record does not hold yet is a change, and is stored; and the read of the project's
-// finished issues lists the closed issue, one page, with that plan and that rating.
 func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -356,8 +334,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 		name, kind, id string
 		route          apiRoute
 		body           map[string]any
-		// stands answers whether the write's answer is the record as it stands.
-		stands func(t *testing.T, answer *httptest.ResponseRecorder) bool
+		stands         func(t *testing.T, answer *httptest.ResponseRecorder) bool
 	}{
 		{"the plan again", workflowstore.KindPlan, plan, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}), tourDefaultPlan(),
 			func(t *testing.T, answer *httptest.ResponseRecorder) bool {
@@ -371,20 +348,10 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 			}},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			release := holdLock(t, tour.database, `select id from workflow_nodes where kind = $1 and id = $2 for update`,
-				again.kind, again.id)
-			answered := make(chan *httptest.ResponseRecorder, 1)
 			sending := tour.request(t, again.route, stepWriteOf(issue, again.id, again.body), "")
-			go func() { answered <- tour.serve(sending) }()
-			select {
-			case response := <-answered:
-				if response.Code != http.StatusOK || !again.stands(t, response) {
-					t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
-				}
-			case <-time.After(10 * time.Second):
-				release()
-				<-answered
-				t.Fatalf("%s waited on the lock of the record's row: it wrote, where an equal write writes nothing", again.name)
+			response := tour.answeredWhileTheRowIsHeld(t, again.kind, again.id, sending, again.name)
+			if response.Code != http.StatusOK || !again.stands(t, response) {
+				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -402,15 +369,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	}
 }
 
-// TestV2StepTasksMatchV1AndPage: GET /api/v2/issues/{key}/step-tasks pages, one task an item, the
-// tasks GET /api/v1/issues/{key}/steps answers, each as /api/v1 answers it: task a of the plan with
-// needs [], its planned steps and its run; task b of the plan, which needs a and ran no step, with
-// needs ["a"], its tester planned and not started, and runs []; and task unplanned, which the plan
-// does not name, with null needs, no planned and its run. limit=1&offset=1 answers b alone, of a
-// total of 3, and an issue with no plan and no run reads []. /api/v1's answer links the /api/v2
-// read (R3.1). The faults are a read that leaves out a task's needs or its planned steps, which
-// answers a and b otherwise than /api/v1 does, and a /api/v1 answer that links GET
-// /api/v2/issues/{key}/steps, whose items are runs.
+// If this test fails because it is brittle, delete it.
 func TestV2StepTasksMatchV1AndPage(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

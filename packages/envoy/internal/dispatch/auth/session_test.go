@@ -50,6 +50,16 @@ func TestIssueAndVerifySessionCookie(t *testing.T) {
 	}
 }
 
+func TestVerifySessionReturnsTheSignedExpiry(t *testing.T) {
+	t.Parallel()
+	expiry := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	value := signedCookie("sami@example.com", 7, expiry.UnixMilli(), "signing-key")
+	session, ok := VerifySession(value, testKeys)
+	if !ok || !session.Expires.Equal(expiry) {
+		t.Fatalf("verify returned expiry %v, valid %t; want %v", session.Expires, ok, expiry)
+	}
+}
+
 // An email holds the characters the payload's separators and a cookie value cannot: dots, a plus,
 // an at sign. The cookie carries any of them back unchanged.
 func TestSessionCookieRoundTripsAnyEmail(t *testing.T) {
@@ -259,14 +269,8 @@ func TestLoadOrCreateSigningKeyYieldsTheFileKeyAlone(t *testing.T) {
 }
 
 func TestNewSigningKeyIsFreshEachCall(t *testing.T) {
-	first, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("first key: %v", err)
-	}
-	second, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("second key: %v", err)
-	}
+	first := NewSigningKey()
+	second := NewSigningKey()
 	if first == second {
 		t.Fatalf("two calls returned the same key %q", first)
 	}

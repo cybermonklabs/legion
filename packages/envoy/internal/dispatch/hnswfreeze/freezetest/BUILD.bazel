@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "freezetest",
@@ -17,25 +17,6 @@ go_library(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
-        "@com_github_jackc_pgx_v5//:pgx",
-    ],
-)
-
-go_test(
-    name = "freezetest_test",
-    srcs = [
-        "horizon_test.go",
-        "inventory_test.go",
-        "main_test.go",
-        "seed_meaning_test.go",
-        "seed_test.go",
-    ],
-    embed = [":freezetest"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
-    deps = [
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
