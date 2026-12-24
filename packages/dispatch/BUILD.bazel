@@ -2,12 +2,11 @@ load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")
-load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_GROUPS")
-load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
+load(":e2e/spec-targets.bzl", "E2E_SPEC_PARTS", "spec_id", "spec_targets")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
 
@@ -620,82 +619,13 @@ _ALL_BROWSER_SPECS = glob(
     ],
 )
 
-_STUB_BROWSER_SPECS = [
-    spec
-    for spec in _ALL_BROWSER_SPECS
-    if spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
-]
-
-_REAL_BROWSER_SPECS = [
-    spec
-    for spec in _ALL_BROWSER_SPECS
-    if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
-]
-
-_REAL_GROUP_OF = {
-    spec: index
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
-    for spec in group["specs"]
-}
-
-_STUB_GROUP_OF = {
-    spec: index
-    for index, group in enumerate(BROWSER_STUB_GROUPS)
-    for spec in group["specs"]
-}
-
-_BROWSER_GROUPS = [
-    {
-        "id": "real_%d" % (1001 + index),
-        "mode": "real",
-        "number": 1001 + index,
-        "seconds": group["seconds"],
-        "specs": [
-            spec
-            for spec in _REAL_BROWSER_SPECS
-            if _REAL_GROUP_OF.get(
-                spec,
-                hash(spec) % len(BROWSER_REAL_GROUPS),
-            ) == index
-        ],
-        "split": None,
+_SPEC_TARGETS = [
+    target | {
+        "mode": "stub" if target["spec"].endswith(".stub.e2e.ts") else "real",
+        "workers": 2 if target["split"] else 1,
     }
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
-] + [
-    {
-        "id": "stub_%d" % (3001 + index),
-        "mode": "stub",
-        "number": 3001 + index,
-        "seconds": group["seconds"],
-        "specs": [
-            spec
-            for spec in _STUB_BROWSER_SPECS
-            if _STUB_GROUP_OF.get(
-                spec,
-                hash(spec) % len(BROWSER_STUB_GROUPS),
-            ) == index
-        ],
-        "split": None,
-    }
-    for index, group in enumerate(BROWSER_STUB_GROUPS)
-] + [
-    {
-        "id": "split_%d" % number,
-        "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
-        "number": number,
-        "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
-        "specs": [spec],
-        "split": "%d/%d" % (
-            index + 1,
-            len(BROWSER_SPLIT_SPECS[spec]["shards"]),
-        ),
-    }
-    for spec in sorted(BROWSER_SPLIT_SPECS)
-    if spec in _ALL_BROWSER_SPECS
-    for index, number in enumerate(BROWSER_SPLIT_SPECS[spec]["shards"])
+    for target in spec_targets(_ALL_BROWSER_SPECS)
 ]
-
-_BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
 
 _E2E_READ_INPUTS = {
     module: [
@@ -713,35 +643,18 @@ _E2E_READERS = {
 
 [
     e2e_import_closure(
-        name = "e2e_%s_closure" % group["id"],
+        name = "e2e_spec_%s_closure" % spec_id(spec),
         testonly = True,
         srcs = [":e2e_closure_srcs"],
         reads = {
             path: modules
             for path, modules in _E2E_READERS.items()
-            if group["split"] or path != "e2e/shard-weights.json"
+            if spec in E2E_SPEC_PARTS or path != "e2e/shard-weights.json"
         },
-        specs = group["specs"],
-        stack = group["mode"],
+        specs = [spec],
+        stack = "stub" if spec.endswith(".stub.e2e.ts") else "real",
     )
-    for group in _BROWSER_GROUPS_RUN
-]
-
-_NIGHTLY_LEGS = 6
-
-_NIGHTLY_LEG = browser_legs(
-    {group["id"]: group["seconds"] for group in _BROWSER_GROUPS_RUN},
-    [group["id"] for group in _BROWSER_GROUPS_RUN],
-    _NIGHTLY_LEGS,
-)
-
-[
-    fail("nightly leg %d holds no browser group: _NIGHTLY_LEGS is more than the groups" % leg)
-    for leg in range(
-        1,
-        _NIGHTLY_LEGS + 1,
-    )
-    if leg not in _NIGHTLY_LEG.values()
+    for spec in _ALL_BROWSER_SPECS
 ]
 
 filegroup(
@@ -774,56 +687,60 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
 [
     bun_script_test(
-        name = "e2e_full_shard_%d" % group["number"],
+        name = target["name"],
         size = "medium",
         command = [
             "e2e/run-browser-shard.sh",
-        ] + (_BUILT if group["mode"] == "real" else []) + [
+        ] + (_BUILT if target["mode"] == "real" else []) + [
             "e2e/tools/dispatch-browser-shard-suite.sh",
             "--target",
-            str(group["number"]),
-            group["mode"],
+            str(target["number"]),
+            target["mode"],
         ] + ([
             "--web-dist",
             "$(rlocationpath :web_dist)",
-        ] if group["mode"] == "stub" else []) + ([
+        ] if target["mode"] == "stub" else []) + ([
             "--split",
-            group["split"],
-        ] if group["split"] else []) + ["--"] + group["specs"],
+            target["split"],
+        ] if target["split"] else []) + [
+            "--workers",
+            str(target["workers"]),
+            "--",
+            target["spec"],
+        ],
         data = [":e2e_group_command"] + (
             glob(
                 [
                     "e2e/__recordings__/%s/%s/**" % (
                         project,
-                        spec[4:-len(".stub.e2e.ts")],
+                        target["spec"][4:-len(".stub.e2e.ts")],
                     )
                     for project in FULL_STUB_PROJECTS
-                    for spec in group["specs"]
                 ],
                 allow_empty = True,
-            ) if group["mode"] == "stub" else []
+            ) if target["mode"] == "stub" else []
         ) + (
-            (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            (_BUILT_DATA + _REAL_BROWSER_DATA) if target["mode"] == "real" else [":web_dist"]
         ) + (
-            ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
+            ["legacy-web-dist.tgz"] if target["spec"] == "e2e/live-socket.e2e.ts" else []
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        } if group["mode"] == "real" else {}),
+        } if target["mode"] == "real" else {}),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
             "LANG",
             "LC_ALL",
         ],
-        overlay = ":e2e_%s_closure" % group["id"],
+        overlay = ":e2e_spec_%s_closure" % spec_id(target["spec"]),
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:%d" % (4 * target["workers"]),
             "e2e-lane:full",
-            "e2e-shard:%d" % group["number"],
+            "e2e-shard:%d" % target["number"],
             "exclusive-if-local",
             "x86_64",
         ],
@@ -832,30 +749,15 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "postgresql_server",
             "weed",
             "wget",
-        ] if group["mode"] == "real" else ["playwright_chromium"]),
+        ] if target["mode"] == "real" else ["playwright_chromium"]),
     )
-    for group in _BROWSER_GROUPS_RUN
+    for target in _SPEC_TARGETS
 ]
 
 test_suite(
     name = "e2e_full_suite",
-    tests = [":e2e_full_shard_%d" % group["number"] for group in _BROWSER_GROUPS_RUN],
+    tests = [":" + target["name"] for target in _SPEC_TARGETS],
 )
-
-[
-    test_suite(
-        name = "e2e_full_leg_%d" % leg,
-        tests = [
-            ":e2e_full_shard_%d" % group["number"]
-            for group in _BROWSER_GROUPS_RUN
-            if _NIGHTLY_LEG[group["id"]] == leg
-        ],
-    )
-    for leg in range(
-        1,
-        _NIGHTLY_LEGS + 1,
-    )
-]
 
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],

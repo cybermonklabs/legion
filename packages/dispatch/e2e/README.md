@@ -245,8 +245,8 @@ not claim those checks ran.
 
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
-Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
-(`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
+Each per-spec target takes its inputs from a build action, `:e2e_spec_<id>_closure`
+(`e2e/import-closure.bzl`): the spec, its import closure, and what the closure's modules
 read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
 modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
 resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
@@ -255,8 +255,11 @@ needs no file written again. An import of a file outside `:e2e_closure_srcs` fai
 does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`). The served web build provides modules for those callbacks.
 
-`bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
-Their assignments are in `browser-groups.bzl`; standalone targets such as
+`bazel test //packages/dispatch:e2e_full_suite` runs the full lane: one target for each spec file,
+`e2e_spec_<id>`, where `<id>` is the spec's path under `e2e/` with `.e2e.ts` dropped and each
+character outside `a-z0-9` changed to `_` (`e2e/spec-targets.bzl`). A spec listed in
+`E2E_SPEC_PARTS` runs in that many targets, `e2e_spec_<id>_part_<k>`, with two Playwright workers
+each; every other spec runs with one. Standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
