@@ -86,10 +86,10 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..c86977e
+index 0000000..bc3bc13
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,182 @@
 +package bzltestutil
 +
 +import (
@@ -115,7 +115,7 @@ index 0000000..c86977e
 +	out        *json.Encoder
 +	now        func() time.Time
 +	active     map[string]caseClock
-+	terminal   string
++	ended      bool
 +	failed     bool
 +	completed  int
 +	allowEmpty bool
@@ -147,7 +147,7 @@ index 0000000..c86977e
 +		}
 +		return
 +	}
-+	c.terminal = ""
++	c.ended = false
 +	now := c.now()
 +	switch action {
 +	case "run", "cont":
@@ -184,12 +184,11 @@ index 0000000..c86977e
 +	return fmt.Errorf("unfinished Go cases: %s", strings.Join(names, ", "))
 +}
 +
-+// A TestMain may call M.Run more than once; each run ends with its own package terminal.
 +func (c *caseCap) end(status string) {
 +	if err := c.unfinished(); err != nil && c.err == nil {
 +		c.err = err
 +	}
-+	c.terminal = status
++	c.ended = true
 +	c.failed = c.failed || status != "PASS"
 +}
 +
@@ -203,7 +202,10 @@ index 0000000..c86977e
 +	if !passed {
 +		return nil
 +	}
-+	if c.terminal == "" || c.failed {
++	if c.failed {
++		return fmt.Errorf("a framed package FAIL from Go testing.M.Run, but the test binary exited 0")
++	}
++	if !c.ended {
 +		return fmt.Errorf("no framed package PASS from Go testing.M.Run")
 +	}
 +	if c.completed == 0 && !c.allowEmpty {

@@ -12,8 +12,6 @@ import (
 
 var clockRun int
 
-// Runs the suite twice, as a TestMain that repeats it per protocol does. The case waits only in
-// the second run, so a cap that fails it has capped a case of a later run.
 func TestMain(m *testing.M) {
 	code := 0
 	for clockRun = 1; clockRun <= 2; clockRun++ {
