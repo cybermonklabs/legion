@@ -265,7 +265,21 @@ Random runs, `quint run task_take_checks.qnt --main=<instance> --invariants <p..
 
 | Instance | Result |
 | --- | --- |
-| `task_take_all` | Runs in progress; added in the next commit. |
+| `task_take_all` | P1w, P9, P10, P1a, P3, P4, P5, P7, P8 together `[ok]` at 10,000 samples x 40 steps (142 s). P2 and P6 `[ok]` at 500 x 30 (run before `settled` counted a closed X held with a live agent; that change only adds settled states, so the pass carries over). |
+| `task_take_person_restart` | P1w, P9, P10 `[ok]` at 10,000 x 40. |
+| `task_take_person` | P1w, P9, P10 `[ok]` at 10,000 x 40; P2 and P6 `[ok]` at 500 x 30. With the earlier, stricter `settled`, P2 `[violation]` here (a person closes while D2's agent has its yes; no fault-free step ends a working agent), which is why `settled` counts that agent; it also shows the P2 check can fire. |
+
+Controls, the same runs on mutant instances (10,000 x 40), to show what these random runs can and cannot see:
+
+| Instance | Result |
+| --- | --- |
+| `task_take_no_close` | P9 `[violation]` in under a second: a person looks just after D1's grant; D1 confirms, launches, its agent asks yes; the person closes and opens; the agent works while nobody holds X. |
+| `task_take_no_stop` | P9 `[violation]` in 12 s (the daemon opens while its agent works). P1w `[ok]`: random runs did not also bring D2 to work in that window. |
+| `task_take_person_nocheck` | P1w `[ok]`: random runs did not bring a second team to work after an early open. |
+| `task_take_no_closetask` | P9 `[ok]`: random runs did not reach open case 6 (it needs a done X, a close, and a reopening, then an adopt, a launch and a yes, in that order). Only the scripted runs show it. |
+| `task_take_no_findkeep`, `task_take_no_findonce` | P10 `[ok]`: random runs did not reach a round that closes while X is closed. Only the scripted runs show these mutants. |
+
+So the random `[ok]` for P9 and P10 above says nothing about shapes as long as open case 6 or the held findings; the scripted runs are the evidence for those.
 
 The same runs on the model of `3900e84e` (brief version 17, single-step release; P9 then broke, open case 5):
 
