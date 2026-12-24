@@ -7,54 +7,30 @@ import (
 	"text/scanner"
 )
 
-// TokenKind is kind of token.
 type TokenKind int
 
 const (
-	// TokenKindUnknown is a default value of token as unknown token value.
 	TokenKindUnknown TokenKind = iota
-	// TokenKindEnd is a token for end of token sequence. Sequence without this
-	// token means invalid.
 	TokenKindEnd
-	// TokenKindIdent is a token for identifier.
 	TokenKindIdent
-	// TokenKindString is a token for string literals.
 	TokenKindString
-	// TokenKindInt is a token for integers including hex integers.
 	TokenKindInt
-	// TokenKindFloat is a token for float numbers.
 	TokenKindFloat
-	// TokenKindLeftParen is a token for '('.
 	TokenKindLeftParen
-	// TokenKindRightParen is a token for ')'.
 	TokenKindRightParen
-	// TokenKindLeftBracket is a token for '['.
 	TokenKindLeftBracket
-	// TokenKindRightBracket is a token for ']'.
 	TokenKindRightBracket
-	// TokenKindDot is a token for '.'.
 	TokenKindDot
-	// TokenKindNot is a token for '!'.
 	TokenKindNot
-	// TokenKindLess is a token for '<'.
 	TokenKindLess
-	// TokenKindLessEq is a token for '<='.
 	TokenKindLessEq
-	// TokenKindGreater is a token for '>'.
 	TokenKindGreater
-	// TokenKindGreaterEq is a token for '>='.
 	TokenKindGreaterEq
-	// TokenKindEq is a token for '=='.
 	TokenKindEq
-	// TokenKindNotEq is a token for '!='.
 	TokenKindNotEq
-	// TokenKindAnd is a token for '&&'.
 	TokenKindAnd
-	// TokenKindOr is a token for '||'.
 	TokenKindOr
-	// TokenKindStar is a token for '*'.
 	TokenKindStar
-	// TokenKindComma is a token for ','.
 	TokenKindComma
 )
 
@@ -109,8 +85,6 @@ func (t TokenKind) String() string {
 	}
 }
 
-// Token is a token lexed from expression syntax. For more details, see
-// https://docs.github.com/en/actions/learn-github-actions/expressions
 type Token struct {
 	Kind   TokenKind
 	Value  string
@@ -148,8 +122,6 @@ const expectedDigitChars = "'0'..'9'"
 const expectedAlphaChars = "'a'..'z', 'A'..'Z', '_'"
 const expectedAllChars = expectedAlphaChars + ", " + expectedDigitChars + ", " + expectedPunctChars
 
-// ExprLexer is a struct to lex expression syntax. To know the syntax, see
-// https://docs.github.com/en/actions/learn-github-actions/expressions
 type ExprLexer struct {
 	src    string
 	scan   scanner.Scanner
@@ -157,7 +129,6 @@ type ExprLexer struct {
 	start  scanner.Position
 }
 
-// NewExprLexer makes new ExprLexer instance.
 func NewExprLexer(src string) *ExprLexer {
 	l := &ExprLexer{
 		src: src,
@@ -442,9 +413,6 @@ func (lex *ExprLexer) lexChar(k TokenKind) *Token {
 	return lex.token(k)
 }
 
-// Next lexes next token to lex input incrementally. Lexer must be initialized with Init() method
-// before the first call of this method. This method is stateful. Lexer advances offset by lexing
-// token. To get the offset, use Offset() method.
 func (lex *ExprLexer) Next() *Token {
 	lex.skipWhite()
 
@@ -497,19 +465,14 @@ func (lex *ExprLexer) Next() *Token {
 	}
 }
 
-// Offset returns the current offset (scanning position).
 func (lex *ExprLexer) Offset() int {
 	return lex.scan.Pos().Offset
 }
 
-// Err returns an error while lexing. When multiple errors occur, the first one is returned.
 func (lex *ExprLexer) Err() *ExprError {
 	return lex.lexErr
 }
 
-// LexExpression lexes the given string as expression syntax. The parameter must contain '}}' which
-// represents end of expression. Otherwise this function will report an error that it encountered
-// unexpected EOF.
 func LexExpression(src string) ([]*Token, int, *ExprError) {
 	l := NewExprLexer(src)
 	ts := []*Token{}

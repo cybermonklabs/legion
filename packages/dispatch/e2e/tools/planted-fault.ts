@@ -1,39 +1,3 @@
-/** `bun e2e/tools/planted-fault.ts (--patch <file> | --transplant <sha>) --expect <json> [--base <sha>] [--via job|local]`:
- *  a planted fault fails the tests it is planted for, each with the failure it is planted to cause.
- *
- *  - `--patch <file>`: the fault, a patch that applies from the repository root with
- *    `patch --batch --forward --fuzz=0 -p1`, as `e2e_planted_faults_apply` applies it.
- *  - `--transplant <sha>`: the fault is that commit's change, `git diff <sha>^1 <sha>`, applied with
- *    `git apply --3way`: the merge-group change of a defect that once reached the queue.
- *  - `--expect <json>`: a file, or the JSON itself, naming each destination and the tests the fault
- *    must fail there, one object or a list:
- *      {"runner": "playwright" | "bun" | "go", "target": "//<package>:<name>",
- *       "tests": [{"id": <identity>, "assertion": <text the failure holds>}]}
- *    A Playwright identity is `<spec file> › <title path> › <project> › <case>`
- *    (`e2e/tools/row-identity.ts`). A Bun identity is `<test file> › <test name>` of its JUnit
- *    case, with the describe titles between them where a name alone is ambiguous. A Go identity is
- *    the test's name with its subtest, `TestName/subtest`.
- *  - `--base <sha>`: the tree the fault is planted in, the head whose test harness stays the
- *    head's (default: HEAD). `--via job` runs at that commit as GitHub has it, so push it first.
- *  - `--via job` (default): one build Job runs every destination's target, through
- *    `e2e/tools/browser-job.sh`. `--via local` runs `bazel test` of each target on this machine,
- *    with its own output base under the run's temporary directory; the Bun and Go targets with a
- *    `--test_filter` of the expected tests. A whole browser suite runs only through a Job.
- *
- *  The tool makes a private worktree at `--base` under a temporary directory, applies the change
- *  there (to its index alone for a Job, which checks the base out itself, so a change that does
- *  not apply stops the run before any Job), runs the targets, and reads
- *  each one with its own runner's record: a browser target's blob reports merged with
- *  `bunx playwright merge-reports --reporter=json`, a Bun or Go target's `test.xml`. The worktree
- *  and the directory are removed at exit.
- *
- *  Exit 0 only when every expected test matched at least one result, every target's setup
- *  succeeded, and each expected test failed with its declared assertion on every attempt. Exit 1
- *  names each expected test that matched nothing, passed (a row that failed and then passed on
- *  retry passed), or failed some other way. Exit 2 on a setup failure, which outranks the rest:
- *  a bad command line, a change that does not apply, a Job that did not run, a target with no
- *  test result or one Bazel ended other than PASSED, FAILED or FLAKY, a report that holds an error
- *  outside every row or no row at all, a skipped expected test. */
 import {
   copyFileSync,
   existsSync,
@@ -94,9 +58,7 @@ export interface TestOutcome {
 
 export interface DestinationOutcome {
   readonly destination: Destination;
-  /** The target's overall status in the BEP, absent where the BEP holds none. */
   readonly status?: string;
-  /** Each way the run failed to test the destination; any one makes the exit 2. */
   readonly setup: readonly string[];
   readonly tests: readonly TestOutcome[];
 }
@@ -141,11 +103,8 @@ export function parseExpectations(value: unknown): readonly Destination[] {
   });
 }
 
-/** Bazel's statuses of a test that ran its tests; any other is a setup failure. */
 const testedStatuses = ["PASSED", "FAILED", "FLAKY"];
 
-/** Each label's overall test status (its TestSummary's, else its last TestResult's), and why
- *  Bazel aborted a label it gave no status, read by e2e/tools/bep.ts. */
 function readBep(text: string): { statuses: Map<string, string>; aborted: Map<string, string> } {
   const bep = readEvents(text, "the BEP");
   const statuses = new Map<string, string>();
@@ -154,7 +113,6 @@ function readBep(text: string): { statuses: Map<string, string>; aborted: Map<st
   return { aborted: new Map(bep.aborted), statuses };
 }
 
-/** Where a records directory keeps a target's outputs: `testlogs/<package>/<name>`. */
 export function testlogsOf(records: string, label: string): string {
   const [pkg, name] = label.slice(2).split(":");
   return join(records, "testlogs", pkg, name);
@@ -265,7 +223,6 @@ function judgePlaywright(
 }
 
 interface JUnitCase {
-  /** The `<testsuite>` names around the case, outermost first. */
   readonly suites: readonly string[];
   readonly name: string;
   readonly file?: string;
@@ -289,8 +246,6 @@ function attributesOf(text: string): Record<string, string> {
   return attributes;
 }
 
-/** Every `<testcase>` of a JUnit report, as Bun's junit reporter and rules_go write them. A
- *  CDATA section's text is escaped first, so a test log that prints a tag cannot read as one. */
 export function junitCases(xml: string): readonly JUnitCase[] {
   const source = xml.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gu, (_, body: string) =>
     body.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -336,8 +291,6 @@ export function junitCases(xml: string): readonly JUnitCase[] {
   return cases;
 }
 
-/** A JUnit case's file and the identity's name the same file when one path ends with the other,
- *  so an identity may name it from `packages/dispatch` or from the repository root. */
 const sameFile = (a: string, b: string): boolean =>
   a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
 
@@ -426,8 +379,6 @@ function judgeJUnit(destination: Destination, logs: string, setup: string[]): Te
   return outcomes;
 }
 
-/** What a run's records say of each destination. `records` holds `bep.json`, `bazel-exit` and
- *  `testlogs/<package>/<name>/`; `reports` gives each browser target's merged report. */
 export function judgeRecords(
   destinations: readonly Destination[],
   records: string,
@@ -576,7 +527,6 @@ function output(command: readonly string[], cwd: string): string {
 const packageDirectory = fileURLToPath(new URL("../../", import.meta.url));
 const browserJob = fileURLToPath(new URL("./browser-job.sh", import.meta.url));
 
-/** The merged JSON report of one target's blob reports, written beside the run. */
 function mergedReport(logs: string, label: string, scratch: string): string | undefined {
   const blobs = join(logs, "test.outputs", "blob-report");
   if (!existsSync(blobs) || !readdirSync(blobs).some((name) => name.endsWith(".zip")))
@@ -600,7 +550,6 @@ function mergedReport(logs: string, label: string, scratch: string): string | un
 function testFilter(destination: Destination): string | undefined {
   const escaped = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
   if (destination.runner === "go") {
-    // `-test.run` matches each level of a subtest name apart; a parent alone runs all of its subtests.
     const parents = [...new Set(destination.tests.map((test) => test.id.split("/")[0]))];
     return `^(?:${parents.map(escaped).join("|")})$`;
   }
@@ -621,10 +570,8 @@ if (import.meta.main) {
   const outputBase = join(scratch, "output-base");
   const cleanUp = (): void => {
     if (existsSync(outputBase)) run(["bazel", `--output_base=${outputBase}`, "shutdown"], tree);
-    // Twice forced, so a worktree that git or a wrapper of it locked on add is removed as well.
     if (existsSync(tree))
       run(["git", "worktree", "remove", "--force", "--force", tree], repository);
-    // Bazel's outputs, and the records a Job copies back, are read-only.
     run(["chmod", "-R", "u+w", scratch], repository);
     try {
       rmSync(scratch, { force: true, recursive: true });
@@ -650,9 +597,6 @@ if (import.meta.main) {
   }
   if (readFileSync(change, "utf8").trim() === "")
     refuse(`setup failure: ${named} is empty, so it plants nothing`);
-  // A Job checks out the base itself and applies the change with `git apply --3way`, so a run via
-  // a Job needs only the worktree's index, read at the base, to learn that the change applies: a
-  // checkout of the whole tree is half a gigabyte of files nothing here reads.
   const indexOnly = args.via === "job";
   output(
     [
@@ -677,7 +621,6 @@ if (import.meta.main) {
     "Write a patch that puts the same defect back at the base, as e2e/planted-faults/defects/<pr>.patch, and pass it with --patch.";
   if (applied.code !== 0) {
     refuse(
-      // `git apply` names every file it applied cleanly too; only the files that failed matter.
       `setup failure: ${named} does not apply to ${base}:\n` +
         `${applied.out
           .split("\n")
@@ -691,9 +634,6 @@ if (import.meta.main) {
         ("patch" in args.change ? "Rebase the patch onto the base." : transplantHint)
     );
   }
-  // A three-way apply of a change the base already holds succeeds and changes nothing; its run
-  // would test the base and could only pass. A checkout's new files are staged first, since a
-  // diff of the working tree does not see an untracked file.
   if (!indexOnly) output(["git", "add", "--all"], tree);
   const changed = run(["git", "diff", "--cached", "--quiet", base], tree);
   if (changed.code === 0) {
@@ -728,8 +668,6 @@ if (import.meta.main) {
       refuse(`setup failure: e2e/tools/browser-job.sh exited ${job.exitCode}, so no target ran`);
     const reports = new Map<string, string>();
     for (const destination of browsers) {
-      // browser-job.sh merges each target's blob reports in the pod, with the image's own
-      // Playwright, into reports/<name>.json.
       const own = join(records, "reports", `${destination.target.split(":")[1]}.json`);
       const merged = existsSync(own)
         ? own

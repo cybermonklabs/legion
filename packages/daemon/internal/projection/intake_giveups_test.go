@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// The state always carries the project's open give-ups, read from the record in the state's own
-// snapshot: each consumer's count of the records no replay or discard has closed and the newest
-// stream sequence among them, and the newest stateNewestGiveUps of them, latest given up first,
-// each with the start of its error, cut on a rune boundary. A closed record is neither counted nor
-// listed, and another project's daemon's records are not this project's. A project with none open
-// carries the key with its two lists empty.
 func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_projection_giveups"))
@@ -64,9 +58,6 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 		return id
 	}
 
-	// Fifty-one decoded messages of one consumer, given up a minute apart, then the newest of all,
-	// a message that did not decode, whose error is 400 characters of three bytes each and whose
-	// subject holds a NUL and a byte that is no UTF-8.
 	var decoded []int64
 	for i := range 51 {
 		decoded = append(decoded, giveUp(message("LEGION", uint64(100+i)), base.Add(time.Duration(i)*time.Minute)))
@@ -83,8 +74,6 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record the undecodable message: %v", err)
 	}
-	// One more of the same consumer, given up after them all and then discarded: its stream
-	// sequence, 300, is above every open one's.
 	closed := giveUp(message("LEGION", 300), base.Add(2*time.Hour))
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := records.DiscardIntakeGiveUps(ctx, tx, "LEGION", record.IntakeSelector{ID: closed}, "operator", "a test discard", time.Minute, base.Add(3*time.Hour))
@@ -92,7 +81,6 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("discard give-up %d: %v", closed, err)
 	}
-	// Another project's daemon's give-up, in the same database.
 	theirs := giveUp(message("OTHER", 150), base.Add(4*time.Hour))
 
 	project := func(name string) api.State {

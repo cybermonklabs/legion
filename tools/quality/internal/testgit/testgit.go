@@ -1,9 +1,3 @@
-// Package testgit makes the temporary Git repositories the quality tool's tests read. Each
-// repository lives in the test's own t.TempDir. Every git command this package runs stands in that
-// repository and inherits no GIT_* variable of the process, since one can name another repository
-// or add configuration, and it runs with a fixed identity and without the user's or the system's
-// Git configuration, so no other repository, signing key or hook of the machine reaches a fixture.
-// The code under test runs its own commands with the process's environment, which Guard fences.
 package testgit
 
 import (
@@ -20,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/testwait"
 )
 
-// Env gives a Git child an owned home, a fixed identity and the fences, and no inherited
-// repository, configuration or credentials: it drops every GIT_* variable of the process and
-// every other guarded one, and the fences it appends after are its own.
 func Env(home string) []string {
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
@@ -65,13 +56,6 @@ var fences = []string{
 	"GIT_CONFIG_VALUE_1=" + os.DevNull,
 }
 
-// Guard protects code under test that starts Git with the process's own environment, as
-// packages/daemon/internal/fixtureenv's Guard does for the daemon's tests: it takes every
-// variable that could lead Git to another repository, configuration or credential out of the
-// process, keeping the test inputs, and sets the fences on it. HOME, the XDG directories and PATH
-// stay as they are, so the caches a test reads under the home (the Go module cache,
-// run.DefaultCache) outlive it, and the tests' fake Git and helper-binary protocols keep working.
-// testgit's own Git children get a home of their own through Env.
 func Guard() error {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -90,9 +74,6 @@ func Guard() error {
 	return nil
 }
 
-// Main guards an entire test process and runs its tests. It makes and removes nothing, so a
-// helper copy of the test binary that ends inside m.Run leaves nothing behind. A TestMain with a
-// helper-child branch handles that branch before calling Main.
 func Main(m *testing.M) {
 	if err := Guard(); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -101,8 +82,6 @@ func Main(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// Git runs git in repo and returns its standard output with the trailing newline removed. A
-// failure fails the test and names the command and its standard error.
 func Git(t testing.TB, repo string, args ...string) string {
 	t.Helper()
 	return gitAt(t, repo, nil, args...)
@@ -126,8 +105,6 @@ func gitAt(t testing.TB, repo string, extraEnv []string, args ...string) string 
 	return strings.TrimRight(stdout.String(), "\n")
 }
 
-// Init makes a repository in a new temporary directory, writes files (repository-relative
-// slash paths to their contents) and commits them. It returns the repository's directory.
 func Init(t testing.TB, files map[string]string) string {
 	t.Helper()
 	repo := t.TempDir()
@@ -136,14 +113,11 @@ func Init(t testing.TB, files map[string]string) string {
 	return repo
 }
 
-// Commit writes files, removes the paths of remove, and commits every change of the work tree.
-// It returns the new commit's SHA.
 func Commit(t testing.TB, repo string, files map[string]string, remove []string, message string) string {
 	t.Helper()
 	return CommitAt(t, repo, files, remove, message, time.Time{})
 }
 
-// CommitAt is Commit with the author and committer date when; a zero when leaves Git's own.
 func CommitAt(t testing.TB, repo string, files map[string]string, remove []string, message string, when time.Time) string {
 	t.Helper()
 	Write(t, repo, files)
@@ -162,7 +136,6 @@ func CommitAt(t testing.TB, repo string, files map[string]string, remove []strin
 	return Git(t, repo, "rev-parse", "HEAD")
 }
 
-// Write writes files into the work tree without committing them.
 func Write(t testing.TB, repo string, files map[string]string) {
 	t.Helper()
 	for p, content := range files {

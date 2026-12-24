@@ -19,12 +19,9 @@ const (
 
 var update = flag.Bool("update", false, "rewrite "+specifiersExpected+" with what legion-carry specifiers prints for the fixture")
 
-// legion-carry specifiers, run on the fixture committed at the root of a repository, prints
-// exactly expected.jsonl: each relative specifier the pass reads, in path and then source order,
-// with where TypeScript and Bun resolve it. -update rewrites expected.jsonl from this run.
 func TestSpecifiersPrintsTheFixturesResolutions(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	fixture := os.DirFS(specifiersFixture)
 	files := map[string]string{}
 	err := fs.WalkDir(fixture, ".", func(p string, d fs.DirEntry, err error) error {
@@ -72,11 +69,9 @@ func TestSpecifiersPrintsTheFixturesResolutions(t *testing.T) {
 	}
 }
 
-// A file TypeScript cannot parse is one line of its diagnostics, and the command still prints
-// every other file's lines before it exits 1; the paths after -- select the files it reads.
 func TestSpecifiersPrintsAFileTypeScriptCannotParseAndExits1(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, map[string]string{
 		"app/bad.ts":  "import { from \"../lib/lib\";\n",
 		"app/main.ts": "import { x } from \"../lib/lib\";\n",
@@ -97,14 +92,9 @@ func TestSpecifiersPrintsAFileTypeScriptCannotParseAndExits1(t *testing.T) {
 	}
 }
 
-// A file the specifier pass refuses for another cause than TypeScript's diagnostics is one line
-// of the refusal's reason, and the command still prints every other file's lines before it exits
-// 1: a file that starts with a UTF-16 byte-order mark, a file whose path is not valid UTF-8 (its
-// file holds U+FFFD for the byte, as encoding/json writes it, and the reason names the path), and
-// a specifier whose literal holds a byte that is not valid UTF-8.
 func TestSpecifiersPrintsAFileThePassRefusesAndExits1(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	const importer = "import { x } from \"../lib/lib\";\n"
 	dir := testrepo.Init(t, map[string]string{
 		"app/bom.ts":     "\xff\xfe" + importer,
@@ -126,10 +116,7 @@ func TestSpecifiersPrintsAFileThePassRefusesAndExits1(t *testing.T) {
 	}
 }
 
-// With no bun on PATH the command refuses as every refusal is printed, naming Bun, and prints no
-// line.
 func TestSpecifiersWithNoBunIsARefusal(t *testing.T) {
-	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{"main.ts": "import \"./lib\";\n", "lib.ts": ""})
 	git, err := exec.LookPath("git")
 	if err != nil {

@@ -523,7 +523,6 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	ask_edits(ask_id, previous, edited_by, at) as materialized (
 		select * from (` + bindFragment(inboxsql.AskEdits(ctx), pageAsks+`::text[]`) + `) edit
 	)`
-	// The recursive reply read can name one reply under more than one ask. Resolve its scopes once.
 	replyScopes := refs.CommentScopesForRows(`select distinct on (r.id)
 		r.id::uuid as id, r.issue_key, r.artifact_id::uuid as artifact_id, r.anchor,
 		r.ask_id::uuid as ask_id, r.reply_to::uuid as reply_to, r.replies_to_block

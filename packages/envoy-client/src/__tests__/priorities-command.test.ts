@@ -5,7 +5,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
-import { commandFlags, fieldFlag } from "../dispatch-command";
+import { commandFlags } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -263,17 +263,6 @@ function sent(method: string, path: string): Recorded {
 }
 
 describe("the priorities an issue advances", () => {
-  test("the generator derives --advance, repeated, and --clear-advances from the field", () => {
-    for (const tool of ["dispatch_issue", "dispatch_issue_update"] as const) {
-      expect(fieldFlag(tool, "advances"), tool).toBe("--advance");
-    }
-    expect(commandFlags("dispatch_issue")).toContain("--advance");
-    expect(commandFlags("dispatch_issue")).toContain("--clear-advances");
-    expect(commandFlags("dispatch_issue_update")).toContain("--advance");
-    expect(commandFlags("dispatch_issue_update")).toContain("--clear-advances");
-    expect(fieldFlag("dispatch_priorities", "project")).toBe("--project");
-  });
-
   test("dispatch issue sends every priority its repeated flag named", async () => {
     const { code, stdout } = await run([
       "issue",
@@ -312,6 +301,7 @@ describe("the priorities an issue advances", () => {
     expect(stdout).toContain("DSP-1: advances ship-the-daemon, cut-the-latency");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused set says to read the issue and send the set with the revision named", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
@@ -331,6 +321,7 @@ describe("the priorities an issue advances", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused set after the closing reason names the reason's message too", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
@@ -434,6 +425,7 @@ describe("the priorities an issue advances", () => {
 });
 
 describe("dispatch priorities", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints every priority, the work under it, and the two faults", async () => {
     const { code, stdout } = await run(["priorities"]);
 

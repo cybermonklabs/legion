@@ -173,7 +173,7 @@ func lintArgs(args []string) (exact bool, exe string, err error) {
 }
 
 func lintConfigOf(repo repository, m *model) ([]byte, error) {
-	data, err := os.ReadFile(filepath.Join(repo.envoy, lintFile))
+	data, err := os.ReadFile(filepath.Join(repo.envoy, lintTemplateFile))
 	if err != nil {
 		return nil, err
 	}

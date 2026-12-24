@@ -2,17 +2,11 @@ package codesurvival
 
 import "regexp"
 
-// The two patterns are Dispatch's own delivery attribution's, so the keys the job stores are the
-// keys Dispatch attributes a pull request by.
 var (
-	issueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
-	// The colon must be followed by a space or a tab, so a line that starts with a dispatch://
-	// reference is no trailer.
+	issueKey        = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 	dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 )
 
-// IssueKeys is the keys the title names and then the body, each once, in the order first seen.
-// It is empty, not nil, for no key.
 func IssueKeys(title, body string) []string {
 	keys := newKeySet()
 	keys.add(issueKey.FindAllString(title, -1))
@@ -20,8 +14,6 @@ func IssueKeys(title, body string) []string {
 	return keys.list
 }
 
-// TrailerKeys is the keys the body's `Dispatch:` trailer lines name, each once, in the order first
-// seen. It is empty, not nil, for no key.
 func TrailerKeys(body string) []string {
 	keys := newKeySet()
 	for _, trailer := range dispatchTrailer.FindAllStringSubmatch(body, -1) {

@@ -135,6 +135,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
 	"TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength":           heavyBodyWriteShapes,
 	"TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly":                          nestedDirectiveShapes,
+	"TestRenderWritesATextUnderManyMarksInNLogNWork":                                     manyMarksShapes,
 }
 
 // countedStages keeps the four independent readings around the operation, not its preparation.

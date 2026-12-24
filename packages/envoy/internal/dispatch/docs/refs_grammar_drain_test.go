@@ -107,17 +107,20 @@ func assertRef(t *testing.T, database *store.Store, fromKind, fromID, toKind, to
 	t.Fatalf("%s %s has edges %#v, want one to %s %s", fromKind, fromID, refsFrom(t, database, fromKind, fromID), toKind, toID)
 }
 
-// Every text a build without the whole grammar stored is re-indexed by one tick of the block-index
-// reconciliation, with no edit and no command run: the bare issue key a comment, an ask and a
-// document write, the `#id` a message writes for a settled question block, and the short id a
-// comment writes, each stored as an edge dated the time that source's text was written, and the
-// document mention keeping the excerpt its block is cut to. The queue is empty after it.
 func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	spec := createRawSpec(t, database, ":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	ask := settleQuestion(t, database, spec, "q1", "Ship it after CORE-2?")
+	var standing string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, created_at)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Ship it after CORE-2?', $1)
+		returning id::text
+	`, refsGrammarWritten).Scan(&standing); err != nil {
+		t.Fatalf("write an ask no block holds: %v", err)
+	}
 	comment := createRawComment(t, database, "Blocked on CORE-2, see dispatch://CORE-1/ask/"+ask[:8]+".")
 	message := createRawMessage(t, database, "See #q1.")
 
@@ -168,7 +171,17 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
+	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
+	// The ask q1 settles writes its question's edge as well: the spec's block index, as a build
+	// with no block index left it, holds no block q1 (refs.AskBlockHeld), and the spec's text does
+	// not write CORE-2, so the ask is the key's one source. The rule that read any block id as held
+	// left CORE-2 with no source at all here.
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
+	for _, ref := range refsFrom(t, database, "artifact", spec) {
+		if ref.ToKind == "issue" && ref.ToID == "CORE-2" {
+			t.Fatalf("the spec has an edge to CORE-2, which its text does not write")
+		}
+	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 	holder := holderOf(t, service, notes, "CORE-2")
 	var excerptVersion *int
@@ -185,11 +198,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	}
 }
 
-// A `#id` written before its question settles names nothing at its own write: the question block
-// has no ask yet, so the text is stored with no edge. The settlement is a write of the ask's row,
-// which owes that document's scope, and the drain re-reads every source whose text belongs to the
-// document, so the comment, the message and the document itself list under that question from then
-// on, with no edit of their text.
 func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -221,10 +229,6 @@ func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
 	assertRef(t, database, "artifact", spec, "ask", ask, refsGrammarWritten)
 }
 
-// A document the release before this one indexed is stored at its latest version with that
-// release's grammar, so its row of the queue is all it has: the drain owes it a block index, which
-// is the re-index of its whole text, and the batch that owns a document's index writes it on the
-// next tick, with the bare key its text writes and the excerpt the block holding it is cut to.
 func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

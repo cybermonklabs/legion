@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// pauseQueued is one row the pause clause's tests queue: the issue it is for, its payload, whether
-// a pause of its project holds it, and the claim the state names for it when it is held.
 type pauseQueued struct {
 	name    string
 	issue   string
@@ -25,17 +23,11 @@ type pauseQueued struct {
 	claim   claim.Token
 }
 
-// pauseQueue is a row of every kind a project's pause holds, each on an issue of its own so no
-// ordering rule or lane rule of one issue holds another's, beside the rows it does not hold: the
-// controller's notice, a suspend, a pause's own stop, and two rows of another project on the same
-// database.
 var pauseQueue = []pauseQueued{
 	{name: "a start", issue: "LEGION-301", held: true, claim: "legion-legion-legion-301-implementer",
 		payload: SuperviseRequest{Op: "start", Tree: "LEGION-301", Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}},
 	{name: "an architect's notice", issue: "LEGION-302", held: true,
 		payload: Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-320 is done"}},
-	{name: "a merge forward's ask", issue: "LEGION-303", held: true, claim: "legion-legion-legion-303-implementer",
-		payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}},
 	{name: "a hook's words", issue: "LEGION-304", held: true, claim: "legion-legion-legion-304-implementer",
 		payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}},
 	{name: "a role message", issue: "LEGION-305", held: true, claim: "legion-legion-legion-305-reviewer",
@@ -47,18 +39,11 @@ var pauseQueue = []pauseQueued{
 	{name: "a check's wake", issue: "LEGION-308", held: true, payload: CheckWakeDue{Look: 1, Reason: "the tester's own wake"}},
 	{name: "a check's look bound", issue: "LEGION-309", held: true, payload: CheckLook{Look: 1}},
 	{name: "a check's bound", issue: "LEGION-310", held: true, payload: CheckBound{}},
-	// A row that names its claim is for that claim, a keyed agent on another role's step among them,
-	// not for the claim of its role's own token.
-	{name: "a merge forward's hold to a keyed agent", issue: "LEGION-313", held: true, claim: "legion-legion-legion-313-implementer",
-		payload: MergeForwardMessage{Role: claim.RoleTester, Claim: "legion-legion-legion-313-implementer", Step: MergeForwardHold, Head: "c0de", Base: "main",
-			Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}},
 	{name: "a hook's words to a keyed agent", issue: "LEGION-314", held: true, claim: "legion-legion-legion-314-implementer",
 		payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleTester, Claim: "legion-legion-legion-314-implementer",
 			From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}},
 	{name: "an update ask to a keyed agent", issue: "LEGION-315", held: true, claim: "legion-legion-legion-315-implementer",
 		payload: UpdateAsk{Role: claim.RoleTester, Claim: "legion-legion-legion-315-implementer", Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "Push your work."}},
-	// The cap's prompt to the agent of the implementer's step, which the planner's claim works:
-	// the held row names the claim the prompt is published to, not the implementer's token.
 	{name: "the review round cap's prompt", issue: "LEGION-316", held: true, claim: "legion-legion-legion-316-planner",
 		payload: CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-316-planner", Body: "Agree on one list."}},
 	{name: "a message for a released agent", issue: "LEGION-317", held: true, claim: "legion-legion-legion-317-implementer",
@@ -74,14 +59,8 @@ var pauseQueue = []pauseQueued{
 		payload: SuperviseRequest{Op: "start", Tree: "INFRA-6", Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}},
 }
 
-// While LEGION is paused, no row of a kind its pause holds is listed by DueRows or claimed by
-// ClaimRow, and the refused claim leaves the row as it was: no lease, no attempt spent, its place
-// kept. The controller's notice, a suspend, the pause's own stop and every row of another project
-// on the same database are listed and claimed as before. PauseHeldRows lists exactly the held
-// rows with the claim each is for, the resume reads the same list in its own transaction and
-// marks each of those rows, and no other, with its pause (MarkPauseHeldRows), and once the pause
-// has ended every held row is listed and claimed again.
 func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
@@ -219,8 +198,6 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 		t.Fatalf("the resume ended pause %d and read %d held rows, want pause %d and the %d held rows", resumed.Pause.ID, len(released), pause.ID, len(want))
 	}
 
-	// The resume marked each row its pause held with that pause, and no other row, so a held row
-	// that runs after the resume names the pause that held it (OutboxRow.HeldByPause).
 	for i, queued := range pauseQueue {
 		var marked int64
 		if err := st.Pool().QueryRow(ctx, `select coalesce((select held_by_pause from outbox where id = $1), 0)`, ids[i]).Scan(&marked); err != nil {
@@ -231,7 +208,6 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 		}
 	}
 
-	// The rows the pause did not hold are under their leases now; the held ones are due again.
 	if got := due("LEGION"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("DueRows of LEGION after the resume = %v, want every row the pause held %v", got, want)
 	}
@@ -249,9 +225,8 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 	})
 }
 
-// PauseHeldRows and MarkPauseHeldRows read a row's named claim (`payload->>'claim'`) when set on
-// an update_ask or supervise start row, and fall back to the role's own token when absent.
 func TestPauseHeldRowsNamesAKeyedClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	st := migratedStore(t)

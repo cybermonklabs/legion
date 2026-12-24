@@ -26,7 +26,6 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 		mu.Unlock()
 		etag := fmt.Sprintf(`"%s %s"`, s.person, s.uri)
 		if s.ifNoneMatch == etag {
-			// No ETag on the 304: the reader keeps the one it confirmed.
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

@@ -16,7 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -94,10 +94,6 @@ func docMarkdown(doc *crdt.Doc) string {
 	return markdown
 }
 
-// A prune deletes the updates past its target, and the next append takes the number the first of
-// them had, with other content. The stamp names the row at the head, not only its number, so the
-// stamp after the prune and the append differs from the one before them, and the load shows the
-// new content under it.
 func TestAStampChangesWhenAPruneAndAnAppendRepeatAVersionNumber(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -131,9 +127,6 @@ func TestAStampChangesWhenAPruneAndAnAppendRepeatAVersionNumber(t *testing.T) {
 	}
 }
 
-// Compaction folds the rows at or below its fold point into that row, which it rewrites: when every
-// row is old the fold point is the head row, and the stamp moves while the version and the document
-// stay as they were; when the head row is young the fold point is below it, and the stamp stays.
 func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -173,10 +166,6 @@ func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 	}
 }
 
-// LoadDocument hands out the document the fold's read-back decoded, or, for a log of one update,
-// the update decoded once: the same document a load's state decodes into, for a log of many
-// updates (each pmdoc fixture rewritten into the next and back), a log of one, and a log whose
-// fold parks an update and a delete, which the loaded document parks again.
 // If this test fails because it is brittle, delete it.
 func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	t.Parallel()
@@ -265,10 +254,6 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	})
 }
 
-// A history whose updates merge past ygo's item cap does not decode: LoadDocument names it as the
-// one state a rebuild repairs (ErrDocumentUnloadable), and so does a read of it, not wrapped in
-// the unavailable service any failed room or store answers.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
@@ -794,15 +779,6 @@ func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (per
 	return s.VersionedStore.Load(ctx, room)
 }
 
-// The text an agent reads takes the server-owned attributes off each ask block, and reads each
-// ask block's answer from the store, on the tree of the read that served the text (TextWithAsks):
-// for a document no room holds, the tree the cold read folded, which the read cache keeps beside
-// its rendering for a document holding an ask block. So the first read of a stored state folds its
-// history once and loads it no other way, every later read of that state, with its blocks or
-// without, decodes nothing, and each read carries the answer in its asks. The cached read is the
-// document's text even where its stored history no longer decodes - an update below the head,
-// whose row the stamp does not name, replaced by bytes no load decodes - so the read serves the
-// text and its answer still, and fails no room.
 // If this test fails because it is brittle, delete it.
 func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T) {
 	t.Parallel()

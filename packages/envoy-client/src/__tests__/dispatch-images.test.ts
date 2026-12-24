@@ -239,6 +239,7 @@ describe("sending pictures", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a file that is no picture, a missing file and one over 25 MiB are each refused by path, with nothing sent", async () => {
     const server = dispatch();
     const notes = file("notes.png", [0x6e, 0x6f, 0x74, 0x65, 0x73]);
@@ -414,6 +415,7 @@ describe("sending pictures", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an upload Dispatch refuses fails the call naming its path, and nothing is posted", async () => {
     const server = dispatch((pathname, init) =>
       pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
@@ -436,6 +438,7 @@ describe("sending pictures", () => {
     ". Nothing was posted: check whether the picture was uploaded before you run the call again, " +
     "which uploads it again.";
 
+  // If this test fails because it is brittle, delete it.
   test("an upload that may have reached Dispatch is not said to have failed", async () => {
     let uploads = 0;
     const server = dispatch((pathname, init) => {
@@ -500,6 +503,7 @@ describe("sending pictures", () => {
     expect(server.posted).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an upload Dispatch answered 500, or that failed in transport, says once that it may have landed", async () => {
     const shot = file("failed.png", PNG);
     for (const [answer, got] of [

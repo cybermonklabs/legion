@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// workspaceReadAdminEnv carries TestWorkspaceReadAdminHelper's plan, and adminSignerEnv
-// TestAdminSignerHelper's socket and marker; each marks a helper child TestMain runs with no guard
-// of its own.
 const (
 	workspaceReadAdminEnv = "LEGION_WORKSPACE_READ_ADMIN"
 	adminSignerEnv        = "LEGION_ADMIN_SIGNER"
@@ -29,23 +26,11 @@ func init() {
 	helperChildVariables = append(helperChildVariables, workspaceReadAdminEnv, adminSignerEnv)
 }
 
-// workspaceReadAdminPlan is the read TestWorkspaceReadAdminHelper makes: the pod's cover, the
-// workspace it reads, and the signing program a role's configuration names.
 type workspaceReadAdminPlan struct {
 	Cover             RoleCover
 	Workspace, Signer string
 }
 
-// No program a role's configuration names, which the launcher's workspace read runs through jj,
-// reaches vwsd's admin socket in a virtual-mode pod. A role writes the workspace while the read
-// runs, so it can put back a legacy workspace configuration between the read's guard and jj's
-// start (workspaceread.go); here it names a signing program, which jj runs on its snapshot of the
-// changed working copy. The read is the production one (containWorkspaceRead, then readWith
-// through nestedReadStarter) in the microVM read's own namespaces, with real jj, and the role's
-// write is made at the Starter seam before the first jj starts. In a virtual-mode pod, whose cover
-// names vwsd's admin directory, the program finds no admin.sock. The control is the same read in a
-// pod with no vwsd, whose cover names none: the program reaches the socket, so the case sees a
-// reach where there is one.
 func TestAWorkspaceReadRunsNoProgramThatReachesTheAdminSocket(t *testing.T) {
 	requireRoleNamespaces(t)
 	for _, tc := range []struct {
@@ -118,9 +103,6 @@ func TestAWorkspaceReadRunsNoProgramThatReachesTheAdminSocket(t *testing.T) {
 	}
 }
 
-// TestWorkspaceReadAdminHelper is TestAWorkspaceReadRunsNoProgramThatReachesTheAdminSocket's
-// read, in the microVM read's own namespaces: the production containment and read, with the role's
-// write of a legacy workspace configuration made before the first jj starts.
 func TestWorkspaceReadAdminHelper(t *testing.T) {
 	body := os.Getenv(workspaceReadAdminEnv)
 	if body == "" {
@@ -157,8 +139,6 @@ func TestWorkspaceReadAdminHelper(t *testing.T) {
 	}
 }
 
-// TestAdminSignerHelper is the signing program the role's configuration names: it says what a
-// connect to vwsd's admin socket answered, and signs as the fixture's signer does.
 func TestAdminSignerHelper(t *testing.T) {
 	value := os.Getenv(adminSignerEnv)
 	if value == "" {

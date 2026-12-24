@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A copy's `#id` resolves to its source through its block node's copied_from tuple, which
-// settlement states (claimCopies), whatever the latest version's opening line holds: an upload
-// resets a typed block's server-owned attributes, so the version it writes can hold the copy with
-// no copied_from until the settlement after it writes the provenance back (keptAskState), and the
-// copy still resolves to its source meanwhile. A version the release before wrote, whose copy no
-// settlement of this build has claimed, resolves through its line instead
-// (refs' TestQuestionMapReadsTheLatestVersionsQuestionBlocks).
 // If this test fails because it is brittle, delete it.
 func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testing.T) {
 	t.Parallel()
@@ -64,11 +57,6 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	}
 }
 
-// The text routes' asks member reads each ask's answer off the ask's node, not its row (R3: every
-// read of an answer reads the node), as the Decisions read's entries do: while the row holds an
-// answer a process of the release before wrote into it alone, before the decisions step's catch-up
-// states it on the node, the text reads the ask open, as its node holds it, with no answerer; once
-// the node holds an answer, the text reads that one.
 // If this test fails because it is brittle, delete it.
 func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	t.Parallel()
@@ -103,10 +91,6 @@ func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	}
 }
 
-// The text routes' asks member decodes the values of each ask's node through the reader every read
-// of an answer shares (asks.NodeAnswer), so an answer_state outside open, answered and resolved
-// refuses the read as it refuses an ask read and drops the Decisions read's entry, where the text
-// once served the state it found.
 func TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

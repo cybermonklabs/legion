@@ -17,18 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// GET /api/v2/merge-bot/groups answers the groups the merge bot recorded for a repository on one
-// UTC day, oldest first: not the next day's, nor another repository's, and the repository is read
-// in lower case. To a caller who does not see the project of a member's issue, the member's rank
-// names nothing of that issue, and a left-out pull request of that project names no check and its
-// rank nothing of the issue. A land-mode group that waits for the ruleset's cutover answers waits
-// ruleset_not_cut_over, and a group that waits for nothing answers null. A day with no group
-// answers an empty list, a caller with no identity is refused 401 NO_IDENTITY before its query is
-// read, a day that is no date 400 INVALID_QUERY and a repo that is no owner/name 400
-// INVALID_REPOSITORY. A handler that reads the query before the identity, reads no day or another
-// day, changes this fixture's group order, keeps the repository's case, exposes the whole rank, or
-// drops or invents a group's wait fails its step. Each group answers its judgement; the store test
-// TestTemporalGroupReadsOrderByJudgementDespiteReversedClocks owns the judgement order.
 func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

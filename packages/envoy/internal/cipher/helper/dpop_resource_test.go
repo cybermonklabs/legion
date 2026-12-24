@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// resourceConfig is the rfc9449.StrategyConfig a resource server checks a proof with: the
-// algorithm the transport signs with, and a window a proof signed moments ago is inside.
 type resourceConfig struct{}
 
 func (resourceConfig) GetDPoPAllowedJWSAlgorithms(context.Context) []string {
@@ -29,8 +27,6 @@ func (resourceConfig) GetDPoPClockSkew(context.Context) time.Duration     { retu
 func (resourceConfig) GetDPoPProofLifespan(context.Context) time.Duration { return time.Minute }
 func (resourceConfig) GetDPoPNonceLifespan(context.Context) time.Duration { return time.Minute }
 
-// resourceStore is that check's rfc9449.Storage in memory: each accepted proof recorded as used
-// until it expires, keyed on jti and htu as DPoPReplayStorage requires, and the nonces minted.
 type resourceStore struct {
 	mu     sync.Mutex
 	used   map[string]time.Time
@@ -66,9 +62,6 @@ func (s *resourceStore) IsDPoPNonceValid(_ context.Context, nonce string) (bool,
 	return ok && exp.After(time.Now()), nil
 }
 
-// capturedRequests keeps the request the transport signed, so the proof on it is judged by the
-// server-side validator itself rather than by a second reading of RFC 9449 written here. Its
-// RoundTrip runs on the goroutine calling the client, so the field needs no lock.
 type capturedRequests struct {
 	last *http.Request
 }
@@ -83,11 +76,6 @@ func (c *capturedRequests) RoundTrip(r *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-// TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash: a request presenting an access
-// token under the DPoP scheme is a resource request, and the proof the transport signs for it
-// passes the library's own RFC 9449 Section 4.3 resource check, 'ath' included; one whose 'ath'
-// hashes another token does not; and a request presenting no token is still a token endpoint
-// request, whose proof carries no 'ath' and verifies as it did before.
 // If this test fails because it is brittle, delete it.
 func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.T) {
 	t.Parallel()

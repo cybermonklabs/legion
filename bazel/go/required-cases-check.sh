@@ -1,32 +1,6 @@
 #!/usr/bin/env bash
-# bazel/go/required-cases-check.sh
-#
-# The check (bazel/go/defs.bzl, `check`) a Go test runs after its tests pass to hold the cases a
-# declaration requires of it, taken over this run of the one target. A required_cases_check target
-# (bazel/go/required_cases.bzl) runs it with its name, its declaration and the variables it refuses.
-# The declaration is a JSON object that maps each target's label to its required cases: each must be
-# a testcase of the test.xml rules_go wrote for this run (XML_OUTPUT_FILE), spelt as rules_go spells
-# it (a subtest's spaces as underscores), with no failure, error or skip in it. So a required case
-# that was renamed, removed, skipped or failed fails the target.
-# A go_test with shards declares its cases once, under the first shard's label. Each shard
-# checks that all required parent tests still exist in the binary and that its own required
-# cases passed, even when a missing subtest would no longer appear in this shard's test.xml.
-# It refuses a run that a test-name filter narrowed (a -test.run or -test.skip among the test's
-# arguments, or TESTBRIDGE_TEST_ONLY, which --test_filter sets), and a run with a variable it
-# refuses (--refuse-env) set.
-#
-# Usage (the check target's call):
-#   required-cases-check.sh --name <name> --cases <declaration> [--refuse-env <variable>]... \
-#     -- <test log> <the arguments the test ran with>...
-# <name> begins each line it writes. TEST_TARGET, which Bazel sets, names the target.
-#
-# test.xml holds a case that passed or skipped only when rules_go's wrapper ran the test with
-# -test.v=test2json, which --config=ci asks for (.bazelrc: test:ci --test_env=GO_TEST_WRAP_TESTV=1).
-# Without it the proof cannot be judged: in CI (CI set) that fails the target; elsewhere the check
-# says so and passes, as the proof was judged in CI alone.
-#
-# Exit 0: every required case passed. 1: a refused run, or a required case missing, failed or
-# skipped. 2: it could not judge (no report, no TEST_TARGET, a target the declaration does not name).
+
+
 set -euo pipefail
 
 name=required-cases-check

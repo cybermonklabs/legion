@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,11 +47,6 @@ func excerptFreshnessOf(t *testing.T, database *store.Store, document string) *i
 	return &version
 }
 
-// Two builds serve one database during a release, and the build holding the reference-excerpts
-// lease cannot read a document holding an element only the newer build knows. It defers such a
-// document and leaves its mentions owed, for a build that reads it, and its batches move past
-// it: twenty-five such documents, more than one batch, sort before a document it reads, and that
-// document still gets its excerpt.
 func TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -94,10 +89,6 @@ func TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent(t *testing.
 	}
 }
 
-// A version a build that stores no excerpt wrote leaves its mentions' excerpts behind, and the
-// first pass each process runs marks them owed and cuts them again - both for a document with no
-// freshness row and for one whose freshness row is behind its latest version: two builds serve one
-// database during every release, and the build that stores none is the one the deploy replaces.
 func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -164,8 +155,6 @@ func (s unreadableDocumentStore) DocumentStamp(ctx context.Context, room string)
 	return s.VersionedStore.DocumentStamp(ctx, room)
 }
 
-// DocumentStamps reads the rooms in order, as PgVersioned.DocumentStamps answers them: the
-// stamps before the first unreadable room, and that room's injected failure.
 func (s unreadableDocumentStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
 	for index, room := range rooms {
 		if s.unreadable[room] {
@@ -325,10 +314,6 @@ func runRestingExcerpts(t *testing.T, database *store.Store, service *Service) <
 	return rested
 }
 
-// One document the reconciliation cannot read for any other reason than the two it records as no
-// block is deferred; the other nineteen of its batch still get their excerpts, and the batch
-// reports no error, so the document that sorts first never holds the rest back. The next batch
-// leaves it alone until its retry is due rather than reading it again.
 func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -361,9 +346,6 @@ func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *test
 	}
 }
 
-// A document the reconciliation reads but cannot record - here a trigger refuses its refs rows'
-// update - is deferred and stays owed; the others of its batch are recorded, the batch reports no
-// error, and the next batch does not try it again before its retry is due.
 func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -416,10 +398,6 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 	}
 }
 
-// A document that keeps failing is tried again when its retry falls due, each wait twice the one
-// before - not on every pass, which here may run every 50 ms - and the pass that defers it
-// returns that due time as the loop's one timer.
-//
 //nolint:paralleltest // it holds each retry to its 400 ms base doubled, no more than 20 ms early and a fifth plus a second late, and among the package's parallel tests the first retry came 4.42 s after the attempt (envoy-go-docs-finalizers job 137379091221).
 func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	database := storetest.Open(t)
@@ -449,9 +427,6 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	}
 }
 
-// Twenty documents that fail, sorting before a twenty-first, fill one batch; deferring them lets
-// the next batch reach the twenty-first at once, and none of the twenty is read again before its
-// retry is due.
 func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -477,11 +452,6 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	}
 }
 
-// A mention left owed while the reconciliation is idle wakes it through its notification on a
-// real pglisten.Hub, and its excerpt is stored within 3 seconds: one ClearExcerpts leaves, and
-// one an old-style direct update leaves, as the previous release's code and rebuild-refs write
-// them, with no call in Go to announce them.
-//
 //nolint:paralleltest // it holds the excerpt each owed mention leaves to being stored within 3 s of the wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job 137379091221).
 func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	database := storetest.Open(t)

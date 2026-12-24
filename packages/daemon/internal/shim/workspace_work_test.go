@@ -19,21 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// workIssue is the issue the workspace read's fixtures belong to: its branch on the remote is
-// legion/<workIssue>, which the pod's clone tracks.
 const workIssue = "INFRA-945"
 
-// The real shim reads an issue workspace with real jj. Legion's clone keeps unreachable commits,
-// so the read must distinguish locally made side heads from heads that a fetch left visible.
-// A local tag alone does not prove that origin holds its target: the pod can import a fetched
-// Git tag without jj recording the remote that supplied it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	useCommandBudget(t)
 	for _, fixture := range []struct {
-		name string
-		// make leaves the workspace in the fixture's state and answers the work commits the read
-		// must list, newest first, as revsets read once the shim has answered: a commit the read's
-		// own snapshot makes has no id before it.
+		name    string
 		make    func(f *workFixture) []string
 		changed bool
 	}{
@@ -73,9 +64,6 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			return []string{head}
 		}},
 		{name: "9 a commit a fetch made unreachable is no work", make: func(f *workFixture) []string {
-			// A second clone pushes a branch, the pod's clone fetches it, the second clone moves
-			// the branch off that commit, and the pod's clone fetches again: Legion's clones keep
-			// the commit the branch left, visible and with no bookmark.
 			other := filepath.Join(f.root, "other")
 			f.git(f.root, "clone", "--quiet", f.remote, other)
 			f.git(other, "checkout", "--quiet", "-b", "feature")
@@ -174,6 +162,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			listed := fixture.make(f)
 
@@ -201,11 +190,6 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	}
 }
 
-// GitHub squash-merges a pull request into a new commit on main and deletes its branch, so after a
-// role's fetch the pull request's final head H is on no branch of origin, while the pod's clone
-// keeps it visible under the working copy a role left on it. The daemon names H in the frame, and
-// the shim's read leaves it out: no work, where the read given no head counts H and the idle
-// release would keep the pod for ever.
 func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
 	useCommandBudget(t)
 	f := newWorkFixture(t)
@@ -235,20 +219,11 @@ func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
 	}
 }
 
-// The read the idle release makes counts a file a task's agent edited in its task's working copy
-// and no jj command has recorded yet: a task's working copy is another jj workspace of the issue's
-// clone, beside the issue's own (workspace.TaskDir), and jj counts its working copy
-// (working_copies()) only as its last snapshot left it, so the read snapshots each one first. A
-// first give of a slug and a later give of one alike. The clean read before the edit is the row's
-// own check that the task's working copy holds no work until the edit.
-//
-// The fault it catches is a release that deletes a pod whose task's working copy holds an edit no
-// remote has (its control: the read without the snapshot of each task's working copy, which reads
-// the edit as no work).
 func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
 	useCommandBudget(t)
 	for _, part := range []string{"read", "retry.2"} {
 		t.Run(part, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			name := strings.ToLower(workIssue) + "." + part
 			dir := filepath.Join(filepath.Dir(f.ws), name)
@@ -271,9 +246,6 @@ func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
 	}
 }
 
-// A workspace-work frame the shim cannot decode is refused, and one with no id to answer is
-// logged and answered nothing: the daemon is the frame's only sender, so Oh My Pi, which would
-// refuse it as an unknown command, never reads either.
 func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -295,14 +267,6 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 	}
 }
 
-// A read that fails answers its reason to the daemon on the connection it was asked on, however
-// much jj wrote to its standard error. The reason holds all of that error, which nothing else
-// bounds, so a jj that writes more than one line can hold would make an answer the writer
-// refuses: the shim would close the connection and send that line first again at each
-// reconnect, so the role's stream would stay down. The answer keeps the start of the reason,
-// which names the command, its exit and jj's first words, and says that the shim cut the rest
-// (ASVS v5.0.0-15.2.2). The connection then carries the next answer, and Oh My Pi reads nothing
-// of the read.
 func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.T) {
 	useCommandBudget(t)
 	bin := t.TempDir()
@@ -327,26 +291,11 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 	}
 }
 
-// jj reads the repository of the directory it runs in as well as the one -R names, and migrates
-// that repository's legacy configuration (.jj/repo/config.toml) into the config home, writing a
-// config-id in its place. The shim's own directory is a repository of its own (in a pod, the
-// role's workspace; on a devbox, a checkout), so every command of the read runs in the workspace
-// LEGION_WORKSPACE names (workspace.RunCommand's dir) and leaves the repository the shim runs in
-// as it was, byte for byte.
-//
-// The fault it catches is a command of the read started in the shim's own directory —
-// RunCommand without its cmd.Dir, or a runIn that hands it no directory — which turns the decoy's
-// config.toml into a link into the config home beside a new config-id. Its control, run once the
-// read is checked, is the read's first command run from the decoy, as that fault runs it: it must
-// change the decoy, since under a jj that migrated no legacy configuration this test could not
-// fail.
 func TestWorkspaceWorkLeavesTheRepositoryTheShimRunsInUntouched(t *testing.T) {
 	useCommandBudget(t)
 	f := newWorkFixture(t)
 	decoy := t.TempDir()
 	f.jj(decoy, fixturegit.JJInit(decoy, true)[1:]...)
-	// The decoy keeps its configuration as a jj before the per-repository config home did, the
-	// layout jj migrates on the first command that loads the repository.
 	if err := os.Remove(filepath.Join(decoy, ".jj", "repo", "config-id")); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -368,30 +317,14 @@ func TestWorkspaceWorkLeavesTheRepositoryTheShimRunsInUntouched(t *testing.T) {
 	}
 }
 
-// A git lock an interrupted git or jj left in the issue's clone fails the read on every write of
-// what it locks, and the role that reads the failure removes nothing: the launcher of the pod's
-// roles container sweeps such a lock once no process of the container holds it open and it is
-// more than 15 minutes old (internal/launcher's gitLockSweep). The read's refusal carries the
-// note workspace.StaleGitLockNote gives the lock — its path and how long ago it was last written,
-// what that sweep does and how long it takes, that the role runs the command again, and what
-// holds under tmux — whether jj's own git backend reported it (the index of the workspace's git
-// worktree, which jj rewrites as it snapshots a working copy that holds a change) or a git
-// command jj ran; and the lock stays, last written when it was planted.
-//
-// The fault it catches is a refusal that loses the note — workspace.RunCommand without the lines
-// that add StaleGitLockNote to a failure's report, or an answer cut to its reason's first line
-// where shimwire.CutAnswerError keeps the reason's end — and a read that removes or rewrites the
-// lock.
 func TestWorkspaceWorkNamesTheStaleGitLockItFailedOn(t *testing.T) {
 	useCommandBudget(t)
 	for _, tc := range []struct {
 		name string
-		// jj puts the jj the shim runs first on PATH, given the lock, or leaves PATH's own.
-		jj func(t *testing.T, lock string)
+		jj   func(t *testing.T, lock string)
 	}{
 		{"jj's own index write", func(*testing.T, string) {}},
 		{"a git jj ran", func(t *testing.T, lock string) {
-			// The fake prints git's report from a file beside it, so no path is quoted in shell.
 			bin := t.TempDir()
 			if err := os.WriteFile(filepath.Join(bin, "report"), []byte("fatal: Unable to create '"+lock+"': File exists.\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -404,7 +337,6 @@ func TestWorkspaceWorkNamesTheStaleGitLockItFailedOn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWorkFixture(t)
-			// A change the read's snapshot takes in, so jj rewrites the worktree's index.
 			f.write("README.md")
 			lock := filepath.Join(f.git(f.ws, "rev-parse", "--absolute-git-dir"), "index.lock")
 			if err := os.WriteFile(lock, nil, 0o644); err != nil {
@@ -434,20 +366,6 @@ func TestWorkspaceWorkNamesTheStaleGitLockItFailedOn(t *testing.T) {
 	}
 }
 
-// A read that fails answers its reason to the daemon on the connection it was asked on, however
-// much jj wrote to its standard error, and keeps both of the reason's ends. The answer goes out as
-// one line, and a reason longer than one line can hold would make an answer the writer refuses:
-// the shim would close the connection and send that line first again at each reconnect, so the
-// role's stream would stay down (ASVS v5.0.0-15.2.2). The answer keeps the reason's start, which
-// names the command, its exit and jj's first words, and its end, where workspace.RunCommand puts
-// the note on a stale git lock (workspace.StaleGitLockNote), which tells the role what to do, and
-// says how many bytes it cut between them, at most shimwire.MaxAnswerErrorBytes in all
-// (shimwire.CutAnswerError). The lock stays, and the connection carries the next answer.
-//
-// The fault it catches is a cut that keeps the reason's start alone (redact.Bytes, say, in place
-// of the redact.Ends that shimwire.CutAnswerError is), which drops the note and the mark; an
-// answer not cut at all, which the writer refuses, so no answer reaches the daemon; and a read
-// that removes or rewrites the lock.
 func TestAWorkspaceWorkFailureOverOneLineKeepsItsStartAndItsLockNote(t *testing.T) {
 	useCommandBudget(t)
 	ws := t.TempDir()
@@ -462,8 +380,6 @@ func TestAWorkspaceWorkFailureOverOneLineKeepsItsStartAndItsLockNote(t *testing.
 	if err := os.Chtimes(lock, written, written); err != nil {
 		t.Fatal(err)
 	}
-	// The fake jj writes jj's first words, twice what one line holds, and then git's report of
-	// the lock, which it reads from a file beside it, so no path is quoted in shell.
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "report"), []byte("fatal: Unable to create '"+lock+"': File exists.\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -499,16 +415,6 @@ func TestAWorkspaceWorkFailureOverOneLineKeepsItsStartAndItsLockNote(t *testing.
 	wantStaleGitLockNote(t, got.Error, kept, requested, answered)
 }
 
-// The request's budget (TimeoutMs) bounds the read: a jj that outlives it is ended, and the read
-// answers that its command timed out after that budget (workspace.RunCommand), naming the
-// command, rather than holding the answer until the jj gives up on its own. The budget runs on
-// the shim's clock, which the test spends once the jj and its child are both running
-// (shimRunningACommand): the deadline ends a running jj, not one still starting.
-//
-// The fault it catches is a read that does not take its budget from the request — an
-// openWorkspace handed any budget but TimeoutMs, or one bound on the wall clock rather than the
-// shim's (spendBudget then finds no deadline 200 ms from the fake's now) — and a RunCommand that
-// reports the stop its budget sent as a failure or a signal rather than a timeout.
 func TestWorkspaceWorkEndsAJJThatOutlivesTheRequestsBudget(t *testing.T) {
 	useCommandBudget(t)
 	request := shimwire.WorkspaceWork{ID: "read-5", Issue: workIssue, TimeoutMs: 200}
@@ -526,34 +432,18 @@ func TestWorkspaceWorkEndsAJJThatOutlivesTheRequestsBudget(t *testing.T) {
 	}
 }
 
-// The read runs in the workspace the shim's environment names in LEGION_WORKSPACE, which the
-// runtime sets on every role, with the jj of PATH, which the pane's or pod's own shell runs, since
-// no runtime pins a jj on a pane or a pod (openWorkspace). A shim whose environment names no
-// workspace refuses the read, naming LEGION_WORKSPACE; a PATH with no jj refuses it, naming jj and
-// the PATH it searched, never LEGION_JJ_PATH, which no runtime sets. Neither starts a jj, and
-// either refusal is the read's answer on the connection it was asked on.
-//
-// The fault it catches is a read that goes on without the one or the other: an openWorkspace
-// without its LEGION_WORKSPACE check starts the first row's jj, which records that it ran, with
-// -R naming no workspace; one that looks jj up anywhere but PATH (a variable, a fixed path)
-// answers anything but the second row's refusal; and a refusal that names neither the variable
-// nor the PATH searched, which leaves the role nothing to fix.
 func TestWorkspaceWorkRefusesWithNoWorkspaceOrNoJJOnPATH(t *testing.T) {
 	useCommandBudget(t)
 	for _, tc := range []struct {
 		name      string
-		workspace bool // whether the shim's environment names LEGION_WORKSPACE
-		jj        bool // whether PATH holds a jj
+		workspace bool
+		jj        bool
 		refusal   func(path string) string
 	}{
 		{name: "a shim with no LEGION_WORKSPACE", jj: true, refusal: func(string) string { return "LEGION_WORKSPACE is not set" }},
 		{name: "a PATH without jj", workspace: true, refusal: func(path string) string { return "jj is not on PATH (" + path + ")" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// PATH is one directory of the test's own: no other jj (the image's, a devbox's) can
-			// answer the lookup, and nothing the shim starts needs another directory (the fake OMP
-			// is os.Args[0]; the fake jj's interpreter is /bin/sh, and it runs no other program).
-			// The fake jj records each run beside itself.
 			bin := t.TempDir()
 			ran := filepath.Join(bin, "ran")
 			if tc.jj {
@@ -578,15 +468,6 @@ func TestWorkspaceWorkRefusesWithNoWorkspaceOrNoJJOnPATH(t *testing.T) {
 	}
 }
 
-// workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
-// pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
-// unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone, both in the directories workspace.Location gives the issue: the
-// read finds the working copy of each task beside the workspace from the workspace's name
-// (workspace.SnapshotTaskWorkingCopies, workspace.TaskDir), and the clone's Git directory from
-// the layout. Every command is real git or jj under
-// the fixture's isolated home, which the shim under test is given too (workspaceCommand,
-// docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
@@ -632,8 +513,6 @@ func newWorkFixture(t *testing.T) *workFixture {
 	f.git(seed, "remote", "add", "origin", f.remote)
 	f.git(seed, "push", "--quiet", "-u", "origin", "main")
 	f.git(seed, "push", "--quiet", "origin", "main:refs/heads/legion/"+workIssue)
-	// --no-local: a local clone hardlinks the whole object store, unreachable objects included,
-	// where a pod clones over the network and gets only what the remote's refs reach.
 	f.git(root, "clone", "--quiet", "--no-local", f.remote, f.clone)
 	f.jj(f.clone, fixturegit.JJInit(f.clone, true)[1:]...)
 	f.jj(f.clone, "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
@@ -642,17 +521,12 @@ func newWorkFixture(t *testing.T) *workFixture {
 	return f
 }
 
-// read is the real shim's answer to one workspace-work frame, given mergedHeads, with the shim's
-// environment naming the fixture's workspace (readWork).
 func (f *workFixture) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	f.t.Helper()
 	return readWork(f.t, f.home, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(f.t), MergedHeads: mergedHeads},
 		"LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
 }
 
-// sideHead leaves a changed working copy as a side head with no bookmark, beside a new working
-// copy on main, as a role does that runs `jj new <base>` over its own change, and answers the
-// side head's commit.
 func (f *workFixture) sideHead() string {
 	f.t.Helper()
 	f.write("side.txt")
@@ -661,8 +535,6 @@ func (f *workFixture) sideHead() string {
 	return head
 }
 
-// requireVisibleHead fails the test unless commit is a visible head of the clone: the read must
-// leave it out because of what it counts, not because jj hid it.
 func (f *workFixture) requireVisibleHead(commit, what string) {
 	f.t.Helper()
 	if got := f.jjRead("visible_heads() & " + commit); got != commit {
@@ -670,8 +542,6 @@ func (f *workFixture) requireVisibleHead(commit, what string) {
 	}
 }
 
-// commit is the one commit id revset names in the workspace, read without a snapshot, so it is
-// the state the shim's read left.
 func (f *workFixture) commit(revset string) string {
 	f.t.Helper()
 	id := f.jjRead(revset)
@@ -681,13 +551,11 @@ func (f *workFixture) commit(revset string) string {
 	return id
 }
 
-// jjRead is the commit ids revset names in the workspace, read without a snapshot.
 func (f *workFixture) jjRead(revset string) string {
 	f.t.Helper()
 	return f.jj(f.ws, "log", "-R", f.ws, "--ignore-working-copy", "-r", revset, "--no-graph", "-T", "commit_id")
 }
 
-// write writes a file of its own name into the workspace: a change in its working copy.
 func (f *workFixture) write(name string) {
 	f.t.Helper()
 	f.writeIn(f.ws, name)
@@ -700,8 +568,6 @@ func (f *workFixture) writeIn(dir, name string) {
 	}
 }
 
-// jj and git run one command in dir, the directory it reads its repository from, under the
-// fixture's home (workspaceCommand).
 func (f *workFixture) jj(dir string, args ...string) string {
 	f.t.Helper()
 	return jjRun(f.t, f.home, dir, args...)
@@ -712,10 +578,6 @@ func (f *workFixture) git(dir string, args ...string) string {
 	return jjGit(f.t, f.home, dir, args...)
 }
 
-// readWork is the real shim's answer to request, one workspace-work frame, asked over the daemon's
-// end of the worker stream, with the shim's environment home's isolated one and env. It also holds
-// that the connection carries the next answer, Oh My Pi's to a get_state, and that Oh My Pi read
-// nothing of the read.
 func readWork(t *testing.T, home string, request shimwire.WorkspaceWork, env ...string) shimwire.WorkspaceWorkResult {
 	t.Helper()
 	path := socketPath(t)
@@ -743,9 +605,6 @@ func readWork(t *testing.T, home string, request shimwire.WorkspaceWork, env ...
 	return got
 }
 
-// spendBudget checks the command's one armed deadline, d from the fake's now, then ends its
-// context on the fake. The caller first waits for the jj to be running, so startup cannot spend
-// the budget.
 func (c *fakeClock) spendBudget(t *testing.T, d time.Duration) {
 	t.Helper()
 	if armed := c.AwaitArmed(t, "the command's budget", 1); len(armed) != 1 || !armed[0].Equal(c.Now().Add(d)) {
@@ -756,14 +615,6 @@ func (c *fakeClock) spendBudget(t *testing.T, d time.Duration) {
 	c.Advance(d)
 }
 
-// wantStaleGitLockNote fails t unless report carries, whole, the note workspace.StaleGitLockNote
-// renders for the git lock report in it, and that note names kept, the planted lock, at some
-// whole second of its age between the request, requested, and its answer, answered: the read
-// renders the note when its failed command returns, so a slow command changes the age it names
-// with it. The note is rendered from report's own lock report, and the lock it names is held to
-// kept as a file, because jj names the lock by the path it reads, which may spell the planted
-// lock's path another way. A report that holds no lock report, or names a lock already gone,
-// renders no note and matches nothing.
 func wantStaleGitLockNote(t *testing.T, report string, kept os.FileInfo, requested, answered time.Time) {
 	t.Helper()
 	written := kept.ModTime()
@@ -783,7 +634,6 @@ func wantStaleGitLockNote(t *testing.T, report string, kept os.FileInfo, request
 		report, youngest, oldest)
 }
 
-// treeOf is every path under root with its content: a file's bytes, a symlink's target, or "dir".
 func treeOf(t *testing.T, root string) map[string]string {
 	t.Helper()
 	tree := map[string]string{}
@@ -814,8 +664,6 @@ func treeOf(t *testing.T, root string) map[string]string {
 	return tree
 }
 
-// treeChanges is each path that differs between two of treeOf's trees, sorted: removed, changed
-// or added.
 func treeChanges(before, after map[string]string) []string {
 	var changed []string
 	for rel, was := range before {

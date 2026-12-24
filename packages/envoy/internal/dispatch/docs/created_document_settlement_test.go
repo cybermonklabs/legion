@@ -100,15 +100,6 @@ func (f *createdDocuments) armed(room string) bool {
 	return armed
 }
 
-// A document CreateDocument creates owes no settlement if every block has a unique ID and its
-// tree has no ask block or check block carrying `ci_check` (seedOwesSettlement). Its commit
-// leaves no pending-settlement row or room record, and the first version holds the seeded
-// markdown. Nothing settles it afterwards, so no settlement takes its room: not settleOwedNow,
-// not a load of the room, not Shutdown. The same
-// create of a document holding an ask block still owes its settlement, which runs as before: the
-// row and the room's record stand after the commit, and settleOwedNow takes the room, opens the
-// ask and deletes the row. Red where the seed owes a settlement whatever its tree holds: the plain
-// document's create leaves the row, which settleOwedNow then settles, warming its room.
 func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -196,28 +187,6 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	}
 }
 
-// The decision that a created document owes no settlement covers its seed alone: the docs code
-// serves every document, and a later write that gives the tree what a settlement writes into owes
-// that settlement as any write does. Each case creates a document that owes none, then makes one
-// such write through a write path that changes an existing document on the server, as bob:
-//   - an ops edit inserting an ask block into a project document, using the edit route's
-//     sequence (ApplyOps, then SnapshotVersion);
-//   - an upload replacing an issue document's whole text (WriteDocumentText), which gives a
-//     check block that the seed wrote without `ci_check` a `ci_check`.
-//
-// The write's commit leaves the pending-settlement row and an unsettled record of the room, and
-// arms the room's settlement timer, as the commit of a write to a document no room holds does
-// (publishLiveWrite). Its answer says a settlement is owed (the batch applied; the upload owes
-// one), so the test schedules the settlement again, as each caller does. settleOwedNow then runs
-// that settlement in the timer's place: it takes the room once, deletes the row, and does what a
-// settlement of that block does. For the ask block it opens the ask, with the edit's writer as
-// its author. For the check it holds the check to the four rules: a result recorded against the
-// check after the upload read none, as a tester's result that commits beside the upload can be,
-// breaks the fourth rule, so the settlement deletes the check's `ci_check` in the live document
-// and in the version it writes, and appends one block.invalid that names the check. Red where
-// the create's decision outlives the seed: the write leaves no row, and settleOwedNow settles
-// nothing, so no ask opens and the check keeps its `ci_check`. Red too where the upload answers
-// that it owes no settlement, so its caller schedules none.
 func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

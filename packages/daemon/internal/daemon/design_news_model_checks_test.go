@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The checks of TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold (design_news_model_test.go):
-// what the model says the claim store credits each record with, read from the writes the store let
-// through, and the rules each record is held to after every step.
-
-// credits is what the copy carried credits rec, a record of row, with, by the model's rule: each
-// item to that record (record.DeliveryNewsItem.Agent) as a link, and each opening it says opened on
-// that record, by its number, counting only what was rendered for the run the issue stands in now
-// (design_news_current).
 func (m *newsModel) credits(row *newsModelRow, rec *newsModelRecord, carried []byte) ([]newsModelLink, map[int]bool) {
 	m.t.Helper()
 	var news record.DeliveryNews
@@ -45,9 +37,6 @@ func (m *newsModel) credits(row *newsModelRow, rec *newsModelRecord, carried []b
 	return links, opens
 }
 
-// standing is the credit row's claims hold on rec in the claim store as stored reads it
-// (storedClaims): the copy each confirmed delivery whose turn's result has not said it ran holds
-// (credits).
 func (m *newsModel) standing(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery) ([]newsModelLink, map[int]bool) {
 	m.t.Helper()
 	var links []newsModelLink
@@ -67,19 +56,10 @@ func (m *newsModel) standing(row *newsModelRow, rec *newsModelRecord, stored map
 	return links, opens
 }
 
-// owesOpening says whether rec owes the opening that stands, by the model's rule: no role message
-// told it, it never reached the record, no final credit's fold settled it, and no standing credit
-// (opens) carried it.
 func (m *newsModel) owesOpening(rec *newsModelRecord, opens map[int]bool) bool {
 	return !rec.told[rec.openSeq] && !rec.cleared[rec.openSeq] && !opens[rec.openSeq]
 }
 
-// drain reads every write of a delivery the claim store took since the last drain, in order. A
-// write whose copy is new is the acknowledgement of a prompt, and the copy is held to that prompt's
-// text (invariant 1). A write of a confirmed delivery whose turn's result said it ran folds its copy
-// into each record of the row its claim credits that the copy names (the claim store's
-// settleDesignNews): each credit of the run the issue stands in is final, and an opening it says
-// opened is settled where the record still holds that number (design_news_opening_told).
 func (m *newsModel) drain() {
 	m.t.Helper()
 	for _, w := range m.claims.drain() {
@@ -116,13 +96,6 @@ func (m *newsModel) drain() {
 	}
 }
 
-// endInherited ends each credit a record inherited that w, a write of the claim store, ends: the
-// write of its delivery whose turn ran, with the copy it confirmed, makes it final with the
-// delivery's own credit (the claim store's settleDesignNews), so it stays a part of the record's
-// start; and any other write of that claim that holds another confirmation or none, or the
-// delivery's retirement, gives it back with the delivery's credit, so the record's start falls back
-// to what is left (newsModelRecord.start). A write that keeps the confirmation and whose turn has not
-// run leaves it standing.
 func (m *newsModel) endInherited(w newsModelWrite) {
 	for _, row := range m.rows() {
 		for _, rec := range row.records {
@@ -136,7 +109,6 @@ func (m *newsModel) endInherited(w newsModelWrite) {
 				if credit.token != w.token {
 					return false
 				}
-				// The claim store holds an instant to the microsecond, and the machine's to the nanosecond.
 				confirmed := d != nil && !d.ConfirmedAt.IsZero() && d.ConfirmedAt.Sub(credit.confirmedAt).Abs() < time.Microsecond
 				switch {
 				case confirmed && !d.Ran:
@@ -159,12 +131,6 @@ func (m *newsModel) endInherited(w newsModelWrite) {
 	}
 }
 
-// truth is the version of the spec the model says rec's agent took of prompts in the run its issue
-// stands in: from the version the record started that run from (base), through every pair they
-// told, and, where closed says so, through every version since that changed only ask blocks,
-// which a holder knows without being told. It is what the record is held never to pass with the
-// prompts its agent was told (closed), and to reach with the prompts whose credit stands (not
-// closed).
 func (m *newsModel) truth(rec *newsModelRecord, prompts []*newsModelPrompt, closed bool) int {
 	var links []newsModelLink
 	for _, p := range prompts {
@@ -183,8 +149,6 @@ func (m *newsModel) truth(rec *newsModelRecord, prompts []*newsModelPrompt, clos
 	return took
 }
 
-// owes says whether rec's agent has not been told the opening that stands, by the role messages,
-// by its never reaching the record, or by any of prompts.
 func (m *newsModel) owes(rec *newsModelRecord, prompts []*newsModelPrompt) bool {
 	if rec.told[rec.openSeq] {
 		return false
@@ -197,17 +161,6 @@ func (m *newsModel) owes(rec *newsModelRecord, prompts []*newsModelPrompt) bool 
 	return true
 }
 
-// lagging says whether the claim store, as stored reads it (storedClaims), holds a's delivery
-// otherwise than its machine does: a failed write the machine still owes (claimWriteFailed), which
-// its next decision makes (repair). A restart does not end that. The booted machine reads the
-// stored delivery, so the two agree, yet what the stopped machine had decided of it in memory — a
-// provider error's take-back, say — was never written, and the booted machine's own first write of
-// it can fail too. So a store that lagged at a restart lags until the stored delivery is another
-// than it was then (behind). Only the reviewer's writes ever fail (newsModelStore.refusing), so a
-// store that holds another claim's delivery otherwise than its machine lost a write it answered as
-// made, and that fails the run. So does a lag of the reviewer's that starts with no refusal spent
-// since the last check (newsModel.spent): one that did not lag at that check (lagged) and stood
-// behind no restart. No write of its failed, so the store lost one it answered as made too.
 func (m *newsModel) lagging(a *newsModelAgent, stored map[claim.Token]*supervise.Delivery) bool {
 	m.t.Helper()
 	if a.machine == nil {
@@ -236,14 +189,6 @@ func (m *newsModel) lagging(a *newsModelAgent, stored map[claim.Token]*supervise
 	return true
 }
 
-// check reads every write the claim store took since the last check and holds each record, as
-// every reader reads it, to the model (checkRecord), counting the step ambiguous where a claim store
-// lags its machine. It reads the claim store and the told rows once, after the writes: nothing moves
-// them while it checks. A prompt whose turn runs while its claim holds another task, or none, was
-// given back: a newer task took its place, which ends its credit, and its turn's result, when it
-// comes, is another delivery's. Only the steps since the last check that make such a replacement
-// can have made it (replaced), and any other fails the run: a rule that keeps a running turn's task
-// in place (supervise's Machine.queue) is broken.
 func (m *newsModel) check() {
 	m.t.Helper()
 	m.drain()
@@ -286,13 +231,6 @@ func (m *newsModel) check() {
 	m.ran["checks"]++
 }
 
-// replaced says whether the steps since the last check can have put pending, the task a's claim
-// holds (nil for none), in the place of the task whose turn a's agent runs. Two things do. The
-// supersede step's newer task leaves the reviewer's claim holding that task, or none where the
-// retirement landed and the write of the task was refused. The start of a newer entry, which a
-// re-entry, a re-admission, a hand-over, the sweep or the starts step can run (entryStarts), leaves
-// the claim holding a task of an entry above the one whose turn runs, or none on the same refusal.
-// A task of news alone carries no entry, so it never takes that place.
 func (m *newsModel) replaced(a *newsModelAgent, pending *supervise.Delivery) bool {
 	if a == m.reviewer && m.superseding != "" && (pending == nil || pending.ID == m.superseding) {
 		return true
@@ -307,17 +245,6 @@ func (m *newsModel) replaced(a *newsModelAgent, pending *supervise.Delivery) boo
 	return pending == nil || pending.Entry > entry
 }
 
-// checkRecord holds rec, a record of row, as the record reads it (told), to the model, with the
-// claim store as stored reads it; lagging says the claim store lags the machine of a claim that
-// credits row.
-//
-// After a re-admission of the tree nothing says what the child's reviewer stood on, and the record
-// of its own that its promotion's entry wrote knows no version (readmit), until the reconcile reads
-// the review history: the version approved before the one that stands, which is the one below it
-// (newNewsModel). The model takes that as the run's start of the record at the reconcile that reads
-// it (settled), and holds the record to it from that step on. A record no entry wrote in the run,
-// and no write for an agent with no record of its own made, is not there, and is held to know no
-// version and owe no opening.
 func (m *newsModel) checkRecord(row *newsModelRow, rec *newsModelRecord, stored map[claim.Token]*supervise.Delivery, told record.DesignTold,
 	lagging bool) {
 	m.t.Helper()
@@ -355,13 +282,6 @@ func (m *newsModel) checkRecord(row *newsModelRow, rec *newsModelRecord, stored 
 	}
 }
 
-// settleFinals settles each prompt of row's claims whose turn's result came and whose final credit
-// the claim store has not landed (ranAt): once the store has landed it, or the prompt is of a run
-// that ended, there is nothing to wait for; while the store lags a machine, the write that makes it
-// final may still come; and once the store has caught up without it, a failed write of that claim
-// that the machine owed since that result lost it (lost). Only the reviewer's writes ever fail
-// (newsModelStore.refusing), so a credit of any other claim the store never made final, and one of
-// the reviewer's with no write failed since its result, fails the run.
 func (m *newsModel) settleFinals(row *newsModelRow, lagging bool) {
 	m.t.Helper()
 	for _, a := range row.agents {

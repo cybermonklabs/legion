@@ -2,11 +2,6 @@
 @import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
-/* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
-   tablet-width window below `md`. The Agents broadcast composer compacts under it (and further
-   under `short`, where two stacked rows of controls would still take half the height). The
-   height clause is what catches a phone in landscape. `short` is registered after
-   `narrow-or-short`, so its utilities win where both match. */
 @custom-variant narrow-or-short {
   @media (max-width: 767px), (max-height: 500px) {
     @slot;
@@ -19,48 +14,30 @@
   }
 }
 
-/* A control that cannot be pressed: `disabled`, or refused with `aria-disabled` so it stays in the
-   tab order and its reason reaches a keyboard (`components/RefusableButton.tsx`). The button
-   composites in `theme/classes.ts` paint both through this one state, so a hover written
-   `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
 @custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
 
-/* The touch floor's own condition, for utilities that must switch with it. */
 @custom-variant touch-floor {
   @media (width < 80rem) and (any-pointer: coarse) {
     @slot;
   }
 }
 
-/* The width a decision block's own header switches its layout at (`features/ask-body/AskHeader.tsx`,
-   `BlockAskHeader`), a width of the header's own row, which is its `@container`, and never the
-   viewport's. Named here once as a container size, so every class reads it by name
-   (`@max-ask-block-line:`) and `e2e/ask-header-rows.ts` reads this same value: from it a
-   read-only decision block's header is one line; below it, rows. The ask body's first line reads
-   the ask body's own width instead (`@container/ask-body`, `@max-[32rem]/ask-body`). */
 @theme {
   --container-ask-block-line: 36rem;
 }
 
-/* The end room of a scroller under the foot's floats (`hooks/useFootInset.ts` says what that is
-   and how a scroller takes it). Not inherited: a scroller holding no room of its own reads 0,
-   never the room of a scroller around it. */
 @property --foot-clearance {
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
 }
 
-/* A float's inset must not invalidate its descendants when an obstacle moves. */
 @property --foot-layer-inset {
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
 }
 
-/* The spacer at the end of the content of a scroller marked `after`. A pseudo-element inherits
-   from its own element, and a property registered as not inherited reaches it only by an explicit
-   `inherit`: without it the spacer reads the initial 0px, whatever room its scroller holds. */
 [data-foot-clearance="after"]::after {
   --foot-clearance: inherit;
   content: "";
@@ -69,7 +46,6 @@
   height: var(--foot-clearance);
 }
 
-/* Draw the document's colours before React mounts, in the scheme the OS selects. */
 :root {
   font-family: var(--font-sans);
   color: var(--color-root-ink);
@@ -89,56 +65,15 @@ a {
     border-color 150ms ease;
 }
 
-/* What a scroll brings into view on the new issue page stands below everything that stays at the
-   top of the screen above its rows (decision 113 of the parts). The page scrolls the document,
-   so the padding is on `html`. `--issue-identity-height` is the band the header publishes
-   (`identity-block.ts`): its identity block from 761 px up, and at 760 px and below the view row,
-   where the header scrolls away. `--issue-view-row-height` is the view row's own height while it
-   stays, at 760 px and below, and 0 px above (`slots/view-row.tsx`), so the row is counted on a
-   page that draws no header too. At 760 px and below, on a page with a header, both name the
-   same row, so the padding is the larger of the two rather than their sum: at every width, it is
-   the height of what stays. */
 html[data-issue-page-drawn] {
-  /* design-allow spacing: reserve the measured sticky issue-header height. */
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }
 
-/* A control inside the view row takes a top scroll margin of minus the row's height while the row
-   stays, so a focus that enters the row never scrolls the page (decision 113). The row stands
-   in the band the padding above keeps clear, so without it a focus there - Escape or a choice in
-   the view menu, the Outline sheet giving the focus back, Tab - scrolls the page up to bring
-   the control below the band, and the row, which stays, does not move. `[data-filter-row]` is
-   the row's own box (`identity-block.ts`'s `FILTER_ROW_ATTRIBUTE`), which only the new page
-   draws, so the rule needs no `:has()` scope; the Outline sheet is drawn in the body, outside
-   it. Its subject names the controls rather than every element: a universal subject under an
-   `html:has()` ancestor made each change of the page recalculate the style of the whole
-   document (decision 176). Where the row scrolls away, above 760 px, the height is 0 px and so
-   is the margin. */
 [data-filter-row] :is(a[href], button, input, select, textarea, [tabindex]) {
-  /* design-allow spacing: keep a pinned view-row control from scrolling under its own bar. */
   scroll-margin-top: calc(-1 * var(--issue-view-row-height, 0px));
 }
 
-/* Each control inside the header's identity block takes a top scroll margin of minus the whole
-   padding above, at every width, and at 760 px and below so does each control of the header, so a
-   focus that enters one while it is on the screen never scrolls the page. From
-   761 px up the block stays at the top of the screen and is the band the padding keeps clear, so
-   without the margin a focus there - Shift+Tab from the properties line under it, or Tab from one
-   control of the block to the next - scrolls the page up to bring the control below the band, and
-   the block, which stays, does not move. At 760 px and below (`identity-block.ts`'s
-   `HEADER_SCROLLS_QUERY`) the whole header scrolls away, and the view row sticks only once the
-   header is above the screen, so nothing that stays ever covers a header control: one lying in
-   the band at the top would scroll the page for nothing. From 761 px up the properties line,
-   outside the block, keeps no margin, so a focus on one of its controls that lies under the stuck
-   block still scrolls it out from under the block. `[data-identity-block]` is the block that
-   `features/issue-page/IssueHeader.tsx` draws, and only the new page draws it, so its rule needs
-   no scope; today's issue page draws `[data-issue-header]` too, so the header's rule names the
-   new page's outermost element, `[data-issue-page]`, as an ancestor, with no `:has()`. Their
-   subjects name the controls rather than every element, as the view row's rule above does: a
-   universal subject under an `html:has()` ancestor made each change of the page recalculate the
-   style of the whole document. */
 [data-identity-block] :is(a[href], button, input, select, textarea, [tabindex]) {
-  /* design-allow spacing: cancel the measured scroll inset for controls in the sticky identity. */
   scroll-margin-top: calc(
     -1 *
     max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
@@ -147,7 +82,6 @@ html[data-issue-page-drawn] {
 
 @media (max-width: 760px) {
   [data-issue-page] [data-issue-header] :is(a[href], button, input, select, textarea, [tabindex]) {
-    /* design-allow spacing: cancel the measured scroll inset for the rest of the phone header too. */
     scroll-margin-top: calc(
       -1 *
       max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
@@ -155,26 +89,13 @@ html[data-issue-page-drawn] {
   }
 }
 
-/* Compact layouts reserve vertical space for the fixed review sheet. Keep controls touch-sized
-   through tablet widths so the sheet remains directly operable. Below `xl`, as
-   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit. */
 @media (width < 80rem) {
   input,
   select,
   textarea {
-    /* design-allow type: 16 px is the compact form floor that prevents iOS input zoom. */
     font-size: 1rem;
   }
-  /* The new issue page's header draws its status and its title's editor in its own type at
-     every width, as the prototype does: the status at 12 px, sized to its value, so the header
-     at 390 px holds to eight lines and 250 px, nine lines and 280 px while an approval request
-     waits, and the title's editor at the heading's own size, which it must match so ending an
-     edit moves nothing. This file's rules are in no cascade layer and Tailwind's are, so
-     `revert-layer` gives back the size the control's own classes set. A menu or a dialog a
-     header control opens keeps the 1rem floor above, so a phone does not zoom into its fields.
-     The rule takes no `html:has()` scope, because under one each change of the page recalculated
-     the style of every control of the page (decision 176); its `[data-issue-page]` ancestor
-     keeps it to the new page. */
+
   [data-issue-page]
     [data-issue-header]
     :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
@@ -184,27 +105,14 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) {
   html {
-    /* design-allow spacing: reserve the compact review sheet's collapsed foot. */
     scroll-padding-bottom: 5rem;
   }
-  /* The padding keeps what a scroll brings into view clear of the review sheet at the foot of
-     the screen. The new issue page has no such sheet: its panel is Details, which opens over the
-     page (R14), so nothing covers the foot there, and a landing centred on
-     a passage is centred on the screen rather than 80 px above it. */
+
   html[data-issue-page-drawn] {
     scroll-padding-bottom: 0;
   }
 }
 
-/* The 44 px floor holds below `xl` (1280 px at a 16 px default font) only where a pointer of
-   the device is coarse: a phone,
-   a tablet, or a laptop with a touch screen beside its mouse. `any-pointer` reads every
-   pointer of the device, while `pointer` reads the primary one alone
-   (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone each control below
-   1280 px takes the size and the display its own classes give it, as at 1280 px. The exceptions
-   to the floor below - the new page's view row and header, a link inside a sentence, a row of
-   the new page, the Inbox's thread title, the new page's box - are keyed to the same condition,
-   since each only gives back what the floor took. */
 @media (width < 80rem) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
@@ -215,25 +123,11 @@ html[data-issue-page-drawn] {
     min-height: 44px;
   }
 
-  /* The new issue page's view row, `[data-filter-row]`, is one line of 35 px at every width
-     (the architect's ruling 5), so its controls take WCAG
-     2.2's 24 px target (2.5.8) rather than the floor above. A menu or a dialog the row opens
-     keeps the floor. Only the new page draws the row (`identity-block.ts`'s
-     `FILTER_ROW_ATTRIBUTE`), so the rule takes no `html:has()` scope: under one, each row the
-     page added recalculated the style of every button and link of the page (decision 176). */
   [data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *) {
     min-width: 24px;
     min-height: 24px;
   }
 
-  /* The new issue page's header, `[data-issue-header]`, draws its controls at the prototype's
-     size: each at least 24 by 24 px, or spaced so that a 24 px circle on it meets no other
-     target (WCAG 2.2's 2.5.8), because the header at 390 px is held to eight lines and 250 px,
-     nine lines and 280 px while an approval request waits. `revert-layer` takes the floor above
-     off and gives back the size the control's own classes set. A menu or a dialog a header
-     control opens keeps the 44 px floor. The rule takes no `html:has()` scope, because under one
-     each change of the page recalculated the style of every control of the page (decision 176);
-     its `[data-issue-page]` ancestor keeps it to the new page. */
   [data-issue-page]
     [data-issue-header]
     :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
@@ -247,27 +141,11 @@ html[data-issue-page-drawn] {
     align-items: center;
   }
 
-  /* An anchor inside a sentence keeps its line box: a 44px control box there is blank space in
-     the middle of a line. Vertical padding grows its hit box instead, at no layout cost,
-     because padding on an inline element does not move the line. Dispatch's own inline links
-     (`view`, a components line, a backlink) sit on their own row at 12px, where 6px is what
-     reaches the 24px of WCAG 2.5.8. Both 2.5.8 and 2.5.5 exempt a link inside a sentence in
-     any case.
-
-     A markdown link's padding is sized from its own line pitch, since a `.dispatch-markdown`
-     inherits its text size and line height from its call site. `1lh` is the link's computed
-     line height and `1.25em` reserves the height of Inter's text box (ascent plus
-     descent). Half the space left goes above and half below the link, without changing
-     the line pitch. At 16px on 24px lines this gives 2px of padding on each side of
-     the 20px text box, leaving 2px between the lower link and the text above it.
-     `calc()` clamps negative padding to zero on lines with no room to spare. */
   .prose a {
-    /* design-allow spacing: derive the link's extra hit area from its actual line pitch. */
     padding-block: calc((1lh - 1.25em) / 2);
   }
 
   .dispatch-inline-link {
-    /* design-allow spacing: add 6 px on each side of the 12 px inline label for a 24 px target. */
     padding-block: 6px;
   }
 
@@ -277,16 +155,6 @@ html[data-issue-page-drawn] {
   }
 }
 
-/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
-   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
-   `md:` query), and below `xl` (1280 px at a 16 px default font), where a pointer of the device
-   is coarse, the 44 px floor above, in the floor's own query, which is in no cascade layer and
-   so replaces the box's own layered rem height at every default font size, rather than adding a
-   minimum beside it. An ask header's
-   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
-   height and centres its words on it, so the kind, who asked, the time and the label share one
-   baseline beside the box whatever its height. A change to the box's classes or to the floor
-   changes this with them. */
 :root {
   --copy-box: 2.75rem;
 }
@@ -304,21 +172,12 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
-  /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
   [data-inbox-phone-bar] {
     position: relative;
-    /* design-allow layer: keep the bar above the neighboring checkbox's 1 px overlap. */
     z-index: 1;
   }
 }
 
-/* A row of the field list (`components/field-list.tsx`): a choice, Clear, Retry, a field row, a
-   held row. Its height is a floor, the design language's one control height by the primary
-   pointer - 28 px, and 36 px with a coarse one - with 4 px above and below its words, so a choice
-   whose words wrap grows to hold them rather than spill over the rows beside it. The rule takes
-   off the 44 px floor a button takes below 1280 px with a coarse pointer, and gives back the
-   display the row's own classes set (its grid or its flex row), where the floor's `inline-flex`
-   would lay its tracks out as a line of boxes: `revert-layer` rolls back to Tailwind's layer. */
 .field-control:not([hidden]) {
   display: revert-layer;
   min-height: 28px;
@@ -334,55 +193,15 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
-  /* With a finger a row's press square is at least 44 px tall, the row's own width, and takes no
-     room in the layout. It is drawn under every row (`z-index: -1`, in the stacking context of the
-     panel that holds the list, which `AnchoredPanel` draws fixed at a z-index of its own), so
-     where two rows meet a press lands on the row drawn there and never on the square of the one
-     beside it, and the square reaches past the list's first and last rows onto the panel's inset.
-     A row inside a sticky box - the Clear foot (`FieldClear`) - paints its square in that box's
-     own stacking context, where `z-index: -1` does not put it under the rows before it; so the
-     foot holds the square's full height in its own padding, 4 px above its button and 4 px under. */
-  .field-control:not([hidden])::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    /* design-allow spacing: grow the press square to 44 px around the row without moving it. */
-    inset-block: min(0px, calc(50% - 22px));
-    /* design-allow layer: keep the extended press square beneath neighboring rows. */
-    z-index: -1;
-  }
-
-  /* The list's search line (`FieldSearch`), the `label` of its text box: a press on the line is a
-     press on the box. Its square reaches up past the line's top to 44 px, onto the panel's inset,
-     and not down, where the first choice stands above the line's own square: the line sticks
-     over the choices (`z-10`), so a square reaching down would take the first choice's press. */
   .field-search::after {
     content: "";
     position: absolute;
     inset-inline: 0;
-    /* design-allow spacing: grow the 44 px press square toward the inset only, not the choices. */
     top: min(0px, calc(100% - 44px));
     bottom: 0;
   }
 }
 
-/* Below `xl` (1280 px at a 16 px default font) with a coarse pointer, the new issue page's fold
-   and inline controls in each row are exempt from the floor. A node's bullet is its fold
-   control, the prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
-   (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
-   circle on it meets no other target
-   (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
-   row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
-   links in its words stand in a line of text, keep its line box and take the 6 px of padding
-   above, which reaches 24 px at 12 px. An open question's option is such a control too and
-   takes none of the floor, but it is no part of a line of text: it lays out its dot and its
-   words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
-   the floor's `inline-flex` and `center` above, in no layer, would outrank, so it is given them
-   back here. `[data-node-row]` and `[data-node-words]` are drawn only by the new page
-   (`NodeRow.tsx`, `CutWords.tsx`), so the rules take no `html:has()` scope: under one, each row
-   the page added recalculated the style of every button and link of the page. A
-   link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
-   which a link outside a `.prose` text matches, as the scope did. */
 @media (width < 80rem) and (any-pointer: coarse) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
@@ -404,14 +223,6 @@ html[data-issue-page-drawn] {
   }
 }
 
-/* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
-   thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
-   (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
-   (WCAG 2.2's 2.5.8, an equivalent target), so the link takes none of the 44 px floor above and
-   line one keeps its words' 20 px: the first row's words start right under the page's one bar,
-   whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
-   `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
-   `a:not(.prose a):not(.dispatch-inline-link)`. */
 @media (max-width: 767px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
@@ -419,17 +230,6 @@ html[data-issue-page-drawn] {
   }
 }
 
-/* Each button of the new issue page's box, `[data-issue-composer]`, is at least WCAG 2.2's 24 px
-   target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
-   ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
-   which their own classes draw shorter (`pageComposerControl` only centres their words). Below
-   `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, that 24 px
-   replaces the 44 px floor on its buttons. Its line takes none of the floor: at rest it is one
-   line, its form at most 40 px tall, its line 26 px, the height its own classes give it. There
-   each button also takes back the display its own classes give it, which the floor's
-   `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
-   the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
-   reference picker's list, keep the floor, as every box's do. */
 html[data-issue-page-drawn]
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
@@ -461,14 +261,12 @@ html[data-issue-page-drawn]
   --blockquote-color: var(--color-editor-quote-ink);
 }
 
-/* A wide code block scrolls inside a node's words instead of widening its row. */
 [data-node-words] .dispatch-markdown pre {
   display: block;
   max-width: 100%;
   overflow-x: auto;
 }
 
-/* Draw the table as its own scroll box, sized to its columns unless the host is narrower. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) table {
   display: block;
   width: max-content;
@@ -479,7 +277,6 @@ html[data-issue-page-drawn]
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid var(--color-editor-quote-line);
-  /* design-allow spacing: keep the document table's six-pixel row inset. */
   padding: 0.375rem calc(var(--spacing) * 3);
   text-align: left;
   vertical-align: top;
@@ -498,25 +295,12 @@ html[data-issue-page-drawn]
   background-color: var(--color-editor-table-head-bg);
 }
 
-/* A column is never narrower than the widest one-line width of its cells, up to 24em, and is as
-   wide as that one line where the frame has room: automatic table layout gives a table's room
-   above its columns' narrowest widths to each column by how far its one-line width is above its
-   narrowest, so a column whose words fit on one line keeps that width, and only a column whose
-   words wrap grows past 24em. CSS has no width that is "the one-line width, up to 24em" and
-   leaves the column free to grow past it, so each cell's one-line width is read off the page
-   (`@legion/proof-editor`'s `cell-line-widths.ts`): on a body's cell as `--proof-cell-line`,
-   which its paragraph inherits, and in the editor as the `width` attribute of the `<svg>` in the
-   hidden box at the end of each cell, since nothing in the editor's DOM carries a style
-   attribute. A long word breaks inside its column rather than widen it. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
   margin: 0;
   min-width: max(1em, min(var(--proof-cell-line, 0px), 24em));
   overflow-wrap: anywhere;
 }
 
-/* The hidden box at the end of a cell that a cell's copies are read in: no height, out of sight
-   and out of reach of a press or a selection, and the containing block of each copy, so no copy
-   widens a scroll box while it is read. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line {
   display: block;
   position: relative;
@@ -527,15 +311,12 @@ html[data-issue-page-drawn]
   user-select: none;
 }
 
-/* The editor's one-line width: its box is as wide as this `<svg>` while the table is sized, up to
-   24em. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line > svg {
   display: block;
   height: 0;
   max-width: 24em;
 }
 
-/* A copy of a cell's block while it is read: its words on one line, whatever the cell's width. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown)
   :is(th, td)
   > .proof-cell-line
@@ -549,41 +330,17 @@ html[data-issue-page-drawn]
   margin: 0;
 }
 
-/* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
-   document at ~600px inside a column twice as wide; the column is the measure here. */
 .dispatch-doc .milkdown .editor {
-  /* design-allow size: a document needs an editing surface before it has any text. */
   min-height: 24rem;
   max-width: none;
 }
 
-/* A priority's description is drawn in the documents' editor (`PriorityDescription.tsx`), but it
-   is a short field of the priority and not a whole document, so it does not take a document's
-   24rem. The editor library's own `min-height` is unlayered, so a utility class on the
-   description cannot lower it; this rule (0,4,0) outranks the one above (0,3,0). */
 .dispatch-doc.dispatch-description .milkdown .editor {
-  /* design-allow size: a short priority description needs less editing space than a document. */
   min-height: 6rem;
 }
 
-/* A level of a document nested deeper than its column leaves room for stops indenting
-   (`nesting-room.css` in `@legion/proof-editor`, which gates the library's own list and quote
-   indents). The room is twenty zeros of the widest font a text block inside the level is drawn
-   in, the blocks of the levels it holds included, which the library's `nesting-room.ts` gives the
-   level as `--proof-nesting-room` where it is not twenty characters of the level's own font
-   (`20ch`). In a document a list item also takes Tailwind Typography's own indent (`prose`'s
-   `ul > li` and `ol > li`, `padding-inline-start: 0.375em`), so its text starts 1.875em past the
-   content of the level that holds it: the list's 1.5em (`.milkdown ul, .milkdown ol` in the
-   library's `lib.css`) and the item's 0.375em. This gate counts the item's indent too, and takes
-   it away with the list's where the item's text would have less than that room, so such an item
-   starts its text where the level that holds it starts its text. The item's percentages are of
-   its list's content box, whose width the gate does not change. Where the item has the room, both
-   values are the ones the item had without this rule. (0,3,2) outranks the library's gate
-   (0,2,2). */
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
-  /* design-allow spacing: release the editor list's indent when its text runs out of room. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
-  /* design-allow spacing: release Typography's list-item indent with the editor list's indent. */
   padding-left: clamp(
     0px,
     calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000),
@@ -591,29 +348,17 @@ html[data-issue-page-drawn]
   );
 }
 
-/* A decision block's frame takes its content in by its borders and padding (`border border-l-4
-   px-4`, `askBlockShell` in `features/doc/typed-block-drawing.ts`): 4px and 1rem at its left,
-   1rem and 1px at its right. Where the box that holds the frame leaves less than those and the
-   room of its text (`--proof-nesting-room`, as above), the frame steps back over its left border
-   and padding as the library's quote does, so its content starts where the content of the level
-   that holds it starts, and its accent lies over that level's own indent. It also gives up its
-   right padding and lets its 1px right border stand past the holder's edge, so its content takes
-   the holder's whole width, which the levels above leave at that room or more. The percentages
-   are of the holder's content box. The rule is unlayered, so it outranks the frame's utilities. */
 .dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
-  /* design-allow spacing: let a nested decision reclaim its left border and inset at the text limit. */
   margin-left: clamp(
     calc(-4px - 1rem),
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
-  /* design-allow spacing: let the nested decision's border extend past its holder by one pixel. */
   margin-right: clamp(
     -1px,
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
-  /* design-allow spacing: let the nested decision reclaim its right inset at the text limit. */
   padding-right: clamp(
     0px,
     calc(1rem + (100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
@@ -621,39 +366,22 @@ html[data-issue-page-drawn]
   );
 }
 
-/* A link preview (`@legion/proof-editor`'s link-previews.ts, a GitHub line link's snippet) is a
-   widget the editor places just after its paragraph, outside it, so a paragraph hidden through the
-   standard `hidden` attribute, an outline fold's `hidden="until-found"` among them, hides its
-   preview too, and the preview shows again once the paragraph does. */
 .milkdown [hidden] + [data-link-preview] {
   display: none;
 }
 
-/* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes
-   `h1` at 2em, so an issue specification that opens with a heading repeating the issue title
-   printed that title twice, the second time at nearly twice the size of the page title 40px
-   above it, and wrapped it over three lines on a phone before a reader met a sentence of the
-   document. The scale starts one step below the page title's own 22px and descends from
-   there, so the page's identity outranks its document's heading rather than tying with it. The
-   library's stylesheet is unlayered, so the override has to outrank `.milkdown h1` (0,1,1);
-   `.dispatch-doc .milkdown h1` (0,2,1) does. */
 .dispatch-doc .milkdown h1 {
   font-size: var(--text-xl);
-  /* design-allow type: preserve the document heading's pitch below the issue title. */
   line-height: 1.3;
 }
 
 .dispatch-doc .milkdown h2 {
-  /* design-allow type: preserve the intermediate size of the document's second-level headings. */
   font-size: 1.125rem;
-  /* design-allow type: retain the second-level heading pitch in editable document content. */
   line-height: 1.4;
 }
 
 .dispatch-doc .milkdown h3 {
-  /* design-allow type: the document's third-level heading stays smaller than its second. */
   font-size: 1rem;
-  /* design-allow type: retain the third-level heading pitch in editable document content. */
   line-height: 1.5;
 }
 
@@ -662,15 +390,6 @@ html[data-issue-page-drawn]
   box-shadow: inset 0 -2px 0 var(--color-doc-active-mark);
 }
 
-/* What an approval request changed since the last approved version, drawn over the rendered
-   document by editor decorations (`features/doc/change-marks.ts` names these four classes; a
-   host that writes classes into mark or block DOM makes ProseMirror read that DOM back as a
-   document edit, so they reach the page as decorations). A changed block is marked by a bar
-   beside it, which hides no word of its text; the words it gained are drawn as the change view's
-   `ins`, and as its `del`, struck through where it stood, both a block removed since the baseline
-   and a run of words a changed block lost, which stands inside that block's surviving text.
-   The words read the tokens of `theme/classes.ts`'s `diffAdded*` and `diffRemoved*`, and the bar
-   the green of its live dot (`--color-dot-success`). */
 .dispatch-doc .dispatch-change-block {
   box-shadow: inset 2px 0 0 var(--color-dot-success);
   padding-left: calc(var(--spacing) * 2);
@@ -688,8 +407,6 @@ html[data-issue-page-drawn]
   text-decoration: line-through;
 }
 
-/* Proof's mark decorations are document DOM. Class rules avoid Dark Reader rewriting inline
-   colours into ProseMirror-observed attribute mutations. */
 .dispatch-doc .mark-comment {
   background-color: color-mix(in oklab, var(--color-mark-comment) 30%, transparent);
   border-bottom: 2px solid var(--color-mark-comment);
@@ -716,15 +433,6 @@ html[data-issue-page-drawn]
   text-decoration: line-through;
 }
 
-/* A typed block's header is a label, not a dump. No stylesheet targeted it, so the block's
-   name and its attributes rendered as bare prose lines down the page (#1434/#1452, LEGION-67).
-   The name is the eyebrow role, a `kind` is a badge beside it, a `title` is the header's text,
-   and any remaining author-written attribute is a quiet inline pair. The rules apply in a
-   document and in a Markdown body (`.dispatch-markdown`: a comment, ask or message, where
-   `MarkdownBody` draws a typed block the same way). The scope outranks the unlayered library
-   typography in a document, the way the decision block's own rules below do, and in a body
-   the Typography rules, whose `.prose :where(…)` selectors carry one class to this scope's two.
-   Colours are tokens of the `@theme` block at the top of this file, so each follows the scheme. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-summary] {
   display: flex;
   flex-wrap: wrap;
@@ -735,12 +443,9 @@ html[data-issue-page-drawn]
 
 :is(.dispatch-doc, .dispatch-markdown)
   [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
-  /* design-allow size: the approved 17 px summary envelope includes the 16 px metadata line. */
   min-height: 17px;
 }
 
-/* The block's type, in sentence case at the scale's smallest size: `typed-block-drawing.ts`
-   writes the type's name in lower case with `_` as a space, so its first letter alone is raised. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name] {
   font-size: 12px;
   font-weight: 600;
@@ -749,29 +454,22 @@ html[data-issue-page-drawn]
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]::first-letter {
-  /* design-allow type: capitalize only the first letter of a lower-case block name. */
   text-transform: uppercase;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
-  /* design-allow radius: the block-kind badge is a pill, not a rounded control. */
   border-radius: 9999px;
   padding: 0 calc(var(--spacing) * 2);
   font-size: 12px;
   font-weight: 500;
-  /* design-allow type: retain the kind pill's 20 px vertical envelope beside the block title. */
   line-height: 1.25rem;
   background-color: var(--color-editor-code-bg);
   color: var(--color-block-badge-ink);
 }
 
-/* The block's own leading text, so it takes the primary-body role: 15px medium, the same as
-   an ask's question and the document's prose, rather than a size of its own. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-title] {
-  /* design-allow type: the block title matches the ask question beside it. */
   font-size: 15px;
   font-weight: 500;
-  /* design-allow type: match the ask question's wrap and pitch where a title spans lines. */
   line-height: 1.625;
   color: var(--color-root-ink);
 }
@@ -786,10 +484,6 @@ html[data-issue-page-drawn]
   color: var(--color-block-meta-ink);
 }
 
-/* A label and its value sit on one line, the value 0.5rem after the label's colon. Typography
-   spaces a `dt` and a `dd` as a definition list down the page, a top margin on the label and
-   a top margin and an indent on the value: each is taken back here, or the label drops below
-   its value and the value starts an indent away from it. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] dt {
   margin: 0;
   font-weight: 600;
@@ -804,20 +498,10 @@ html[data-issue-page-drawn]
   padding: 0;
 }
 
-/* The library paints a document's links in a blue of its own (`.milkdown a`,
-   `@legion/proof-editor`'s `lib.css`), which is 3.9:1 on the light document surface - under
-   WCAG AA's 4.5:1 for body text, and a serious finding of `e2e/accessibility.e2e.ts`. A
-   document's links take the app's own link blue instead, the pair `theme/classes.ts` registers
-   as AA on every surface and the one a comment's Markdown already uses below. The selector
-   outranks `.milkdown a` (0,1,1) and stays under the ask slots' rollback further down, so a
-   card the app draws inside a block keeps the colours its own utilities give it. */
 .dispatch-doc .milkdown a {
   color: var(--color-prose-link);
 }
 
-/* A node's words in the issue page's outline (part G, R1) stand flush in
-   their row: the first block of them takes no margin above it and the last none below. The
-   spacing between their blocks is set further down, beside `.dispatch-markdown`'s own rules. */
 [data-node-words] .dispatch-markdown > :first-child {
   margin-top: 0;
 }
@@ -826,28 +510,6 @@ html[data-issue-page-drawn]
   margin-bottom: 0;
 }
 
-/* A block of the new issue page that takes typing says so: a row of the outline marked
-   `[data-editable]`, whose node takes typing (`useNodeEditing.ts`'s `nodeEditable`), and the box a
-   row's editor scrolls in, of the cue's one class, `dispatch-edit-cue` (`StagedDocument.tsx`'s
-   `EditorBox`), while the document in it takes typing, its article (`ProofDocument.tsx`'s
-   `.dispatch-doc`) marked `data-read-only="false"`. Under a pointer that hovers it draws the text
-   cursor and the page's faint pane behind it - for a row, behind its card, where its focus is
-   drawn too - and while the editor in it holds the focus, a 1 px rule in the page's ink, the rule
-   the page's own boxes for words draw while they hold the caret (`theme/classes.ts`'s `pageField`
-   and `pageComposer`). Both colours are the palette's, so each follows the scheme. The rule is an
-   outline 1 px inside the box, not a border: it takes no room, so the box keeps the height the row
-   holds it to and its words their width; no ancestor's overflow cuts it; and an outline is painted
-   over the box's content, where an inset shadow is painted under it and a code block scrolled to
-   the box's edge would cover it. Only a pointer that hovers draws the hover's part: a tap on a
-   touch screen would leave the tint on the row it touched. A node that takes no typing - a result,
-   an ask, a comment, a message, any block of a closed issue - carries no mark and draws neither,
-   and neither does the box of a document the editor admits read-only: a closed issue's, or one
-   this build's schema is out of date for. The box's `:has()` is cheap: its subject is the one
-   editor box the page draws, not `html`, so a change of what it matches recalculates the style of
-   that box and what it holds alone, where an `html:has()` ancestor recalculated the whole
-   document's; what it looks for, one class and one attribute of the article, changes only as the
-   issue closes or the document's admission does; and `:has(:focus)` matches only while a
-   descendant (the editor) holds the focus, not when the box itself takes it via `tabIndex={-1}`. */
 @media (hover: hover) {
   [data-issue-page] [data-node-row][data-editable]:hover,
   [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
@@ -861,14 +523,10 @@ html[data-issue-page-drawn]
 }
 
 [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
-  /* design-allow focus: the edit cue identifies the writable outline region, not a control. */
   outline: 1px solid var(--color-page-ink);
   outline-offset: -1px;
 }
 
-/* A control inside a block that takes typing keeps the cursor it had, since it takes none: the
-   text cursor above would reach it by inheritance. The rule is in the base layer, under
-   Tailwind's utilities, so a control's own cursor class (`cursor-pointer`) still wins. */
 @layer base {
   [data-issue-page]
     :is(
@@ -880,14 +538,6 @@ html[data-issue-page-drawn]
   }
 }
 
-/* A decision block is a card inside prose. Its first/last child would otherwise carry the
-   prose paragraph margins into the card (a 20px gap under a 12px header). The repeated attribute
-   selector lifts these rules to (0,5,0): a decision inside a reply drawn in another decision's
-   footer thread is also matched by the footer's `prose-sm` rules below — `[data-dispatch-ask-footer]
-   .dispatch-markdown :is(p, ul, ol, blockquote, pre)` (0,4,1) and `[data-dispatch-ask-footer] li
-   .dispatch-markdown :is(ul, ol)` (0,4,2) — and these must outrank both so the nested card's
-   question and source list sit flush too. They touch only a hole's own first/last child, so a
-   reply's own paragraphs and lists keep the footer's spacing. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   > [data-proof-block-content][data-proof-block-content]
@@ -902,19 +552,6 @@ html[data-issue-page-drawn]
   margin-bottom: 0;
 }
 
-/* The block's header and footer slots hold the app's own ask card (`features/doc/AskBlockCard.tsx`
-   hosts `AskCard` there), which sets its type with utilities. `@legion/proof-editor`'s stylesheet
-   is unlayered, so its element typography (`.milkdown h1-h3 / p / ul, ol / li / code / pre /
-   blockquote / a / hr`, written for the document's content) reaches the slots and outranks every
-   layered utility there — Tailwind's `space-y-*` is a `margin-block-end` on each child, which
-   `.milkdown li { margin-bottom }` would beat. Importing the library into a cascade layer is not an
-   option here: the editor root carries `prose` (a utilities-layer rule), and layering the library
-   below utilities would restyle every document. So, inside the slots only, the declarations the
-   library makes on those elements are rolled back with `revert-layer`: the cascade falls through to
-   the layered author styles (preflight, the card's utilities, `prose`), exactly as in the Inbox,
-   and the card's own spacing and type survive intact. The selector must outrank `.milkdown x`
-   (0,1,1) for the rollback to be the cascaded value; the property list is the union of what
-   those library rules set. */
 .dispatch-doc
   .proof-typed-block-ask
   :is([data-dispatch-ask-header], [data-dispatch-ask-footer])
@@ -934,16 +571,6 @@ html[data-issue-page-drawn]
   text-decoration: revert-layer;
 }
 
-/* The card's rows render a decision's options, so the source `- Option: description` list would
-   show every option twice. The list is the only place a human edits the options, so it appears
-   only on the block the caret is inside (`askBlockEditingPlugin` in `features/doc/ask-block.ts`
-   marks it `data-dispatch-ask-editing`) — click into the question to reveal it — and never where
-   nothing can be edited (a read-only render) or once the decision is no longer open. In a body
-   the list folds only where the app mounts the card's rows (`useRenderedMarkdown` sets
-   `data-dispatch-ask-options`), and it never shows, since nothing there is edited. The child
-   combinators keep an outer decision's rules to its own list, off the list of a typed block nested
-   inside it; a decision inside a reply or answer note its card renders is matched by these rules
-   itself, through that reply's or note's own `.dispatch-markdown` body. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask[data-dispatch-ask-options="rows"]
   > [data-proof-block-content]
@@ -961,22 +588,10 @@ html[data-issue-page-drawn]
   display: block;
 }
 
-/* A rewritten decision whose card shows the agent's original wording (`AskBody`, the badge or
-   `w`): the card draws that wording in place of the document's text, so the content hole hides
-   while the card marks the frame `data-ask-original`. The document still holds the rewrite. */
 .proof-typed-block-ask[data-ask-original] > [data-proof-block-content] {
   display: none;
 }
 
-/* A malformed decision shows its source list, the only place its options show. A blank item in
-   that list (`-` alone: an empty item, an empty paragraph, or the editor's trailing break) is no
-   option, so it shows no bullet where nothing is edited: in a body (`.dispatch-markdown`, a reply
-   under a document's decision included) and in a read-only document. In an editable document the
-   blank item is where the caret is, the option a human is typing (Enter after the question, then
-   `- `), so it shows there and the typed text lands in it. The child combinators keep an outer
-   decision's rule to its own list, off the list of a typed block nested inside it; a decision
-   inside a reply or answer note its card renders is matched by the rule itself, through that
-   reply's or note's own `.dispatch-markdown` body. */
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
   .proof-typed-block-ask[data-dispatch-ask-malformed="true"]
   > [data-proof-block-content]
@@ -985,32 +600,10 @@ html[data-issue-page-drawn]
   display: none;
 }
 
-/* While a margin sheet is expanded, the editor's selection bar stands on the sheet's top edge
-   rather than anywhere over it. The bar is `position: fixed` (`@legion/proof-editor`'s lib.css,
-   `z-index: 190`): beside the selection, or docked at the foot of a touch screen. Either place
-   can be the sheet's, which holds the foot and up to 85dvh of the screen - and today's issue
-   header, tall at a phone's width, pushes the document down, so a selection in it sits low. The
-   bar then took the taps meant for the sheet's own controls (`e2e/phone.e2e.ts`'s trap rows,
-   `e2e/margin-composer-hold.e2e.ts`). Hiding it is not the answer: a reader does select document
-   text while the review panel is open, and the bar's Comment is how that selection reaches the
-   margin's view (`e2e/deep-links.e2e.ts`). So while the panel is open the bar is docked, in the
-   one place that is neither over the sheet nor off the screen: 12 px above the sheet's top edge,
-   by the height the sheet publishes (`--margin-sheet-height`,
-   `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
-   foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
-   `!important` beats the inline `top` and `left` the library writes beside a selection; the
-   docked styling is the library's own, for the bar that is already docked.
-
-   The sheet says it is expanded on the document element (`data-margin-sheet-expanded`,
-   `MarginSheet.tsx`), and the rule takes no `:has()` search for it: under
-   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page adds
-   would have the browser search the whole document for the sheet again, below 80rem, which on
-   the largest issue's Conversation would cost seconds of style recalculation. */
 @media (width < 80rem) {
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
-    /* design-allow spacing: dock the toolbar above the measured review sheet, not the viewport foot. */
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
@@ -1019,28 +612,11 @@ html[data-issue-page-drawn]
   }
 }
 
-/* `ProofDocument.tsx` (`setSearchHighlights`) registers `dispatch-search` ranges inside
-   `.dispatch-doc`. Firefox does not inherit `::highlight()` styles from `:root` or an ancestor
-   element, so the rule matches each element inside `.dispatch-doc` itself. It is scoped under
-   `.dispatch-doc` rather than written bare (`::highlight(...)`, which is `*::highlight(...)`), so
-   no element outside `.dispatch-doc` matches a universal selector and recalculates its style for
-   it (`e2e/issue-page-d.e2e.ts`, "adding one row to a page of many rows"). */
 .dispatch-doc ::highlight(dispatch-search) {
   background-color: var(--color-search-highlight);
   color: var(--color-root-ink);
 }
 
-/* MarkdownBody (features/refs/MarkdownBody.tsx) renders every Markdown-bearing field - ask
-   questions and answers, options, comments, replies, and messages - through Tailwind
-   Typography's `prose`. Its fixed palette, fixed font size, and page-scale heading sizes
-   are built for a full document, not a card's own text (or, for the `inline` variant, a
-   `text-xs` metadata line like a resolution reason), so `.dispatch-markdown` overrides
-   body/heading/bold/quote/lead/caption text and font size to inherit from the surrounding
-   element and caps headings to a bold version of that inherited size. Every other colour of
-   `prose` reads its `--color-prose-*` token, whose dark value the dark scheme's `:root` sets, so
-   the text follows the scheme with no `prose-invert`: links keep the app's link blue (sky-700,
-   sky-400 in dark) rather than prose's own near-black default. The rule is in no cascade layer,
-   so it outranks `prose`'s own values, which are in Tailwind's. */
 .dispatch-markdown {
   font-size: inherit;
   line-height: inherit;
@@ -1064,15 +640,12 @@ html[data-issue-page-drawn]
   --tw-prose-td-borders: var(--color-prose-td-borders);
 }
 
-/* Read-only surfaces need token colours even when no editor stylesheet has loaded. */
 .dispatch-markdown .proof-code-token {
-  /* design-allow outside: the syntax highlighter supplies the per-language token's dark ink. */
   color: var(--code-dark);
 }
-/* Only compact code uses a light surface. Every pre keeps its existing dark palette. */
+
 @media (prefers-color-scheme: light) {
   .dispatch-markdown code[data-language]:not(:where(pre code)) .proof-code-token {
-    /* design-allow outside: the syntax highlighter supplies the matching compact light ink. */
     color: var(--code-light);
   }
 }
@@ -1085,41 +658,27 @@ html[data-issue-page-drawn]
   font-weight: 600;
 }
 
-/* A node's words in the issue page's outline (part G, R1, the prototype's
-   `.body`): they take the row's 15 px on 24 px lines, and its paragraphs, lists, quotes and code
-   stand 6 px apart and a heading 6 px under what precedes it, rather than at the spacing
-   `prose` gives a whole document. */
 [data-node-words] .dispatch-markdown :where(p, ul, ol, pre, blockquote, table) {
-  /* design-allow spacing: keep the issue outline's compact inter-paragraph gap. */
   margin: 0 0 6px;
 }
 
 [data-node-words] .dispatch-markdown :where(ul, ol) {
-  /* design-allow spacing: align the list text with the approved outline's bullet column. */
   padding-left: 22px;
 }
 
 [data-node-words] .dispatch-markdown :where(li) {
-  /* design-allow spacing: keep the issue outline's list rows closer than its paragraphs. */
   margin: 0 0 2px;
 }
 
 [data-node-words] .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
-  /* design-allow spacing: the outline groups its heading with the text below it. */
   margin: 6px 0 2px;
   line-height: inherit;
 }
 
-/* A link in a node's words is the words' own ink, underlined in the bullets' grey 3 px under the
-   text (the prototype's `.body a`), never the app's link blue: the underline says it is a link,
-   and the page's colours are its palette's (part G's R4, ruling 5). */
 [data-node-words] .dispatch-markdown {
   --tw-prose-links: currentColor;
 }
 
-/* A link in the words the new page's Dashboard draws (`issue-page/slots/view-dashboard.tsx`'s
-   `data-dashboard`) is the words' own ink too (dispatch://INFRA-3940 R13); today's page marks no
-   Dashboard so, and its links keep the app's link blue. */
 [data-dashboard] .dispatch-markdown {
   --tw-prose-links: currentColor;
 }
@@ -1130,9 +689,6 @@ html[data-issue-page-drawn]
   text-underline-offset: 3px;
 }
 
-/* A block or a document a node's words cite is a chip in place, named as a tie's chip is
-   (`row-references.ts`'s `rowReferenceWords`, part G's R4): 12 px, in the row's muted grey, as the chips at the
-   end of the words are drawn. */
 [data-node-words] a[data-row-chip] {
   font-size: 12px;
   font-weight: 500;
@@ -1140,9 +696,6 @@ html[data-issue-page-drawn]
   overflow-wrap: anywhere;
 }
 
-/* A picture in a node's words is 84 px tall, cut from its top, at least 110 px wide, with its
-   caption on its foot, as the prototype's `.thumb` draws one; a press opens it whole
-   (`DispatchPicture`'s lightbox). The caption is the one its reference carries (part G's R4). */
 [data-node-words] [data-dispatch-picture]:has(img) {
   position: relative;
   display: inline-block;
@@ -1156,10 +709,8 @@ html[data-issue-page-drawn]
 [data-node-words] [data-dispatch-picture] img {
   display: block;
   width: auto;
-  /* design-allow size: keep the approved thumbnail width that can fit a caption. */
   min-width: 110px;
   max-width: 100%;
-  /* design-allow size: preserve the approved thumbnail crop and outline row height. */
   height: 84px;
   object-fit: cover;
   object-position: top center;
@@ -1173,7 +724,6 @@ html[data-issue-page-drawn]
   inset-inline: 0;
   bottom: 0;
   overflow: hidden;
-  /* design-allow spacing: keep the caption inset inside the fixed thumbnail crop. */
   padding: 2px 6px;
   font-size: 12px;
   line-height: 16px;
@@ -1184,9 +734,6 @@ html[data-issue-page-drawn]
   border-top: 1px solid var(--color-page-line);
 }
 
-/* A node's ties stand at the end of its words, on their line (the prototype's `.trail` inside
-   its `.body`, ruling 5): the words' own box, and the last paragraph of a drawn text, flow
-   inline, so the trail follows the last word (`NodeRow.tsx`). */
 [data-node-words]:has(> [data-node-trail]) > [data-author-text],
 [data-node-words]:has(> [data-node-trail]) > [data-author-text] > .dispatch-markdown,
 [data-node-words]:has(> [data-node-trail])
@@ -1196,34 +743,21 @@ html[data-issue-page-drawn]
   display: inline;
 }
 
-/* A `MarkdownPreview` sits inside a control (a link, a search option, a card's toggle), so its
-   links are inert spans (`data-markdown-link`) rather than nested `<a>`s; they keep Typography's
-   own `a` look unless the surrounding control is the only action. */
 .dispatch-markdown [data-markdown-link]:not([data-link-look="text"]) {
   color: var(--tw-prose-links);
   font-weight: 500;
   text-decoration: underline;
 }
 
-/* A reference whose target Dispatch answered does not exist is its writer's words with no link
-   (`RefLink`'s `unlinkMissingReference`), so it reads as the text around it, not as Typography's
-   `a`. */
 .dispatch-markdown [data-dispatch-missing] {
   color: inherit;
   font-weight: inherit;
   text-decoration: none;
 }
 
-/* A body's drawn Mermaid diagram (features/refs/mermaid-diagrams.ts). The SVG's inline style reads
-   `--bg:var(--bg-color);--fg:var(--text-color)`, and custom properties inherit into the preview's
-   shadow root, so these give it the values documents use: no fill behind it, and the card's own
-   text colour, which follows dark mode. They sit on the figure, never on `.dispatch-markdown`,
-   which also sits inside documents (the ask block's footer), where the editor's own values rule.
-   The preview scrolls sideways when the diagram is wider than the body. */
 .dispatch-mermaid {
   --bg-color: transparent;
   --text-color: currentColor;
-  /* design-allow spacing: separate a diagram from prose at the caller's text size. */
   margin-block: 1em;
   margin-inline: 0;
 }
@@ -1236,30 +770,6 @@ html[data-issue-page-drawn]
   cursor: pointer;
 }
 
-/* A task item in a `MarkdownBody` (`- [x] done`) shows the disabled checkbox
-   `features/refs/task-checkboxes.ts` draws in place of its bullet; a plain item in the same list
-   keeps its bullet. The box is sized in `em` of the surrounding text (`font-size: inherit` undoes
-   the 1rem the compact layouts above give every `input`), centred on the first line of the item,
-   and pulled back by its negative start margin into the space the bullet stood in. With its end
-   margin the item's words then start where a plain item's do: `prose-sm` indents an item's text
-   2em, its `ul`/`ol` padding plus its `li` padding, and the ask footer's rules below keep that
-   sum. No ask-footer twin is needed: the footer's `li` rule sets only margin and padding, and its
-   `ul` list-style-type reaches the item by inheritance, which the item's own `list-style`
-   overrides. The box is read-only, so it takes no pointer events: a click on it lands on the list
-   item beneath, as a click on the item's text does (in a margin thread it selects the card), and
-   never toggles it.
-   The box is drawn here (`appearance: none`) rather than by the browser, which paints a disabled
-   native box pale grey, its tick hard to see on a light card. It stays a native disabled
-   checkbox (role, checked state, no tab stop); only its look changes. An unticked box is an empty
-   outline in a muted mix of the text colour; a ticked one is filled in the app's link blue
-   (`--tw-prose-links`, so it follows the scheme as the links do: sky-700 in light, sky-400 in
-   dark) with the tick cut out of the fill by a mask. The tick is a hole showing the card behind
-   the box, so it contrasts with the fill in either scheme with no colour of its own (the mask's
-   SVG paints only mask alpha). It is a mask, not a pseudo-element, since Firefox draws none on an
-   `input`; `opacity: 1` keeps any engine from dimming the disabled box.
-   Under forced colors (Windows High Contrast) the browser forces the fill to the system
-   background, which would leave a ticked box looking like an unticked one, so there the system
-   draws the box (`appearance: auto`, no mask). */
 .dispatch-markdown li[data-item-type="task"] {
   list-style: none;
 }
@@ -1269,12 +779,10 @@ html[data-issue-page-drawn]
   background-color: transparent;
   block-size: 0.9375em;
   border: 1px solid color-mix(in srgb, currentColor 55%, transparent);
-  /* design-allow radius: this inline check mark scales with the surrounding text. */
   border-radius: 0.1875em;
   font-size: inherit;
   inline-size: 0.9375em;
   margin-block: 0;
-  /* design-allow spacing: replace the bullet without moving the first line of task text. */
   margin-inline: -1.375em 0.4375em;
   opacity: 1;
   pointer-events: none;
@@ -1299,18 +807,6 @@ html[data-issue-page-drawn]
   }
 }
 
-/* The block's slots are `not-prose` (`AskBlockView`): the editor root is `prose`, and the card
-   hosted in the slots must not be typeset as document text. Tailwind Typography cannot re-enter
-   `prose` inside `not-prose`, so a `MarkdownBody` in the footer (a reply, the answer note, an
-   Other answer, a previous question) would render with preflight's bare defaults. These are the
-   `prose-sm` essentials it loses, at `prose-sm`'s values, scoped to the block's footer. Body text
-   takes the surrounding colour as it does in the Inbox: there `--tw-prose-body: inherit` has no
-   ancestor value to inherit, so `prose`'s `color` falls back to the parent's; here the editor
-   root's `prose` supplies one (gray-700), so the colour is inherited explicitly. The rest of the
-   palette comes from the `--tw-prose-*` variables `.dispatch-markdown` sets on the element from
-   the `--color-prose-*` tokens, which follow the scheme. A card inside a Markdown body has
-   `not-prose` slots too, so the footer's `MarkdownBody` (an option's description, a reply)
-   loses `prose-sm` the same way there. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
@@ -1323,7 +819,6 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
-  /* design-allow spacing: match prose-sm paragraph gaps in the card's not-prose slot. */
   margin-block: 1.1428571em;
 }
 
@@ -1332,19 +827,15 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(ul, ol) {
-  /* design-allow spacing: match prose-sm list indentation inside the card's not-prose slot. */
   padding-inline-start: 1.5714286em;
 }
 
-/* `prose-sm` tightens a list nested in a list; a reply's body sits inside the thread's `<ul>`,
-   so a list in a reply is spaced this way in the Inbox. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
   li
   .dispatch-markdown
   :is(ul, ol) {
-  /* design-allow spacing: match prose-sm spacing for a list nested within a list. */
   margin-block: 0.5714286em;
 }
 
@@ -1372,9 +863,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   li {
-  /* design-allow spacing: match prose-sm's list-item gaps inside the card footer. */
   margin-block: 0.2857143em;
-  /* design-allow spacing: combine with the list indent to align plain items and task text. */
   padding-inline-start: 0.4285714em;
 }
 
@@ -1425,7 +914,6 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   code {
-  /* design-allow type: match prose-sm inline code at the size of the surrounding text. */
   font-size: 0.8571429em;
 }
 
@@ -1435,17 +923,12 @@ html[data-issue-page-drawn]
   .dispatch-markdown
   pre {
   background-color: var(--tw-prose-pre-bg);
-  /* design-allow radius: match prose-sm code panels outside the card's not-prose slot. */
   border-radius: 0.25rem;
   color: var(--tw-prose-pre-code);
-  /* design-allow type: match prose-sm code at the size of the surrounding text. */
   font-size: 0.8571429em;
-  /* design-allow type: match prose-sm code's line pitch in the card's not-prose slot. */
   line-height: 1.6666667;
-  /* design-allow spacing: match prose-sm code-block margins relative to the code face. */
   margin-block: 1.6666667em;
   overflow-x: auto;
-  /* design-allow spacing: match prose-sm code-block padding relative to the code face. */
   padding: 0.6666667em 1em;
 }
 
@@ -1469,9 +952,7 @@ html[data-issue-page-drawn]
   border-inline-start: 0.25rem solid var(--tw-prose-quote-borders);
   font-style: italic;
   font-weight: 500;
-  /* design-allow spacing: match prose-sm quote margins where the card opts out of Typography. */
   margin-block: 1.3333333em;
-  /* design-allow spacing: match prose-sm quote indentation at the size of its text. */
   padding-inline-start: 1.1111111em;
   quotes: "\201C" "\201D" "\2018" "\2019";
 }
@@ -1494,14 +975,6 @@ html[data-issue-page-drawn]
   content: close-quote;
 }
 
-/* Tailwind Typography's default `code` styling wraps every inline code span in a literal
-   backtick via `code::before`/`code::after { content: "\`" }` - visible (and reported as a
-   bug) in both `.dispatch-markdown` (MarkdownBody, above) and `.dispatch-doc` (the live Proof
-   editor, which mounts its content with the library's own `prose` class): a rendered
-   `` `code` `` span shows the surrounding backtick characters twice over, once from the
-   Markdown source already being parsed into a real `<code>` element and once from this pseudo
-   content. Both surfaces already give inline code its own font/background via the library's or
-   Typography's `code` styling, so only the pseudo-content needs suppressing. */
 .dispatch-markdown code::before,
 .dispatch-markdown code::after,
 .dispatch-doc code::before,

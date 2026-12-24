@@ -26,8 +26,6 @@ import sys
 # Tags no BUILD.bazel declares, so that Gazelle keeps their files out of every target, each with
 # the directories whose files may need it.
 UNDECLARED = {
-    # The program that writes the bus tests' fixtures by hand (bazel/test-inventory.sh says why).
-    "capture": ("packages/envoy/internal/bus",),
     # Builds of agent-secrets that tests run beside :cipher; their own go_binary targets set the
     # tags (packages/envoy/cmd/cipher/BUILD.bazel). cipher_test_backoff's binary also reaches the
     # tagged testhooks.go of googleidentity and cipherclient through its dependencies, whose

@@ -22,5 +22,6 @@ go_test(
     size = "small",
     srcs = ["main_test.go"],
     embed = [":merge-groups_lib"],
+    tools = ["git"],
     deps = ["//packages/envoy/internal/dispatch/mergebot/cleangroups"],
 )

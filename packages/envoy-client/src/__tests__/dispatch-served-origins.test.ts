@@ -133,6 +133,7 @@ describe("served and former address links in resolveOwnerArguments (R10)", () =>
 
 describe("dispatch read over HTTP with served and former address links (R10)", () => {
   for (const configured of [CANONICAL, SERVED]) {
+    // If this test fails because it is brittle, delete it.
     test(`reads an issue from served and former links and refuses another origin when configured with ${configured}`, async () => {
       const requested: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {

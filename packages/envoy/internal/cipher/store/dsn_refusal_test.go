@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// Open refuses a BROKER_DATABASE_URL whose password leaves part of itself past its user part, by
-// the setting alone and before anything connects, and names every other failure to parse or reach
-// the database without the password. cipherd logs what Open returns, and Open printed pgx's text:
-// a password `madeuphead@zqtail0123` as a lookup of `zqtail0123@db.invalid`, one
-// `48213579/zqtail0123` inside pgx's quote of the URL, and a keyword DSN pgx cannot parse in that
-// same quote. Each DSN is built from parts, so no source line holds a URL with userinfo.
 func TestOpenPrintsNoPartOfTheDatabasePassword(t *testing.T) {
 	at := "@"
 	for name, row := range map[string]struct{ dsn, want string }{

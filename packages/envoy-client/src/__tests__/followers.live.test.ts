@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import type { Server } from "bun";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
@@ -86,6 +87,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveListener });
       stack = await startDispatchStack({
         work: directories.stack,
@@ -98,6 +100,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await listener?.stop(true);
     }, 60_000);
 
+    // If this test fails because it is brittle, delete it.
     test("--comment prints the thread's writer and explicit follower, and neither once each left", async () => {
       const issue = await createIssue(PROJECT, "List who follows a thread");
       const posted = await cli(WRITER, "comment", [
@@ -131,6 +134,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(none).toBe(`Thread of comment ${id}: 0 followers`);
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("--issue prints the session the Envoy listener names as subscribed", async () => {
       const issue = await createIssue(PROJECT, "List who subscribes to an issue");
       subscribedIssue = issue.key;

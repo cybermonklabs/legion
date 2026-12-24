@@ -2,29 +2,14 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import {
   collectClassTokens,
-  type FunctionBranches,
   missingBuiltClasses,
   missingBuiltColorTokens,
   readBuiltStyles,
   sourceTokenNames,
 } from "@legion/design/checks";
 
-import * as classes from "./classes";
+import { DISPATCH_CLASS_MODULES } from "./class-strings";
 import { readAppStyles } from "./read-app-styles";
-import * as shellClasses from "./shell-classes";
-
-// Both strings are visible to Tailwind, but walking the exports cannot call the function.
-export const SHELL_CLASS_FUNCTION_BRANCHES: FunctionBranches = {
-  inputClasses: [
-    ["true", shellClasses.inputClasses(true)],
-    ["false", shellClasses.inputClasses(false)],
-  ],
-};
-
-export const DISPATCH_CLASS_MODULES = [
-  [classes],
-  [shellClasses, SHELL_CLASS_FUNCTION_BRANCHES],
-] as const;
 
 if (import.meta.main) {
   const { css, hrefs } = readBuiltStyles(

@@ -26,47 +26,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testGhChildEnv names, to this package's test binary run as `legion` (TestMain), environment
-// pairs to hand gh on top of the allowlist runGh builds its environment from (ghChildEnviron), one
-// NAME=value a line: the capture proxy and the CA it signs with. The allowlist keeps a caller's
-// proxy but no trust store, so the CA reaches gh only this way (testGhChildEnviron).
 const testGhChildEnv = "LEGION_TEST_GH_CHILD_ENV"
 
-// capturedRequest is one request a real gh or git sent to GitHub through the capture proxy: the
-// owner of the repository it targets, read from its path or its GraphQL variables ("" for a
-// request naming none), and the credential it carried.
 type capturedRequest struct {
 	host, path, owner, auth string
 }
 
-// capturedConnect is one CONNECT a proxy was sent: the host and port the tunnel is to, and any
-// credential the request itself carried (Authorization or Proxy-Authorization).
 type capturedConnect struct {
 	host, auth string
 }
 
-// captureProxy is an HTTPS proxy that answers CONNECT for any host with a certificate of its own
-// CA, so a real gh or git told HTTPS_PROXY and that CA sends it every request it means for GitHub,
-// which it records and refuses (401 to an unauthenticated git request, so git asks its credential
-// helper, 403 or 404 otherwise). Nothing reaches GitHub.
-//
-// It answers one request of each command rather than refusing it: the leak guard `legion gh`
-// runs before gh reads the destination repository's visibility first, through a gh of its own,
-// and a visibility it cannot read refuses the call. That read is the first repository read a
-// command makes, so the first `GET /repos/<owner>/<name>` after each take is answered with a
-// visibility and every later one is refused as before — the command's own read of the same path
-// included, which is what keeps each case's exit status what it was.
 type captureProxy struct {
 	url, caFile string
 	mu          sync.Mutex
 	requests    []capturedRequest
 	connects    []capturedConnect
-	// visibility is whether the next repository read is the guard's, to be answered.
-	visibility bool
-	// answers are the bodies a row has the proxy answer with, by `<METHOD> <path>` for a REST
-	// request and `graphql <operation>` for a GraphQL one (answer), so a command reaches the git
-	// it runs after them.
-	answers map[string]string
+	visibility  bool
+	answers     map[string]string
 
 	relayAnswers  map[string][]ghRelayReply
 	relayRequests []ghRelayCapturedRequest
@@ -76,12 +52,8 @@ var capturedRESTOwner = regexp.MustCompile(`^/repos/([^/]+)/`)
 var capturedGitOwner = regexp.MustCompile(`^/([^/]+)/[^/]+/info/refs$`)
 var capturedRepository = regexp.MustCompile(`^/repos/[^/]+/[^/]+$`)
 
-// capturedOperation finds a GraphQL request's operation in its JSON body, where the query's text
-// is escaped, so `\tquery Name(` has no word boundary before `query`.
 var capturedOperation = regexp.MustCompile(`(?:query|mutation)\s+([A-Za-z_]\w*)\s*[({]`)
 
-// answer has the proxy answer the request key names (captureProxy's answers) with body, until
-// clearAnswers.
 func (p *captureProxy) answer(key, body string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -91,7 +63,6 @@ func (p *captureProxy) answer(key, body string) {
 	p.answers[key] = body
 }
 
-// clearAnswers drops every answer a row set.
 func (p *captureProxy) clearAnswers() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -144,8 +115,6 @@ func startCaptureProxy(t *testing.T) *captureProxy {
 	}
 
 	inner := &chanListener{conns: make(chan net.Conn), done: make(chan struct{})}
-	// A request's headers have what is left of the test binary's deadline less 30 s to arrive: a gh
-	// or git a loaded machine makes slow to write them is still answered.
 	server := &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: testwait.Bounded(t, 1<<60, 30*time.Second)}
 	go func() { _ = server.Serve(inner) }()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -190,10 +159,6 @@ func startCaptureProxy(t *testing.T) *captureProxy {
 	return p
 }
 
-// serve records every request, whatever its host, and refuses it. The test runs gh with its
-// telemetry off, so a request for any host but GitHub's API and git host is one the wrapper let
-// through to a host it never means. A discussion's category list is answered with one category,
-// General, so `gh discussion create` reaches its editor (its body's prompt) as it would at GitHub.
 func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	request := capturedRequest{host: r.Host, path: r.URL.Path, auth: r.Header.Get("Authorization")}
@@ -219,7 +184,6 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 			capturedRequest: request, method: r.Method, uri: r.URL.RequestURI(), headers: r.Header.Clone(), body: string(body),
 		})
 	}
-	// The guard's visibility read, answered once per command (captureProxy's doc).
 	guardsRead := p.visibility && r.Method == http.MethodGet && r.Host == "api.github.com" && capturedRepository.MatchString(r.URL.Path)
 	if guardsRead {
 		p.visibility = false
@@ -261,9 +225,6 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// take is every request recorded since the last take. It arms the answer to the next command's
-// visibility read, since a take is where one command's requests end and the next command's
-// begin.
 func (p *captureProxy) take() []capturedRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -273,7 +234,6 @@ func (p *captureProxy) take() []capturedRequest {
 	return requests
 }
 
-// takeConnects is every CONNECT the proxy was sent since the last takeConnects.
 func (p *captureProxy) takeConnects() []capturedConnect {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -282,9 +242,6 @@ func (p *captureProxy) takeConnects() []capturedConnect {
 	return connects
 }
 
-// tunnelProxy is a plain forwarding proxy, the shape of one a deployment reaches GitHub through:
-// it records each CONNECT and passes it, and every byte after it, to upstream, here the capture
-// proxy standing in for GitHub, recording the bytes the client sent through the tunnel.
 type tunnelProxy struct {
 	url      string
 	mu       sync.Mutex
@@ -312,8 +269,6 @@ func startTunnelProxy(t *testing.T, upstream string) *tunnelProxy {
 	return p
 }
 
-// relay reads conn's CONNECT, records it, sends it on to upstream and then copies both ways,
-// recording what conn sent.
 func (p *tunnelProxy) relay(conn net.Conn, upstream string) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
@@ -356,7 +311,6 @@ func (p *tunnelProxy) relay(conn net.Conn, upstream string) {
 	<-done
 }
 
-// take is every CONNECT the proxy was sent and every byte relayed through it since the last take.
 func (p *tunnelProxy) take() ([]capturedConnect, []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -366,8 +320,6 @@ func (p *tunnelProxy) take() ([]capturedConnect, []byte) {
 	return connects, relayed
 }
 
-// chanListener is a net.Listener over the TLS connections the proxy hands it, so an http.Server
-// serves each decrypted tunnel.
 type chanListener struct {
 	conns chan net.Conn
 	done  chan struct{}
@@ -390,7 +342,6 @@ func (l *chanListener) Close() error {
 
 func (l *chanListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 
-// bufferedConn is a connection whose first bytes the proxy's CONNECT reader already buffered.
 type bufferedConn struct {
 	net.Conn
 	reader *bufio.Reader

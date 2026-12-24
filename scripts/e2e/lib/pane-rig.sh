@@ -194,13 +194,16 @@ pane_rig_build() {
   if [ -n "$pane_rig_legion" ]; then
     [ -x "$pane_rig_legion" ] || fail "pane_rig_legion is $pane_rig_legion, which is no executable"
     legion=$pane_rig_legion
-    note "the caller built $legion and named it to this run; this check builds nothing"
+    [ -x "$(dirname "$legion")/legiond" ] || fail "no executable legiond beside pane_rig_legion $legion"
+    note "the caller built $legion and the legiond beside it and named them to this run; this check builds nothing"
   else
     legion=$work/bin/legion
     go -C "$root/packages/daemon" build -o "$legion" ./cmd/legion ||
       fail "packages/daemon/cmd/legion did not build"
+    go -C "$root/packages/daemon" build -o "$work/bin/legiond" ./cmd/legiond ||
+      fail "packages/daemon/cmd/legiond did not build"
   fi
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$legion" | sed 's/^/   /'
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$legion" "$(dirname "$legion")/legiond" | sed 's/^/   /'
   pass
 }
 
@@ -472,8 +475,7 @@ state_dir: $state_dir
 operator_token_file: $work/operator-token
 nats_urls:
   - $nats_url
-# The wake pacing off: this run's waits are bounded, and at the default of 8 wakes a minute every
-# wake after the first would spend those waits queueing for its turn.
+# Keep wake pacing off so a start does not wait for a pacing turn.
 worker_wakes_per_minute: 0
 probe_interval_seconds: 5
 # The stub registers no session, and a claim whose agent has not registered by the deadline is

@@ -34,7 +34,6 @@ function readPaneEnv(file: string): Map<string, string> {
   } catch {
     fail("cannot read the pane environment");
   }
-  // launch_rpc exports each line literally, in order. Values may contain '=' or shell syntax.
   const env = new Map<string, string>();
   for (const line of text.split("\n")) {
     const at = line.indexOf("=");
@@ -50,7 +49,6 @@ function readRegularFile(file: string, role: string): string | undefined {
     const named = statSync(file, { throwIfNoEntry: false });
     if (!named) return;
     if (!named.isFile()) fail(`${role} is not a regular file`);
-    // If the file is replaced with a FIFO after stat, open must still not block.
     const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       if (!fstatSync(fd).isFile()) fail(`${role} is not a regular file`);
@@ -81,7 +79,6 @@ function checkDotenv(file: string, role: string) {
   }
 }
 
-// Match the initial dotenv lookup, which falls back to the default for an invalid profile.
 function dotenvProfile(value: string | undefined): string | undefined {
   try {
     return normalizeProfileName(value);
@@ -101,12 +98,6 @@ function dotenvConfigRoot(env: ReadonlyMap<string, string>, home: string): strin
     : path.join(home, env.get("PI_CONFIG_DIR") || ".omp");
 }
 
-// Oh My Pi reads dotenv from these three raw, non-XDG directories before merging its files.
-// Its parseEnv wrapper's OMP_-to-PI_ aliases cannot produce any broker name we check.
-// https://github.com/cybermonklabs/oh-my-pi/blob/8ce688dfdbe9d017ac8f43e415ee32bf6a9a8acb/packages/utils/src/env.ts#L327-L357
-// On Linux, filterChildShellEnvInternal uses the original exec environment from
-// /proc/self/environ to strip project dotenv bindings from the Bash child, so skip those files.
-// https://github.com/cybermonklabs/oh-my-pi/blob/8ce688dfdbe9d017ac8f43e415ee32bf6a9a8acb/packages/utils/src/env.ts#L222-L299
 function checkHomeDotenv(
   env: ReadonlyMap<string, string>,
   cwd: string,
@@ -125,7 +116,6 @@ function checkHomeDotenv(
     if (!home) continue;
     const base = dotenvConfigRoot(env, home);
     const root = profile ? path.join(base, "profiles", profile) : base;
-    // Named profiles ignore the override. Default mode discards a legacy profile's agent dir.
     const inheritedAgent =
       inheritedProfile && path.join(base, "profiles", inheritedProfile, "agent");
     const agent =
@@ -148,7 +138,6 @@ function checkHomeDotenv(
 
 const SETTINGS_SPACE = /\p{White_Space}/u;
 
-// Match strings.TrimSpace in cipher's config reader, including Unicode whitespace.
 function trimSettings(text: string): string {
   let start = 0;
   let end = text.length;
@@ -194,7 +183,6 @@ const PLUGIN_MANIFEST = "an enabled plugin manifest";
 
 export function readPluginBinDirs(file: string): string[] {
   const inventory = readJsonObject(file, PROFILE_INVENTORY);
-  // The rig installs local npm packages only. Refuse any listing we cannot enumerate.
   if (
     !Array.isArray(inventory.npm) ||
     !Array.isArray(inventory.marketplace) ||
@@ -217,8 +205,6 @@ export function readPluginBinDirs(file: string): string[] {
     }
     if (!plugin.enabled) continue;
 
-    // A local install links node_modules to its package root. Read that package, not
-    // the listing's summary, and resolve its bin entries from the real root.
     let root: string;
     try {
       root = realpathSync(plugin.path);
@@ -261,7 +247,6 @@ function executableAt(file: string, role: string) {
 }
 
 function clientPath(dir: string) {
-  // Keep symlink/.. components: the kernel resolves them when searching PATH.
   return `${dir}${dir.endsWith("/") ? "" : "/"}agent-secrets`;
 }
 
@@ -299,9 +284,7 @@ function checkWorld(pane: string, shimDir: string, fixedDir: string, passwdHome:
     if (isBrokerName(name)) fail(`the pane environment sets ${name}`);
   }
 
-  // launch_rpc changes into the run's cwd before exporting the pane environment.
   const cwd = `${path.dirname(path.resolve(pane))}/cwd`;
-  // cipher's clientConfigPath uses filepath.Join; only relative homes are relative to the pane.
   const paneHome = env.get("HOME");
   const paneSettings = paneHome
     ? path.resolve(cwd, paneHome, ".config/agent-secrets/config")

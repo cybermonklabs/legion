@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The leader's read of one revision is the stream message get of the bucket's stream by sequence,
-// which a listener's grant holds, and no direct get, whose by-sequence subject carries no key token
-// and is held by no grant. It answers as GetRevision does: the key's value at that revision, and
-// nats.ErrKeyNotFound for a revision that holds another key's message, a delete marker, or one a
-// later write of the key replaced, which the bucket's history of one removed.
 func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoes(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_revision_leader"
@@ -39,7 +34,6 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 	if err := kv.Delete("ses_gone"); err != nil {
 		t.Fatalf("delete ses_gone: %v", err)
 	}
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	marker, err := kv.NewestFromLeader(ctx, "ses_gone")
 	if err != nil || marker.Operation() != nats.KeyValueDelete {
@@ -81,7 +75,7 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 	if want := `"seq":` + strconv.FormatUint(live, 10); !strings.Contains(string(request.Data), want) {
 		t.Errorf("GetRevisionFromLeader asked %s, want it to carry %s", request.Data, want)
 	}
-	if sent := requestFor(t, directGets, stream, noRequestFor); sent != nil {
+	if sent := requestBeforeMarker(t, kv.owner.Connection(), watcher.Connection(), directGets, stream); sent != nil {
 		t.Errorf("GetRevisionFromLeader sent %s, want no direct get at all: no listener's grant holds one by sequence", sent.Subject)
 	}
 

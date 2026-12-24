@@ -8,12 +8,6 @@ import {
   StepRecordedPayloadSchema,
 } from "./dispatch-api-events";
 
-// The events are Dispatch's own, as the bus carries them on the record family
-// (`notifications.dispatch.record.<PROJECT>.<KEY>.<type>`), which
-// TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone in packages/envoy/internal/dispatch/outbox
-// captures: a run's start and its failed end, and a default plan and the owner's version that
-// replaced it. They are read as JSON, so each payload is held to its schema rather than typed by
-// it.
 type Captured = readonly { readonly payload: Readonly<Record<string, unknown>> }[];
 const stepEvents: Captured = steps;
 const planEvents: Captured = plans;

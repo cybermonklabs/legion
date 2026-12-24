@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// registerServerProcess writes a process's registry row with its start and heartbeat relative to
-// the database's clock. A positive heartbeatOffset past the run keeps a live fixture live without
-// a heartbeat loop; a negative one past processes.LiveWindow makes it expired without pruning it.
 func registerServerProcess(t *testing.T, database *store.Store, commit string, startedAgo, heartbeatOffset time.Duration) string {
 	t.Helper()
 	var id string
@@ -30,8 +27,6 @@ func registerServerProcess(t *testing.T, database *store.Store, commit string, s
 	return id
 }
 
-// Both API versions list each live process, not each distinct commit, oldest first. The registry
-// read filters an expired row even before pruning, and the wire answer exposes only id and commit.
 func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -66,8 +61,6 @@ func TestServerProcessesListsOnlyLiveRowsOldestFirst(t *testing.T) {
 	}
 }
 
-// With Whole list bounds, an explicit limit and offset still select that page; an offset alone
-// reads the rest, and an offset past the end answers an empty array with the whole list's total.
 func TestServerProcessesHonorsExplicitPageBounds(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -100,8 +93,6 @@ func TestServerProcessesHonorsExplicitPageBounds(t *testing.T) {
 	}
 }
 
-// An empty registry is an empty array, not null, under both versions. Authentication is required,
-// and the shared agent bearer is enough: the route needs no person scope.
 func TestServerProcessesWithNothingLiveRequiresACredential(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

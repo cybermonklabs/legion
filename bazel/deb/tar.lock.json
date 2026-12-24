@@ -1,0 +1,24 @@
+{
+  "amd64": [
+    {
+      "name": "tar",
+      "version": "1.35+dfsg-3ubuntu0.5",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/tar_1.35+dfsg-3ubuntu0.5_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/tar_1.35+dfsg-3ubuntu0.5_amd64.deb"
+      ],
+      "sha256": "179af9f65a1823b510bd298b4007b7948b339c939e5e2bd48c1d441051c4d8ef"
+    }
+  ],
+  "arm64": [
+    {
+      "name": "tar",
+      "version": "1.35+dfsg-3ubuntu0.5",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/t/tar/tar_1.35+dfsg-3ubuntu0.5_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/tar_1.35+dfsg-3ubuntu0.5_arm64.deb"
+      ],
+      "sha256": "615f7cd4df806ad057c15000fbe676af9067e9adecbb0b02c80185a1440f8f08"
+    }
+  ]
+}

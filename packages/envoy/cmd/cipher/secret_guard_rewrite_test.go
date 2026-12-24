@@ -86,15 +86,6 @@ func TestAFailedGuardRewriteSaysWhatTheRequestersTagHolds(t *testing.T) {
 	}
 }
 
-// raceOnTag is a store (any secretsAPI, so it wraps the package's other fakes) on which a write
-// lands and something then goes wrong. Another writer retags the secret API_KEY a github-app with
-// no owners, a pair the broker refuses, just before the first write of the kind racing names:
-// "untag" (a removal retag's removal) or "tag" (a tag write: a set retag's write, or a removal
-// retag's second write, the requesters rewrite). failReadBack names the kind of write after which
-// every DescribeSecret fails with readBackErr (a plain error when nil), as a read-back the network
-// lost, or IAM refused, does. loseAnswer names the call that applies and then answers lostAnswer,
-// as a call the store carried out and whose answer was lost: "tag", "untag", "put" (a value),
-// "delete" or "restore". A refused write is countingTagWrites' (refuseUntag) or refusingTags'.
 type raceOnTag struct {
 	awsstore.WriterAPI
 	racing, failReadBack, loseAnswer string
@@ -102,8 +93,6 @@ type raceOnTag struct {
 	raced, tagged, untagged          bool
 }
 
-// lostAnswer is what a call loseAnswer names answers once it applied: a service fault, which
-// Secrets Manager may answer after acting.
 var lostAnswer = &types.InternalServiceError{Message: aws.String("the fake applied the call and its answer was lost")}
 
 func (r *raceOnTag) race() {
@@ -307,9 +296,6 @@ func TestALandedRetagOfASharedSecretIsNotCalledRefused(t *testing.T) {
 	}
 }
 
-// sdkTags is a awstest.Local whose TagResource and UntagResource go through a real Secrets Manager
-// client, so the SDK's own retries and the backend's attempt record (awsAttempts) run as they do in
-// production; every other call goes to the Local.
 type sdkTags struct {
 	*awstest.Local
 	sm *secretsmanager.Client
@@ -323,30 +309,19 @@ func (r sdkTags) UntagResource(ctx context.Context, in *secretsmanager.UntagReso
 	return r.sm.UntagResource(ctx, in, o...)
 }
 
-// sdkScript is, per Secrets Manager operation, what each of its attempts does in turn: apply,
-// apply-drop (apply, then close the connection with no answer), deny, notfound, validation or ise.
-// The last step repeats.
 type sdkScript map[string][]string
 
-// sdkServer is a Secrets Manager endpoint that applies tag calls and store writes to a Local as
-// its script says, counting each operation's attempts.
 type sdkServer struct {
 	mu       sync.Mutex
 	attempts map[string]int
 }
 
-// noBackoffRetryer is the SDK's standard retryer with no pause between attempts: its attempts
-// (retry.DefaultMaxAttempts) and the errors it retries stay the SDK's defaults, so a test's own
-// Secrets Manager client tries a call as often as the SDK's default retryer would, and waits out
-// no backoff between the tries.
 func noBackoffRetryer() aws.Retryer {
 	return retry.NewStandard(func(o *retry.StandardOptions) {
 		o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
 	})
 }
 
-// startSDKServer serves script over local and answers a real SDK client for it, with no backoff
-// between retries.
 func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secretsmanager.Client, *sdkServer) {
 	t.Helper()
 	st := &sdkServer{attempts: map[string]int{}}
@@ -721,9 +696,7 @@ func TestATagWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 	const retagIfNot = "read the tags as they now stand with `agent-secrets secret show API_KEY`, and run this retag again if they do not hold its change"
 	const notAsked = "could not be asked to reread API_KEY"
 	for _, c := range []struct {
-		name string
-		// loseAt is the tag write of the retag whose answer is lost: a removal retag's removal is
-		// its first, its requesters rewrite its second; a set retag makes one.
+		name             string
 		loseAt           int
 		unlisted         bool
 		rereadFails      bool

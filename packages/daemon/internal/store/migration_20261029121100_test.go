@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The turns a claim's producer reported are a jsonb window on the claim's own row, keyed by
-// (generation, sequence). 20261029121100 adds the column with the empty array, which every row an older
-// daemon wrote takes: no claim that ran before this release reported a turn, and the first report
-// of each fills it.
 func TestTheTurnOutcomesWindowIsAddedAt20261029121100(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -30,9 +26,6 @@ func TestTheTurnOutcomesWindowIsAddedAt20261029121100(t *testing.T) {
 	}
 }
 
-// The window round-trips as it is kept: in (generation, sequence) order, with each report's
-// outcome and the provider's message, so a restarted daemon derives the same run of refused turns
-// the one before it did.
 func TestAClaimsTurnOutcomesRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

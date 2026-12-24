@@ -33,14 +33,8 @@ func splitShow(r *gitx.Repo, rev, path string) (string, bool) {
 	return string(out), err == nil
 }
 
-// Each settle rule the map declares settles the one overlap it names on a per-entry file, which
-// git's merge leaves in conflict, and the carry merges clean: removed (one side removed an entry
-// and the other changed only its comment lines), reason (both added one entry and only one wrote
-// comment lines) and appended (one side only added comment lines above the entry's unchanged
-// body). A conflict no rule covers, or one only an undeclared rule covers, stays: exit 2. Under
-// jj, a settled entry is written and the conflict left beside it is jj's own.
 func TestTransformedBaseCarrySettleRules(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	all := []string{"removed", "reason", "appended"}
 	for _, tc := range []struct {
 		name         string
@@ -182,6 +176,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 	beta := entryPath("beta")
 
 	t.Run("settled beside a conflict, git", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		testrepo.Git(t, dir, "clone", "-q", "--no-local", s.dir, ".")
 		testrepo.Git(t, dir, "checkout", "-q", s.head)
@@ -204,6 +199,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 		testrepo.RequireJJ(t)
 		for _, mode := range []string{"--colocate", "--no-colocate"} {
 			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
 				ws := filepath.Join(t.TempDir(), "ws")
 				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
 				testrepo.JJ(t, ws, "new", s.head)
@@ -224,7 +220,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 }
 
 func TestCarryLeavesModeChangesInConflict(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	alpha, delta := entryPath("alpha"), entryPath("delta")
 	for _, tc := range []struct {
 		rule, path   string
@@ -247,6 +243,7 @@ func TestCarryLeavesModeChangesInConflict(t *testing.T) {
 		},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
+			t.Parallel()
 			s := newSplit(t, splitGuideMap(tc.rule), tc.main, nil, tc.branch)
 			testrepo.Git(t, s.dir, "checkout", "-q", "main")
 			if err := os.Chmod(filepath.Join(s.dir, tc.path), 0o755); err != nil {
@@ -268,7 +265,7 @@ func TestCarryLeavesModeChangesInConflict(t *testing.T) {
 }
 
 func TestCarryLeavesUnsplitDestinationInConflict(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	delta := entryPath("delta")
 	s := newSplit(t, splitGuideMap("reason"),
 		map[string]string{
@@ -287,7 +284,7 @@ func TestCarryLeavesUnsplitDestinationInConflict(t *testing.T) {
 }
 
 func TestCarryLeavesReusedSplitDestinationInConflict(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	alpha, draft := entryPath("alpha"), "draft.txt"
 	archived := "archive/entry-alpha"
 	dir := testrepo.Init(t, map[string]string{

@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_store_vars_test.go
-//
-// The decision to write no trust bundle rests on the machine's system trust store. x509.SystemCertPool
-// reads that store through SSL_CERT_FILE and SSL_CERT_DIR where the command's environment sets
-// them, but git's HTTPS transport (Debian's libcurl built on GnuTLS) and wget (GnuTLS) read
-// neither variable: they read the system bundle alone, and GIT_SSL_CAINFO and the wgetrc that
-// WGETRC names. So a command whose own SSL_CERT_FILE or SSL_CERT_DIR names the proxy's root, on a
-// machine whose system store lacks it, still needs the bundle. Without it, git and wget refuse the
-// proxy's certificate where, with the bundle, GIT_SSL_CAINFO and WGETRC carried the root to them.
 package main
 
 import (
@@ -18,9 +9,6 @@ import (
 	"testing"
 )
 
-// storeVarsChildInput is what TestProxyTrustStoreVarsChild reads: the command's environment
-// payload and the proxy's CA certificate. TestMain unsets inheritedSettings, including
-// AWS_CA_BUNDLE, in the self-exec child process, but leaves this payload unchanged.
 type storeVarsChildInput struct {
 	Environ       []string `json:"environ"`
 	CACertificate string   `json:"ca_certificate"`
@@ -32,8 +20,6 @@ type storeVarsChildOutput struct {
 	Error  string            `json:"error"`
 }
 
-// TestProxyTrustStoreVarsChild is the child process of runStoreVarsChild, skipped in every other
-// run: x509.SystemCertPool reads SSL_CERT_FILE and SSL_CERT_DIR once per process.
 func TestProxyTrustStoreVarsChild(t *testing.T) {
 	t.Parallel()
 	inputPath := os.Getenv("AGENT_SECRETS_STORE_VARS_CHILD_INPUT")
@@ -68,10 +54,6 @@ func TestProxyTrustStoreVarsChild(t *testing.T) {
 	}
 }
 
-// runStoreVarsChild passes environ to TestProxyTrustStoreVarsChild in its input payload and
-// initial process environment. TestMain then unsets inheritedSettings, including AWS_CA_BUNDLE,
-// in that process, but not in the payload. The parent's SSL_CERT_FILE and SSL_CERT_DIR are not
-// inherited, so only environ's values can name a store on this machine.
 func runStoreVarsChild(t *testing.T, caPEM string, environ []string) storeVarsChildOutput {
 	t.Helper()
 	scratch := t.TempDir()
@@ -114,13 +96,6 @@ func runStoreVarsChild(t *testing.T, caPEM string, environ []string) storeVarsCh
 	return out
 }
 
-// TestPrepareAirlockReadsTheStoreWithNoVariableWhereEveryClientSettingIsSet: the machine's own
-// system bundle lacks a root made for this test, and the command carries the nine settings, the
-// eight file settings naming one file that holds that bundle's roots plus the root, SSL_CERT_FILE
-// among them. x509.SystemCertPool would read the root through SSL_CERT_FILE, but git and wget read
-// the system bundle alone, so the bundle must be written, with GIT_SSL_CAINFO and WGETRC naming
-// it. The command carries all nine because one missing setting gets the bundle whatever the store
-// holds, which would hide a store read through SSL_CERT_FILE.
 func TestPrepareAirlockReadsTheStoreWithNoVariableWhereEveryClientSettingIsSet(t *testing.T) {
 	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root for the store with every setting")

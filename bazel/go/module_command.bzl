@@ -56,7 +56,6 @@ def _go_module_command_impl(ctx):
             "GOARCH": toolchain.default_goarch,
             "GOOS": toolchain.default_goos,
         },
-        # PATH, for mktemp, cp, chmod and rm; env's variables are set over it.
         use_default_shell_env = True,
         mnemonic = "GoModuleCommand",
         progress_message = "Building %s %%{label}" % ctx.attr.package,

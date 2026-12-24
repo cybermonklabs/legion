@@ -69,8 +69,6 @@ func TestMessageCallerRecordsEveryAdmittedCredential(t *testing.T) {
 					}
 				}
 				req.RemoteAddr = callerTestPeer
-				// The role is not accepted from these senders. On publish, the topic is invalid;
-				// a verified broker token is refused first because the body names a different session.
 				status, outcome := http.StatusBadRequest, "invalid_request"
 				if route.line == "listener send" || row.credential == "broker" {
 					status, outcome = http.StatusForbidden, "capability_refused"
@@ -171,7 +169,6 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 				req.RemoteAddr = callerTestPeer
 				return req
 			}
-			// The fixture allows two checks from the same address before it refuses the next.
 			for range 2 {
 				response, _, _ := serveMessageCallerRequest(request(), limited, false)
 				if response.Code != http.StatusUnauthorized {
@@ -260,7 +257,6 @@ func serveMessageCallerRequest(req *http.Request, auth listenerAPIAuth, starting
 	return response, logs, met
 }
 
-// Take only caller records. The startup gate and auth keep their diagnostic logs.
 func messageCallerLines(logs *logtest.Buffer) string {
 	return logs.Lines(`"msg":"listener send"`) + "\n" + logs.Lines(`"msg":"listener publish"`)
 }

@@ -1,13 +1,22 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")
 
 # gazelle:build_tags odatrace
 
-# The test that lists cipher/config's sources and export data with the declared go and module
-# proxy, in the tree of the files topology_service_kinds_test declares (source_tree, testcheckout),
-# which runs it alone, in the sandbox.
-# keep
-SERVICE_KINDS = ["TestNoServingGrantReadsTheRevisionsStream"]
+_DRIFT_CASES = [
+    "TestApplyUpdatesTowardTheDeclaredValues",
+    "TestCheckNamesEachDifferenceAndSendsNoWrite",
+    "TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares",
+]
+
+_SECOND_PART_CASES = [
+    "TestAConsumerUpdateDoesNotRecreateALostDurable",
+    "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
+    "TestApplyUnderTheTopologyGrantAloneSucceeds",
+    "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
+    "TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace",
+]
+
+_PARALLEL = "-test.parallel=8"
 
 go_library(
     name = "topology",
@@ -29,6 +38,7 @@ go_library(
 
 go_test(
     name = "topology_test",
+    size = "small",  # keep
     srcs = [
         "create_test.go",
         "export_test.go",
@@ -37,16 +47,14 @@ go_test(
         "topology_test.go",
         "write_wait_test.go",
     ],
-    # The service-kinds test runs in topology_service_kinds_test, whose tree of declared files
-    # (source_tree) it lists with the declared go.
     args = [
         "-test.skip",
-        anchored(SERVICE_KINDS),
+        anchored(_DRIFT_CASES + _SECOND_PART_CASES),
+        _PARALLEL,
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
+    deadline = 60,  # keep
     embed = [":topology"],
-    # Its isolation tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a
-    # host go build.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "calloutd",
         "binaries": [{
@@ -54,6 +62,7 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
         }],
     })},  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
@@ -69,8 +78,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
@@ -78,8 +85,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
@@ -87,8 +92,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -96,8 +99,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
@@ -105,8 +106,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
@@ -114,8 +113,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
@@ -123,8 +120,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
@@ -132,8 +127,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -141,8 +134,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
@@ -150,8 +141,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
@@ -159,39 +148,33 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "//packages/envoy/testgo",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],
     }),
 )
 
-# The service-kinds test (SERVICE_KINDS): go list -deps -export of cipher/config with the declared
-# go and module proxy, in the tree of the files declared here (source_tree, testcheckout), in the
-# sandbox. Its calloutd is the base's declared binary.
-# keep
 go_test_part(
-    name = "topology_service_kinds_test",
+    name = "topology_drift_test",
+    size = "small",
     of = "topology_test",
     args = [
         "-test.run",
-        anchored(SERVICE_KINDS),
+        anchored(_DRIFT_CASES),
+        _PARALLEL,
     ],
-    data = [
-        ":commands_go_srcs",
-        "//packages/envoy/internal/testnats/cmd/calloutd",
-    ],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    shared = True,
+    tags = ["exclusive-if-local"],
 )
 
-# The sources topology_service_kinds_test's go list reads.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = ["//packages/envoy/internal/cipher/config"],
+go_test_part(
+    name = "topology_second_part_test",
+    size = "small",
+    of = "topology_test",
+    args = [
+        "-test.run",
+        anchored(_SECOND_PART_CASES),
+        _PARALLEL,
+    ],
+    shared = True,
 )

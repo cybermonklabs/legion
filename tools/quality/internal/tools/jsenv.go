@@ -23,9 +23,6 @@ func npmToolsDir(cache string, lock []byte) string {
 	return filepath.Join(cache, "npm-"+hex.EncodeToString(sum[:]))
 }
 
-// NpmTools installs the head's tools/quality/npm project (its package.json and bun.lock) with
-// `bun install --frozen-lockfile` into a directory of env.Cache keyed by the lockfile, once, and
-// returns that directory. Both sides run these tools: the head's versions, whatever the base pins.
 func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	manifest, err := os.ReadFile(filepath.Join(env.HeadRoot, filepath.FromSlash(npmProject), "package.json"))
 	if err != nil {
@@ -96,15 +93,6 @@ func jsPackageAt(root string) bool {
 	return err == nil
 }
 
-// PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
-// dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile --ignore-scripts`, which runs no dependency's install script and no root
-// postinstall; then, where packages/contracts/package.json exists, `bun
-// packages/contracts/scripts/gen-api.ts` where the tree holds that generator, the check that
-// packages/contracts/src/dispatch-api.generated.ts exists, and `bun run --cwd packages/contracts
-// build`. A failed step is *run.Unreadable, a failed render among them even where an earlier
-// render's file is still there. Every later call for the root returns the first call's answer, but a
-// call that its context ended is run again by the next caller.
 func PrepareJS(ctx context.Context, root string) error {
 	prepareJSMu.Lock()
 	state, ok := prepareJSRoots[root]

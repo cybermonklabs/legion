@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Dispatch server started as main starts it, with the GitHub App's key and NATS, publishes its
-// GitHub API use on the notification stream at the next whole minute: one github_rate
-// message for the installation its rate reading listed, one for the App (DISPATCH_APP_ID) and one
-// for its none scope, each from the server's own process, started after the test launched it and
-// before the message's read, source dispatch, seq 1 with previous_read_at null, listing every
-// caller kind, the installation's carrying the rate reading's own calls on it and the core window
-// GitHub's answers named, and the App's carrying the rate reading's list of the App's
-// installations, which the App's JWT signs. The test waits on the wall clock for those minutes, at
-// most about two. At SIGTERM it stops: a request still in flight drains, the call GitHub answers
-// for it then is counted in the App's messages, and only after the drain does each scope's last
-// message say leaving.
 func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -37,8 +26,6 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	makeCIStateBucket(t, natsURL)
 	_, js := githubRateHubAt(t, natsURL, 0)
 	reset := time.Now().Add(time.Hour).Unix()
-	// GitHub holds the App's installation lookup on acme/held until releaseHeld, then answers 404,
-	// the one 4xx of the App's calls in this test.
 	heldArrived, releaseHeld := make(chan struct{}, 1), make(chan struct{})
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		counter := func(resource string) {
@@ -89,7 +76,9 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	}}).URL
 
 	launched := time.Now()
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: githubAppEnv(t, github)})
+	env := githubAppEnv(t, github)
+	env["DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"] = "1s"
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 
 	want := []string{"installation/101", "app/4242", "none/dispatch"}
@@ -104,14 +93,15 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 		}
 		return n
 	}
-	appListed := 0
-	held := testwait.Until(t, "the server's first github_rate message of each scope, and an App message counting the App's installations list, on "+bus.Stream, func() (map[string]storedGitHubRate, bool) {
+	var installationReading storedGitHubRate
+	held := testwait.Until(t, "the first github_rate message of each scope and messages counting the App and installation reads", func() (map[string]storedGitHubRate, bool) {
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil || info.State.Msgs == 0 {
 			return nil, false
 		}
 		found := map[string]storedGitHubRate{}
-		appListed = 0
+		appListed := 0
+		var hasInstallationReading bool
 		for _, item := range storedGitHubRates(t, js) {
 			key := string(item.payload.ScopeKind) + "/" + item.payload.ScopeID
 			if _, seen := found[key]; !seen {
@@ -120,13 +110,17 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 			if key == "app/4242" {
 				appListed += callsOf(item, rateReadingCaller)
 			}
+			if key == "installation/101" && len(item.payload.Windows) > 0 && callsOf(item, rateReadingCaller) > 0 {
+				installationReading = item
+				hasInstallationReading = true
+			}
 		}
 		for _, key := range want {
 			if _, ok := found[key]; !ok {
 				return found, false
 			}
 		}
-		return found, appListed > 0
+		return found, appListed > 0 && hasInstallationReading
 	})
 	for _, key := range want {
 		item := held[key]
@@ -146,25 +140,19 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 			t.Errorf("%s: %v", key, err)
 		}
 	}
-	installation := held["installation/101"]
+	installation := installationReading
 	if installation.payload.Account != "acme" || len(installation.payload.Windows) == 0 || installation.payload.Windows[0].Limit != 15000 {
 		t.Errorf("the installation's message: account %q, windows %+v; want acme and the core window GitHub named", installation.payload.Account, installation.payload.Windows)
 	}
 	if readings := callsOf(installation, rateReadingCaller); readings == 0 {
 		t.Errorf("the installation's message counts no call of the rate reading's: %+v", installation.payload.Callers)
 	}
-	// A request in flight when the stop begins is drained, and the GitHub call it makes then is in
-	// its scope's messages: the publisher stops once serving has stopped, not at the signal. The
-	// App's installation lookup on acme/held (GET /api/v1/github/app-installation/{owner}/{repo})
-	// waits at GitHub until the stop has begun, and for 2 s after it no App message says leaving.
 	answered := make(chan error, 1)
 	go func() {
 		_, err := process.tryCall(http.MethodGet, "/api/v1/github/app-installation/acme/held", "", http.StatusOK)
 		answered <- err
 	}()
 	testwait.Receive(t, "the App's installation lookup on acme/held to reach GitHub", heldArrived)
-	// A clean process stop joins the rate publisher before closing NATS. Its final message for
-	// every live scope says leaving, so the store can distinguish this stop from a crash.
 	process.Terminate(t)
 	process.awaitLog(t, "dispatch: shutting down")
 	testwait.Span(t, 2*time.Second, "a publisher that stops at the signal leaves the server no state this test can wait on before it publishes: a leaving message stored within this span, with a request still draining, is that early stop")
@@ -205,10 +193,6 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	}
 }
 
-// A server that exits 1 without serving still stops its rate publisher first: os.Exit skips main's
-// deferred stop, so exitAfterIntakes stops it. The registry refuses this process, as a live peer
-// does not share its signing keys, so the process exits 1 after its wait for admission (at
-// quickProcessHeartbeat's pace), and its none scope's last message says leaving.
 func TestAServerThatExitsOneStillLeavesItsRateScopes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -131,6 +131,7 @@ describe("the frames a session was shown", () => {
     expect(ledger.delivered({ event_id: "evt-2" })).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("past the ledger's limit forget the oldest first", async () => {
     for (let index = 0; index < DELIVERY_LEDGER_LIMIT + 1; index += 1) {
       clock.now = T0 + index;

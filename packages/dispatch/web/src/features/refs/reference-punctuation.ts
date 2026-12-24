@@ -1,7 +1,6 @@
 const ellipsized = new WeakSet<HTMLElement>();
 const withoutStop = new WeakSet<Text>();
 
-/** A retained paint writes the author's punctuation, even if its rendered form does not change. */
 export function writeReferenceText(node: Text, authored: string): boolean {
   const previous = node.previousSibling;
   const suppress =
@@ -14,7 +13,6 @@ export function writeReferenceText(node: Text, authored: string): boolean {
   return true;
 }
 
-/** Only put the stop back if the current authored text still has one. */
 export function showReferenceEllipsis(anchor: HTMLElement, active: boolean): void {
   if (active) ellipsized.add(anchor);
   else ellipsized.delete(anchor);

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Claude Code plugin includes the `sdd` skill and its worker brief script.
+time: 2026-12-23T09:23:55Z
+custom:
+    Issue: INFRA-9577

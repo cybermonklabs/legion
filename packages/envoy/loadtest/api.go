@@ -61,8 +61,6 @@ type connInfo struct {
 	idleTime time.Duration
 }
 
-// String names the connection for a log line and a record: a request that never got one, a
-// connection dialled for it, or one out of the idle pool with how long it had been idle.
 func (c connInfo) String() string {
 	switch {
 	case !c.got:
@@ -211,14 +209,12 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 	return a.callRawWithHeaders(ctx, method, path, w, contentType, payload, callHeaders{})
 }
 
-// callHeaders are the optional write key or conditional-read headers of one request.
 type callHeaders struct {
 	key         string
 	ifNoneMatch string
 	userAgent   string
 }
 
-// callRawWithHeaders is callRaw with a write key or conditional-read headers.
 func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers callHeaders) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]

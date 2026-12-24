@@ -17,18 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// githubRateExample is INFRA-3663's example of a github_rate message, checked in as it is published
-// in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 10 (kinds.github_rate): its
-// subject and the subjects of the other scopes, its Nats-Msg-Id, every envelope field and every
-// payload key. The one-record case publishes it as its message 14.
 var githubRateExample = filepath.Join("testdata", "ci_lane_examples", "github_rate.json")
 
-// githubRateNullable are the payload keys whose value may be JSON null where the example's is not:
-// previous_read_at on seq 1 (I3), and the App's and the installation's ids of a scope that names
-// none (the examples' rule: every key present, null where a value is null).
 var githubRateNullable = []string{"payload.previous_read_at", "payload.app_id", "payload.installation_id"}
 
-// jsonType is the JSON type of a value json.Unmarshal decoded into an any.
 func jsonType(value any) string {
 	switch value.(type) {
 	case nil:
@@ -47,10 +39,6 @@ func jsonType(value any) string {
 	return fmt.Sprintf("%T", value)
 }
 
-// shapeProblems compares got with the example's shape at path: an object holds exactly the
-// example's keys, each value of the example's JSON type (null where path is nullable), recursively;
-// each element of an array takes the shape of the example's first element that holds no empty
-// array (exampleElement).
 func shapeProblems(path string, example, got any, nullable []string) []string {
 	if got == nil && slices.Contains(nullable, path) {
 		return nil
@@ -84,9 +72,6 @@ func shapeProblems(path string, example, got any, nullable []string) []string {
 	return problems
 }
 
-// exampleElement is the element of an example's array whose shape each element of a value's array
-// takes: the first that holds no empty array, as the example's callers[0] holds calls and its
-// callers[2] holds calls: []; or the first, where each holds one.
 func exampleElement(elements []any) any {
 	for _, each := range elements {
 		if !holdsEmptyArray(each) {
@@ -99,7 +84,6 @@ func exampleElement(elements []any) any {
 	return nil
 }
 
-// holdsEmptyArray says whether value is, or holds at any depth, an empty array.
 func holdsEmptyArray(value any) bool {
 	switch value := value.(type) {
 	case []any:
@@ -110,8 +94,6 @@ func holdsEmptyArray(value any) bool {
 	return false
 }
 
-// githubRateShape decodes a github_rate message into its envelope and its payload, the payload
-// read from the envelope's payload string, for shapeProblems.
 func githubRateShape(t *testing.T, data []byte) (envelope, payload map[string]any) {
 	t.Helper()
 	if err := json.Unmarshal(data, &envelope); err != nil {
@@ -127,8 +109,6 @@ func githubRateShape(t *testing.T, data []byte) (envelope, payload map[string]an
 	return envelope, payload
 }
 
-// githubRateFixtureMessages are the github_rate messages of the store's fixtures, each as its route
-// builds it: the one-record case's, and c-github-use's (testdata/github-use).
 func githubRateFixtureMessages(t *testing.T) []telemetrytest.Message {
 	t.Helper()
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
@@ -150,8 +130,6 @@ func githubRateFixtureMessages(t *testing.T) []telemetrytest.Message {
 	return messages
 }
 
-// holdIDRule is the example's rule for a hold's id (embedded_times): the number its pattern takes
-// from the id is the hold's started_at in unix milliseconds.
 func holdIDRule(t *testing.T, rules []struct{ Where, Pattern, Unit, Equals string }) *regexp.Regexp {
 	t.Helper()
 	for _, rule := range rules {
@@ -163,7 +141,6 @@ func holdIDRule(t *testing.T, rules []struct{ Where, Pattern, Unit, Equals strin
 	return nil
 }
 
-// holdIDProblems are the holds of payload whose hold_id breaks rule (holdIDRule).
 func holdIDProblems(rule *regexp.Regexp, payload map[string]any) []string {
 	var problems []string
 	holds, _ := payload["holds_set"].([]any)
@@ -179,13 +156,6 @@ func holdIDProblems(rule *regexp.Regexp, payload map[string]any) []string {
 	return problems
 }
 
-// Each github_rate message of the store's fixtures has exactly the keys of INFRA-3663's example of
-// the kind and their JSON types, its envelope and its payload, recursively; a payload key the
-// examples' rule lets be null may be null. Its dedupe_key and source_event_id are one id, as the
-// example's are, and each hold's id carries its started_at in ms, by the example's rule. Controls:
-// the case's first message with one payload key renamed fails, naming the key it lacks and the key
-// the example lacks, and so does one with an envelope key renamed; and a hold whose id carries its
-// until fails the hold id rule.
 func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)
@@ -254,10 +224,6 @@ func TestEachGithubRateFixtureHasTheExamplesKeysAndTypes(t *testing.T) {
 	}
 }
 
-// The one-record case publishes the example of the kind as it is: one of its stored publishes
-// carries the example's subject and its envelope, field for field, so the case cannot drift from a
-// new version of the example while the shape test still passes. Control: the example with its
-// event_id taken out matches no publish of the case.
 func TestTheGithubRateCasePublishesTheExample(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)
@@ -301,9 +267,6 @@ func TestTheGithubRateCasePublishesTheExample(t *testing.T) {
 	}
 }
 
-// The github-rate route puts a message on the subject the example gives its scope, for each of
-// the three: the example's own installation message on its subject, and the same payload as an
-// App's and as a program's none scope on the subjects other_subjects names for them.
 func TestTheGithubRateRouteGivesTheExamplesSubjects(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(githubRateExample)

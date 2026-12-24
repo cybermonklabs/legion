@@ -101,8 +101,6 @@ test("unfetchable: a positive count adds a red row naming it, zero adds none", (
   );
 });
 
-/** The socket open, with the verdict Dispatch last sent it: the sources it named stale and, where
- *  a test gives one, the freshness object the same frame carried. */
 const open = (
   changedAt: string | null,
   stale: readonly string[] = [],
@@ -126,7 +124,6 @@ test("live: while the socket is open the reconciled and event rows say Live with
     "Events Live · last change 4 min ago",
   ]);
   expect(rows.some((row) => row.red)).toBe(false);
-  // Before any change is recorded, Live alone.
   expect(byName(healthy, NOW, open(null)).prs?.text).toBe("PRs Live");
 });
 
@@ -150,7 +147,6 @@ test("live: a source the verdict names stale, or a reconcile error, shows its re
   expect(stale.prs).toMatchObject({ red: true, text: "PRs 20 min ago" });
   expect(stale.events?.red).toBe(false);
 
-  // The verdict names a source the page's own clock does not yet find stale: it is red all the same.
   const named = byName(healthy, NOW, open("2024-06-01T11:56:00Z", ["ci"]));
   expect(named.ci).toMatchObject({ red: true, text: "PR CI 1 min ago" });
   expect(named.prs?.text).toBe("PRs Live · last change 4 min ago");
@@ -169,15 +165,9 @@ test("live: while reconnecting each Live row reads Reconnecting and how long ago
     expect(rows[name]?.text).toEndWith(" Reconnecting · lost 12 s ago");
   }
   expect(rows.prs?.text).toBe("PRs Reconnecting · lost 12 s ago");
-  // The read rows were current until the socket was lost.
   expect(rows.dispatch).toMatchObject({ red: false, text: "Dispatch 12 s ago" });
 });
 
-// W17. A `freshness` frame carries the whole verdict, and Dispatch sends one right after each
-// subscription's first answer, so everything it says is applied - the reconcile's last error, the
-// last event, the unfetchable count - and not only its list of stale sources. Otherwise a page
-// that was away while the reconcile started failing would show the answer's own figures as
-// healthy until its next snapshot.
 test("live: the verdict's own freshness replaces the body's, error and count included", () => {
   const rows = byName(
     healthy,

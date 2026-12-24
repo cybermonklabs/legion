@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A rebuild that waited on a document's owner lock while the document was retired writes nothing
-// of it: its refs rows stand as they stood before the run, and the rebuild counts no document.
-//
-// The document is the only one of the database, and its refs rows hold an edge its text does not,
-// which a rebuild of its text deletes. A transaction takes the document's owner lock first, as
-// RetireDocument does (lockArtifactOwner), and the rebuild's read of the document's text queues
-// behind it: the rebuild lists documents before any other source, so the wait is what says its
-// listing, read before the retirement, listed the document. The transaction retires the document
-// and commits, and the rebuild, let through, reads the retirement under the lock and writes
-// nothing. The listing was read before the retirement, so it is the read under the lock alone that
-// keeps the rebuild off the document: with the retirement probe taken out of replaceInTx's read
-// and the listing's filter kept, the rebuild deletes the edge and counts the document rebuilt.
 func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -52,14 +40,6 @@ func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t 
 	}
 }
 
-// A rebuild run after a document was retired leaves every row of it as it stood, and a block of
-// the document's version 1 still reads its text at that version.
-//
-// The document's blocks, block references and block texts are the ones the request that wrote it
-// indexed, and its refs rows hold an edge its text does not, which a rebuild of its text deletes.
-// The document is retired before the run. Each of its document_blocks, block_refs,
-// document_block_texts and refs rows is read with the transaction that last wrote it, before the
-// run and after, so a write that left a row's values as they were still shows.
 func TestARebuildAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -100,21 +80,6 @@ func TestARebuildAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *tes
 	}
 }
 
-// A retired document's settlement opens no ask for a new ask block in the typing its room stored,
-// and so writes no block_refs row of that block: it takes the branch a closed issue's settlement
-// takes (reconcileAskBlocks), and records the block's author as that branch does.
-//
-// Two documents of CORE-1 each gain, from alice's browser, an ask block whose shaped pointer names
-// a requirement block of the same document, and the typing is stored before any settlement reads
-// it. Each block has an id and a question of its own, so neither is a copy of the other's ask
-// (copiedAskSources), which would open none. One of the documents is then retired, as
-// TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion retires a document whose room
-// holds typing, and each is settled. The live twin's settlement opens its block's ask and writes
-// the block's shaped row, which says the block is one a settlement opens an ask for and an opened
-// ask writes a block_refs row of; the retired document's opens none, and its block_refs rows are
-// read with the transaction that last wrote each, before its settlement and after. With the
-// retirement taken out of the branch's condition, the retired document's settlement opens the ask
-// and writes the block's shaped row.
 func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

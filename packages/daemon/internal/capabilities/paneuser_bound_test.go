@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 )
 
-// Every command a capability read or a role overlay's check runs as the pane user waits on that
-// user's helper, and ends at the run's bound whatever its caller's context: a helper the pane
-// user stopped with SIGSTOP, and one that writes a line with no end, each hold the read only to
-// that bound. The read then fails naming the run and the bound, and the helper is gone. The read
-// is the boot gate's model-fallback read, as the daemon makes it under a pane user.
-//
 //nolint:paralleltest // each row gives the run a bound of its own (paneusertest.Bound).
 func TestARunAsThePaneUserEndsAtItsBound(t *testing.T) {
 	for _, row := range []struct{ name, helper string }{
@@ -44,9 +38,6 @@ func TestARunAsThePaneUserEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// answeringSwitch is the pane user's helper as a switch of the test's own that answers every run
-// op with the one line it holds, as the helper writes it: the pane user owns the helper, so what it
-// answers is that user's to write, as long as it likes.
 type answeringSwitch struct{ line string }
 
 func (s answeringSwitch) Host(_ context.Context, op string, _ any, answer func(line []byte) error) error {
@@ -56,12 +47,6 @@ func (s answeringSwitch) Host(_ context.Context, op string, _ any, answer func(l
 	return answer([]byte(s.line))
 }
 
-// A run as the pane user carries what that user's helper answered into the run's error, which a
-// capability read's or a role overlay check's refusal quotes and the boot logs, so the error
-// carries at most paneuser.LineKept bytes of it and names the bytes cut: the helper's own words
-// for a run that never finished, and the decode's error of an answer whose exit is a number of a
-// megabyte, which quotes that number whole. The read is the boot gate's model-fallback read, as
-// the daemon makes it under a pane user.
 func TestARunAsThePaneUserCarriesABoundedPartOfWhatItsHelperAnswered(t *testing.T) {
 	const mark = "pane-chose:"
 	words, err := json.Marshal(paneuser.RunAnswer{Exit: -1, Error: mark + strings.Repeat("Q", 1<<20)})

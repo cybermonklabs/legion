@@ -1,6 +1,3 @@
-/** Config-body fallback only. Entry commands preload the observer before Playwright binds loaders.
- * An inline command without that preload records its earlier config/call-count gap as unknown.
- * A config imported by an unrelated Node/Bun process never starts an invocation. */
 import { createRequire } from "node:module";
 import { listsRows } from "./playwright-argv";
 

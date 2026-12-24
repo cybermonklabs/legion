@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
-// the session alone, and the session under a project (`_` for none). The listener's durable path
-// reads the session a stored agent message is for (durableNeedsDelivery, agentSubjectDelivery),
-// and must read it from either form: a reader that cut the prefix off the new form would look up a
-// session named INFRA.s1, which none is. It would find no record, wait once and then report the
-// wake of a session that does not exist, although s1's own consumer delivers the message.
 func TestAnAgentSubjectNamesItsSessionInEitherForm(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]string{
@@ -30,16 +24,6 @@ func TestAnAgentSubjectNamesItsSessionInEitherForm(t *testing.T) {
 	}
 }
 
-// The agent path reads the session from either form of an agent subject at each place it reads
-// one: the durable's check of its cached record and interest row (durableNeedsDelivery), and the
-// delivery's reads of the row and the record, the outcome it takes from them
-// (session.HandleAgentMessage) and the wake report it stores (agentSubjectDelivery). Under a
-// project and under `_`, a copy whose session's consumer holds it is held for that consumer
-// (durableHoldForConsumer, consumer_hold.go). A session that another listener's row names is that
-// listener's, and wakes nothing here. A session
-// with no record is woken by its own name, not as <PROJECT>.<session>. The core handler delivers
-// with no metadata, so nothing it hands over can be held: the copy for the session with a record
-// is acknowledged as a skip, and the session with no record is woken on its first delivery.
 func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 	t.Parallel()
 	for _, project := range []string{"INFRA", contracts.NoProject} {

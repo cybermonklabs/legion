@@ -23,14 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// shimCwd and shimHead begin the two lines the shim prints on role-init's stdout.
 const (
 	shimCwd  = "reviewclonereplay shim: cwd "
 	shimHead = "reviewclonereplay shim: head "
 )
 
-// treeHash is the SHA-256 of each of names under root, in order: each directory's whole tree, each
-// file's path, length and bytes, and the absence of a name that is not there.
 func treeHash(root string, names ...string) (string, error) {
 	sum := sha256.New()
 	for _, name := range names {
@@ -66,9 +63,6 @@ func treeHash(root string, names ...string) (string, error) {
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-// binaryRecord is one binary's record: its name, where it came from, its path, whether it is
-// expected to hold the fix, its `legion version`, what stopped its step, "" where it ran, and each
-// launch.
 type binaryRecord struct {
 	Name     string         `json:"name"`
 	Source   string         `json:"source"`
@@ -79,8 +73,6 @@ type binaryRecord struct {
 	Launches []launchRecord `json:"launches"`
 }
 
-// launchKind is what a launch does: a plain one, the forced failure, or the forced failure with a
-// process planted in role-init's user namespace.
 type launchKind string
 
 const (
@@ -89,14 +81,6 @@ const (
 	launchPlanted launchKind = "forced failure with a planted leak"
 )
 
-// launchRecord is one launch of role-init as it ran. Exit is role-init's own (-1 where a signal
-// ended it, Signal naming it), StatusFD what it wrote on descriptor 3, and ShimExit and ShimSignal
-// the wait status read from it, none where it wrote none. Before, After and AfterKill are the
-// censuses before role-init started, once it had exited and been reaped (settle), and once the
-// harness had killed every process the counting rule found after it (Killed, by pid).
-// RemakeLines are the lines of stderr that say the review clone is made again, VerifiedLines those
-// that say where it stands, each with its index among stderr's lines. Error is what kept the
-// harness from running the launch whole, "" where it did.
 type launchRecord struct {
 	N             int           `json:"n"`
 	Kind          launchKind    `json:"kind"`
@@ -133,18 +117,12 @@ type indexedLine struct {
 	Text  string `json:"text"`
 }
 
-// refsRecord is the review clone's refs after a launch, "" for a ref it does not hold: the head
-// under review, the default branch's, and the stale ref of the branch origin deleted.
 type refsRecord struct {
 	HeadUnderReview string `json:"head_under_review"`
 	OriginMain      string `json:"origin_main"`
 	StaleRef        string `json:"stale_ref"`
 }
 
-// plantRecord is the planted process as the harness started it: whether the provision reached its
-// first fetch, nsenter's argv, whether it started and whether it stood in role-init's user
-// namespace before the harness released the fetch, whether the harness had to end it by the pid it
-// kept because the rule's kill did not, and what went wrong.
 type plantRecord struct {
 	Reached         bool     `json:"reached"`
 	Argv            []string `json:"argv"`
@@ -172,10 +150,6 @@ func binaryCommand(args []string) int {
 	return writeRecord(filepath.Join(*work, outDir, *name+".json"), record)
 }
 
-// binaryRun is one binary's launches: the work directory, this binary's own directory under it,
-// the binary and this program, the image's tools, the state's record, role-init's cover and
-// TMPDIR, the harness's own processes and user namespace, and the environment of its reads of the
-// review clone.
 type binaryRun struct {
 	dir, legion, self string
 	tools             tools
@@ -262,7 +236,6 @@ func runBinary(work, name, legion, source string, fixed bool) binaryRecord {
 	return record
 }
 
-// launch runs launch n, of kind, and records it.
 func (b *binaryRun) launch(n int, kind launchKind) launchRecord {
 	record := launchRecord{N: n, Kind: kind, Exit: -1}
 	fail := func(format string, args ...any) launchRecord {
@@ -378,9 +351,6 @@ func (b *binaryRun) launch(n int, kind launchKind) launchRecord {
 		Role:      max(peak.Role, record.Before.Role, record.After.Role),
 		Container: max(peak.Container, record.Before.Container, record.After.Container),
 	}
-	// Every process the rule found after role-init is ended here, so no launch starts beside one an
-	// earlier launch left; the planted process is found and ended this way, never by the pid the
-	// harness kept.
 	for _, p := range record.After.Processes {
 		if err := syscall.Kill(p.PID, syscall.SIGKILL); err == nil {
 			record.Killed = append(record.Killed, p.PID)
@@ -418,10 +388,6 @@ func (b *binaryRun) launch(n int, kind launchKind) launchRecord {
 	return record
 }
 
-// settle waits up to settleWait for the counts to come back to before's, and answers the last
-// census: after role-init's exit, for the end of its PID namespace to have taken the processes of
-// the role in it; after the harness's kill, for the processes it killed to be gone. A process that
-// outlives the wait, as the planted one does role-init, is in the census it answers.
 func (b *binaryRun) settle(ns namespaces, before censusRecord) censusRecord {
 	until := time.Now().Add(settleWait)
 	for {
@@ -433,8 +399,6 @@ func (b *binaryRun) settle(ns namespaces, before censusRecord) censusRecord {
 	}
 }
 
-// sharedRecord is the hash of the shared clone's refs and .git/shallow, "" where they cannot be
-// read.
 func (b *binaryRun) sharedRecord() string {
 	sum, err := treeHash(b.state.SharedClone, ".git/refs", ".git/packed-refs", ".git/shallow")
 	if err != nil {
@@ -499,8 +463,6 @@ func logLaunch(name string, l launchRecord) {
 	fmt.Printf("role-init's stdout:\n%s\nrole-init's stderr:\n%s\n", l.Stdout, l.Stderr)
 }
 
-// shim prints the directory it starts in, which role-init makes the reviewer's clone, and the
-// commit the first git on PATH reads as HEAD there, then exits 0.
 func shim() {
 	wd, err := os.Getwd()
 	if err != nil {

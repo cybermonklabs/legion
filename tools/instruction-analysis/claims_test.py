@@ -1,10 +1,14 @@
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from instruction_analysis import main
 
 ROOT = Path(__file__).parent
 START = '2030-01-01T00:00:00Z'
@@ -36,15 +40,15 @@ def save(path, rows):
 
 
 class ClaimsTest(unittest.TestCase):
-    def run_claims(self, transcript, postgres, words=(), dispatch=None, status=0, receipt=True, direct=None):
+    def run_claims(self, transcript, postgres, words=(), dispatch=None, status=0, receipt=True, direct=None, via_cli=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            cmd = [sys.executable, str(ROOT / 'instruction_analysis.py'), 'claims',
+            args = ['claims',
                    '--start', START, '--end', END, '--out-dir', str(root / 'out'),
                    '--transcript-store', str(save(root / 'transcript.jsonl', transcript)),
                    '--legion-postgres', str(save(root / 'postgres.jsonl', postgres))]
             if dispatch is None:
-                cmd += ['--words', str(save(root / 'words.jsonl', words))]
+                args += ['--words', str(save(root / 'words.jsonl', words))]
                 if receipt:
                     (root / 'pull-receipt.json').write_text(json.dumps({
                         'sources': {'dispatch': 'read', 'transcripts': 'read'},
@@ -52,10 +56,18 @@ class ClaimsTest(unittest.TestCase):
                 if direct is not None:
                     (root / 'direct-deliveries.json').write_text(json.dumps({'linked': direct}), encoding='utf-8')
             else:
-                cmd += ['--dispatch-events', str(save(root / 'dispatch.jsonl', dispatch)),
-                        '--owner-id', 'owner@example.org']
-            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            self.assertEqual(result.returncode, status, result.stderr)
+                args += ['--dispatch-events', str(save(root / 'dispatch.jsonl', dispatch)),
+                         '--owner-id', 'owner@example.org']
+            if via_cli:
+                result = subprocess.run([sys.executable, str(ROOT / 'instruction_analysis.py'), *args],
+                                        capture_output=True, text=True, check=False)
+                code, error = result.returncode, result.stderr
+            else:
+                stderr = StringIO()
+                with redirect_stdout(StringIO()), redirect_stderr(stderr):
+                    code = main(args)
+                error = stderr.getvalue()
+            self.assertEqual(code, status, error)
             flags = [json.loads(line) for line in (root / 'out' / 'claims.jsonl').read_text().splitlines()]
             return json.loads((root / 'out' / 'summary.json').read_text()), flags
 
@@ -71,7 +83,7 @@ class ClaimsTest(unittest.TestCase):
                         test_result('d', 2, 0, '4', 'count-files right'),
                         event('d', 3, 'assistant', 'Using `count-files left` and using `count-files right`, 3 + 4 = 7.')]
         summary, flags = self.run_claims(corrected + unsupported, uncorrected + sum_is_right,
-                                        [word('a', 3, corrected[2]['text'])])
+                                        [word('a', 3, corrected[2]['text'])], via_cli=True)
         self.assertEqual([(f['session_id'], f['kind'], f['corrected']) for f in flags],
                          [('a', 'success', True), ('b', 'success', False), ('c', 'value', False)])
         self.assertEqual(summary['by_kind']['success'], {'count': 2, 'corrected': 1, 'share': 0.5})

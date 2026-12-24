@@ -10,12 +10,8 @@ import (
 	"sync"
 )
 
-// declaredMembers holds the JSON member names one struct type declares, its embedded structs'
-// included, keyed by reflect.Type: a route's body type is read once, not on every request.
 var declaredMembers sync.Map
 
-// membersDeclaredBy answers the JSON member names t declares, or nil when t is not a struct (a
-// pointer is followed).
 func membersDeclaredBy(t reflect.Type) map[string]struct{} {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -32,9 +28,6 @@ func membersDeclaredBy(t reflect.Type) map[string]struct{} {
 	return cached.(map[string]struct{})
 }
 
-// collectDeclaredMembers calls visit with each member encoding/json decodes into t and the type
-// of the field it decodes into: an exported field by its tag's name or else its own, and the
-// members of an embedded struct with no tag name.
 func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflect.Type)) {
 	for i := range t.NumField() {
 		field := t.Field(i)
@@ -63,9 +56,6 @@ func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflec
 	}
 }
 
-// undeclaredMembers reports top-level names absent from the type, sorted, matching names without
-// case as encoding/json normally does. A custom decoder can ignore a case variant this treats as
-// declared. It returns nil when value is no struct or body is no JSON object.
 func undeclaredMembers(value any, body []byte) []string {
 	declared := membersDeclaredBy(reflect.TypeOf(value))
 	if declared == nil {
@@ -85,8 +75,6 @@ func undeclaredMembers(value any, body []byte) []string {
 	return undeclared
 }
 
-// logUndeclaredMembers logs the names undeclaredMembers detects at debug, with r's route pattern.
-// It does no work while debug logging is off.
 func logUndeclaredMembers(r *http.Request, value any, body []byte) {
 	ctx := r.Context()
 	if !slog.Default().Enabled(ctx, slog.LevelDebug) {

@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-// blockCall draws the block a run's model asked for (agentwire.KindBlock) from the run's saved
-// tool results and from nothing else: the server parses the spec, which holds no number of the
-// model's (going.ParseRunBlock), reads the saved tool steps it names, each with the whole answer
-// its call was given where the step keeps it in its column whole, though the model was given only
-// its first bytes (goingRunResults), and runs its chain over their rows (going.RunBlock.Draw). It
-// answers the block it drew, which the agent shows as the step's block frame, so every number the
-// block shows is the server's. A spec it refuses, steps whose whole answers pass what one block
-// reads, or results that are not whole or hold no rows - a result the server cut, which names a
-// narrower read of its tool, which answers fewer rows, a step that keeps only the first bytes the
-// model was given, a list whose last page no named step read - are refused BLOCK_REFUSED with
-// what to read or write instead.
 func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	block, err := going.ParseRunBlock(request.Block)
 	if err != nil {
@@ -36,7 +25,7 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 	checked := make(map[string]bool)
 	for _, result := range results {
 		if result.Unread != "" || result.NotWhole != "" || result.Status/100 != 2 {
-			continue // Draw refuses the incomplete evidence.
+			continue
 		}
 		if refusal := a.checkSavedRead(ctx, caller, request.Run, result.Tool, result.Arguments, result.Body, checked); refusal != nil {
 			return agentwire.CallAnswer{}, refusal
@@ -53,8 +42,6 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-// goingRunResults transfers bodies and whole answers only when their combined
-// size meets the input limit. Oversize rows never reach the Go process.
 func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *agentwire.Error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with sized as materialized (

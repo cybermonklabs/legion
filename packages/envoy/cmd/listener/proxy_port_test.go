@@ -43,7 +43,7 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 	}
 	mainAddr := primary.Addr().(*net.TCPAddr)
 	file, err := primary.(*net.TCPListener).File()
-	_ = primary.Close() // The descriptor being passed now holds the socket.
+	_ = primary.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,11 +94,9 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		requirePublish(t, dialProxyTest(t, proxyAddr), proxyTestV1Header, listenerTestToken, "198.51.100.21:40021")
-		// Complete the first header only after the other connection was served. It must still work.
 		requirePublish(t, slow, "XY TCP4 198.51.100.22 203.0.113.10 40022 9020\r\n", listenerTestToken, "198.51.100.22:40022")
 	})
 	t.Run("v2 IPv6 source", func(t *testing.T) {
-		// v2 PROXY, TCP over IPv6, 36 bytes: two addresses and two ports.
 		header := []byte("\r\n\r\n\x00\r\nQUIT\n\x21\x21\x00\x24")
 		header = append(header, net.ParseIP("2001:db8::21").To16()...)
 		header = append(header, net.ParseIP("2001:db8::10").To16()...)
@@ -179,7 +177,6 @@ func TestListenerProxyPortKeepsInheritedIPv6WildcardMode(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer file.Close()
-			// This is the socket conversion used to adopt ENVOY_LISTEN_FD.
 			inherited, err := net.FileListener(file)
 			if err != nil {
 				t.Fatal(err)
@@ -195,9 +192,6 @@ func TestListenerProxyPortKeepsInheritedIPv6WildcardMode(t *testing.T) {
 			if !addr.IP.Equal(net.IPv6unspecified) || addr.Port == 0 || addr.Port == primary.Addr().(*net.TCPAddr).Port {
 				t.Fatalf("PROXY socket = %s, want a separate port on [::]", addr)
 			}
-			// [::] names both modes, and an IPv6-only socket does not hold the IPv4 port of its
-			// number: the kernel may give it a port an IPv4 listener already has, so a dial of
-			// 127.0.0.1 there can reach another program. Compare the actual socket options.
 			want := kernelIPv6Only(t, primary)
 			if got := kernelIPv6Only(t, listener.(*proxyHTTPListener).TCPListener); got != want {
 				t.Fatalf("PROXY socket IPV6_V6ONLY = %t, primary %s socket's = %t", got, network, want)
@@ -236,7 +230,6 @@ func TestListenerProxyPortPreservesCloseWrite(t *testing.T) {
 	if peer := accepted.RemoteAddr().String(); peer != "198.51.100.21:40021" {
 		t.Fatalf("PROXY peer = %s, want 198.51.100.21:40021", peer)
 	}
-	// net/http uses this interface to send a FIN while the read side is still open.
 	half, ok := accepted.(interface{ CloseWrite() error })
 	if !ok {
 		t.Fatal("accepted PROXY connection does not expose CloseWrite to net/http")
@@ -286,7 +279,6 @@ func TestListenerProxyPortRejectsMissingHeaderBeforeHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Follow net/http's call order without starting an HTTP server.
 	accepted.RemoteAddr()
 	var b [1]byte
 	if n, err := accepted.Read(b[:]); n != 0 || !errors.Is(err, proxyproto.ErrNoProxyProtocol) {
@@ -330,8 +322,6 @@ func TestListenerRefusesInvalidOrOccupiedProxyPort(t *testing.T) {
 
 const proxyTestV1Header = "PROXY TCP4 198.51.100.21 203.0.113.10 40021 9020\r\n"
 
-// A later connection can reuse a kernel-assigned source port. Count only lines written after
-// this request began, and wait for a complete line before decoding it.
 func proxyRecordAfter(t *testing.T, process *cmdtest.Process, start int, peer string) map[string]any {
 	t.Helper()
 	match := `"peer":` + strconv.Quote(peer)
@@ -389,9 +379,6 @@ func readProxyTestResponse(t *testing.T, conn net.Conn) (int, string) {
 	return response.StatusCode, string(body)
 }
 
-// kernelIPv6Only reads a listening socket's IPV6_V6ONLY from the kernel directly. It must not
-// use proxyPrimaryIPv6Only: the test checks the mode that reader chose, so a wrong answer of
-// that reader must fail the test, not stand on both sides of the comparison.
 func kernelIPv6Only(t *testing.T, ln *net.TCPListener) bool {
 	t.Helper()
 	raw, err := ln.SyscallConn()

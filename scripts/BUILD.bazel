@@ -1,10 +1,10 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 
-# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
 
 # gazelle:exclude nats-census
@@ -17,12 +17,16 @@ tool_harness_test(
     src = "e2e/stage1-skeleton.sh",
     data = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//scripts/e2e/lib:reads_stage1_skeleton",
     ],
-    env = {"LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)"},
+    env = {
+        "LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_STAGE1_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
     services = ["postgres"],
     tags = ["x86_64"],
     tools = [
@@ -112,6 +116,34 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_single_node_project_key",
+    size = "small",
+    srcs = ["e2e/single-node-project-key.test.ts"],
+    bun_args = ["scripts/e2e/single-node-project-key.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_toolchain_homes",
+    size = "small",
+    srcs = ["e2e/single-node-toolchain-homes.test.ts"],
+    bun_args = ["scripts/e2e/single-node-toolchain-homes.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -166,7 +198,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/tsconfig.guide-layout.json",
@@ -177,11 +210,17 @@ bun_script_test(
         "semantic-line-breaks*.ts",
     ]),
     directory = "",
+    tools = ["node"],
 )
 
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+exports_files(
+    ["e2e/dispatch-live-stop.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
@@ -199,8 +238,8 @@ exports_files(
         "third-party-notices.ts",
     ],
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -211,13 +250,16 @@ exports_files(
 )
 
 exports_files(
-    ["package.json"],
-    visibility = ["//:__pkg__"],
+    [
+        "e2e/daemon-go-job.sh",
+        "e2e/daemon-go-job.yaml",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 exports_files(
-    ["daemon-contract-order.sh"],
-    visibility = ["//packages/daemon:__pkg__"],
+    ["package.json"],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(
@@ -249,6 +291,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
@@ -280,6 +323,8 @@ exports_files(
 
 all_files()
 
+workspace_sources(name = "tree")
+
 # keep
 exports_files(
     [
@@ -288,7 +333,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )

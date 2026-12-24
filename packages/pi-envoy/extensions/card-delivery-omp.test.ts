@@ -108,6 +108,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a person's Send sent after five cards reaches the model at the next step, ahead of all five",
   async () => {
@@ -179,6 +180,7 @@ async function interruptedCardsStartATurn(
 
 for (const abort of ["abort", "abort_and_restore_queue"] as const) {
   for (const hold of ["model request", "tool call"] as const) {
+    // If this test fails because it is brittle, delete it.
     test.skipIf(skip)(
       `an RPC ${abort} during a held ${hold} leaves the three queued cards a turn of their own at once`,
       () => interruptedCardsStartATurn(abort, hold)
@@ -313,6 +315,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "cards that reach an idle session together are all read by the second step, each once, in order",
   async () => {

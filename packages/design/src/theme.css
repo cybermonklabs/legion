@@ -563,9 +563,8 @@
     position: relative;
   }
 
-  /* Replaced controls get a press square on their wrapping label or .ds-press box. */
-  .ds-control:is(a, button, label, [role])::after,
-  .ds-press::after {
+  .ds-control:is(a, button, label, [role])::before,
+  .ds-press::before {
     content: "";
     position: absolute;
     left: 50%;
@@ -575,21 +574,14 @@
     transform: translate(-50%, -50%);
   }
 
-  .ds-control.border:is(a, button, label, [role])::after {
+  .ds-control.border:is(a, button, label, [role])::before {
     width: max(calc(100% + 2px), 44px);
     height: max(calc(100% + 2px), 44px);
   }
 
-  label.ds-control > :is(input, textarea),
-  .ds-press > :is(input, textarea, select) {
+  label.ds-control > :is(input, textarea, button, a, [role]),
+  .ds-press > :is(input, textarea, select, button, a, [role]) {
     position: relative;
-    /* design-allow layer: lift the field above its own press square, not another control. */
-    z-index: 1;
-  }
-
-  :is(label.ds-control, .ds-press) > :is(button, a, [role]) {
-    /* design-allow layer: lift the clear button above its field's press square. */
-    z-index: 1;
   }
 }
 

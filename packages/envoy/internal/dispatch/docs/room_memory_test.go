@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room's update observer records each update's class for the persistence that takes the same
-// update next (queueUpdateClass, consumeUpdateClass). ygo hands both the very slice it encoded at
-// the commit (sameUpdate), so the record keeps that slice rather than a copy of every update a
-// lagging room has queued, and it finds an update's class by the slice itself. Equal bytes are not
-// the same update - two commits that change nothing encode alike - so each of two such updates
-// takes its own class, and only a slice no class holds falls back to the bytes.
 // If this test fails because it is brittle, delete it.
 func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 	t.Parallel()
@@ -77,12 +71,6 @@ func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 	takeClass(bytes.Clone(fallback), fallbackCredit, "a copy of a recorded update")
 }
 
-// Two browsers opening a cold document at once each load it for their socket's admission, and the
-// room's load takes one of the two states (takePreload). The other socket's state is then dead
-// weight - a whole document's history - and nothing may keep it reachable: not the socket, which
-// can stay open for hours, and not the preload map. A weak pointer to the losing state's update
-// bytes is cleared by a collection while both sockets are still open.
-//
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the losing preload to going in them.
 func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 	database := storetest.Open(t)
@@ -186,10 +174,6 @@ func losingPreload(t *testing.T, service *Service, room string, offered []weak.P
 	return weak.Pointer[byte]{}
 }
 
-// The cold reads' cache holds rendered documents up to a budget. A fixed 256 MiB is a sixteenth of
-// one task size and an eighth of another, and the container's size is configurable, so the budget
-// follows the Go memory limit the process runs under: a sixteenth of it, at least 64 MiB and at
-// most 1 GiB, and 256 MiB when no limit is set (debug.SetMemoryLimit reports math.MaxInt64).
 func TestTheReadBudgetFollowsTheGoMemoryLimit(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

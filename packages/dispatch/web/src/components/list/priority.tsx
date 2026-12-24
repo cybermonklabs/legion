@@ -29,28 +29,16 @@ import { type ListMarks, MultiSelect } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { type PageWords, usePageWords } from "../tooltips";
 
-/** The option that stands for no priority: a pick of it unsets the issue's priority. */
 const UNSET = "";
 
-/** The options in the order the list offers them: Unset, then P0 to P3 by their digits. */
 const PRIORITY_OPTIONS: readonly string[] = [UNSET, "0", "1", "2", "3"];
 
 const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
 const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
-/** The priority list's trigger, which the Board's `p` and the issue page's `p`, `0`-`3` and
- *  Escape find it by: the shared list hands out no element of its own. */
 export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
 
-/** P0's mark in the `design` control: the exclamation square (`square`), or the three bars the
- *  `header` variant draws (`bars`). The page that owns the control names it, so a card's head
- *  and the header of its page say P0 one way. */
 export type PriorityUrgentMark = "square" | "bars";
 
-/**
- * The priority editor for a surface that owns no write of its own - a list row, a board card,
- * an Inbox row - where this control is the only thing that writes that issue's priority.
- * `priority` is the issue's as the surface reads it (`issuePriority`).
- */
 export function PriorityControl({
   chevron = true,
   compact = false,
@@ -60,15 +48,11 @@ export function PriorityControl({
   urgentMark,
   variant,
 }: {
-  /** Whether the `design` control draws its chevron (`PriorityEditor`). */
   chevron?: boolean;
-  /** Whether the `design` control stands in a head of one line below 768 px
-   *  (`PriorityEditor`). */
   compact?: boolean;
   disabled?: boolean;
   issueKey: string;
   priority: PriorityView;
-  /** P0's mark in the `design` control (`PriorityEditor`): the owning page's. */
   urgentMark?: PriorityUrgentMark;
   variant?: "badge" | "design";
 }): ReactNode {
@@ -86,51 +70,6 @@ export function PriorityControl({
   );
 }
 
-/**
- * The single priority editor: shows the issue's priority as the `P0`–`P3` badge ("No priority"
- * in the muted grey, on no fill, when unset), and the badge is the trigger of the shared list's single pick
- * (`MultiSelect`) of Unset and P0–P3, whose text box narrows them as the reader types. It is the
- * same list on desktop and iPhone. The trigger fills the wrapper's tap target, 44 px (32 px from
- * `md`), while the badge keeps its size, and the wrapper draws the keyboard focus ring. The
- * trigger is named `Priority of <KEY>` and then the badge's words, and it carries the mark
- * `PRIORITY_TRIGGER_SELECTOR` finds: the board's `p` reaches it through the focused card, and the
- * issue page's keys reach it in the header.
- *
- * `write` goes through `useIssuePriority`, so every surface gets the same optimistic update,
- * rollback and list refetch. A pick of the priority the issue holds writes nothing, as a
- * `<select>` set to the value it holds fires nothing. The trigger takes a press while a save is
- * in flight, and a pick made meanwhile is queued behind the save rather than refused. While the
- * host's `disabled` holds, the trigger is `aria-disabled` and never `disabled`, so it keeps the
- * reader's focus: a press of it opens no list, and a pick from a list that stood open as the hold
- * began writes nothing. A press on the trigger, or in the list it opens, stays out of the row,
- * card or header under it (`badgeReachHandlers`): a board card is a drag activator, and a held
- * tap on the badge must open the list, not lift the card.
- *
- * The host passes the write when it has other ways to set the same priority: the issue page
- * creates one for the page and shares it with the keyboard's `0`–`3` and the palette's Set
- * priority rows, so one refusal is reported once, here, by the control the reader is looking at.
- * The priority drawn is the write's (`IssueFieldWrite.shown`), so a pick from any of them shows
- * from its press.
- *
- * It draws the priority the issue works at, and where the issue inherits it, the issue it comes
- * from beside the badge: "P0 · from ACME-1" (`PrioritySource`), whose key is a link to that
- * issue. The source stands after the trigger and outside it, since its link is a control of its
- * own, so a press on the key follows the link and a press on the badge opens the list. The list
- * picks the issue's own priority, so for an inherited one it marks Unset, and a pick of a level
- * makes that level the issue's own. The trigger shows the level the issue works at, and for an
- * inherited one a hidden line describes it ("P0, from ACME-1", `aria-describedby`), so a screen
- * reader hears where that level comes from as well. While a pick of none waits for Dispatch's
- * answer, the control keeps the priority it drew and reads busy (`aria-busy`, and a quieter
- * look), since only the answer says what the issue inherits then.
- *
- * `variant="header"` draws the new issue page header's shape (the prototype's `.prio`): three
- * bars filled by how urgent the priority is, beside `P1` in the ink, or the word Priority in the
- * quiet grey while it has none. The list under it is the same either way.
- *
- * `variant="design"` is the control in the design language: a ghost control of the one control
- * height (`dsGhostTrigger`), P1 to P3 as the bars and P0 as the owning page's mark
- * (`urgentMark`), then the level, or "No priority" in the muted grey, and the chevron.
- */
 export function PriorityEditor({
   chevron = true,
   compact = false,
@@ -140,11 +79,7 @@ export function PriorityEditor({
   variant = "badge",
   write,
 }: {
-  /** Whether the `design` control draws the chevron that says it opens a list: a settled ask's
-   *  head draws none, since it asks nothing more there. */
   chevron?: boolean;
-  /** Whether the `design` control hides its unset priority's words and its chevron below 768 px,
-   *  in a head of one 36 px line that has no room for them. */
   compact?: boolean;
   disabled?: boolean;
   issueKey: string;
@@ -156,16 +91,8 @@ export function PriorityEditor({
   const [open, setOpen] = useState(false);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
-  // The list picks the issue's own priority, so for an inherited one it marks Unset.
   const value = own === null ? UNSET : String(own);
-  // Every level is grey (`priorityBadge`): how urgent a priority is reads by its word.
   const tone = priorityBadge[priority ?? 3];
-  // Inside `NoTooltips` the badge is the new issue page's label chip, and the word Priority its
-  // quiet words on the same ground, as the header variant says it in the quiet grey: each colour
-  // there is one of that page's. The prototype's `.prio` draws how urgent a priority is by its
-  // bars and its word, never by a colour, so P0 and P3 wear the same chip.
-  // An unset priority outside it says "No priority" in the muted grey on no fill, so only a level
-  // wears the grey tag and no row reads its absence as a value.
   const badgeTone =
     page === null
       ? priority === null
@@ -174,7 +101,6 @@ export function PriorityEditor({
       : priority === null
         ? `${pagePaneBg} ${pageQuietText}`
         : pageLabelChip;
-  // The header variant says the word Priority in the quiet grey while it has none (below).
   const label =
     priority === null
       ? variant === "badge" && page === null
@@ -182,18 +108,11 @@ export function PriorityEditor({
         : (page?.PROPERTY_LABELS.priority ?? "Priority")
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
-  // The list's value is the issue's own priority, so an inherited one needs words of its own.
-  // An own priority or none draws no hidden line, and its trigger keeps no description.
   const sourceId = useId();
   const inheritedWords =
     from === null || priority === null
       ? null
       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
-  // Inside `NoTooltips` the priority is a value, so it keeps `max-w-full` and breaks anywhere,
-  // and its wrapper and the trigger in it narrow to the line rather than keep their width. The
-  // header variant is the new page's shape alone, so it wraps on every surface. The source sits
-  // after the trigger, so "P0 · from ACME-1" reads whole, and outside it, so its link takes the
-  // press on it: a button holds no control of its own.
   return (
     <>
       <span
@@ -244,6 +163,7 @@ export function PriorityEditor({
             />
           ) : variant === "header" ? (
             <span
+              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
               className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
                 priority === null ? pageQuietText : pageInkText
               }`}
@@ -262,7 +182,7 @@ export function PriorityEditor({
           )}
         </MultiSelect>
         <PrioritySource
-          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm leading-5"}`}
+          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
           from={from}
         />
         {inheritedWords === null ? null : (
@@ -282,11 +202,6 @@ export function PriorityEditor({
   );
 }
 
-/** What the design variant's trigger draws: P0's mark as the owning page names it
- *  (`urgentMark`) and P1 to P3 the bars, the level or "No priority", and the chevron where the
- *  control still asks (`chevron`), from 768 px up only in a compact head (`compact`). Inside
- *  `NoTooltips` "No priority" is the page's own word and a level the issue's value, so each
- *  carries its own mark. */
 function DesignPriorityFace({
   chevron,
   compact,
@@ -323,8 +238,6 @@ function DesignPriorityFace({
   );
 }
 
-/** P0's mark in the design language: the exclamation square, in the colour of the words beside
- *  it. */
 export function UrgentSquare(): ReactNode {
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
@@ -339,8 +252,6 @@ export function UrgentSquare(): ReactNode {
   );
 }
 
-/** The prototype's priority shape: three rising bars, as many filled as the priority is urgent
- *  - three for P0, none for P3 or none set. `P1` beside it says the same in words. */
 export function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (
@@ -364,19 +275,10 @@ export function PriorityBars({ priority }: { priority: IssuePriority | null }): 
   );
 }
 
-/**
- * Where an inherited priority comes from, drawn after the level: " · from ACME-1", the key a link
- * to that issue with the preview every reference shows, so "P0 · from ACME-1" reads whole. It
- * draws nothing where the priority is the issue's own or there is none (`PriorityView.from`).
- * Inside `NoTooltips` the words are the page's (`CONTROL_LABELS.priority_from`) in its quiet
- * grey, and the key is the author's text in the page's ink, as the components line draws the
- * issue its set is inherited from.
- */
 function PrioritySource({
   className = "",
   from,
 }: {
-  /** Classes of the line beside the level, for a host that lays it out. */
   className?: string;
   from: string | null;
 }): ReactNode {
@@ -404,7 +306,6 @@ function PrioritySource({
   );
 }
 
-/** The owning issue's priority, with inherited provenance in its name and tooltip. */
 export function PriorityTag({
   priority,
   tooltip = false,
@@ -418,7 +319,7 @@ export function PriorityTag({
   const opensTooltip = tooltip && words !== undefined;
   const tag = (
     <span
-      className={`inline-flex shrink-0 items-center rounded-sm px-1 text-xs leading-5 font-semibold whitespace-nowrap ${priorityBadge[level].bg} ${priorityBadge[level].text}`}
+      className={`inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap ${priorityBadge[level].bg} ${priorityBadge[level].text}`}
       data-design-focus={opensTooltip ? "" : undefined}
       data-inbox-priority={`P${level}`}
       data-list-part="priority"
@@ -432,7 +333,6 @@ export function PriorityTag({
   return opensTooltip ? <Tooltip label={words}>{tag}</Tooltip> : tag;
 }
 
-/** A read-only priority badge. A host that is not itself a link can link to the source issue. */
 export function PriorityBadge({
   linkedSource = false,
   priority,
@@ -446,7 +346,7 @@ export function PriorityBadge({
   const singleBadge = linkedSource && from === null;
   const face = linkedSource
     ? badgeSelectBadge
-    : "inline-flex shrink-0 items-center rounded-sm px-1 text-xs leading-5 font-semibold whitespace-nowrap";
+    : "inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap";
   const badge = (
     <span
       className={`${face} ${tone.bg} ${tone.text}`}
@@ -473,7 +373,6 @@ export function PriorityBadge({
   );
 }
 
-/** The Details row's plain priority level and its linked provenance. */
 export function PriorityDetails({
   priority,
   words,
@@ -497,7 +396,6 @@ export function PriorityDetails({
   );
 }
 
-/** One priority level as plain words, keeping the host's attributes. */
 export function PriorityWord({
   level,
   ...attributes

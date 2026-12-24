@@ -12,13 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// getenv reads e, as the broker's own environment reads a variable it was not given: "".
 func getenv(e map[string]string) func(string) string {
 	return func(name string) string { return e[name] }
 }
 
-// withK8sIssuer is the environment with the cluster's issuer and audience set, the pair every
-// setting about pods needs; withExchange adds the exchange audience.
 func withK8sIssuer() map[string]string {
 	return map[string]string{
 		"BROKER_K8S_OIDC_ISSUER":   "https://cluster.example",
@@ -32,15 +29,6 @@ func withExchange() map[string]string {
 	return e
 }
 
-// TestLoadReadsTheExchangeAccounts pins BROKER_EXCHANGE_ACCOUNTS: whitespace-separated
-// <account>=<project>=<person>[=<session>] entries in order, each taking the list's one issuer,
-// none when unset, a session that may itself carry "=" (directly beside a bare issuer URL, or
-// followed by the issuer field beside named issuers), an empty project (the shared public-session
-// account's entry, whose named tokens name no project), an empty project and person (an account
-// whose tokens act as the account itself), and refusals naming the entry for one that is not of
-// that form, has a blank account, names a project and no person, names a namespace's default
-// account or lists an account twice. It needs the cluster issuer and the exchange audience, whose
-// tokens its pods present.
 func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	c, err := kubernetes.LoadConfig(getenv(nil))
 	if err != nil {
@@ -112,15 +100,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheExchangeReadAccounts pins BROKER_EXCHANGE_READ_ACCOUNTS: whitespace-separated
-// <account>=<service>=<session> entries in order, each taking the list's one issuer, none when
-// unset, a session that may itself carry "=" (directly beside a bare issuer URL, or followed by
-// the issuer field beside named issuers), and refusals naming the setting and the entry for one
-// with fewer than three fields or a blank one, an account that is not a service account's subject,
-// a namespace's default account, a service that is not a service's name or is the shared owner,
-// and an account listed twice. An account BROKER_EXCHANGE_ACCOUNTS lists too is refused naming
-// both settings, and the setting needs the cluster issuer and the exchange audience, whose tokens
-// its pods present.
 func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	c, err := kubernetes.LoadConfig(getenv(nil))
 	if err != nil {
@@ -192,11 +171,8 @@ func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	}
 }
 
-// jobAccount is a pod's account that BROKER_EXCHANGE_JOB_ACCOUNTS lists; this repository is
-// public, so it is a placeholder.
 const jobAccount = "system:serviceaccount:example-ns:example-job"
 
-// jobList is the job list exchange.ParseJobProjects reads from text.
 func jobList(t *testing.T, text string) exchange.JobProjects {
 	t.Helper()
 	job, err := exchange.ParseJobProjects(text)
@@ -206,11 +182,6 @@ func jobList(t *testing.T, text string) exchange.JobProjects {
 	return job
 }
 
-// TestLoadAppendsTheJobAccountsAfterTheAccounts pins where BROKER_EXCHANGE_JOB_ACCOUNTS lands:
-// each entry, in order, joins Accounts after every BROKER_EXCHANGE_ACCOUNTS entry, holding its
-// account, its projects as Job, the session it fixes and the list's one issuer, and no person and
-// no project, so New numbers a job entry after the others. The setting needs the exchange
-// audience, whose tokens its pods present.
 func TestLoadAppendsTheJobAccountsAfterTheAccounts(t *testing.T) {
 	const sweeper = "system:serviceaccount:example-ns:example-sweeper"
 	e := withExchange()
@@ -235,11 +206,6 @@ func TestLoadAppendsTheJobAccountsAfterTheAccounts(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAnAccountTwoExchangeSettingsList: one account has one answer, so an account
-// BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS list
-// more than once between them is refused, in config.Load's words: the later setting, the one
-// that lists the account first, the account, and why a token of the later setting cannot share
-// it. Each setting alone loads, so the refusal is the pair's.
 func TestLoadRefusesAnAccountTwoExchangeSettingsList(t *testing.T) {
 	for _, row := range []struct {
 		name, first, firstValue, later, laterValue, want string
@@ -286,10 +252,6 @@ func TestLoadRefusesAnAccountTwoExchangeSettingsList(t *testing.T) {
 	}
 }
 
-// TestMentionsSaysWhatEachEntryGivesTheAccount pins what config's BROKER_POD_OPERATORS check
-// reads of this provider: an account entry's person, or none for an entry naming neither a person
-// nor a project, a job entry's list under BROKER_EXCHANGE_JOB_ACCOUNTS, and a read entry's
-// service, and nothing for an account of another kind.
 func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 	const person, personless, reader = "system:serviceaccount:example-ns:example-worker", "system:serviceaccount:example-ns:example-probe", "system:serviceaccount:example-ns:example-reader"
 	e := withExchange()
@@ -319,12 +281,6 @@ func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 	}
 }
 
-// TestLoadMarksIssueCreatePods: BROKER_EXCHANGE_ISSUE_CREATE_PODS names, for each listed account,
-// the one pod of it whose tokens hold issue-create. Unset or blank, no entry names a pod, also while
-// the setting it replaced, BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, names an account (config's
-// ignoredVars logs that one and ignores it); each pair names its account's pod on that account's
-// entry and no other; and a pair the entry cannot serve refuses the start, naming the setting and
-// what it refused.
 func TestLoadMarksIssueCreatePods(t *testing.T) {
 	const (
 		accountA   = "system:serviceaccount:example-ns:example-worker-a"
@@ -394,9 +350,7 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		// value is BROKER_EXCHANGE_ISSUE_CREATE_PODS, set over base(), or over env() where a row
-		// needs another environment beneath it.
+		name  string
 		value string
 		env   func() map[string]string
 		names []string
@@ -457,10 +411,6 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 	}
 }
 
-// TestPodNameFormIsADNSSubdomain: PodNameForm is Kubernetes' DNS1123Subdomain
-// (k8s.io/apimachinery/pkg/util/validation, dns1123SubdomainFmt): one or more labels of lowercase
-// letters, digits and -, each beginning and ending in a letter or digit, joined by dots, at most
-// 253 bytes in all.
 func TestPodNameFormIsADNSSubdomain(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("a", 253)

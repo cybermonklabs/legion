@@ -460,8 +460,6 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 		writeInternal(w, "move the hold row", err)
 		return
 	}
-	// The stored row is above the row the move started from, which the floor accepted, so it raises
-	// the floor once it verifies as the store answered it.
 	if err := s.acceptWritten(row); err != nil {
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the move's row reads as unknown: "+err.Error(), nil)
 		return
@@ -549,8 +547,6 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 		writeInternal(w, "write the hold record", err)
 		return
 	}
-	// The record as the store answered it raises its floor only once it verifies: a trigger that
-	// changed it between the write and the answer would otherwise wedge the floor.
 	if err := signedrecord.Verify(s.deps.NATSHold.Keys, stored.Sig, signedrecord.Record(stored.HoldID, stored.Kind, stored.Key, stored.Gen, stored.Value)); err != nil {
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", fmt.Sprintf("the record the store answered for the write does not verify: gen %d: %v", stored.Gen, err), nil)
 		return
@@ -700,9 +696,6 @@ func (s *server) deleteNATSHoldCohort(w http.ResponseWriter, r *http.Request, _ 
 		writeInternal(w, "delete the cohort", err)
 		return
 	}
-	// The floor stays at the deleted gen, marked deleted: its absence is the route's, and a write
-	// or a database writer putting an older signed cohort back is refused. Every other replica
-	// marks its own once it reads the delete the store kept.
 	s.holdFloors.deleted(recordFloorKey{holdID: holdID, kind: kind, key: key}, gen)
 	w.WriteHeader(http.StatusNoContent)
 }

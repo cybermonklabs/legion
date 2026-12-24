@@ -9,17 +9,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Every invalid delta or schema-version shape of a version's form row (artifact_version_forms) is
-// refused with SQLSTATE 23514 (check_violation), while a valid delta form row, the form row of a
-// whole row with and without a schema version, and a form row that records nothing are taken. A
-// form row names its version by id alone, with no foreign key, so each row here names a version
-// id of its own.
 func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openMigratedTestStore(t, latestVersion)
 
-	// No-op where the migrations have created the table.
 	if _, err := s.Pool.Exec(ctx, `
 		create table if not exists artifact_version_forms (
 		  version_id uuid primary key,

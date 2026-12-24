@@ -52,9 +52,7 @@ const (
 		"so no group run runs it; a group runs the same check as its Bazel target."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
-	dailyReason          = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never on a group run."
-	workerTarCacheReason = "Not needed as a check: a native runner without the GitHub archive " +
-		"builds and checks the same worker image from source."
+	dailyReason     = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never on a group run."
 	singleJobReason = "Only the overall job verdict is comparable: the runner does not record this workflow's individual steps."
 )
 
@@ -126,6 +124,7 @@ func legSetup(job string) []Check {
 		setup(job, "Fetch HEAD's and main's history, without their files"),
 		setup(job, "Download this run's selection"),
 		setup(job, "Read what this leg's part needs"),
+		setup(job, "Give Bazel the staged change base"),
 	}
 }
 
@@ -142,6 +141,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("changelog", "targets", "Warn about added changelog fragments", pullRequestOnlyReason, false),
 		setup("targets", "Set up Bazel"),
 		owed("selection", "targets", "Select each leg's tests from the graph", true, recorded("selection")),
+		setup("targets", "Stage the base files used by sandboxed tests"),
 		setup("targets", "Keep the selection for the legs and ci-ok"),
 		notNeeded("graph-checks", "targets", "Check the graph, its inputs, the image triggers and the Go test name lists", otherRouteGraphReason, false),
 
@@ -173,7 +173,6 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-changie",
 		"uses ./.github/actions/install-crane",
 		"uses ./.github/actions/install-elan",
-		"uses ./.github/actions/install-model-tools",
 		"Pull the test container images",
 		"Set up Bazel",
 	} {
@@ -213,13 +212,9 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-docker-plugin #docker-plugin",
 		"Hand the live tests the docker provider plugin",
 		"Generate en_US.UTF-8 where the runner lacks it",
-		"uses docker/setup-buildx-action",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}
-	checks = append(checks,
-		notNeeded("setup", "test-x86_64", "uses actions/cache/restore worker-tar-v1- #worker-tar-cache", workerTarCacheReason, true),
-		notNeeded("setup", "test-x86_64", "Give the worker image build its restored tar cache", workerTarCacheReason, true))
 	for _, step := range []string{
 		"Pull the test container images",
 		"Install the prepush strace recorder",

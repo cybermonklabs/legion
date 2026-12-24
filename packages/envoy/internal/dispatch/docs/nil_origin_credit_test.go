@@ -225,9 +225,6 @@ func paragraphLine(t *testing.T, markdown, prefix string) string {
 	return ""
 }
 
-// TestRenderReuseANilOriginCommitCreditsNoOne holds that a commit no one made - one ygo makes for
-// the room itself, with no origin - credits no browser. It holds on both paths: where the room's
-// observer classifies the commit as a content change, and where it classifies it as no change.
 func TestRenderReuseANilOriginCommitCreditsNoOne(t *testing.T) {
 	t.Parallel()
 	t.Run("the browser's delete of a bold run it never saw", testADeleteThatDanglesABoldRun)

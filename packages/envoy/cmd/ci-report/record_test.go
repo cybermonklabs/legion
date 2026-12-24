@@ -91,10 +91,6 @@ func TestACallThatDoesNotEndWithinItsBoundIsEnded(t *testing.T) {
 	})
 }
 
-// A command that exits while a child of its own holds its output open is read once the wait
-// delay ends that wait: the stub in mode store-held prints its stored row and exits 0, and its
-// child never ends. The bound is a minute, so only the wait delay can end the wait; without it,
-// record never returns, and go test's -timeout ends the run.
 func TestACommandWhoseChildHoldsItsOutputIsReadAfterTheWaitDelay(t *testing.T) {
 	t.Parallel()
 	s := newStub(t)
@@ -108,10 +104,6 @@ func TestACommandWhoseChildHoldsItsOutputIsReadAfterTheWaitDelay(t *testing.T) {
 	}
 }
 
-// The command gets the reporter's environment less GitHub's OIDC token request, and every other
-// variable as it is, the result grant's placeholder among them; the environment it read is as it
-// was, element by element, since callEnv deletes from a clone of it: slices.DeleteFunc on the
-// caller's own slice would move the kept variables forward and zero the tail of that slice.
 func TestTheCommandGetsNoOIDCRequest(t *testing.T) {
 	t.Parallel()
 	environ := slices.Concat([]string{"PATH=/usr/bin", "DISPATCH_RESULTS_TOKEN=placeholder", "ACTIONS_ID_TOKEN_REQUEST=other"}, oidcEnv)
@@ -124,8 +116,6 @@ func TestTheCommandGetsNoOIDCRequest(t *testing.T) {
 	}
 }
 
-// A line holds no character a reader of the log cannot see: each control character and each
-// format character of a value is a \u escape, and the line reads back as the same value.
 func TestALineEscapesWhatALogReaderCannotSee(t *testing.T) {
 	t.Parallel()
 	why := "a\u202eb\u0085c\u007fd\u200de\ufefff\U000E0001g\u2028h\x1bi ##[error]j"

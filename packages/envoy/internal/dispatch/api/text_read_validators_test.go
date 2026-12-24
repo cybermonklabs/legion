@@ -19,18 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// scopeDependencyRoute is one route whose answer a validator read before its rows decides
-// (readCommentListBasis or issueEventBasis), and whose answer the server may keep.
 type scopeDependencyRoute struct {
 	route    string
 	target   func(f *scopeDependencyFixture) string
 	texts    []scopedTextAt
-	artifact bool // the route lists a project document's comments
-	events   bool // the route pages an issue's events
-	threads  bool // the route answers a page of an issue's comment threads
+	artifact bool
+	events   bool
+	threads  bool
 }
 
-// name is the route's subtest name: its method and pattern, and the order a page of threads reads.
 func (route scopeDependencyRoute) name() string {
 	if route.threads {
 		return http.MethodGet + " " + route.route + "?order=activity"
@@ -38,11 +35,6 @@ func (route scopeDependencyRoute) name() string {
 	return http.MethodGet + " " + route.route
 }
 
-// scopeDependencyRoutes are the reads of the six routes that read readCommentListBasis or
-// issueEventBasis: answerCommentList for an issue's comment list, whole and as a page of its
-// threads, and for a project document's, listIssueCommentsV2, listArtifactCommentsV2,
-// listIssueEvents and listIssueEventsV2. Each page holds every item of its list; scopePageBounds
-// reads pages that hold some.
 var scopeDependencyRoutes = []scopeDependencyRoute{
 	{route: "/api/v1/issues/{key}/comments", texts: scopedArrayOfComments,
 		target: func(f *scopeDependencyFixture) string { return "/api/v1/issues/" + f.issue + "/comments" }},
@@ -64,27 +56,17 @@ var scopeDependencyRoutes = []scopeDependencyRoute{
 		target: func(f *scopeDependencyFixture) string { return "/api/v2/issues/" + f.issue + "/events?limit=200" }},
 }
 
-// scopeDependency is one input of a text's scope for its reader: the node whose visibility a row
-// changes (nodeKind, and the fixture's name of it on an issue's route and on a project document's),
-// and the text whose document the change moves, judged in field (question_document where empty).
-// A route that cannot hold the combination says why: issueReason on an issue's comment list and
-// event log, artifactReason on a project document's comment list, listReason on any comment list,
-// eventsReason on an issue's event log, threadsReason on a page of an issue's comment threads.
 type scopeDependency struct {
-	name                        string
-	nodeKind                    string
-	issueNode, artifactNode     string
-	issueText, artifactText     string
-	issueReason, artifactReason string
-	listReason, eventsReason    string
-	threadsReason               string
-	field                       string
-	// issuePrimary and artifactPrimary name the reply that quotes the text, whose own
-	// question_document the change must leave as ScopeOf answers it: a quoted holder's or a quoted
-	// ask's visibility is no input of the reply's own walk.
+	name                          string
+	nodeKind                      string
+	issueNode, artifactNode       string
+	issueText, artifactText       string
+	issueReason, artifactReason   string
+	listReason, eventsReason      string
+	threadsReason                 string
+	field                         string
 	issuePrimary, artifactPrimary string
-	// itself marks the text's own node: a read may leave out a text its reader may not see.
-	itself bool
+	itself                        bool
 }
 
 const (
@@ -95,12 +77,6 @@ const (
 		"a page of comment threads answers no reply to an ask"
 )
 
-// scopeDependencies are every input of a text's scope walk for its reader (refs.ScopeOf, its
-// comment walk commentScope): the comment itself, its issue's spec, its anchored document, its
-// owning document, the document of the ask a reply answers and that ask's issue's spec, the parent
-// of a reply and an intermediate reply of a chain, each by its visibility to the reader; and for
-// the events, which also hold asks and messages, an ask's document, the ask itself, a message's
-// spec and the message itself.
 var scopeDependencies = []scopeDependency{
 	{name: "the comment itself", nodeKind: graphstore.KindComment, issueNode: "tO", artifactNode: "tP2",
 		issueText: "tO", artifactText: "tP2", itself: true},
@@ -124,8 +100,6 @@ var scopeDependencies = []scopeDependency{
 	{name: "the ask itself", nodeKind: graphstore.KindAsk, issueNode: "tAsk2", issueText: "tAsk2", listReason: scopeCommentsOnly, itself: true},
 	{name: "the spec of a message", nodeKind: graphstore.KindArtifact, issueNode: "spec", issueText: "tM", listReason: scopeCommentsOnly},
 	{name: "the message itself", nodeKind: graphstore.KindMessage, issueNode: "tM2", issueText: "tM2", listReason: scopeCommentsOnly, itself: true},
-	// The quoted ask's own node is the node the row changes, so a reply's quote of its block is a
-	// text of that node: reserved, the quote is left out of the reply (it is read as everyReader).
 	{name: "the ask whose block a reply quotes", nodeKind: graphstore.KindAsk, issueNode: "tQ2", issueText: "tQ2", issuePrimary: "tQ2b",
 		artifactNode: "tPA", artifactText: "tPA", artifactPrimary: "tPAb", itself: true, threadsReason: scopeAskEntry,
 		eventsReason: "an event's quoted block (payload.reply_block, reply_body) is drawn by no page, so no event names its holder's document"},
@@ -134,7 +108,6 @@ var scopeDependencies = []scopeDependency{
 			"only a comment.created event quotes it"},
 }
 
-// reasonFor is why route cannot hold dependency, or "" where it can.
 func (dependency scopeDependency) reasonFor(route scopeDependencyRoute) string {
 	switch {
 	case !route.events && dependency.listReason != "":
@@ -150,7 +123,6 @@ func (dependency scopeDependency) reasonFor(route scopeDependencyRoute) string {
 	}
 }
 
-// primaryOn is the fixture's name of the reply that quotes the text on route, "" for none.
 func (dependency scopeDependency) primaryOn(route scopeDependencyRoute) string {
 	if route.artifact {
 		return dependency.artifactPrimary
@@ -158,7 +130,6 @@ func (dependency scopeDependency) primaryOn(route scopeDependencyRoute) string {
 	return dependency.issuePrimary
 }
 
-// nodeAndText are the fixture's names of the node a row changes and of the text it reads on route.
 func (dependency scopeDependency) nodeAndText(route scopeDependencyRoute) (string, string) {
 	if route.artifact {
 		return dependency.artifactNode, dependency.artifactText
@@ -166,11 +137,6 @@ func (dependency scopeDependency) nodeAndText(route scopeDependencyRoute) (strin
 	return dependency.issueNode, dependency.issueText
 }
 
-// scopeDependencyFixture is the seed of the validator test: an issue with its spec and three more
-// documents (one a comment is anchored to, one an answered ask is anchored to, one an ask is
-// anchored to), a project document, one text for each input of a text's scope, and the issue's
-// newest comment thread, tN, which scopePageBounds read beside them. documents maps a document's
-// name to its reference key, the id of its node.
 type scopeDependencyFixture struct {
 	issue, project string
 	texts          *scopedReadFixture
@@ -246,8 +212,6 @@ func TestTextReadValidatorTracksEachScopeDependency(t *testing.T) {
 	}
 }
 
-// runScopeDependencyRow is one row: warm, change the one input, read again with the kept ETag.
-// The node ends open, as the seed wrote it.
 func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.Store, served *server, f *scopeDependencyFixture,
 	route scopeDependencyRoute, dependency scopeDependency, toNamed bool, reserved string,
 ) {
@@ -311,8 +275,6 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 	}
 	requireScopeDependencyText(t, route, again.Body.Bytes(), dependency, textKind, textID, after, "the answer after the change")
 	if primary := dependency.primaryOn(route); primary != "" {
-		// The reply that quotes the text keeps its own document: the quoted node is no input of
-		// its walk, so a read that moved it with the quote names the wrong document.
 		primaryKind, primaryID := f.texts.kinds[primary], f.texts.id(primary)
 		own, err := refs.ScopeOf(context.Background(), database.Pool, bob, primaryKind, primaryID)
 		if err != nil {
@@ -323,8 +285,6 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 	}
 }
 
-// requireScopeDependencyText fails unless body holds the text, naming want (null where want is
-// empty). A text's own node reserved from its reader may be left out of the answer.
 func requireScopeDependencyText(t *testing.T, route scopeDependencyRoute, body []byte, dependency scopeDependency, kind, id, want, what string) {
 	t.Helper()
 	answer := decodeScopedAnswer(t, what, body)
@@ -349,7 +309,6 @@ func requireScopeDependencyText(t *testing.T, route scopeDependencyRoute, body [
 	t.Errorf("%s holds no %s %s", what, kind, id)
 }
 
-// scopedWanted is want as a failure states it.
 func scopedWanted(want string) string {
 	if want == "" {
 		return "null"
@@ -357,8 +316,6 @@ func scopedWanted(want string) string {
 	return fmt.Sprintf("%q", want)
 }
 
-// seedScopeDependencies writes the validator test's seed through handler as alice and bob, and
-// answers it once every document has settled and the servers on database are quiet.
 func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.Store) *scopeDependencyFixture {
 	t.Helper()
 	const project = "QDEP"
@@ -401,11 +358,6 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	comment("tR", "bob", map[string]any{"body": "A reply to the root.", "reply_to": texts.id("tC")})
 	comment("tI", "alice", map[string]any{"body": "A chain's root."})
 	comment("tI1", "alice", map[string]any{"body": "The chain's middle.", "reply_to": texts.id("tI")})
-	// The chain's end replies to the chain's middle, a reply, as no writer stores it (writers flatten
-	// reply_to to the root), so it is written by SQL. It is alice's, and the store's own writer
-	// writes its node before the row that names it, as a comment's request writes it
-	// (commentStored), so that a probe reserves it from bob as it reserves tI1 (scopePageBounds).
-	// Its comment.created is a copy of tI1's, whose actor is alice too.
 	chainEnd := chosenID("c4a1e0d1", 1)
 	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		var at time.Time
@@ -426,9 +378,6 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	}
 	seedScopedEventCopy(t, database, f.issue, "comment.created", texts.id("tI1"), chainEnd, "body", "The chain's end.")
 	texts.add("tI2", "comment", chainEnd)
-	// The issue's newest root comment, after the chain's end: the newest thread, whose position is
-	// the cursor of the first page of one thread, and a comment after a page that ends at the
-	// chain's end (scopePageBounds).
 	comment("tN", "alice", map[string]any{"body": "The newest thread."})
 
 	ask := func(name string, input map[string]any) {
@@ -446,8 +395,6 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	ask("tQ", map[string]any{"question": "Does the plan hold?"})
 	comment("tQr", "bob", map[string]any{"ask_id": texts.id("tQ"), "body": "The plan holds."})
 	ask("tQ2", map[string]any{"question": "Does this part hold?"})
-	// The id of tQ2's question part, which its write indexed in its own transaction (askPartID
-	// reads position 0, the question, of the parts AskParts lists).
 	comment("tQ2b", "bob", map[string]any{"ask_id": texts.id("tQ2"), "body": "On the question itself.",
 		"reply_to_block": askPartID(t, database, texts.id("tQ2"), 0)})
 	ask("tAsk", map[string]any{"question": "Does the ask passage hold?", "anchor": anchor("ask", "The ask passage.")})
@@ -486,12 +433,6 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	return f
 }
 
-// scopePageBound is one page past the first item of its list, whose validator must read the
-// inputs of the scope of each comment it answers and of no other comment: texts are where the
-// page holds its comments, holds names them in the order the page answers them, which the page
-// must answer for its probes to judge anything, and targets answers the page's target and that of
-// the same route's page that answers every item of the list, reading the list as bob to place the
-// page.
 type scopePageBound struct {
 	name    string
 	texts   []scopedTextAt
@@ -500,26 +441,17 @@ type scopePageBound struct {
 	probes  []scopePageProbe
 }
 
-// scopePageProbe is one change a page's validator is judged by: node, the fixture's name of a
-// comment alice wrote whose node is reserved from bob, what that comment is to the page, and
-// whether the page's validator must move.
 type scopePageProbe struct {
 	what  string
 	node  string
 	moves bool
 }
 
-// Where a page of comments holds them, without the blocks its replies quote.
 var (
 	scopedItemComments   = []scopedTextAt{{path: "items[]", kind: "comment"}}
 	scopedThreadComments = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"}}
 )
 
-// scopePageBounds are pages of the three reads that answer some of their list, each on its list's
-// basis (readCommentListBasis): a page of two of an issue's comments, at an offset past the first,
-// that answers the middle and the end of a chain of replies whose root is before it; a page of one
-// of a project document's comments, past the first; and a page of one of an issue's comment
-// threads, below the cursor that the first page of one thread gives.
 var scopePageBounds = []scopePageBound{
 	{
 		name: "GET /api/v2/issues/{key}/comments, two comments past the first", texts: scopedItemComments,
@@ -576,8 +508,6 @@ var scopePageBounds = []scopePageBound{
 	},
 }
 
-// scopedPageOffset is the offset of the comment the fixture names name in bob's read of whole, a
-// /api/v2 page that answers every comment of its list, failing unless another comment is before it.
 func scopedPageOffset(t *testing.T, handler http.Handler, f *scopeDependencyFixture, whole, name string) int {
 	t.Helper()
 	response := scopedGet(t, handler, whole, "bob", false, nil)
@@ -591,8 +521,6 @@ func scopedPageOffset(t *testing.T, handler http.Handler, f *scopeDependencyFixt
 	return offset
 }
 
-// scopedCommentIDs are the ids of the comments body holds where texts are, in the order
-// scopedTextsOf finds them.
 func scopedCommentIDs(t *testing.T, what string, body []byte, texts []scopedTextAt) []string {
 	t.Helper()
 	var ids []string
@@ -602,13 +530,6 @@ func scopedCommentIDs(t *testing.T, what string, body []byte, texts []scopedText
 	return ids
 }
 
-// runScopePageBoundProbe is one probe of a page: bob reads and keeps the page and the whole list
-// and their ETags, the page must answer what the bound holds, then only the probe's comment's node
-// is reserved from him, with no event and no comment written, and he sends each kept ETag as
-// If-None-Match. The whole list answers that comment, so its answer must be a 200, which shows the
-// change moved a validator that reads the comment. The page stands on the same validator, so its
-// answer must be a 200 too: with other bytes where the probe moves it, and with the bytes it was
-// kept with where it does not. The node ends open, as the seed wrote it.
 func runScopePageBoundProbe(t *testing.T, handler http.Handler, database *store.Store, served *server, f *scopeDependencyFixture,
 	bound scopePageBound, page, whole string, probe scopePageProbe, reserved string,
 ) {

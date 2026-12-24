@@ -52,6 +52,7 @@ function targetedMessageBodyInProto(without: readonly string[] = []): string {
 }
 
 describe("an inbound frame's fields are read from its own keys only", () => {
+  // If this test fails because it is brittle, delete it.
   test("the frames below carry the key as text, as a sender writes it", () => {
     expect(JSON.stringify(withProtoKey({ source: "agent" }, { topic: otherTopic }))).toBe(
       `{"source":"agent","__proto__":{"topic":"${otherTopic}"}}`
@@ -246,6 +247,7 @@ describe("an inbound frame's text is read as well-formed Unicode", () => {
 });
 
 describe("an inbound frame is read at every depth JSON.parse reads", () => {
+  // If this test fails because it is brittle, delete it.
   test("renderInbound: a frame holding a value nested 9,999 deep renders as it does without it", () => {
     const fields = `"event_id":"event-1","source":"agent","payload":"hello"`;
     const deep = `${"[".repeat(9_999)}${"]".repeat(9_999)}`;

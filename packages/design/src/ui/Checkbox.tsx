@@ -10,7 +10,6 @@ export type CheckboxProps = Omit<
   readonly label: string;
 };
 
-/** The mark and its label are one control: a press on either changes it. */
 export function Checkbox({ label, id, onKeyDown, ...props }: CheckboxProps) {
   const ownId = useId();
   const controlId = id ?? ownId;

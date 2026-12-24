@@ -27,7 +27,6 @@ func TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault(t *te
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// The relay delivers attempt 1 after the comment's response (dispatch://INFRA-7343).
 	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != "sent" {
 		t.Fatalf("the mention's attempts = %#v, want attempt 1 sent", settled)
 	}
@@ -39,10 +38,6 @@ func TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault(t *te
 	}
 	message := decodeBody[model.Message](t, created)
 
-	// Each reply's /api/v2 route, POST …/replies, answers the same body by the same work
-	// (answerCommentDelivery, answerMessageDelivery), with the same 404 its row names, so each
-	// refused attempt is sent to both; the control is sent once, to /api/v1, since an attempt
-	// takes one reply.
 	routes := []struct {
 		path, v2Path, code string
 		body               func(attempt int) map[string]any

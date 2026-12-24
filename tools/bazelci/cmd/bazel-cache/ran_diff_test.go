@@ -105,9 +105,6 @@ func TestRanDiffComparesKeysNotExecutionResults(t *testing.T) {
 	runRan(t, "--diff", pass, testdata("uploads", "daily-fail", "results")).require(t, 1, "test.log")
 }
 
-// A job's downloaded bazel-results-* artifact stands for each invocation directory in it, and the
-// job's request record at its root (newJob's s3-requests.jsonl) is no invocation: two jobs'
-// artifacts compare their captured invocations and name the differing argument.
 func TestRanDiffReadsJobsResultsArtifacts(t *testing.T) {
 	job := func(variant string) string {
 		j := newJob(t, "shard-x64-0", 1)

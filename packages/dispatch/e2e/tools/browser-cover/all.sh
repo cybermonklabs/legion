@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# all.sh <sha> <real shards> <out dir>: run the whole full lane with coverage: <real shards> real
-# Jobs and one stub Job at once (run.sh each), each result decoded into <out dir>, each run's own
-# output in <out dir>/<stack>-<shard>.out. Prints one line per Job's exit status. Each run.sh reads
-# its required inputs from this environment.
 set -uo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sha=${1:?usage: all.sh <sha> <real shards> <out dir>} shards=${2:?} out=${3:?}

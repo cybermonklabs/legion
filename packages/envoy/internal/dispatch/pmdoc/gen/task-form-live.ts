@@ -1,15 +1,3 @@
-// The task form's fixtures under the live editor's soft-break, schema-default and alignment
-// policies: the trees gen.ts records in testdata/task-form-live.json, beside pm_json, and their sources.
-//
-// The live editor reads a soft break as hardbreak{isInline: true}, drawn as a space, where the
-// headless engine reads a space. tiesToPmJson replaces only those breaks and joins texts with
-// the same marks; every other field is exact. task-form-live-main.json keeps MAIN's raw capture
-// unchanged, and CORRECTED names only readings the head changes on purpose.
-//
-// A fixture whose reading the head corrects takes the head's live tree, which must tie to the
-// derived pm_json; the derived capture must not tie to it. A fixture MAIN's live editor refuses for
-// a block type the head creates (CREATED) takes the head's live tree, which must tie to the derived
-// pm_json, while MAIN's raw capture must still hold that refusal.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,16 +5,12 @@ import type { BlockSchema } from "@legion/proof-editor";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { LiveReading } from "../../../../../proof-editor/tests/live-paste.ts";
 
-/** The commit of main whose live editor reads each fixture whose reading this repository has not
- *  changed. */
 export const MAIN = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
 
-/** The schema of testdata/task-form-live-main.json. */
 export const MAIN_FILE_SCHEMA = "pmdoc/task-form-live-main/v1";
 
 const RAW_CAPTURE = "task-form-live-main.json: pinned-main captures without live-policy derivation";
 
-/** The one alignment rule applied to the live and paste expectations, not to the raw capture. */
 export const LIVE_ALIGNMENT_POLICY = {
   rule: 'table_cell/table_header alignment null -> "none"; preserve explicit left/center/right and every other field',
   implementation: "packages/proof-editor/src/table-cell-alignment.ts#withNullAlignmentsAsNone",
@@ -35,7 +19,6 @@ export const LIVE_ALIGNMENT_POLICY = {
   raw_capture: RAW_CAPTURE,
 } as const;
 
-// The block schema of the pinned MAIN editor that wrote the raw capture.
 const MAIN_BLOCK_SCHEMA_VERSION = 15;
 
 interface LiveSchemaDefaults {
@@ -47,7 +30,6 @@ interface LiveSchemaDefaults {
   };
 }
 
-/** Derive the attributes the current schema may add as null to MAIN's captured trees. */
 export function liveSchemaDefaults(schema: BlockSchema): LiveSchemaDefaults {
   const byType = new Map<string, ReadonlySet<string>>();
   for (const type of schema.types) {
@@ -70,11 +52,6 @@ export function liveSchemaDefaults(schema: BlockSchema): LiveSchemaDefaults {
   };
 }
 
-/**
- * The fixtures whose reading the head corrects on purpose: a box that opens the paragraph right
- * after an empty list item stays that paragraph's text, as Go's reader reads it
- * (packages/proof-editor/src/task-check-outside-item.ts), where MAIN's parsers drop the box.
- */
 const CORRECTED: ReadonlySet<string> = new Set([
   "task-after-empty-browser-code",
   "task-after-empty-browser-heading",
@@ -89,31 +66,21 @@ const CORRECTED: ReadonlySet<string> = new Set([
   "task-emptied-browser",
 ]);
 
-/** MAIN's live editor's refusal of a plan_role block, a type it could not create. */
 const PLAN_ROLE = 'this editor cannot create typed block "plan_role" yet';
 
-/** The fixtures MAIN's live editor refuses for a block type the head creates, each with MAIN's
- *  refusal: a plan_role block in a task, and the control that holds one outside any task, which
- *  shows the refusal is the block type's. */
 const CREATED: ReadonlyMap<string, string> = new Map([
   ["task-form-typed-plan_role", PLAN_ROLE],
   ["plan-role-outside-task", PLAN_ROLE],
 ]);
 
-/** Which table holds a fixture: the corpus's (fixtures.json) or the near set's
- *  (task-form-near.json). */
 type TaskFormSet = "corpus" | "near";
 
-/** A fixture of the task form: a corpus file whose name opens with `task-`, or a file of the near
- *  set. */
 interface TaskFormInput {
   readonly name: string;
   readonly set: TaskFormSet;
   readonly markdown: string;
 }
 
-/** The fixtures of the task form under `testdata`, in gen.ts's order: the corpus's, then the near
- *  set's, each by file name. */
 export function taskFormInputs(testdata: string): TaskFormInput[] {
   const read = (set: TaskFormSet, directory: string, prefix: string): TaskFormInput[] =>
     readdirSync(join(testdata, directory))
@@ -127,12 +94,10 @@ export function taskFormInputs(testdata: string): TaskFormInput[] {
   return [...read("corpus", "corpus", "task-"), ...read("near", "task-form-near", "")];
 }
 
-/** The SHA-256 of a fixture's text, in hex: what ties a reading of MAIN's to the text it read. */
 function markdownSha256(markdown: string): string {
   return createHash("sha256").update(markdown).digest("hex");
 }
 
-/** MAIN's live editor's reading of one fixture, as testdata/task-form-live-main.json holds it. */
 interface MainReading {
   readonly name: string;
   readonly set: TaskFormSet;
@@ -141,7 +106,6 @@ interface MainReading {
   readonly live_err?: string;
 }
 
-/** testdata/task-form-live-main.json. */
 export interface MainReadings {
   readonly schema: string;
   readonly main: string;
@@ -149,7 +113,6 @@ export interface MainReadings {
   readonly fixtures: readonly MainReading[];
 }
 
-/** `reading`, the live editor's of `input`, as testdata/task-form-live-main.json holds it. */
 export function mainReading(input: TaskFormInput, reading: LiveReading): MainReading {
   const { name, set, markdown } = input;
   const named = { name, set, markdown_sha256: markdownSha256(markdown) };
@@ -158,15 +121,10 @@ export function mainReading(input: TaskFormInput, reading: LiveReading): MainRea
     : { ...named, live_err: reading.err };
 }
 
-/** A fixture as a capture names it: its table, its name and its text's SHA-256. */
 function identity(fixture: { readonly set: TaskFormSet; readonly name: string }, sha256: string) {
   return `${fixture.set}/${fixture.name} ${sha256}`;
 }
 
-/**
- * MAIN's readings of `inputs`, in their order, from `path`: refused unless the file holds MAIN's
- * live editor's reading, under its 'inline' soft-break policy, of each of them as its text is now.
- */
 export function mainReadings(path: string, inputs: readonly TaskFormInput[]): MainReading[] {
   const again = `capture them again, from pmdoc: bun run gen/capture-main-live.ts --main <a checkout of ${MAIN}>`;
   if (!existsSync(path)) throw new Error(`${path} is missing; ${again}`);
@@ -186,9 +144,6 @@ export function mainReadings(path: string, inputs: readonly TaskFormInput[]): Ma
   return [...file.fixtures];
 }
 
-/** `tree` with each hard break the live editor reads from a soft break (`isInline: true`) one
- *  space, joined with the texts beside it that carry the same marks: a soft break as the headless
- *  engine reads it. */
 function softBreaksAsSpaces(tree: DocumentJSON): DocumentJSON {
   if (tree.content === undefined) return tree;
   const content: DocumentJSON[] = [];
@@ -211,15 +166,11 @@ function softBreaksAsSpaces(tree: DocumentJSON): DocumentJSON {
   return { ...tree, content };
 }
 
-/** Whether `live` is `pm` but for how the two read a soft break (softBreaksAsSpaces), exactly:
- *  every attribute, block id, mark, text and white space included, as the JSON files hold them. */
 function tiesToPmJson(live: DocumentJSON, pm: DocumentJSON): boolean {
   const asStored = (tree: DocumentJSON): unknown => JSON.parse(JSON.stringify(tree));
   return Bun.deepEquals(asStored(softBreaksAsSpaces(live)), asStored(pm), true);
 }
 
-/** Holds the schema and alignment derivation to its two named rules, after JSON has omitted
- *  unwritten undefineds. A refusal identifies the fixture and the exact field that changed. */
 function assertLiveDerivation(
   name: string,
   raw: DocumentJSON,
@@ -300,8 +251,6 @@ function assertLiveDerivation(
   compare(JSON.parse(JSON.stringify(raw)), JSON.parse(JSON.stringify(derived)), "root");
 }
 
-/** A fixture's live-policy tree, and whose editor read it: MAIN's, or the head's where the head
- *  corrects the reading or creates a block type MAIN's refused. */
 interface LiveFixture {
   readonly name: string;
   readonly set: TaskFormSet;
@@ -309,13 +258,6 @@ interface LiveFixture {
   readonly live_pm_json: DocumentJSON;
 }
 
-/**
- * Each input's live-policy tree, from MAIN's unchanged raw readings (mainReadings), pmJson,
- * the head's live reader and gen.ts's schema-and-alignment derivation (deriveLiveTree).
- * Both derived trees must tie exactly, apart from the live soft-break reading; the derivation
- * itself may change only the fields assertLiveDerivation permits. CORRECTED names only deliberate
- * reading changes, and CREATED names every fixture MAIN's live editor refuses.
- */
 export function liveFixtures(
   inputs: readonly TaskFormInput[],
   main: readonly MainReading[],

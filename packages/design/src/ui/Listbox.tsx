@@ -1,0 +1,105 @@
+import type { ComponentPropsWithRef, ReactNode } from "react";
+
+export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-multiselectable"> & {
+  readonly multiple?: boolean;
+};
+
+export function Listbox({ multiple = false, ...props }: ListboxProps) {
+  return <div {...props} aria-multiselectable={multiple ? "true" : undefined} role="listbox" />;
+}
+
+export type ListboxSearchProps = Omit<
+  ComponentPropsWithRef<"input">,
+  "aria-autocomplete" | "aria-expanded" | "role" | "type"
+> & {
+  readonly "aria-controls": string;
+  readonly "aria-label": string;
+};
+
+const SEARCH =
+  "block w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted";
+
+export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
+  return (
+    <input
+      {...props}
+      aria-autocomplete="list"
+      aria-expanded="true"
+      className={className ?? SEARCH}
+      data-design-focus=""
+      role="combobox"
+      type="search"
+    />
+  );
+}
+
+export type ListboxMark = "check" | "box" | "plus";
+
+export type ListboxOptionProps = Omit<
+  ComponentPropsWithRef<"button">,
+  "aria-selected" | "children" | "role" | "type"
+> & {
+  readonly active: boolean;
+  readonly children: ReactNode;
+  readonly detail?: string;
+  readonly mark: ListboxMark;
+  readonly selected: boolean;
+};
+
+const OPTION =
+  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
+
+const ROW =
+  "relative min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
+
+export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
+  readonly children: ReactNode;
+};
+
+export function ListboxAction({ className, ...props }: ListboxActionProps) {
+  return (
+    <button
+      {...props}
+      className={`${ROW} ${className ?? OPTION}`}
+      data-design-focus=""
+      type="button"
+    />
+  );
+}
+
+function markClass(mark: ListboxMark, selected: boolean): string {
+  if (mark !== "box") return "w-4 shrink-0 text-center text-accent";
+  return `grid size-4 shrink-0 place-items-center rounded-xs border text-xs ${
+    selected ? "border-primary bg-primary text-on-primary" : "border-border-choice"
+  }`;
+}
+
+export function ListboxOption({
+  active,
+  children,
+  className,
+  detail,
+  mark,
+  selected,
+  ...props
+}: ListboxOptionProps) {
+  return (
+    <button
+      {...props}
+      aria-selected={selected}
+      className={`${ROW} ${className ?? OPTION}`}
+      data-active={active ? "" : undefined}
+      data-design-focus=""
+      role="option"
+      type="button"
+    >
+      <span aria-hidden="true" className={markClass(mark, selected)}>
+        {mark === "plus" ? "+" : selected ? "✓" : ""}
+      </span>
+      {children}
+      {detail === undefined ? null : (
+        <span className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">{detail}</span>
+      )}
+    </button>
+  );
+}

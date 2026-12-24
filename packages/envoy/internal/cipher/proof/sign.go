@@ -31,8 +31,6 @@ func NewKey() (*ecdsa.PrivateKey, error) {
 	return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 }
 
-// Thumbprint is RFC 7638 over the public JWK, base64url without padding — the value the
-// launcher enrols and the value every proof is compared against.
 func Thumbprint(pub *ecdsa.PublicKey) (string, error) {
 	return thumbprintOf(jose.JSONWebKey{Key: pub})
 }
@@ -45,8 +43,6 @@ func thumbprintOf(jwk jose.JSONWebKey) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sum), nil
 }
 
-// sign signs c over method, url and now, filling in jti/iat/htm/htu; the caller has already set
-// c's eid or lid.
 func sign(key *ecdsa.PrivateKey, method, url string, now time.Time, c claims) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
 		EmbedJWK:     true,
@@ -70,15 +66,10 @@ func sign(key *ecdsa.PrivateKey, method, url string, now time.Time, c claims) (s
 	return sig.CompactSerialize()
 }
 
-// Sign builds and signs a session proof identifying enrollmentID (the "eid" claim) — a session's
-// own ongoing authentication.
 func Sign(key *ecdsa.PrivateKey, enrollmentID, method, url string, now time.Time) (string, error) {
 	return sign(key, method, url, now, claims{EnrollmentID: enrollmentID})
 }
 
-// SignLauncher builds and signs a session proof identifying launcherID directly (the "lid"
-// claim) — a key-bound launcher credential's own ongoing authentication once a machine login is
-// approved, with no enrollment involved at all.
 func SignLauncher(key *ecdsa.PrivateKey, launcherID, method, url string, now time.Time) (string, error) {
 	return sign(key, method, url, now, claims{LauncherID: launcherID})
 }

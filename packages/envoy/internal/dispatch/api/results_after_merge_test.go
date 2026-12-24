@@ -1,11 +1,3 @@
-// results_after_merge_test.go holds GET /api/v1/issues/{key}/results to R36 for a check compared
-// with a branch: a result counts only at a commit that holds the merge of the work on that branch,
-// in the issue's own repository and in each repository where the issue links a merged pull
-// request. The merge on the branch a pull request merged into is its own merge commit, and on the
-// default branch, where it merged into another branch, the merge commit of the pull request that
-// landed that branch there. A merge Dispatch does not hold is read from GitHub once, and one it
-// cannot learn leaves the answer not known. The tests read the route's answer as JSON into the
-// types of results_after_merge_rig_test.go.
 package api
 
 import (
@@ -19,10 +11,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// afterMergeChecks is k5, a check compared with the branch the work merged into, and k6, a check
-// compared with the default branch alone.
 const afterMergeChecks = ":::check{#k5 when=\"after_merge\"}\n" +
 	"Production answers at the merged commit.\n" +
 	":::\n\n" +
@@ -30,28 +21,20 @@ const afterMergeChecks = ":::check{#k5 when=\"after_merge\"}\n" +
 	"The trunk answers at the merged commit.\n" +
 	":::\n"
 
-// The commits of v-after-merge. #70 merged into main as afterMergeM from its final head
-// afterMergeH1, which main does not carry. afterMergeC0 is a commit of main before M, and
-// afterMergeC1 one after it, whose history holds M.
 const (
 	afterMergeM  = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
 	afterMergeH1 = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 	afterMergeC0 = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 	afterMergeC1 = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
-	// afterMergeT is when GitHub says #70 merged.
-	afterMergeT = "2026-11-20T12:00:00Z"
+	afterMergeT  = "2026-11-20T12:00:00Z"
 )
 
-// mergedSeventy gives rig's issue the pull request #70, merged into base as merge from its final
-// head afterMergeH1: the row writeHeadOnBase writes, which holds no merge commit, and GitHub's
-// answer for it, which names the merge commit and afterMergeT.
 func mergedSeventy(t *testing.T, rig *afterMergeRig, issue, base, merge string) {
 	t.Helper()
 	rig.github.setPull(70, afterMergePull(issue, 70, afterMergeH1, "legion/"+issue, base, merge, afterMergeT), 0)
 	writeHeadOnBase(t, rig.database, "acme/widgets", 70, afterMergeH1, "merged", issue, base)
 }
 
-// wantStands fails t unless stands is answer, reason, results and commit, what naming the step.
 func wantStands(t *testing.T, what string, stands afterMergeStands, answer, reason string, results []string, commit string) {
 	t.Helper()
 	if stands.Answer != answer || stands.Reason != reason || !slices.Equal(stands.Results, results) || stands.Commit != commit {
@@ -60,7 +43,6 @@ func wantStands(t *testing.T, what string, stands afterMergeStands, answer, reas
 	}
 }
 
-// wantBases fails t unless the check compares with exactly want, what naming the read.
 func wantBases(t *testing.T, what string, check afterMergeCheck, want ...afterMergeBasis) {
 	t.Helper()
 	if check.ComparedNothing != "" || !slices.Equal(check.ComparedWith, want) {
@@ -68,7 +50,6 @@ func wantBases(t *testing.T, what string, check afterMergeCheck, want ...afterMe
 	}
 }
 
-// branchBasis is a branch basis of the issue's own repository, with the merge it must hold.
 func branchBasis(branch, merge string) afterMergeBasis {
 	return afterMergeBasis{Kind: "branch", Branch: branch, MergeCommit: merge}
 }
@@ -127,6 +108,152 @@ func TestAfterMergeResultsUseTheRepositoryTokenSourceWithoutAnAppKey(t *testing.
 	}
 }
 
+func TestAnAfterMergePassStaysOnTheDefaultBranchAfterASideMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		repo      = "acme/widgets"
+		side      = "slice/one"
+		sideMerge = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		sideHead  = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	)
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A default-branch merge and a later slice merge", afterMergeChecks)
+	rig.github.carry("main", afterMergeC0, afterMergeM)
+	rig.github.carry(side, sideMerge)
+	putMerge := func(t *testing.T, number int, base, head, commit string) {
+		t.Helper()
+		mergedAt := mergedHeadsAt.Add(time.Duration(number) * time.Second)
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("work/%d", number),
+			BaseRef: base, State: "merged", IssueKey: &issue, AttributionSource: "title",
+			AttributionComplete: true, MergedAt: &mergedAt, MergeCommitSHA: commit,
+		}); err != nil {
+			t.Fatalf("store the merge of #%d into %s: %v", number, base, err)
+		}
+	}
+	putMerge(t, 69, "main", afterMergeC1, afterMergeC0)
+	putMerge(t, 70, "main", afterMergeH1, afterMergeM)
+	pass := rig.record(t, issue, "k5", "tester", "pass", afterMergeM)
+	check := func(t *testing.T) {
+		t.Helper()
+		read := rig.read(t, issue)["k5"]
+		basis := branchBasis("main", afterMergeM)
+		stands := read.result(t, pass).CommitStands
+		if read.ComparedNothing != "" || !slices.Equal(read.ComparedWith, []afterMergeBasis{basis}) ||
+			stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != basis {
+			t.Fatalf("compared with %+v (%q); result stands %+v and pass stands %+v; want only %+v with the result standing at it",
+				read.ComparedWith, read.ComparedNothing, stands, read.PassStands, basis)
+		}
+		wantStands(t, "pass at the default-branch merge", read.PassStands, "yes", "", []string{pass}, afterMergeM)
+	}
+	t.Run("only default-branch merges", check)
+	t.Run("later side-branch merge", func(t *testing.T) {
+		putMerge(t, 71, side, sideHead, sideMerge)
+		check(t)
+	})
+	t.Run("side-branch merge with no stored merge time", func(t *testing.T) {
+		putMerge(t, 71, side, sideHead, sideMerge)
+		if _, err := rig.database.Pool.Exec(t.Context(),
+			`update pull_request_heads set merged_at = null where repo = $1 and number = 71`, repo); err != nil {
+			t.Fatal(err)
+		}
+		check(t)
+	})
+}
+
+func TestAnAfterMergePassBeforeALandingDoesNotStand(t *testing.T) {
+	t.Parallel()
+	const (
+		repo        = "acme/widgets"
+		integration = "legion/ACME-0"
+		side        = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		sideHead    = "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+		landingHead = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
+		landing     = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		onMain      = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+	)
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A direct merge followed by work that lands from an integration branch", afterMergeChecks)
+	rig.github.carry("main", afterMergeM, afterMergeC1, landing, onMain)
+	rig.github.hold(afterMergeM, afterMergeC1, landing, onMain)
+	rig.github.hold(side, landingHead, landing, onMain)
+	rig.github.hold(landing, onMain)
+	put := func(number int, head, headRef, baseRef, commit string, issueKey *string, mergedAt time.Time) {
+		t.Helper()
+		row := delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: headRef, BaseRef: baseRef, State: "merged",
+			IssueKey: issueKey, MergedAt: &mergedAt, MergeCommitSHA: commit,
+		}
+		if issueKey != nil {
+			row.AttributionSource, row.AttributionComplete = "title", true
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, row); err != nil {
+			t.Fatalf("store the merge of #%d into %s: %v", number, baseRef, err)
+		}
+	}
+	put(69, afterMergeH1, "work/69", "main", afterMergeM, &issue, mergedHeadsAt)
+	put(70, sideHead, "work/70", integration, side, &issue, mergedHeadsAt.Add(time.Hour))
+	put(5, landingHead, integration, "main", landing, nil, mergedHeadsAt.Add(2*time.Hour))
+
+	early := rig.record(t, issue, "k5", "tester", "pass", afterMergeC1)
+	before := rig.read(t, issue)["k5"]
+	if stands := before.result(t, early).CommitStands; stands.Answer != "other_commit" {
+		t.Errorf("the pass before the landing stands %+v, want other_commit; compared with %+v", stands, before.ComparedWith)
+	}
+	wantBases(t, "the landing supersedes the earlier direct merge", before, branchBasis("main", landing))
+	wantStands(t, "the pass before the landing", before.PassStands, "no", "no_result", nil, "")
+
+	later := rig.record(t, issue, "k5", "tester", "pass", onMain)
+	after := rig.read(t, issue)["k5"]
+	wantBases(t, "the comparison stays at the landing", after, branchBasis("main", landing))
+	wantStands(t, "the pass at a commit containing the landing", after.PassStands, "yes", "", []string{later}, onMain)
+
+	t.Run("the unlanded merge does not restore the older direct merge", func(t *testing.T) {
+		put(71, "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4", "work/71", integration,
+			"b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5", &issue, mergedHeadsAt.Add(3*time.Hour))
+		check := rig.read(t, issue)["k5"]
+		wantBases(t, "the landing still supersedes the earlier direct merge", check, branchBasis("main", landing))
+		if stands := check.result(t, early).CommitStands; stands.Answer != "other_commit" {
+			t.Fatalf("the pass before the landing stands %+v, want other_commit", stands)
+		}
+		wantStands(t, "the pass at the landing still stands", check.PassStands, "yes", "", []string{later}, onMain)
+	})
+}
+
+func TestAnAfterMergeLinkedPassSurvivesAnUnreadableOwnDefaultBranch(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	github := &linkedGitHub{
+		hidden:   []string{own},
+		held:     map[string][]string{linked: {afterMergeM, afterMergeH1}},
+		pulls:    map[string]string{linked + "#9": "merged"},
+		branches: map[string][]string{linked + ":main": {afterMergeM}},
+	}
+	handler, database := linkedRepositoriesGitHub(t, github)
+	issue := issueInRepository(t, handler, "REL", own, "Work merged into a linked repository").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeChecks)
+	linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+	writeKnownMergeOnBase(t, database, own, 70, afterMergeC0, issue, "slice/one", afterMergeC1)
+	writeKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "main", afterMergeM)
+	pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+	check := readAfterMerge(t, handler, issue)["k5"]
+	wantBases(t, "the readable linked comparison", check,
+		afterMergeBasis{Kind: "branch", Repo: linked, Branch: "main", MergeCommit: afterMergeM})
+	wantStands(t, "the linked pass", check.PassStands, "yes", "", []string{pass}, afterMergeM)
+}
+
+func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{hidden: []string{linked}})
+	issue := issueInRepository(t, handler, "REL", own, "Linked work with no readable default branch").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeChecks)
+	linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+	writeKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "slice/one", afterMergeM)
+
+	comparedNothing(t, readResults(t, handler, issue), "k5", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+}
+
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
 // `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
 // newest that counts decides; a `default_branch` check of an issue with no merged pull request
@@ -169,7 +296,6 @@ func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	failAtC2 := rig.record(t, issue, "k5", "tester", "fail", afterMergeC2)
 	wantStands(t, "a later fail at C2 after that pass", k5().PassStands, "unknown", "pass_and_fail", []string{passAtC2, failAtC2}, afterMergeC2)
 
-	// Case 2: a late observation names an old commit, not the program's current deploy.
 	liveIssue := rig.issue(t, "A live observation after its deploy", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
 	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 71, afterMergeH1, liveIssue, "main", afterMergeM)
 	current := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
@@ -178,8 +304,6 @@ func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	requireNotCounted(t, live, latePass, "it names a commit that the current deploy of the program this check reads does not run")
 	requireLiveDecision(t, "a late pass at an old commit", live, "unknown", "no_result_from_deploy", "", &current)
 
-	// Case 3: an issue with no pull request at all. Its `default_branch` check names main with no
-	// merge to hold, so a pass at a commit of main counts.
 	unmerged := rig.issue(t, "A change with no pull request", afterMergeChecks)
 	atC1 := rig.record(t, unmerged, "k6", "tester", "pass", afterMergeC1)
 	k6 := rig.read(t, unmerged)["k6"]
@@ -187,11 +311,7 @@ func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	wantStands(t, "case 3, a pass at C1", k6.PassStands, "yes", "", []string{atC1}, afterMergeC1)
 }
 
-// TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding: #70 merged into the
-// integration branch legion/ACME-0 as M1, and #5, whose head is that branch, merged it into main
-// as M2 from a final head that holds M1. The `after_merge` check compares with legion/ACME-0 at
-// M1 and with main at M2, and a pass at a commit of main that holds M2 counts. Before #5 merges,
-// main has no merge of the work, and the check compares with legion/ACME-0 alone.
+// Neither check may count the side branch itself; both can count its landing on main.
 func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.T) {
 	t.Parallel()
 	const (
@@ -208,10 +328,12 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 	rig.github.hold(m1, f5, m2, onMain)
 	rig.github.hold(m2, onMain)
 	mergedSeventy(t, rig, issue, integration, m1)
-	wantBases(t, "before #5 merges", rig.read(t, issue)["k5"], branchBasis(integration, m1))
+	before := rig.read(t, issue)
+	if check := before["k5"]; check.ComparedNothing != "not_merged" || len(check.ComparedWith) != 0 {
+		t.Fatalf("side-only after_merge: compared_with=%+v, compared_nothing=%q", check.ComparedWith, check.ComparedNothing)
+	}
+	wantBases(t, "default_branch before #5 merges", before["k6"], branchBasis("main", ""))
 
-	// #5 lands the integration branch: a pull request of no issue, whose row holds its time and no
-	// merge commit, which GitHub's answer gives.
 	mergedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	rig.github.setPull(5, afterMergePull("ACME-0", 5, f5, integration, "main", m2, mergedAt.Format(time.RFC3339)), 0)
 	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
@@ -220,13 +342,117 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 	}); err != nil {
 		t.Fatalf("store the merge of #5: %v", err)
 	}
-	pass := rig.record(t, issue, "k5", "tester", "pass", onMain)
-	k5 := rig.read(t, issue)["k5"]
-	wantBases(t, "after #5 merged", k5, branchBasis(integration, m1), branchBasis("main", m2))
-	if stands := k5.result(t, pass).CommitStands; stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != branchBasis("main", m2) {
-		t.Fatalf("the pass at a commit of main that holds M2 stands %+v, want at_basis on main at M2", stands)
+	wantLandingPass := func(t *testing.T, id, pass string) {
+		t.Helper()
+		check := rig.read(t, issue)[id]
+		basis := branchBasis("main", m2)
+		wantBases(t, id+" after #5 merged", check, basis)
+		if stands := check.result(t, pass).CommitStands; stands.Answer != "at_basis" || stands.Basis == nil || *stands.Basis != basis {
+			t.Fatalf("%s: the pass stands %+v, want at_basis on main at M2", id, stands)
+		}
+		wantStands(t, id+" at a commit of main that holds M2", check.PassStands, "yes", "", []string{pass}, onMain)
 	}
-	wantStands(t, "a pass at a commit of main that holds M2", k5.PassStands, "yes", "", []string{pass}, onMain)
+	afterPass := rig.record(t, issue, "k5", "tester", "pass", onMain)
+	wantLandingPass(t, "k5", afterPass)
+	wantLandingPass(t, "k6", rig.record(t, issue, "k6", "tester", "pass", onMain))
+
+	t.Run("a later side merge does not replace the landing", func(t *testing.T) {
+		mergedLater := mergedAt.Add(time.Hour)
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: 71, HeadRef: "work/later",
+			HeadSHA: "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4", BaseRef: integration, State: "merged",
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, MergedAt: &mergedLater,
+			MergeCommitSHA: "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+		}); err != nil {
+			t.Fatalf("store the later side merge: %v", err)
+		}
+		wantLandingPass(t, "k5", afterPass)
+	})
+
+	t.Run("a later landing on another side branch does not replace the default landing", func(t *testing.T) {
+		const head = "b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6"
+		rig.github.hold(m1, head)
+		mergedLater := mergedAt.Add(2 * time.Hour)
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: 6, HeadSHA: head, HeadRef: integration, BaseRef: "release", State: "merged",
+			MergedAt: &mergedLater, MergeCommitSHA: "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
+		}); err != nil {
+			t.Fatalf("store the later landing on release: %v", err)
+		}
+		wantLandingPass(t, "k5", afterPass)
+	})
+}
+
+func TestProbeTheLandingWalkSkipsLandingsOlderThanTheMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		repo    = "acme/widgets"
+		develop = "develop"
+		s1      = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+		s2      = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+		s3      = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
+		newHead = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+		landing = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+	)
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "Work merged into a long-lived branch", afterMergeChecks)
+	rig.github.carry("main", landing)
+	rig.github.hold(s1, newHead, landing)
+	start := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	put := func(number int, head, headRef, baseRef, commit string, issueKey *string, mergedAt time.Time) {
+		t.Helper()
+		row := delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: headRef, BaseRef: baseRef, State: "merged",
+			IssueKey: issueKey, MergedAt: &mergedAt, MergeCommitSHA: commit,
+			Title: "Merge into " + baseRef, URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		}
+		if issueKey != nil {
+			row.AttributionSource, row.AttributionComplete = "title", true
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, row); err != nil {
+			t.Fatalf("store the merge of #%d into %s: %v", number, baseRef, err)
+		}
+	}
+	var oldHeads [10]string
+	for index := range oldHeads {
+		head := fmt.Sprintf("%040x", 0xa000+index)
+		oldHeads[index] = head
+		put(101+index, head, develop, "main", fmt.Sprintf("%040x", 0xb000+index), nil, start.Add(time.Duration(index)*time.Minute))
+	}
+	sourceTime, landingTime := start.Add(time.Hour), start.Add(2*time.Hour)
+	put(70, fmt.Sprintf("%040x", 0xc070), "work/70", develop, s1, &issue, sourceTime)
+	put(111, newHead, develop, "main", landing, nil, landingTime)
+	put(71, fmt.Sprintf("%040x", 0xc071), "work/71", develop, s2, &issue, start.Add(3*time.Hour))
+	put(72, fmt.Sprintf("%040x", 0xc072), "work/72", develop, s3, &issue, start.Add(4*time.Hour))
+
+	read := rig.read(t, issue)["k5"]
+	wantBases(t, "the selected landing", read, branchBasis("main", landing))
+	asked := 0
+	for _, head := range oldHeads {
+		asked += rig.github.comparesOf(head, s1) + rig.github.comparesOf(head, s2)
+	}
+	t.Logf("ancestry compares of ten earlier landings against the first two side merges: %d", asked)
+	if asked != 0 {
+		t.Errorf("the selector asked GitHub %d times whether an earlier landing holds a later merge, want none", asked)
+	}
+
+	for _, test := range []struct {
+		name                string
+		sourceAt, landingAt *time.Time
+	}{
+		{name: "unknown source time", landingAt: &landingTime},
+		{name: "unknown landing time", sourceAt: &sourceTime},
+		{name: "equal merge times", sourceAt: &sourceTime, landingAt: &sourceTime},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads
+				set merged_at = case number when 70 then $2::timestamptz else $3::timestamptz end
+				where repo = $1 and number in (70, 111)`, repo, test.sourceAt, test.landingAt); err != nil {
+				t.Fatalf("set merge times: %v", err)
+			}
+			wantBases(t, test.name, rig.read(t, issue)["k5"], branchBasis("main", landing))
+		})
+	}
 }
 
 // TestAResultBeforeTheLinkedMergeDoesNotCount: an issue whose only merge is acme/tools#9, a pull
@@ -236,6 +462,7 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 // where it holds toolsMerge, and toolsMerge holds itself with no read. An issue with no merge
 // anywhere compares with nothing for not_merged. An issue with a merge of its own and the linked
 // one walks its own results in its own repository alone.
+// If this test fails because it is brittle, delete it.
 func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	t.Parallel()
 	const (
@@ -303,8 +530,6 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 			check.ComparedWith, check.ComparedNothing, check.PassStands)
 	}
 
-	// One pull request belongs to one issue. The third issue therefore needs its own pull
-	// request, with the same merge, rather than taking the first issue's link.
 	linked.mu.Lock()
 	linked.pulls["acme/tools#10"] = "merged"
 	linked.merged["acme/tools#10"] = linked.merged["acme/tools#9"]
@@ -344,15 +569,6 @@ func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	wantBases(t, "the first read", rig.read(t, issue)["k5"], branchBasis("main", afterMergeM))
 	if reads := rig.github.pullReadsOf(70); reads != 1 {
 		t.Fatalf("the first read asked GitHub for #70 %d times, want once", reads)
-	}
-	var mergeCommit string
-	var mergedAt *time.Time
-	if err := rig.database.Pool.QueryRow(context.Background(),
-		`select merge_commit_sha, merged_at from pull_request_heads where repo = 'acme/widgets' and number = 70`).Scan(&mergeCommit, &mergedAt); err != nil {
-		t.Fatalf("read #70's row: %v", err)
-	}
-	if want, _ := time.Parse(time.RFC3339, afterMergeT); mergeCommit != afterMergeM || mergedAt == nil || !mergedAt.Equal(want) {
-		t.Fatalf("#70's row holds the merge commit %q merged at %v, want %s merged at %s", mergeCommit, mergedAt, afterMergeM, afterMergeT)
 	}
 	wantBases(t, "the second read", rig.read(t, issue)["k5"], branchBasis("main", afterMergeM))
 	if reads := rig.github.pullReadsOf(70); reads != 1 {

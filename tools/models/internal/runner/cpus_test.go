@@ -24,10 +24,6 @@ func cgroupRoot(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// TestCgroupCPUs: the least quota of the cgroups from the process's own up to the mount root, in
-// whichever hierarchy holds one, cgroup v2's cpu.max or cgroup v1's cpu.cfs_quota_us and
-// cpu.cfs_period_us, in whole CPUs rounded up; no quota, no file and a text that is not a quota and
-// a period are each no limit.
 func TestCgroupCPUs(t *testing.T) {
 	const v1Root = "4:cpu,cpuacct:/\n0::/\n"
 	for _, test := range []struct {
@@ -62,8 +58,6 @@ func TestCgroupCPUs(t *testing.T) {
 	}
 }
 
-// TestUsableCPUsTakesTheLeast: a quota below Go's own count sets the count, one above it does not,
-// and no quota leaves Go's count, GOMAXPROCS capped at the CPUs the affinity mask allows.
 func TestUsableCPUsTakesTheLeast(t *testing.T) {
 	own := min(runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	self := filepath.Join(cgroupRoot(t, map[string]string{"cgroup": "0::/box.scope\n"}), "cgroup")

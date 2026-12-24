@@ -10,27 +10,18 @@
 //
 // write writes a marker for each lint pattern in internal/dispatch/tables/lint-packages, which
 // holds the pattern, and removes each other file there; and rewrites
-// cmd/dispatch-modules/baseline.txt with its lines sorted. It writes no byte of
-// .golangci-boundaries.yml.
+// cmd/dispatch-modules/baseline.txt with its lines sorted.
 //
-// lint is the Dispatch lint itself, as //.github/scripts:dispatch_boundary runs it and as a local
-// run should, so that the local run sees what CI sees. It runs check (check --exact with --exact),
-// then writes .golangci-boundaries.yml to a temporary file with the depguard rules that the module
-// notes and the source tree make, and an exclusion for each line of the baseline, printed between
-// its marker comments, and every other byte as committed, and runs golangci-lint run -c <that
-// file> from packages/envoy over the patterns that patterns prints. It takes golangci-lint from
-// --golangci-lint, else builds the pinned release as build-golangci-lint does, and refuses one
-// whose release is not the pinned one, as prove does. It lints nothing where check gives it no
-// input: where check cannot read the notes, the tree or the markers, where the fill fails, or where
-// the notes have an order problem. It fails where check fails or golangci-lint reports a
-// finding or fails, and writes nothing in the checkout. The committed file holds nothing between
-// its markers.
+// lint runs check, then uses the dependency-order template to make a temporary
+// golangci-lint configuration. The dependency rules come from the module notes
+// and source tree; exclusions come from the baseline. It runs the pinned linter
+// over the patterns printed by patterns.
 //
 // check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
 // on a Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module holds; where
 // the committed markers' patterns and write's cover different packages that the lint must load;
 // where internal/dispatch/tables/lint-packages.txt, which the markers replace, is there; where a
-// section of the committed .golangci-boundaries.yml holds a line, or lint's fill of it would fail;
+// section of the module-order template holds a line, or lint's fill of it would fail;
 // and on a refused import that no line of the baseline holds. It prints a warning, which leaves its
 // status as it is, for what a move leaves and the next write drops. check --exact also fails where
 // a byte of a marker or of the sorted baseline differs from write's, and on a marker that write does
@@ -72,12 +63,11 @@ commands:
   write           write a marker for each lint pattern in internal/dispatch/tables/lint-packages,
                   and sort cmd/dispatch-modules/baseline.txt
   lint            run check (--exact: check --exact), then golangci-lint over the patterns, with
-                  .golangci-boundaries.yml filled with the module rules and the baseline's exclusions
-                  in a temporary copy; --golangci-lint <path> names the executable (else it builds
-                  the pinned release from tools/pinned/golangci-lint)
+                  the module-order rules and baseline exclusions; --golangci-lint <path> names
+                  the executable (else it builds the pinned release)
   check [--exact] compare what the committed markers and baseline decide with what write makes, and
-                  hold the committed .golangci-boundaries.yml's generated sections empty, writing
-                  nothing; --exact also compares the bytes of the markers and the baseline
+                  check that the module-order template's generated sections are empty;
+                  --exact also compares the bytes of the markers and the baseline
   patterns        print the patterns of the markers in internal/dispatch/tables/lint-packages that
                   cover a package
   prove           plant the proof's rows in two scratch trees, check that each loads, run golangci-lint's

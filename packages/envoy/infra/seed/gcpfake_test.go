@@ -44,57 +44,43 @@ type gcpVersion struct {
 	state  secretmanagerpb.SecretVersion_State
 }
 
-// gcpModeCalls are the calls each mode makes: check reads metadata alone, verify also reads the
-// value, and only generate lists versions and adds one.
 var gcpModeCalls = map[string][]string{
 	"check":    {"GetSecret", "GetSecretVersion"},
 	"verify":   {"GetSecret", "GetSecretVersion", "AccessSecretVersion"},
 	"generate": {"GetSecret", "GetSecretVersion", "ListSecretVersions", "AddSecretVersion", "AccessSecretVersion"},
 }
 
-// fakeGCP is Secret Manager's gRPC service, over TLS, holding the one secret gcpSecret. It answers
-// only the calls the mode under test makes, each request compared whole with the one the store
-// should send, and only with a bearer token that bearer accepts: any other call, a request with a
-// field it does not expect, or a call without that token, is recorded and fails the test that made it.
 type fakeGCP struct {
 	secretmanagerpb.UnimplementedSecretManagerServiceServer
 	t  *testing.T
 	mu sync.Mutex
 
 	exists   bool
-	versions []gcpVersion // in the order they were added: the last is the newest
+	versions []gcpVersion
 	bearer   func(token string) error
 
-	mode       string   // the command's mode, whose calls the fake answers
-	calls      []string // each call, in order: its method, and an access by number as "AccessSecretVersion <n>"
+	mode       string
+	calls      []string
 	unexpected []string
-	added      int      // AddSecretVersion calls that wrote a version
-	sent       []string // every payload AddSecretVersion was sent, written or failed
+	added      int
+	sent       []string
 
-	failures     map[string]codes.Code // the code a call fails with, by its name as calls records it
-	failAfterAdd map[string]codes.Code // the same, once a version was added
-	expireAt     *time.Time            // the secret's expire_time, which Secret Manager answers when it is set to expire
-	earlyWriter  *gcpVersion           // another writer's version, added just before the store's
-	// what an access of a version by number answers, once the store added a version, instead of
-	// that version's value
-	numberReadsBack string
-	pageSize        int  // versions per ListSecretVersions page; 0 for all at once
-	repeatToken     bool // every ListSecretVersions page names the same next page token
-	addState        secretmanagerpb.SecretVersion_State
-	racing          *gcpVersion // another writer's version, added right after the store's
-	lateWriter      *gcpVersion // another writer's version, added just before AccessSecretVersion reads
-	echoRequests    bool        // every error message quotes the request
-	// Secret Manager's listings and its latest alias are eventually consistent: after a version is
-	// added, the next lagList listings leave it out and the next lagAccess reads of latest answer
-	// NOT_FOUND, as they do for a secret with no version.
+	failures           map[string]codes.Code
+	failAfterAdd       map[string]codes.Code
+	expireAt           *time.Time
+	earlyWriter        *gcpVersion
+	numberReadsBack    string
+	pageSize           int
+	repeatToken        bool
+	addState           secretmanagerpb.SecretVersion_State
+	racing             *gcpVersion
+	lateWriter         *gcpVersion
+	echoRequests       bool
 	lagList, lagAccess int
-	// The same before the store's write: until it adds a version, the listing leaves out the first
-	// unlisted versions the secret holds, and latest the first unnamed ones.
-	unlisted, unnamed int
-	// another writer's first version, which lands once the call landsAfter has been answered
-	landing    *gcpVersion
-	landsAfter string
-	headers    []string // every request header the fake received, as "key: value"
+	unlisted, unnamed  int
+	landing            *gcpVersion
+	landsAfter         string
+	headers            []string
 }
 
 func newFakeGCP(t *testing.T) *fakeGCP {
@@ -114,13 +100,11 @@ func newFakeGCP(t *testing.T) *fakeGCP {
 	return f
 }
 
-// with adds a version holding value in state.
 func (f *fakeGCP) with(value string, state secretmanagerpb.SecretVersion_State) *fakeGCP {
 	f.versions = append(f.versions, gcpVersion{number: len(f.versions) + 1, value: value, state: state})
 	return f
 }
 
-// versionName is a version's name as Secret Manager answers it, with the project's number.
 func versionName(number int) string {
 	return fmt.Sprintf("projects/000000000000/secrets/%s/versions/%d", gcpSecretID, number)
 }
@@ -167,7 +151,6 @@ func (f *fakeGCP) intercept(ctx context.Context, req any, info *grpc.UnaryServer
 	return resp, err
 }
 
-// reject records a call the store should never make and answers it with an error.
 func (f *fakeGCP) reject(what string) error {
 	f.unexpected = append(f.unexpected, what)
 	return status.Error(codes.Unimplemented, "the fake does not answer this call")
@@ -233,7 +216,6 @@ func (f *fakeGCP) ListSecretVersions(_ context.Context, req *secretmanagerpb.Lis
 			return nil, f.reject("ListSecretVersions page token " + token)
 		}
 	}
-	// Secret Manager lists the newest version first.
 	versions := slices.Clone(f.versions)
 	if f.added == 0 {
 		versions = versions[f.unlisted:]
@@ -310,8 +292,6 @@ func (f *fakeGCP) AccessSecretVersion(_ context.Context, req *secretmanagerpb.Ac
 	}, nil
 }
 
-// accessByNumber answers an access of one version by its number, which Secret Manager keeps strongly
-// consistent with the add: none of the fake's lags applies to it.
 func (f *fakeGCP) accessByNumber(req *secretmanagerpb.AccessSecretVersionRequest) (*secretmanagerpb.AccessSecretVersionResponse, error) {
 	var number int
 	if _, err := fmt.Sscanf(req.GetName(), gcpSecret+"/versions/%d", &number); err != nil ||
@@ -337,7 +317,6 @@ func (f *fakeGCP) accessByNumber(req *secretmanagerpb.AccessSecretVersionRequest
 	return nil, status.Errorf(codes.NotFound, "Secret Version [%s] not found.", versionName(number))
 }
 
-// values is every secret value the fake holds or will be sent: none may reach an output.
 func (f *fakeGCP) values() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -367,9 +346,6 @@ func (f *fakeGCP) setMode(mode string) {
 	f.mode = mode
 }
 
-// serveGCP starts f on a loopback port over TLS and points the client's environment at it as an
-// operator's would: SECRET_MANAGER_ENDPOINT and an access token in GOOGLE_OAUTH_ACCESS_TOKEN, with
-// no credentials file, no gcloud configuration and the library's logging unset.
 func serveGCP(t *testing.T, f *fakeGCP) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -394,7 +370,6 @@ func serveGCP(t *testing.T, f *fakeGCP) string {
 	return listener.Addr().String()
 }
 
-// runGCP runs the command with the Secret Manager store, against f, for gcpSecret.
 func runGCP(t *testing.T, f *fakeGCP, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	return runGCPAs(t, f, gcpSecret, args...)
@@ -408,15 +383,13 @@ func runGCPAs(t *testing.T, f *fakeGCP, name string, args ...string) (code int, 
 		&out, &errs, Stores{GCPSecretManager: GCP})
 	stdout, stderr = out.String(), errs.String()
 	for _, value := range f.values() {
-		if value != "" { // a destroyed version holds none, and "" is in every text
+		if value != "" {
 			require.NotContains(t, stdout+stderr, value, "a seed reached an output")
 		}
 	}
 	return code, stdout, stderr
 }
 
-// gcpStoreOn serves f and opens the Secret Manager store against it, answering generate's calls,
-// the only mode that lists and writes versions.
 func gcpStoreOn(t *testing.T, f *fakeGCP) Store {
 	t.Helper()
 	f.setMode("generate")

@@ -46,8 +46,6 @@ type wireChunk struct {
 	bytes     []byte
 }
 
-// wireLine is one line of a capture: the bytes of one write of the client ("C") or one read of the
-// server's answers ("S"), as hex.
 type wireLine struct {
 	Dir string `json:"dir"`
 	Hex string `json:"hex"`
@@ -67,7 +65,6 @@ func readWireFile(t *testing.T, path string) []wireChunk {
 	defer func() { _ = file.Close() }()
 	var chunks []wireChunk
 	scanner := bufio.NewScanner(file)
-	// One line holds one whole read or write, which can pass the scanner's 64 KiB default.
 	scanner.Buffer(nil, 64<<20)
 	for line := 1; scanner.Scan(); line++ {
 		var chunk wireLine
@@ -86,8 +83,6 @@ func readWireFile(t *testing.T, path string) []wireChunk {
 	return chunks
 }
 
-// replayWire preserves the captured order of the two directions. A positive split adds one
-// read or write boundary at that byte offset in the capture.
 func replayWire(name string, chunks []wireChunk, split int) (*SentStatements, error) {
 	sent := &SentStatements{}
 	conn := newSendingConn(nil, sent)
@@ -113,22 +108,8 @@ func replayWire(name string, chunks []wireChunk, split int) (*SentStatements, er
 	return sent, nil
 }
 
-// captureDirEnv names the directory captureWire writes the wire of each recorded connection to,
-// and from which TestSentStatementsReadsTheCapturedWire replays it. Unset, nothing is captured
-// and only testdata/wire is replayed.
 const captureDirEnv = "CAPTURE_PG_WIRE_DIR"
 
-// captureWire is the SentStoreOption that, while CAPTURE_PG_WIRE_DIR names a directory, writes
-// there the bytes of each pool connection the recorded store opens, in testdata/wire's form:
-// <test>.<connection>.jsonl, one line per write of the client and per read of the server's
-// answers, in the order the connection made them. Once the connection has closed it writes beside
-// it <test>.<connection>.trips.json, the exchanges the recorder read live from the same bytes
-// (RoundTrips). After the test it fails on a capture it could not write and on a connection that
-// never closed. Unset, it changes nothing.
-//
-// It wraps the recorder's own connection (sendingConn), which pgxpool's BeforeConnect hands it
-// through each new connection's dial, so the bytes are those the server took and gave, and the
-// connection's number is the recorder's.
 func captureWire(t *testing.T) SentStoreOption {
 	t.Helper()
 	dir := os.Getenv(captureDirEnv)
@@ -145,8 +126,6 @@ func captureWire(t *testing.T) SentStoreOption {
 		return '-'
 	}, t.Name()))
 	captures := &wireCaptures{open: map[string]bool{}}
-	// Registered before SentStore registers its pool's close, so it runs after that close, which
-	// returns once every connection has closed.
 	testcleanup.Add(t, func() {
 		captures.mu.Lock()
 		defer captures.mu.Unlock()
@@ -176,7 +155,6 @@ func captureWire(t *testing.T) SentStoreOption {
 					_ = dialed.Close()
 					return nil, fmt.Errorf("the recorded dial answered a %T, not the recorder's connection", dialed)
 				}
-				// Nothing has been read or written on it yet, so its trip is the recorder's alone.
 				base := fmt.Sprintf("%s.%d", prefix, recorded.trip.Connection)
 				file, err := os.Create(base + ".jsonl")
 				if err != nil {
@@ -193,23 +171,18 @@ func captureWire(t *testing.T) SentStoreOption {
 	}
 }
 
-// wireCaptures is what captureWire's connections report to the test after it: each capture whose
-// connection has not closed yet, and each failure to write one.
 type wireCaptures struct {
 	mu     sync.Mutex
 	open   map[string]bool
 	failed []error
 }
 
-// capturingConn writes each write and read of the recorder's connection it wraps to its capture
-// (captureWire): a write before it reaches the server, so each answer to it comes later in the
-// capture, and a read once it has returned.
 type capturingConn struct {
 	*sendingConn
 	captures   *wireCaptures
 	base       string
 	connection int
-	writing    sync.Mutex // Guards file and err; the recorder's own mu is sendingConn's.
+	writing    sync.Mutex
 	file       *os.File
 	err        error
 	closed     sync.Once
@@ -248,8 +221,6 @@ func (c *capturingConn) Close() error {
 	return err
 }
 
-// finish closes the capture and writes beside it the exchanges the recorder read on this
-// connection, which has closed and reads nothing more.
 func (c *capturingConn) finish() {
 	var trips []RoundTrip
 	for _, trip := range c.recorder.RoundTrips() {
@@ -274,8 +245,6 @@ func (c *capturingConn) finish() {
 	}
 }
 
-// comparableTrips is trips as a capture's trips file keeps them: what JSON holds of each exchange
-// (no bound value), with no connection number, which counts the connections of one recorder.
 func comparableTrips(t *testing.T, trips []RoundTrip) []byte {
 	t.Helper()
 	trips = slices.Clone(trips)
@@ -289,8 +258,6 @@ func comparableTrips(t *testing.T, trips []RoundTrip) []byte {
 	return data
 }
 
-// splits is each offset at which a replay of chunks cuts one read or write in two: 0, the intact
-// capture, and each offset inside a chunk, since the boundaries between chunks already exist.
 func splits(chunks []wireChunk) []int {
 	offsets := []int{0}
 	offset := 0
@@ -309,8 +276,7 @@ type wantTrip struct {
 	executed []string
 	closes   int
 	refused  []RefusedStatement
-	// An empty code means success. These codes, when given, follow executed in order.
-	codes []string
+	codes    []string
 }
 
 func checkTrip(t *testing.T, split, index int, got RoundTrip, want wantTrip) {
@@ -424,7 +390,7 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 					statement := flat[recorded-1]
 					wantBytes := 9000
 					if tc.name == "batch-execute-fails" {
-						wantBytes = 4 // The binary int4 answered before division by zero.
+						wantBytes = 4
 					}
 					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes {
 						t.Fatalf("split at %d: got %d rows, longest column %d bytes; want 1 row and %d bytes", split, statement.Rows, statement.MaxColumnBytes, wantBytes)
@@ -437,14 +403,11 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		t.Parallel()
 		const name = "wide-value"
 		chunks := readWire(t, name)
-		// The final two reads are the end of the server answer and the client's Terminate.
-		chunks = chunks[:len(chunks)-2] // Leave only the first read of the wide DataRow.
+		chunks = chunks[:len(chunks)-2]
 		if _, err := replayWire(name, chunks, 0); err == nil || !strings.Contains(err.Error(), name+": capture ends inside a message") {
 			t.Fatalf("truncated %s: got %v, want an incomplete message error naming the capture", name, err)
 		}
 	})
-	// With CAPTURE_PG_WIRE_DIR set, each capture captureWire wrote there is replayed too, cut at
-	// every offset, and must read again the exchanges the recorder read live from the same bytes.
 	if dir := os.Getenv(captureDirEnv); dir != "" {
 		t.Run("captured", func(t *testing.T) {
 			t.Parallel()
@@ -491,7 +454,7 @@ func TestSentStatementsWireFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const count = 6 // startup, prepare, refusal, close, prepare, refusal
+	const count = 6
 	if got := sent.RoundTripCount(); got != count {
 		t.Fatalf("recorded %d exchanges, want %d", got, count)
 	}

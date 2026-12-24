@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The Legion reviewer's Important 1 on #5285 at 7da847c0: two acts on one target (what the act
-// takes and the uid of what it takes) each stand recorded under an operation of their own, and
-// the runtime reads an act made from its target alone. One target is taken once, so the finish of
-// one act on it finishes every record of that target, in the one transaction that queues its
-// notice, and a later finish of another record of it finds nothing and queues nothing. A finish
-// with no notice, of an act made over a read that found nothing, takes the other records of its
-// target too: the read before the act that took the target is the last word of what it held. A
-// record of another target stands.
 func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -64,11 +56,6 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 	}
 }
 
-// A launch's delete of the issue's Sandbox and its kept volume over a live pod of that Sandbox
-// takes the pod with the volume (runtime.TakenPod.WithPod), which its row holds: its finish takes
-// the records of acts on that pod too, and leaves a record of another pod (the Legion reviewer's
-// Important 1 on #5285 at acda4d1e). The same delete recorded with no pod taken with it leaves the
-// pod's records, as a launch's delete over a Sandbox that ran no pod of its own does.
 func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -102,26 +89,12 @@ func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 	}
 }
 
-// The Legion reviewer's Important on #5285 at 69e00593: one rule names the targets each record's act
-// takes (PodReplacement.Targets), and the finish reads it from the rows. A launch's delete of the
-// issue's Sandbox and its kept volume over a live pod of it (WithPod) names that pod beside the
-// Sandbox. So a round's finish of the pod's act takes the launch's record of the delete, and no
-// other record of the Sandbox, since the suspension of a pod takes no volume. A round's finish whose
-// call took nothing yields to that record: it takes nothing and queues nothing, the record its yield
-// answers is written over the launch's, which tells the architect once its act is confirmed from the
-// read that tells most of the two (the Legion reviewer's Medium 1 on #5285 at 4b123279), and the
-// round's record goes, so no record of a call that took nothing is left to be read later as an act of
-// its own (the Legion reviewer's Medium 1 on #5285 at 18d81dad). The next launch's delete of the same
-// Sandbox takes the first launch's record, and with it the round's record of the pod that Sandbox
-// ran. A finish that may yield and finds no record to yield to takes as any finish does, and asks its
-// yield nothing. A record of another pod stands in each case.
 func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		operation string
-		yield     bool
-		// took is every record the finish takes, oldest first, and standing every record left.
+		name           string
+		operation      string
+		yield          bool
 		took, standing []string
 	}{
 		{name: "a_round's_act_on_the_pod", operation: "round-a",
@@ -149,8 +122,6 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 				}
 			}
 			var handed []PodReplacement
-			// moved is the record the yield answers for the record it yields to, and onto that record
-			// and the two records, oldest first, the yield was handed.
 			moved := []byte(`{"moved": "round-a"}`)
 			var onto []string
 			var yield func(onto PodReplacement, both []PodReplacement) ([]byte, error)
@@ -200,12 +171,6 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 	}
 }
 
-// The Legion reviewer's fix 1 on #5285 at 4b123279: two finishes of one issue that run at once,
-// each of a target of its own, both commit. Each finish takes the rows of its issue's records in one
-// order, oldest first, before it holds any of them, so neither holds a row that the other waits on
-// while it waits itself, and PostgreSQL aborts neither as a deadlock (40P01). other plays the finish
-// that took the older record's row first: it asks for the newer record's row once the finish of the
-// newer record waits.
 func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -256,15 +221,11 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	}
 }
 
-// awaitLockWait waits until a session of st's database waits on a lock.
 func awaitLockWait(t *testing.T, st *Store) {
 	t.Helper()
 	awaitLockWaitUnless(t, st, nil, "")
 }
 
-// awaitLockWaitUnless is awaitLockWait for a call that should wait on that lock: where ended
-// answers first, the call ended without waiting, and the test fails at once with failed and the
-// call's error rather than at the wait's 10 s bound. A nil ended is awaitLockWait.
 func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed string) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -282,8 +243,6 @@ func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed str
 	}
 }
 
-// workspaceTaken is the notice a finish asks for: a workspace-taken notice to rootIssue's
-// architect. It keeps in handed, where it is not nil, the records the finish took.
 func workspaceTaken(t *testing.T, handed *[]PodReplacement) func([]PodReplacement) (*IdleReleaseRow, error) {
 	t.Helper()
 	row, err := record.NewOutboxRow(rootIssue, record.Notice{Kind: record.WorkspaceTakenNotice, Role: claim.RoleArchitect,
@@ -299,7 +258,6 @@ func workspaceTaken(t *testing.T, handed *[]PodReplacement) func([]PodReplacemen
 	}
 }
 
-// workspaceTakenQueued is how many workspace-taken notices to rootIssue the outbox holds.
 func workspaceTakenQueued(t *testing.T, st *Store) int {
 	t.Helper()
 	var queued int
@@ -310,8 +268,6 @@ func workspaceTakenQueued(t *testing.T, st *Store) int {
 	return queued
 }
 
-// operationsStanding is the operation of every record of a pod replacement that stands, oldest
-// first.
 func operationsStanding(t *testing.T, st *Store) []string {
 	t.Helper()
 	standing, err := st.PodReplacements(context.Background(), "legion")

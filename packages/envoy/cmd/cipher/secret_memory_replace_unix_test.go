@@ -33,14 +33,10 @@ func TestAMemoryWriteThatFailsAfterReplacingTheFileLeavesTheOutcomeOpen(t *testi
 		deleted     bool
 	}
 	forms := []struct {
-		name  string
-		args  []string
-		stdin string
-		// seeded is what the file holds of API_KEY before the form runs, want what it holds once
-		// the write landed.
-		seeded, want held
-		// success is the line the form prints once its write stands, and next the step its open
-		// outcome names.
+		name          string
+		args          []string
+		stdin         string
+		seeded, want  held
 		success, next string
 		afterLocation string
 	}{
@@ -68,10 +64,8 @@ func TestAMemoryWriteThatFailsAfterReplacingTheFileLeavesTheOutcomeOpen(t *testi
 		},
 	}
 	faults := []struct {
-		name string
-		// cause is how the failing call's error begins, before the file's path.
+		name  string
 		cause string
-		// aside is what AfterReplace moves out of the way, and where to.
 		aside func(path string) (from, to string)
 	}{
 		{"the directory's sync", "sync the directory of ", func(path string) (string, string) {

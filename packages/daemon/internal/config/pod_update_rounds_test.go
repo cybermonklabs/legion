@@ -4,10 +4,6 @@ import (
 	"testing"
 )
 
-// pod_update_max_open_rounds and pod_update_rounds_per_minute cap how many issues hold an open
-// pod-update round at once and how many rounds one sweep opens in a minute. Each is a positive
-// integer, and each is absent from a file that wants no cap at all: there is no default, so the
-// resolved config carries nil rather than a number nobody chose.
 func TestPodUpdateRoundsKeys(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
@@ -32,9 +28,6 @@ func TestPodUpdateRoundsKeys(t *testing.T) {
 			*cfg.PodUpdateMaxOpenRounds, *cfg.PodUpdateRoundsPerMinute)
 	}
 
-	// A cap of none is the absent key, never a number, so zero and a negative are refused, as is
-	// a value that is no integer; each refusal names the key it refuses, since a file may set
-	// both.
 	for _, key := range []string{"pod_update_max_open_rounds", "pod_update_rounds_per_minute"} {
 		for _, tc := range []struct{ value, want string }{
 			{"0", key + " must be a positive integer"},

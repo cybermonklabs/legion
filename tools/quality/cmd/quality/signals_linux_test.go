@@ -44,9 +44,6 @@ func qualityBinary(t *testing.T) string {
 	return binary
 }
 
-// The built quality CLI, given a hangup, stops its tool's whole session and names the hangup in
-// its report. This case builds nothing and never runs Docker; the owned native ShellCheck
-// fixture declares its PIDs.
 func TestQualityCLIHangupStopsItsSession(t *testing.T) {
 	binary := qualityBinary(t)
 	exe, err := os.Executable()

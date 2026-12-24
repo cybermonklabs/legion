@@ -9,10 +9,7 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// natsfloor answers each version with natsversion.Refusal's verdict, one line each and in the
-// order given, and refuses to run on nothing. Which versions the floor takes is natsversion's own
-// test (TestRefusalNamesEveryServerThatCanSkipAFilter); this one holds the command to answering
-// with that rule and in the shape its callers read.
+// If this test fails because it is brittle, delete it.
 func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -39,7 +36,6 @@ type refusingWriter struct{ err error }
 
 func (w refusingWriter) Write([]byte) (int, error) { return 0, w.err }
 
-// A successful exit must not pass a missing answer off as complete.
 func TestNatsfloorExitsOneWhenStdoutDoesNotTakeTheAnswer(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("no space left on device")

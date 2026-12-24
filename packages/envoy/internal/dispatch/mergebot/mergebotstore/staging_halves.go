@@ -33,9 +33,6 @@ func (s *Store) NextHalf(ctx context.Context, repo string, inspect mergebot.Stag
 	return s.nextHalfPage(ctx, repo, inspect, mergebot.StagingTransitionsPerStep, false)
 }
 
-// stagingEvidenceNumbersQuery is the number of each member of every in-flight staging of $1 and
-// of every pending half of its ended splits, through the same pending-halves predicate as
-// pendingHalvesQuery.
 const stagingEvidenceNumbersQuery = `select distinct n from (
  select (m->>'number')::int as n from merge_bot_stagings s
  cross join lateral jsonb_array_elements(case when jsonb_typeof(s.members)='array' then s.members else '[]'::jsonb end) m
@@ -49,10 +46,6 @@ const stagingEvidenceNumbersQuery = `select distinct n from (
  and not h.ordinality::int=any(s.consumed_halves)
 ) e order by n`
 
-// StagingEvidenceNumbers is the number of each member of every in-flight staging of repo and of
-// every pending (unconsumed) half of its splits, in order: the pull requests whose window evidence
-// a group keeps (mergebot.Input.EvidenceFor). A half is part of a staging that was in flight until
-// its split, so a half consumed with a group recorded before the split finds its evidence.
 func (s *Store) StagingEvidenceNumbers(ctx context.Context, repo string) ([]int, error) {
 	rows, err := s.pool.Query(ctx, stagingEvidenceNumbersQuery, repo)
 	if err != nil {
@@ -111,8 +104,6 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 			break
 		}
 		next := halfCursor{at: &p.at, id: &p.id, ordinal: &p.ordinal}
-		// A member whose read fails has no fact: it is unknown, so the half is not obsolete, and the
-		// facts read of the other members still stand.
 		facts := make([]mergebot.StagingPullFact, 0, len(p.candidates))
 		for _, member := range p.candidates {
 			var fact mergebot.StagingPullFact
@@ -185,10 +176,6 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 	return mergebot.Staging{}, nil, false, nil
 }
 
-// ConsumeStagingHalf retires an impossible matching half even when no fallback
-// staging can start. The immutable half and unconsumed state are checked in SQL. In the same
-// transaction it records drops, each a member the half's selection or a read of its head left
-// out, as departures of the split (insertHalfDropsTx).
 func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []mergebot.StagingDrop) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -213,10 +200,6 @@ func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUI
 	return true, nil
 }
 
-// insertHalfDropsTx records, in its caller's transaction, each of drops as a departure of split,
-// the staging of repo whose half its member left (mergebot.StagingDrop.Left), so the next staging
-// step tells its issue (R8). A drop whose member is not of half is refused. A member that already
-// departed from split keeps its first departure.
 func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.UUID, half []int, drops []mergebot.StagingDrop) error {
 	for _, d := range drops {
 		if !slices.Contains(half, d.Member.Number) {
@@ -231,11 +214,6 @@ func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.U
 	return nil
 }
 
-// SettleStageEraHalves consumes, with the reason stage_era, every unconsumed half of each ended
-// split of repo that land did not start. Land lands only a staging it started itself, and such a
-// half was cut at another mode's group size, so land starts no staging from it: its members go back
-// to the group as ordinary candidates. It cancels nothing. Each row's update computes the ordinals
-// from the row it locks, so a half a concurrent start consumed is not consumed twice.
 func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
 	_, err := s.pool.Exec(ctx, `update merge_bot_stagings s set
  consumed_halves=s.consumed_halves||array(select o from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves) order by o),
@@ -245,9 +223,6 @@ func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
 	return err
 }
 
-// Starting a child and consuming its source commit together, so another pod
-// cannot start the same half after this child's result ends. The half's drops are departures of
-// the split, recorded in the same transaction (insertHalfDropsTx).
 func consumeStartedHalfTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
 	var halves [][]int
 	var consumed []int

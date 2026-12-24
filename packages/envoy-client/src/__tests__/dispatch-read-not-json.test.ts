@@ -12,6 +12,7 @@ describe("a JSON read whose 2xx is not JSON is no answer of Dispatch's", () => {
     ["truncated JSON", '{"human":', "application/json"],
   ];
   for (const [label, body, type] of answers) {
+    // If this test fails because it is brittle, delete it.
     test(`${label} fails the read rather than being read as its answer`, async () => {
       const { calls, fetchImpl } = fakeDispatchFetch({
         handler: () => new Response(body, { status: 200, headers: { "content-type": type } }),

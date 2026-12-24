@@ -15,18 +15,18 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// Head checks the head of the checkout it is run in: in a jj workspace that is not colocated,
-// whose git store's HEAD names no commit of the branch, it reads jj's @- and finds the move there.
 func TestHeadReadsTheCheckoutsHead(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
 	testrepo.Git(t, x.dir, "update-ref", "refs/heads/move", move)
 	ws := filepath.Join(t.TempDir(), "ws")
 	testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--no-colocate", x.dir, ws)
 	testrepo.JJ(t, ws, "new", move)
+	gitDir := testrepo.JJ(t, ws, "git", "root")
+	testrepo.Git(t, ws, "--git-dir="+gitDir, "fetch", "-q", x.dir, "refs/heads/main:refs/remotes/origin/main")
 
 	report, err := check.Head(ctx, ws, "origin/main")
 	if err != nil {
@@ -37,12 +37,9 @@ func TestHeadReadsTheCheckoutsHead(t *testing.T) {
 	}
 }
 
-// MergedRange checks an empty first-parent range unchanged, then each registry commit against
-// its own parent: an unrelated commit before a map is part of the map's base, but one after it is
-// not part of that map's write set.
 func TestMergedRangeChecksEachMoveAtItsOwnCommit(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 
 	empty, err := check.MergedRange(ctx, x.r, x.main, x.main)
@@ -67,12 +64,9 @@ func TestMergedRangeChecksEachMoveAtItsOwnCommit(t *testing.T) {
 	}
 }
 
-// MergedRange accepts a reference only on the tested head's first-parent line: an ordinary merge
-// makes a side commit an ancestor too, but it is not a valid start for the committed registry
-// sequence even where that line holds a nonempty registry.
 func TestMergedRangeRefusesBaseOutsideFirstParentLine(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepo(t)
 	side := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{"README.md": "side\n"}), x.main)
 	move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
@@ -94,13 +88,12 @@ func TestMergedRangeRefusesBaseOutsideFirstParentLine(t *testing.T) {
 	}
 }
 
-// The first-parent walk can end at a real root without reaching the base.
-// A shallow boundary, unlike that root, needs more history.
 func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("first-parent root before reaching the base", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		otherRoot := commitOn(t, x, x.main+"^{tree}")
 		head := commitOn(t, x, x.main+"^{tree}", x.main, otherRoot)
@@ -119,6 +112,7 @@ func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.
 	})
 
 	t.Run("complete root with an unrelated shallow boundary", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		otherRoot := commitOn(t, x, x.main+"^{tree}")
 		head := commitOn(t, x, x.main+"^{tree}", x.main, otherRoot)
@@ -138,6 +132,7 @@ func TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary(t *testing.
 	})
 
 	t.Run("shallow first-parent boundary", func(t *testing.T) {
+		t.Parallel()
 		x := newRepo(t)
 		first := commitOn(t, x, x.main+"^{tree}", x.main)
 		head := commitOn(t, x, first+"^{tree}", first, x.main)

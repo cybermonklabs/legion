@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A project's proven-sessions setting on /api/v2 is the proven_sessions member of PATCH
-// /api/v2/projects/{key} (R1.7: a field of an item is a member of its PATCH): true is the write PUT
-// /api/v1/projects/{key}/proven-sessions makes and false the one its DELETE makes
-// (writeProjectProvenSessions), and /api/v2 reads of a project row answer it.
-
-// v2ListedProvenSessions is project's proven_sessions as GET /api/v2/projects lists it.
 func v2ListedProvenSessions(t *testing.T, handler http.Handler, project string) bool {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects?limit=200", nil, "alice")
@@ -110,7 +104,6 @@ func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 	requireSetting(t, "after the personal token's patch", false, 2)
 	requireWriter(t, "the personal token's patch", model.Actor{Kind: "user", ID: brokerTestPerson}, false)
 
-	// The /api/v1 PUT's write is the one the /api/v2 patch reads, and the reverse.
 	if on := rig.serve(brokerRequest(t, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": writer},
 	}, "Bearer "+settingsOnly, "")); on.Code != http.StatusOK {

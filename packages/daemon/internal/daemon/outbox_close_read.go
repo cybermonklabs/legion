@@ -26,66 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// closeRead reads Dispatch's states of the row's issue's checks for the judge of its close
-// (record.CloseRead) and carries them back as one intake.CloseChecksRead fact of the issue, which
-// the workflow stores as the issue's newest read and judges the close on. It never runs inside a
-// fact's transaction, as the merge-queue read does not.
-//
-// Where the issue's merge snapshot names its pull request and is not complete
-// (record.Merge.Complete), it first reads that pull request from GitHub and applies the answer
-// (completeSnapshotFromGitHub), which fills the fields the snapshot lacks, and reads the issue
-// again, so the read below is made at the merge's final head and the close judged on it can
-// count it. That step is not part of the read's time.
-//
-// The read's time precedes its first evidence read, including the stored task and merge heads.
-// Its generation comes from the issue snapshot, not from the queued payload. A read in flight
-// across an entry into verifying cannot count as starting after the entry.
-// The read is:
-//   - the issue's results (dispatch.Client.IssueResults);
-//   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
-//     only where a due before_merge check that carries no ci_repo and names no branch has
-//     subjects and none is at that head in the merge's repository: another pull request supplies
-//     its subjects, but its pass cannot replace the recorded primary proof (needsReadAtHead);
-//   - the issue's children (IssueChildren), which the close reads beside its record;
-//   - the Verification document's newest approved version and its latest version, each version's
-//     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
-//     VersionBlocks), so the close can tell a check removed or reworded since the approval;
-//   - GitHub's directed comparison of each check's recorded repository merge with its selected
-//     different after_merge basis, binding positive ancestry to this read;
-//   - GitHub's comparison of each passed head of a task of the issue's plan in force with the head
-//     of each merge of the issue's set, naming each passed head no merged head holds
-//     (readUnmergedHeads), which the close never closes over.
-//
-// A failed Dispatch read or GitHub comparison carries the fact with the failure and no answer,
-// so the record says the read failed, and fails the row, so the outbox reads again on its backoff,
-// which doubles from a second to an hour (retryDelay, workflow.ReadAgainMost): an event that
-// changes what the close waits for makes the row due at once (workflow's askCloseReadAt). A read
-// that failed after Dispatch's results answered carries the Verification document they named, by
-// which a version or an approval of that document is such an event while the reads fail.
-// The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
-// upstream error page is cut to its start, since the record, the close's wait and its notices all
-// carry it.
-//
-// A read nothing will use is not made (workflow.ChecksReadUsed): one of an issue that neither a
-// judge nor an open production check's next look reads. The row finishes before any call, of
-// GitHub or of Dispatch, and after a failed read whose fact committed the same question is asked
-// again, so the row a runner held when its issue left the workflow ends with the attempt that was
-// in flight rather than retrying.
-//
-// A read that answers makes due now each failing read of the project whose run of failures began
-// after the previous read that answered (closeReadStreaks): a read whose route recovered then reads
-// again at once rather than at the end of its hour's backoff, while a read that kept failing as
-// others answered, as one issue's route can, keeps its hour. A read that fails after another read
-// of the project answered during its attempt retries on the short backoff where that answer would
-// have made it due (answeredMeanwhile, closeReadStreaks.failedSoon): its sweep could not move a row
-// whose attempt was in flight.
-//
-// It logs its start, with the row, the issue and the attempt, and its end, by its outcome: no
-// Dispatch client, a record it could not read, no record (the row finishes), a read nothing uses
-// (unused; the row finishes), a fact that committed, or a fact whose apply failed. A committed
-// fact's line says whether the read answered or failed and what the apply answered (refusal,
-// duplicate, unspent); that the fact committed says neither that the workflow kept the read nor
-// what it judged, which the workflow logs itself.
 func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	const ended = "outbox close read ended"
 	log := r.log.With("row", row.ID, "issue", row.Issue)
@@ -170,16 +110,10 @@ func (r *outbox) closeReadStartedAt() time.Time {
 	return r.now().UTC()
 }
 
-// answeredMeanwhile is the error of a close read that failed after another read of the project
-// answered during its attempt, where that answer would have made it due (closeReadStreaks.failedSoon):
-// the outbox retries it on the short backoff (fault.Backoff) rather than its climb to the hour
-// (retry).
 type answeredMeanwhile struct{ error }
 
 func (e answeredMeanwhile) Unwrap() error { return e.error }
 
-// checksReadUsed is key's record and whether anything will read a read of its checks
-// (workflow.ChecksReadUsed), in one read-only transaction; a nil record answers false.
 func (r *outbox) checksReadUsed(ctx context.Context, key string) (*record.Issue, bool, error) {
 	var issue *record.Issue
 	var used bool
@@ -196,13 +130,6 @@ func (r *outbox) checksReadUsed(ctx context.Context, key string) (*record.Issue,
 	return issue, used, nil
 }
 
-// closeReadStreaks is what the outbox keeps in memory of its project's close reads for the sweep
-// that follows a read that answers (makeFailedReadsDue): when the last read that answered did; for
-// each row whose read is failing, when its current run of failures began; and, for each row a sweep
-// chose, when that sweep's answer came. Each time is the outbox's clock as it answered, never
-// rounded or moved to UTC, so a step of the wall clock cannot hide a row from the sweep while the
-// clock keeps Go's monotonic reading. A restart forgets them, and the boot's own asks make each
-// judged read due (workflow's resume).
 type closeReadStreaks struct {
 	mu         sync.Mutex
 	answeredAt time.Time
@@ -215,22 +142,12 @@ type closeReadStreak struct {
 	since time.Time
 }
 
-// failed notes that row's read failed at now, and the row retries. A run of failures begins at its
-// first failure: a later one moves nothing, so a row that keeps failing as other reads answer is
-// never taken for one that began failing since.
 func (s *closeReadStreaks) failed(row record.OutboxRow, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fail(row, now)
 }
 
-// failedSoon is failed, and answers whether the row retries on the short backoff: whether a read
-// of the project answered after began, the start of this attempt, where that answer would have
-// made the row due. That is an answer whose sweep chose the row, which it could not move with its
-// attempt in flight, or any answer where this failure is the first of the row the outbox
-// remembers. A row whose run of failures began before the answer before such an answer kept
-// failing while reads answered, and a row whose attempt began after the answer that chose it failed
-// on a route that still fails: each keeps its climb to the hour.
 func (s *closeReadStreaks) failedSoon(row record.OutboxRow, began, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -241,7 +158,6 @@ func (s *closeReadStreaks) failedSoon(row record.OutboxRow, began, now time.Time
 	return chosen && chosenAt.After(began) || !held && s.answeredAt.After(began)
 }
 
-// fail notes row's failure at now under s.mu (failed).
 func (s *closeReadStreaks) fail(row record.OutboxRow, now time.Time) {
 	if _, held := s.failing[row.ID]; held {
 		return
@@ -252,7 +168,6 @@ func (s *closeReadStreaks) fail(row record.OutboxRow, now time.Time) {
 	s.failing[row.ID] = closeReadStreak{issue: row.Issue, since: now}
 }
 
-// ended forgets the row of id, which finished without a read that answered.
 func (s *closeReadStreaks) ended(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -260,12 +175,6 @@ func (s *closeReadStreaks) ended(id int64) {
 	delete(s.chosen, id)
 }
 
-// answered notes that the read of row id answered at now, forgets that row, and answers each
-// failing row whose run of failures began after the previous read that answered, noting it as
-// chosen at now (failedSoon) before any write of the sweep, so a failure that lands before the
-// sweep's update commits finds it. Those rows stay noted as failing: forgetting them would begin a
-// new run at their next failure, after this answer, and the next answer would sweep them again, so
-// a row that never recovers would read again at every answer of another row.
 func (s *closeReadStreaks) answered(id int64, now time.Time) map[int64]closeReadStreak {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -288,13 +197,6 @@ func (s *closeReadStreaks) answered(id int64, now time.Time) map[int64]closeRead
 	return due
 }
 
-// makeFailedReadsDue makes due now, in one transaction, each close read row that began failing
-// after the previous read of the project that answered (closeReadStreaks.answered), now that row's
-// read answered: the route those rows failed on answers again. A row the leave dropped or a person
-// deleted since moves nothing (record.Store.ExpediteOutbox), nor does a row whose attempt is in
-// flight, whose failure then retries soon (closeReadStreaks.failedSoon). A failure to make them due
-// is logged and fails nothing: each such row still reads at its own retry, or soon where its
-// attempt was in flight.
 func (r *outbox) makeFailedReadsDue(ctx context.Context, row record.OutboxRow) {
 	now := r.now()
 	due := r.closeReads.answered(row.ID, now)
@@ -325,16 +227,6 @@ func (r *outbox) makeFailedReadsDue(ctx context.Context, row record.OutboxRow) {
 	}
 }
 
-// completeSnapshotFromGitHub reads from GitHub the pull request that issue's incomplete merge
-// snapshot names (record.Merge.Complete), in the repository the snapshot names
-// (snapshotPullRequestOnGitHub), and applies the answer as one intake.MergeSnapshotRead fact of the
-// issue at the generation it was read at, with the head branch GitHub answers it from, which fills
-// the fields the snapshot lacks where GitHub answers that pull request merged, as one of the
-// issue's set, into no other issue's branch (workflow's mergeSnapshotRead). It answers whether the
-// fact applied, so the caller reads the issue again.
-// A read or an apply that fails is logged and answers false: the read of the checks goes on, with
-// the reads of the merge the incomplete snapshot leaves unread, and the close's own backoff reads
-// again (workflow's closeReadAgain), which makes this read again too.
 func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.OutboxRow, issue record.Issue) bool {
 	number := issue.Merge.Number
 	pull, repo, err := r.snapshotPullRequestOnGitHub(ctx, issue)
@@ -354,11 +246,6 @@ func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.Outb
 	return true
 }
 
-// snapshotPullRequestOnGitHub reads from GitHub the pull request issue's merge snapshot names: in
-// the repository the snapshot names, a linked pull request's of another repository among them, as
-// the implement App GitHub holds that repository under now, as the read of a link reads one
-// (pullRequestOnGitHubIn), and in the issue's own repository where the snapshot names none, a
-// snapshot a release before wrote of the issue's own pull request (pullRequestOnGitHub).
 func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.Issue) (githubPullRequest, ghrepo.Repository, error) {
 	if issue.Merge.Repo == "" {
 		return r.pullRequestOnGitHub(ctx, issue, issue.Merge.Number)
@@ -395,8 +282,6 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 				return err
 			}
 			completions := firstImplementerCompletions(phases)
-			// The plan comes in the database's collation and the rows in byte order, so they join by
-			// task id. The store puts each task's own pull request first among its rows.
 			own := make(map[string]*record.PullRequest, len(pulls))
 			for at := range pulls {
 				if _, seen := own[pulls[at].Task]; !seen {
@@ -448,8 +333,6 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 	return heads, err
 }
 
-// firstImplementerCompletions retains the first implementer's handoff for each task, even if it
-// has no commit, matching the order in which Phases returns the rows.
 func firstImplementerCompletions(phases []record.PhaseRow) map[string]string {
 	var commits map[string]string
 	for _, row := range phases {
@@ -465,9 +348,6 @@ func firstImplementerCompletions(phases []record.PhaseRow) map[string]string {
 	return commits
 }
 
-// sameRepository says whether recorded names repository, the issue's own, under the name each is
-// served by now (repositories.serving), compared without case. A merge snapshot that names no
-// repository is of the issue's own, as a release before wrote one.
 func (r *outbox) sameRepository(recorded, repository string) bool {
 	if recorded == "" {
 		return true
@@ -483,10 +363,6 @@ func (r *outbox) sameRepository(recorded, repository string) bool {
 	return strings.EqualFold(r.repositories.serving(one).String(), r.repositories.serving(other).String())
 }
 
-// readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot.
-// Its primary-head supplement always uses the recorded merge's head. A read that fails after the
-// results answered answers them beside its error, so the failed read names the Verification
-// document they named.
 func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads closeHeads) (record.CheckReadAnswer, error) {
 	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
@@ -527,7 +403,6 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	return answer, nil
 }
 
-// The pull request's final head holds its commits even when the base records only a squash commit.
 func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, heldCarried []string, err error) {
 	judged := make(map[string]bool, len(heads.candidates))
 	var github githubrest.Client
@@ -583,8 +458,6 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 	return unmerged, heldCarried, nil
 }
 
-// readMergeAncestry compares only each check's first selected after_merge basis.
-// Identical comparisons share one answer within this read, with no retained cache.
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {
 	var renames ghrepo.Renames
 	if r.repositories != nil {
@@ -657,9 +530,6 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 	return ancestry, nil
 }
 
-// needsReadAtHead says whether a check of results has subjects and is one the close judges by its
-// state at the recorded merge's final head (record.CloseFacts.ReadAtMergeHead), so that the state
-// at that head is read with ?at=.
 func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts) bool {
 	for _, check := range results.Checks {
 		if len(check.PassStands.Subjects) > 0 && facts.ReadAtMergeHead(check) {
@@ -669,11 +539,6 @@ func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts) boo
 	return false
 }
 
-// readCheckApproval reads the Verification document artifactID of issue: its newest version a
-// person approved and its latest version, with the blocks of each: Version 0 and no approved blocks
-// where no person approved a version. Each approval Dispatch does not record as a person's, which
-// the read passed over, is logged right after the read (intake.NotAPersonsApprovalLine), with read
-// `close_checks`.
 func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {
 	approval, err := r.dispatch.Approval(ctx, artifactID)
 	if err != nil {

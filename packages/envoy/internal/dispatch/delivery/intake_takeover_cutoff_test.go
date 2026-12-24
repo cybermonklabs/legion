@@ -10,63 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A take-over of a durable whose holder was cut off, rather than stopped or killed, delivers to the
-// new holder again every message above the durable's ack floor and none at or below it, loses no
-// message, and fetches first within intakeHoldTTL plus one durableBindInterval of the holder's last
-// renewal on the standby's hold clock: the bound held_durable.go states for a holder that dies, less
-// the time Postgres, NATS and the machine take to answer.
-//
-// The holder is cut off as a node that loses its network leaves it: its lease pool fails every
-// statement, so its hold lapses, and its NATS connection is frozen (testnats.StallRelay.Freeze),
-// open on the server's side: past a read already waiting in each direction, nothing moves on it.
-// The server keeps the holder's interest in the durable's deliver subject until its pings to that
-// connection go unanswered, two minutes apart at the server's default, so the durable still reads
-// push-bound to the holder when the standby takes it over at the hold's lapse. nats-server refuses
-// to move a deliver subject that still has interest, so the take-over creates the durable again at
-// the sequence after its floor (takeOver, takeOverStart). The holder's hold clock is a fake. The cut
-// runs inside its first renewal's answer; the row waits for the renewal loop to confirm that answer.
-//
-// The bound is read on the standby's hold clock (heldDurable.holdClock), a fake only the row moves
-// (holdTries), and not on the wall clock. held_durable.go states the bound only while Postgres
-// answers the take-over's statements, and on loaded CI runners those answers took longer than the
-// two seconds the bound leaves past the lapse: the row failed at 17.158 s and 18.607 s with every
-// other check holding. On the fake the row checks what the take-over's code decides: that the
-// standby's lapse timer fires at the lapse its read found and takes the durable over, and that the
-// waits the take-over makes on that clock before the first fetch, its tries and the backoff between
-// a step's tries (retryHeld), fit in one durableBindInterval. The time Postgres, NATS and the
-// machine take counts for nothing on it. The bounds of runBeforeTakeOver and of the take of the
-// consumer lease (duty.Exclusive) run on the wall clock, so one that ends leaves the try at the
-// lapse standing by, and fails the row.
-//
-// The standby is a lapse standby (startLapseStandby), which polls only every lapseStandbyPoll, so
-// its one try between its first and the bound is its lapse timer's (heldDurable.run). Its first try,
-// as it starts, finds the holder's hold live and arms the timer to the lapse it read, intakeHoldTTL
-// after the renewal it read. After cutting renewals, the row moves the holder through its loss
-// deadline and handler margin, then lapses its database row (lapseHoldRow). The frozen connection
-// stays push-bound. The row moves the standby to its armed lapse (takeOverAtLapse), and reads that
-// clock as the standby's GitHub counts its first fetch (intakeProcess.fetching). On the standby's
-// clock the holder renewed last at the renewal its read found: the renewal after it does not move
-// that clock. A try at the lapse that leaves the standby standing by fails the row, since no poll
-// comes before the bound.
-//
-// The holder handles and acknowledges pull requests 1 to 3, so the floor reaches pull request 3.
-// Its GitHub holds the fetch of pull request 4, stored right after pull request 3, and it handles
-// and acknowledges every pull request after it, up to 4 + 3*intakeMaxAckPending, in the in-flight
-// slots pull request 4 leaves free. The server moves the floor only in delivery order, so the floor
-// stays at pull request 3 while the durable's delivered sequence runs on to the last pull request.
-// Nothing acknowledges after the cut, so the floor the row reads right after it is the floor the
-// take-over reads. The row fails on a pull request at or below the floor that the standby fetched,
-// on one above it that the standby never fetched, and when the standby's first fetch came later
-// than the bound on its clock. The pull requests above the floor that the standby fetched again
-// are logged and counted against no window.
-//
-// The negative controls are applied by go test -overlay to takeOverStart's start in
-// takeover_start.go, withinStream(floor+1, ends): withinStream(floor, ends) creates the durable at
-// its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
-// past pull request 4, which then never reaches the standby. The bound's own control is applied
-// the same way to subscribeHeld in held_durable_takeover.go: a bind that fails its first four tries
-// waits 3.75 s between them on the hold clock (takeOverBackoff), before the durable is created, so
-// the standby's first fetch comes past the bound.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -97,8 +40,6 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	for number := 1; number <= last; number++ {
 		sequences[number] = publishMergedPullRequest(t, publisher, number)
 	}
-	// The negative control withinStream(floor+2, ends) fails the row only when pull request 4 is
-	// stored right after pull request 3.
 	if sequences[unsettled] != sequences[acknowledged]+1 {
 		t.Fatalf("the row is not arranged: pull request %d is stored at %d, not right after pull request %d at %d: stream sequences %v",
 			unsettled, sequences[unsettled], acknowledged, sequences[acknowledged], sequences)
@@ -132,8 +73,6 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		t.Fatalf("the row is not arranged: the cut-off renewal affected %d rows: %v", renewal.rows, renewal.err)
 	}
 	testwait.Receive(t, "the confirmed renewal to cut the holder off", cutOff)
-	// Park the relay's already-waiting read before loss can send a drain. The frozen holder
-	// must retain its server-side subscription throughout the take-over.
 	if err := holder.client.Connection().Publish("testdelivery.cutoff.park", nil); err != nil {
 		t.Fatalf("park the frozen holder's link: %v", err)
 	}

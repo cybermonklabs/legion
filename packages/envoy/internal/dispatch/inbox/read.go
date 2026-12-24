@@ -396,8 +396,6 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 			return nil
 		}
 	}
-	// A reply's own id is its first field; the ask it is under precedes its two scope fields.
-	// Its mentions, attempts and block are keyed by the reply.
 	replyAsk := map[string]string{}
 	if err := each(c.asks, 0, ofAsk(func(row *AskRow, record Record) { row.Row = record })); err != nil {
 		return Page{}, err

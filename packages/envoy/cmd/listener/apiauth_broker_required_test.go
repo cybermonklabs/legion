@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A listener whose only credential is the broker token requires one only where it is bound off
-// loopback and ENVOY_API_ALLOW_UNAUTHENTICATED is not 1: the flag keeps it serving the callers that
-// hold none yet, and on loopback it serves its own machine as before. A listener that takes no
-// broker token requires none, and one with a bearer or edge projects beside it already requires a
-// credential, which this leaves as it was. Each listener that requires one passes the start check
-// without the flag, and every other passes or fails it as before.
 func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
 	t.Parallel()
 	brokers := newBrokerTokens(listenerBrokerConfig{
@@ -65,11 +59,6 @@ func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
 	}
 }
 
-// A listener that requires a broker token answers 401 to every request that presents no broker
-// token it verifies, whatever its Authorization header or Host, as a request through a trusted
-// proxy is answered, and serves one that does. The control is the same listener without the
-// requirement: it serves the requests that present none, as credential none, and answers 421 to a
-// Host it does not serve.
 func TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -118,11 +107,6 @@ func TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential(t *testing
 	}
 }
 
-// Each caller address has a minute of its own: an admission from a second address inside the
-// first's minute logs at once, naming its User-Agent cut to admissionUserAgentBytes, while a second
-// admission from the first address, on another port, is held. Once a minute has passed, an address
-// that holds nothing is forgotten, and one with an admission still to report is kept until its next
-// line reports it.
 func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	t.Parallel()
 	clock := time.Unix(0, 0)
@@ -172,10 +156,6 @@ func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	}
 }
 
-// Addresses that each call twice inside their minute and never again leave nothing behind: two
-// minutes after an address's last line its window is dropped, and the admission it held is reported
-// in a line of its own, marked idle, so the warnings keep only the callers of the last minutes and
-// still account for every admission.
 func TestAdmissionWarningsForgetCallersThatLeft(t *testing.T) {
 	t.Parallel()
 	clock := time.Unix(0, 0)
