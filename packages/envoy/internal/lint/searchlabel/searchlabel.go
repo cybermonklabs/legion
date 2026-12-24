@@ -40,6 +40,8 @@ var Columns = map[string][]string{
 
 var Allowed = map[string]string{
 	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
+	"internal/dispatch/api/apitest/references_access_world.go: referencesAccessSeeder.moveDocument": "a references access world " +
+		"moves a document to another issue in a test's own database and relabels its search item to the issue's project in the same transaction",
 }
 
 var (

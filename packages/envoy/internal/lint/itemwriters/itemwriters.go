@@ -70,6 +70,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
 	},
+	"internal/dispatch/api/apitest/references_access_world.go": {
+		"WriteConversationFileComment": referencesAccessWorldException,
+	},
 	"internal/dispatch/api/ask_asked_of.go": {
 		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
 			"(requireOpenOwner, store.LockOwnerAndRead)",
@@ -232,6 +235,11 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+const referencesAccessWorldException = "none, and none to take: a references access world " +
+	"(internal/dispatch/api/apitest) writes the comment on a conversation file of a test's own " +
+	"database, a file no route lets a comment hang on, so no other writer reaches that comment " +
+	"for a lock to serialise it against"
 
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +

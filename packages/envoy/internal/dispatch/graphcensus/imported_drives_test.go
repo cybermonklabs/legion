@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/eval"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -612,7 +613,38 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
-	}}, append(askDrives(t, r), evalSeedDrive(t))...)
+	}}, append(askDrives(t, r), evalSeedDrive(t), referencesAccessWorldDrive(t))...)
+}
+
+func referencesAccessWorldDrive(t *testing.T) graphcensus.StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	const session = "census-conversation"
+	var file, refKey string
+	return graphcensus.StoreDrive{
+		Name: "a references access world's comment on a conversation file", Database: database,
+		Sites: []string{"api/apitest/references_access_world.go#WriteConversationFileComment"},
+		Ready: func(t *testing.T) {
+			if err := database.Pool.QueryRow(t.Context(), `
+				insert into artifacts (session_id, slug, name, kind, created_by)
+				values ($1, 'notes-txt', 'notes.txt', 'file', jsonb_build_object('kind', 'session', 'id', $1::text))
+				returning id::text, ref_key`, session).Scan(&file, &refKey); err != nil {
+				t.Fatalf("store the conversation's file: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			if _, err := apitest.WriteConversationFileComment(t.Context(), database.Pool, file, refKey, session, "A remark on the file."); err != nil {
+				t.Fatalf("write the comment on the conversation's file: %v", err)
+			}
+		},
+		Counts: merged(sessionNodeCounted, map[graphcensus.StoredKind][]string{
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeParties}:    {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
+			{graphstore.KindComment, graphstore.TupleOwnedBy}:        {graphstore.TupleOwnedBy},
+		}),
+	}
 }
 
 func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {

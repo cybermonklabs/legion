@@ -324,6 +324,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
 		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#(package level) insert messages", route: "no HTTP route (storetest)",
 			reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
+		{name: "references access world's comment", site: "api/apitest/references_access_world.go#WriteConversationFileComment insert comments",
+			route:  "no HTTP route (apitest)",
+			reason: "a test's references access world writes a comment on a conversation file, which no route writes; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},

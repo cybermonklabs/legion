@@ -26,6 +26,7 @@ func newAnalyzer(sites []string) *analysis.Analyzer {
 }
 
 var Sites = []string{
+	"api/apitest/references_access_world.go#WriteConversationFileComment insert comments",
 	"api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
 	"api/ask_transitions.go#answerTransition asks.Answered",
 	"api/ask_transitions.go#closeAsk closeAskTx",
