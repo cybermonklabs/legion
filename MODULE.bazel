@@ -401,6 +401,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/commitid/",
+        "packages/envoy/dispatchlog/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/httpoutage/",
