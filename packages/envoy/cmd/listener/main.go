@@ -1504,7 +1504,7 @@ func main() {
 		consumers:       delivery,
 		registry:        registry,
 		sessions:        sessions,
-		suspendedRoster: os.Getenv("ENVOY_SUSPENDED_ROSTER") == "1",
+		suspendedRoster: cfg.SuspendedRoster,
 		known:           known,
 		checkCounters:   checkCounters,
 		legionAgents:    legionAgents,

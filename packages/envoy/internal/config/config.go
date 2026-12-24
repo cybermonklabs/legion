@@ -33,6 +33,7 @@ type Service struct {
 	EdgeProjects             []string
 	ProfileAddress           string
 	RelayLog                 bool
+	SuspendedRoster          bool
 }
 
 func (s Service) ListenAddress() string {
@@ -152,6 +153,10 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
+	suspendedRoster, err := parseSuspendedRoster(getenv(SuspendedRosterEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	return Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
@@ -169,6 +174,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
+		SuspendedRoster:          suspendedRoster,
 	}, nil
 }
 
@@ -229,6 +235,21 @@ func parseRelayLog(raw string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("invalid %s %q: want 1 to write the relay log records, or 0 or unset for none", RelayLogEnvVar, raw)
+}
+
+// SuspendedRosterEnvVar names the setting that has the listener list standing suspension marks
+// when Dispatch asks for them (Service.SuspendedRoster). Dispatch reads the same setting, with the
+// same values.
+const SuspendedRosterEnvVar = "ENVOY_SUSPENDED_ROSTER"
+
+func parseSuspendedRoster(raw string) (bool, error) {
+	switch raw {
+	case "":
+		return false, nil
+	case "1":
+		return true, nil
+	}
+	return false, fmt.Errorf("invalid %s %q: want 1 to list standing suspension marks, or unset for none", SuspendedRosterEnvVar, raw)
 }
 
 const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
