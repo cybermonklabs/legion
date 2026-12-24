@@ -30,7 +30,10 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  type TemporaryDirectoryMaker,
+  temporaryDirectories,
+} from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { headers } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
@@ -56,13 +59,9 @@ export const UserEntry = z.object({
   }),
 });
 
-export function createLiveStopFixture() {
+export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
-  const extensionDirectory = temporaryDirectories("live-stop-omp", { root: bunModuleRoot() });
-  afterEach(async () => {
-    for (const step of cleanup.splice(0).reverse()) await step();
-  });
   return {
     skip,
     cleanup,
@@ -71,7 +70,16 @@ export function createLiveStopFixture() {
       openSession(setup, cleanup, extensions, launch),
     startSession: (options?: { readonly extensions?: readonly string[] }) =>
       startSession(setup, cleanup, options),
+    close: async () => {
+      for (const step of cleanup.splice(0).reverse()) await step();
+    },
   };
+}
+
+export function createLiveStopFixture() {
+  const fixture = liveStopFixture(temporaryDirectories("live-stop-omp", { root: bunModuleRoot() }));
+  afterEach(fixture.close);
+  return fixture;
 }
 
 const RpcState = z.object({

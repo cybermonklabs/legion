@@ -38,10 +38,16 @@ go_test(
     deps = [
         "//packages/daemon/internal/testwait",
     ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
         "@rules_go//go/platform:darwin": [
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
