@@ -50,8 +50,8 @@ func TestAccountMoveRecordGatesPrepare(t *testing.T) {
 			if got, err := g.decode(recAccountsMovedKey, value); err != nil || got != moved {
 				return fmt.Errorf("accounts.moved decodes as %+v, %v; want %+v", got, err, moved)
 			}
-			if _, err := g.decode("accounts.moved.3", value); recDecodeError(err, rolelease.KindAccountsMoved) != nil {
-				return fmt.Errorf("a value under another key: %v", recDecodeError(err, rolelease.KindAccountsMoved))
+			if _, err := g.decode("accounts.moved.3", value); recDecodeError(err, rolelease.KindUnknownForm) != nil {
+				return fmt.Errorf("a value under a key of no known form: %v", recDecodeError(err, rolelease.KindUnknownForm))
 			}
 			return nil
 		}},
@@ -104,7 +104,6 @@ func TestAccountMoveRecordGatesPrepare(t *testing.T) {
 		for _, v := range malformedValues {
 			vectors.malformed(v.name, recAccountsMovedKey, v.value)
 		}
-		vectors.malformed("other-key", "accounts.moved.3", string(value))
 		recCheckVectors(t, vectors, func(key string, value []byte) ([]byte, error) {
 			decoded, err := rolelease.DecodeAccountsMoved(key, value)
 			if err != nil {

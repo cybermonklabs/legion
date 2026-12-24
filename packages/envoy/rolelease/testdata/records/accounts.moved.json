@@ -67,11 +67,6 @@
       "name": "not-an-object",
       "key": "accounts.moved",
       "value": "[\"RoleLeases\",\"RoleSuccession\"]"
-    },
-    {
-      "name": "other-key",
-      "key": "accounts.moved.3",
-      "value": "{\"leases_account\":\"RoleLeases\",\"succession_account\":\"RoleSuccession\",\"moved_at\":\"2026-12-24T16:33:01.762298000Z\"}"
     }
   ],
   "largest_value": {

@@ -60,10 +60,14 @@ const (
 	storedCopyClose    = `}`
 )
 
+// WrapperRoleMaxBytes is the longest role key that a role key's check accepts: the one whose role
+// mailbox subject, native.RoleMailboxPrefix and the key, is native.SubjectMaxBytes long.
+const WrapperRoleMaxBytes = native.SubjectMaxBytes - len(native.RoleMailboxPrefix)
+
 // StoredRoleWrapperMaxBytes is the stated upper bound of a stored role copy's wrapper bytes, every
 // byte of the copy apart from its canonical envelope, for a publication id of publicationIDBytes
 // bytes and a verified sending caller's identity of identityBytes bytes. Every other field counts
-// at its maximum: the role at contracts.SubjectMaxBytes, the project at ten bytes, a session at
+// at its maximum: the role at WrapperRoleMaxBytes, the project at ten bytes, a session at
 // native.NativeSessionIDMaxBytes, a process at native.PresenceClientInstanceIDMaxBytes, the topic at
 // DaemonTopicMaxBytes, each text that can hold a quote or a backslash at twice its bytes for its
 // escapes, a delivered answer with its holder, and the larger of the caller and the imported
@@ -76,14 +80,14 @@ func StoredRoleWrapperMaxBytes(publicationIDBytes, identityBytes int) int {
 		stateMax   = len(HolderUnresponsive)
 		projectMax = 10
 		counterMax = len("9007199254740991")
-		timeMax    = len(fixedTimeLayout)
+		timeMax    = len(recordTimeLayout)
 	)
 	caller := len(`,"caller":{"kind":"`) + kindMax + len(`","identity":"`) + 2*identityBytes +
 		len(`","session":"`) + native.NativeSessionIDMaxBytes + len(`"}`)
 	anchor := len(`,"import_anchor":{"stream_id":"`) + 32 + len(`","sequence":`) + counterMax +
 		len(`,"stored_at":"`) + timeMax + len(`"}`)
 	recovery := len(`{"publication_id":"`) + 2*publicationIDBytes +
-		len(`","role":"`) + contracts.SubjectMaxBytes +
+		len(`","role":"`) + WrapperRoleMaxBytes +
 		len(`","project":"`) + projectMax +
 		len(`","sender":{"kind":"`) + kindMax + len(`","route":"`) + routeMax + len(`"}`) +
 		max(caller, anchor) +
@@ -188,11 +192,11 @@ func checkWrapper(c *recordCheck, w StoredRoleWrapper) {
 		return
 	}
 	switch {
-	case !validPublicationID(w.PublicationID):
+	case !isRecordText(w.PublicationID):
 		c.fail("member \"publication_id\" is no publication id")
-	case !validRoleToken(w.Role):
+	case !isRoleKeyToken(w.Role):
 		c.fail("member \"role\" is %q, no role key", w.Role)
-	case !validProjectToken(w.Project):
+	case !isProjectToken(w.Project):
 		c.fail("member \"project\" is %q, no project", w.Project)
 	case !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, w.SenderKind):
 		c.fail("member \"sender.kind\" is %q, no caller kind", w.SenderKind)

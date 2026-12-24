@@ -1,20 +1,11 @@
 package rolelease
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
 // MarkerCheckpointVersion is the version of the collection checkpoint's form.
 const MarkerCheckpointVersion = 1
 
-const (
-	leasesBucketName      = "envoy_role_leases"
-	successionBucketName  = "envoy_role_succession"
-	markerCheckpointKind  = "marker_collection_checkpoint"
-	successionMarkersKey  = "markers"
-	leaseMarkersKeyPrefix = "markers."
-)
+const markerCheckpointKind = "marker_collection_checkpoint"
 
 // MarkerCollectionCheckpoint is a bucket's marker collection checkpoint, at markers.<generation> in
 // envoy_role_leases and at the reserved markers in envoy_role_succession: its bucket's name, the
@@ -38,8 +29,6 @@ type markerCheckpointWire struct {
 	StreamCreated *string `json:"stream_created,omitzero"`
 	Frontier      *uint64 `json:"frontier,omitzero"`
 }
-
-func markersKey(generation uint64) string { return leaseMarkersKeyPrefix + generationToken(generation) }
 
 // EncodeMarkerCollectionCheckpoint encodes the checkpoint stored at key. It refuses a checkpoint
 // that DecodeMarkerCollectionCheckpoint would refuse.
@@ -66,18 +55,11 @@ func EncodeMarkerCollectionCheckpoint(key string, checkpoint MarkerCollectionChe
 // of the lease bucket or markers of the succession bucket. Key and body agree on the bucket and, in
 // the lease bucket, on the generation.
 func DecodeMarkerCollectionCheckpoint(key string, data []byte) (MarkerCollectionCheckpoint, error) {
-	bucket, keyGeneration := successionBucketName, uint64(0)
-	if key != successionMarkersKey {
-		token, found := strings.CutPrefix(key, leaseMarkersKeyPrefix)
-		if !found || strings.Contains(token, ".") {
-			return MarkerCollectionCheckpoint{}, malformed(KindMarkerCheckpoint, key, "the key is neither markers.<generation> nor markers")
-		}
-		generation, err := parseGenerationToken(KindMarkerCheckpoint, key, token)
-		if err != nil {
-			return MarkerCollectionCheckpoint{}, err
-		}
-		bucket, keyGeneration = leasesBucketName, generation
+	info, err := keyOf(KindMarkerCheckpoint, key)
+	if err != nil {
+		return MarkerCollectionCheckpoint{}, err
 	}
+	bucket, keyGeneration := info.Bucket, info.Generation
 	var wire markerCheckpointWire
 	if err := decodeStrict(KindMarkerCheckpoint, key, data, &wire); err != nil {
 		return MarkerCollectionCheckpoint{}, err

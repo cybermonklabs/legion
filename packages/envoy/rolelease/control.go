@@ -1,9 +1,6 @@
 package rolelease
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
 // ControlHead is the value of a role's legacy CONTROL head, ctl.<generation>.<role>: Closed is the
 // activation id while a prepare holds the role and empty while it is open, ReopenedAt the
@@ -50,49 +47,6 @@ type controlOperationWire struct {
 	Executor *string `json:"executor,omitzero"`
 }
 
-func controlHeadKey(generation uint64, role string) string {
-	return "ctl." + generationToken(generation) + "." + role
-}
-
-func controlOperationKey(generation uint64, role, id string) string {
-	return controlHeadKey(generation, role) + "." + id
-}
-
-func parseControlHeadKey(key string) (uint64, string, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) < 3 || len(tokens) > 4 || tokens[0] != "ctl" {
-		return 0, "", malformed(KindControlHead, key, "the key is not ctl.<generation>.<role>")
-	}
-	generation, err := parseGenerationToken(KindControlHead, key, tokens[1])
-	if err != nil {
-		return 0, "", err
-	}
-	role := strings.Join(tokens[2:], ".")
-	if !validRoleToken(role) {
-		return 0, "", malformed(KindControlHead, key, "%q is no role key", role)
-	}
-	return generation, role, nil
-}
-
-func parseControlOperationKey(key string) (uint64, string, string, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) < 4 || len(tokens) > 5 || tokens[0] != "ctl" {
-		return 0, "", "", malformed(KindControlOperation, key, "the key is not ctl.<generation>.<role>.<id>")
-	}
-	generation, err := parseGenerationToken(KindControlOperation, key, tokens[1])
-	if err != nil {
-		return 0, "", "", err
-	}
-	role, id := strings.Join(tokens[2:len(tokens)-1], "."), tokens[len(tokens)-1]
-	if !validRoleToken(role) {
-		return 0, "", "", malformed(KindControlOperation, key, "%q is no role key", role)
-	}
-	if !isLowerHex(id, 64) && !isLowerHex(id, 32) {
-		return 0, "", "", malformed(KindControlOperation, key, "%q is not an operation id of 64 or 32 lowercase hex characters", id)
-	}
-	return generation, role, id, nil
-}
-
 // EncodeControlHead encodes the head stored at key. It refuses a head that DecodeControlHead would
 // refuse.
 func EncodeControlHead(key string, head ControlHead) ([]byte, error) {
@@ -116,7 +70,7 @@ func EncodeControlHead(key string, head ControlHead) ([]byte, error) {
 // DecodeControlHead strictly decodes the head stored at key. It refuses only a malformed value:
 // any open count from 0 to 2^53-1 decodes, whatever N_ctl a replica uses.
 func DecodeControlHead(key string, data []byte) (ControlHead, error) {
-	if _, _, err := parseControlHeadKey(key); err != nil {
+	if _, err := keyOf(KindControlHead, key); err != nil {
 		return ControlHead{}, err
 	}
 	var wire controlHeadWire
@@ -153,10 +107,11 @@ func EncodeControlOperation(key string, operation ControlOperation) ([]byte, err
 // DecodeControlOperation strictly decodes the operation key's value stored at key: its id equals
 // the key's, and the id's form matches its kind.
 func DecodeControlOperation(key string, data []byte) (ControlOperation, error) {
-	_, _, keyID, err := parseControlOperationKey(key)
+	info, err := keyOf(KindControlOperation, key)
 	if err != nil {
 		return ControlOperation{}, err
 	}
+	keyID := info.OperationID
 	var wire controlOperationWire
 	if err := decodeStrict(KindControlOperation, key, data, &wire); err != nil {
 		return ControlOperation{}, err

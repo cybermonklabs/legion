@@ -213,3 +213,62 @@ func recSet(t *testing.T, value []byte, member string, replacement any) []byte {
 type recDeleteMarker struct{}
 
 var recDelete = recDeleteMarker{}
+
+func recordRegistryRows(t testing.TB) []registryKindRow {
+	t.Helper()
+	const overMax = "9007199254740992"
+	rows := []struct {
+		kind      rolelease.Kind
+		valid     string
+		from, to  string
+		noCounter bool
+	}{
+		{kind: rolelease.KindAdmission, valid: "send-stored-wake-pending", from: `"sequence":88`, to: `"sequence":` + overMax},
+		{kind: rolelease.KindIndex, valid: "project-role", noCounter: true},
+		{kind: rolelease.KindForward, valid: "empty-creation", from: `"outstanding":0`, to: `"outstanding":` + overMax},
+		{kind: rolelease.KindRebuilt, valid: "rebuilt", noCounter: true},
+		{kind: rolelease.KindImportGroup, valid: "four-occurrences", from: `"sequence":10`, to: `"sequence":` + overMax},
+		{kind: rolelease.KindImportCoverage, valid: "held", from: `"upper_sequence":31`, to: `"upper_sequence":` + overMax},
+		{kind: rolelease.KindControlHead, valid: "open", from: `"open":0`, to: `"open":` + overMax},
+		{kind: rolelease.KindControlOperation, valid: "control", noCounter: true},
+		{kind: rolelease.KindAccountsMoved, valid: "moved", noCounter: true},
+		{kind: rolelease.KindMarkerCheckpoint, valid: "lease-bucket", from: `"frontier":1042`, to: `"frontier":` + overMax},
+		{kind: rolelease.KindPendingRefund, valid: "generation-4", from: `"generation":4`, to: `"generation":` + overMax},
+		{kind: rolelease.KindSuccessionLink, valid: "new-link", noCounter: true},
+		{kind: rolelease.KindSuccessionCheckpoint, valid: "fresh", from: `"version":1`, to: `"version":` + overMax},
+	}
+	var out []registryKindRow
+	for _, r := range rows {
+		stored, err := os.ReadFile(recVectorFile(r.kind))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var vectors recVectors
+		if err := json.Unmarshal(stored, &vectors); err != nil {
+			t.Fatal(err)
+		}
+		row := registryKindRow{kind: r.kind}
+		for _, v := range vectors.Valid {
+			if v.Name == r.valid {
+				row.key, row.valid = v.Key, []byte(v.Value)
+			}
+		}
+		if row.valid == nil {
+			t.Fatalf("%s holds no valid vector %s", recVectorFile(r.kind), r.valid)
+		}
+		for _, v := range vectors.Malformed {
+			if v.Key == row.key {
+				row.malformed = append(row.malformed, kindVector{v.Name, []byte(v.Value)})
+			}
+		}
+		row.unknown = slices.Concat(bytes.TrimSuffix(row.valid, []byte("}")), []byte(`,"x_unknown":1}`))
+		if !r.noCounter {
+			row.overMax = bytes.Replace(row.valid, []byte(r.from), []byte(r.to), 1)
+			if bytes.Equal(row.overMax, row.valid) {
+				t.Fatalf("the %s vector %s holds no %s", r.kind, r.valid, r.from)
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}

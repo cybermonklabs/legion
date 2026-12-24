@@ -151,9 +151,9 @@ func TestKeepAgainImportCodecsAreStrict(t *testing.T) {
 			return nil
 		}},
 		{"group-key", func(codec importCodec) error {
-			_, _, id, err := rolelease.ParseImportGroupKeyForm(groupKey)
-			if err != nil || id != rolelease.ImportGroupID(recRole, "dispatch", "dispatch-42", "42") {
-				return fmt.Errorf("the key %s names group id %q, %v", groupKey, id, err)
+			info, err := rolelease.ParseKey(groupKey)
+			if err != nil || info.Kind != rolelease.KindImportGroup || info.GroupID != rolelease.ImportGroupID(recRole, "dispatch", "dispatch-42", "42") {
+				return fmt.Errorf("the key %s reads as %+v, %v", groupKey, info, err)
 			}
 			otherTuple := rolelease.ImportGroupKey(3, recRole, rolelease.ImportGroupID(recRole, "dispatch", "dispatch-43", "43"))
 			for name, key := range map[string]string{

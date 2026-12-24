@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -66,7 +65,7 @@ func largestWrapper(publicationIDBytes, identityBytes int) rolelease.StoredRoleW
 	project := "ABCDEFGHIJ"
 	return rolelease.StoredRoleWrapper{
 		PublicationID: strings.Repeat(`"`, publicationIDBytes),
-		Role:          project + "." + strings.Repeat("r", contracts.SubjectMaxBytes-len(project)-1),
+		Role:          project + "." + strings.Repeat("r", rolelease.WrapperRoleMaxBytes-len(project)-1),
 		Project:       project,
 		SenderKind:    rolelease.CallerDaemon,
 		Route:         rolelease.RouteListener,

@@ -2,15 +2,8 @@ package rolelease
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
-	"strings"
-	"unicode"
-	"unicode/utf8"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"time"
 )
 
 // IndexEntry is the value of an expiry index key, seq.<generation>.<role key>.<project>.<sequence>:
@@ -24,41 +17,6 @@ type indexEntryWire struct {
 	Admission *string `json:"admission,omitzero"`
 }
 
-type indexKeyParts struct {
-	generation uint64
-	role       string
-	project    string
-	sequence   uint64
-}
-
-func indexKey(generation uint64, role, project string, sequence uint64) string {
-	return "seq." + generationToken(generation) + "." + role + "." + project + "." + strconv.FormatUint(sequence, 10)
-}
-
-func parseIndexKey(key string) (indexKeyParts, error) {
-	tokens := strings.Split(key, ".")
-	if len(tokens) < 5 || len(tokens) > 6 || tokens[0] != "seq" {
-		return indexKeyParts{}, malformed(KindIndex, key, "the key is not seq.<generation>.<role key>.<project>.<sequence>")
-	}
-	generation, err := parseGenerationToken(KindIndex, key, tokens[1])
-	if err != nil {
-		return indexKeyParts{}, err
-	}
-	role := strings.Join(tokens[2:len(tokens)-2], ".")
-	project := tokens[len(tokens)-2]
-	if !validRoleToken(role) {
-		return indexKeyParts{}, malformed(KindIndex, key, "%q is no role key", role)
-	}
-	if !validProjectToken(project) {
-		return indexKeyParts{}, malformed(KindIndex, key, "%q is no project", project)
-	}
-	sequence, err := parseCounterToken(KindIndex, key, tokens[len(tokens)-1])
-	if err != nil {
-		return indexKeyParts{}, err
-	}
-	return indexKeyParts{generation: generation, role: role, project: project, sequence: sequence}, nil
-}
-
 // EncodeIndexEntry encodes the value of the index key key. It refuses an entry whose admission key
 // is malformed or names another generation than key.
 func EncodeIndexEntry(key string, entry IndexEntry) ([]byte, error) {
@@ -70,6 +28,9 @@ func EncodeIndexEntry(key string, entry IndexEntry) ([]byte, error) {
 
 // DecodeIndexEntry strictly decodes the value stored at the index key key.
 func DecodeIndexEntry(key string, data []byte) (IndexEntry, error) {
+	if _, err := keyOf(KindIndex, key); err != nil {
+		return IndexEntry{}, err
+	}
 	var wire indexEntryWire
 	if err := decodeStrict(KindIndex, key, data, &wire); err != nil {
 		return IndexEntry{}, err
@@ -86,16 +47,16 @@ func DecodeIndexEntry(key string, data []byte) (IndexEntry, error) {
 }
 
 func checkIndexEntry(key string, entry IndexEntry) error {
-	parts, err := parseIndexKey(key)
+	index, err := keyOf(KindIndex, key)
 	if err != nil {
 		return err
 	}
-	generation, _, err := parseAdmissionKey(entry.Admission)
+	admission, err := keyOf(KindAdmission, entry.Admission)
 	if err != nil {
 		return malformed(KindIndex, key, "member \"admission\" is no admission key: %w", err)
 	}
-	if generation != parts.generation {
-		return malformed(KindIndex, key, "member \"admission\" names generation %d, and the key generation %d", generation, parts.generation)
+	if admission.Generation != index.Generation {
+		return malformed(KindIndex, key, "member \"admission\" names generation %d, and the key generation %d", admission.Generation, index.Generation)
 	}
 	return nil
 }
@@ -112,48 +73,34 @@ func CopyRecordToGeneration(key string, value []byte, to uint64) (copied string,
 	if to == 0 || to > MaxCounter {
 		return "", nil, false, fmt.Errorf("rolelease: generation %d is outside 1 to 2^53-1", to)
 	}
-	switch prefix, _, _ := strings.Cut(key, "."); prefix {
-	case "adm":
-		_, idHash, err := parseAdmissionKey(key)
-		if err == nil {
-			_, err = DecodeAdmissionRecord(key, value)
-		}
-		if err != nil {
+	info, err := ParseKey(key)
+	if err != nil {
+		return "", nil, false, err
+	}
+	switch info.Kind {
+	case KindAdmission, KindImportGroup, KindImportCoverage:
+		if _, err := valueDecoders[info.Kind](key, value); err != nil {
 			return "", nil, false, err
 		}
-		return admissionKey(to, idHash), slices.Clone(value), true, nil
-	case "seq":
-		parts, err := parseIndexKey(key)
-		if err != nil {
-			return "", nil, false, err
-		}
+		info.Generation = to
+		copied, err = FormatKey(info)
+		return copied, slices.Clone(value), err == nil, err
+	case KindIndex:
 		entry, err := DecodeIndexEntry(key, value)
 		if err != nil {
 			return "", nil, false, err
 		}
-		_, idHash, _ := parseAdmissionKey(entry.Admission)
-		copied = indexKey(to, parts.role, parts.project, parts.sequence)
-		copiedValue, err = EncodeIndexEntry(copied, IndexEntry{Admission: admissionKey(to, idHash)})
+		admission, _ := keyOf(KindAdmission, entry.Admission)
+		admission.Generation, info.Generation = to, to
+		if entry.Admission, err = FormatKey(admission); err != nil {
+			return "", nil, false, err
+		}
+		if copied, err = FormatKey(info); err != nil {
+			return "", nil, false, err
+		}
+		copiedValue, err = EncodeIndexEntry(copied, entry)
 		return copied, copiedValue, err == nil, err
-	case "kimp":
-		_, role, groupID, err := parseImportGroupKey(key)
-		if err == nil {
-			_, err = DecodeImportGroup(key, value)
-		}
-		if err != nil {
-			return "", nil, false, err
-		}
-		return importGroupKey(to, role, groupID), slices.Clone(value), true, nil
-	case "kcov":
-		_, role, err := parseImportCoverageKey(key)
-		if err == nil {
-			_, err = DecodeImportCoverage(key, value)
-		}
-		if err != nil {
-			return "", nil, false, err
-		}
-		return importCoverageKey(to, role), slices.Clone(value), true, nil
-	case "refund":
+	case KindPendingRefund:
 		refund, err := DecodePendingRefund(key, value)
 		if err != nil {
 			return "", nil, false, err
@@ -162,52 +109,29 @@ func CopyRecordToGeneration(key string, value []byte, to uint64) (copied string,
 		copied = refund.Key().String()
 		copiedValue, err = EncodePendingRefund(copied, refund)
 		return copied, copiedValue, err == nil, err
-	case "ctl", "fwd", "dropped", "markers":
+	case KindControlHead, KindControlOperation, KindForward, KindRebuilt, KindMarkerCheckpoint:
 		return "", nil, false, nil
 	}
 	return "", nil, false, fmt.Errorf("rolelease: %q is no key that a generation copy decides", key)
 }
 
-var (
-	roleNamePattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-	projectTokenPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-)
-
-func validRoleToken(token string) bool {
-	if len(token) > contracts.SubjectMaxBytes {
-		return false
+func keyOf(kind Kind, key string) (KeyInfo, error) {
+	info, err := ParseKey(key)
+	if err != nil {
+		return KeyInfo{}, err
 	}
-	claim, err := contracts.RoleClaimOf(token)
-	return err == nil && claim.Key == token && roleNamePattern.MatchString(claim.Role)
-}
-
-func validProjectToken(token string) bool {
-	return token == contracts.NoProject || projectTokenPattern.MatchString(token)
-}
-
-func validStreamToken(token string) bool { return isLowerHex(token, 32) }
-
-func validSessionToken(token string) bool { return native.ValidNativeSessionID(token) }
-
-func validProcessToken(token string) bool {
-	return len(token) <= native.PresenceClientInstanceIDMaxBytes && validText(token)
-}
-
-func validPublicationID(id string) bool { return id != "" && validText(id) }
-
-func validText(s string) bool {
-	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
-}
-
-func parseCounterToken(kind Kind, key, token string) (uint64, error) {
-	if token == "" || token[0] == '0' || len(token) > 16 {
-		return 0, malformed(kind, key, "%q is no sequence", token)
+	if info.Kind != kind {
+		return KeyInfo{}, malformed(kind, key, "the key is a %s key, not a %s key", info.Kind, kind)
 	}
-	value, err := strconv.ParseUint(token, 10, 64)
-	if err != nil || value > MaxCounter {
-		return 0, malformed(kind, key, "%q is no sequence from 1 to 2^53-1", token)
+	return info, nil
+}
+
+func formatFixedTime(t time.Time) string {
+	text, err := RecordTime(t).MarshalText()
+	if err != nil {
+		return ""
 	}
-	return value, nil
+	return string(text)
 }
 
 type recordCheck struct {
@@ -233,7 +157,7 @@ func (c *recordCheck) text(member string, value *string) string {
 	if !c.present(member, value != nil) {
 		return ""
 	}
-	if *value == "" || !validText(*value) {
+	if !isRecordText(*value) {
 		c.fail("member %q is not a non-empty text with no control character", member)
 	}
 	return *value
@@ -253,7 +177,7 @@ func (c *recordCheck) stream(member string, value *string) string {
 	if !c.present(member, value != nil) {
 		return ""
 	}
-	if !validStreamToken(*value) {
+	if !isStreamID(*value) {
 		c.fail("member %q is not 32 lowercase hex characters", member)
 	}
 	return *value
@@ -277,4 +201,16 @@ func (c *recordCheck) flag(member string, value *bool) bool {
 		c.fail("member %q is false; a record omits a mark it does not set", member)
 	}
 	return *value
+}
+
+func (c *recordCheck) time(member string, value *string) time.Time {
+	if !c.present(member, value != nil) {
+		return time.Time{}
+	}
+	var t RecordTime
+	if err := t.UnmarshalText([]byte(*value)); err != nil {
+		c.fail("member %q is %q, not an RFC 3339 UTC time from 1970 to 9999 with nine fraction digits", member, *value)
+		return time.Time{}
+	}
+	return time.Time(t)
 }
