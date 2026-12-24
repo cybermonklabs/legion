@@ -129,6 +129,10 @@ token_dir() {
     vanish-scandir) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/gone" ;;
     vanish-lstat) printf 'a.b.c\n' >"$dir/token" && printf 'x\n' >"$dir/gone" ;;
     vanish-readlink) printf 'a.b.c\n' >"$dir/token" && ln -sfn token "$dir/gone" ;;
+    no-break-space-token) printf '\xc2\xa0\n' >"$dir/token" ;;
+    ideographic-space-token) printf '\xe3\x80\x80\n' >"$dir/token" ;;
+    file-separator-token) printf '\x1c\n' >"$dir/token" ;;
+    "price\$5" | "y\$\$z") printf 'a.b.c\n' >"$dir/token" ;;
   esac
   [[ ! -f "$dir/token" || -L "$dir/token" || "$1" == *unreadable-token ]] || chmod 0644 "$dir/token"
   printf '%s' "$dir"
@@ -248,7 +252,11 @@ $(token_dir temporary-beside)|accept|
 $(token_dir dot-slash)|accept|
 $(token_dir nested-links)|accept|
 $(token_dir dots-name)|accept|
+$(token_dir file-separator-token)|accept|
+$(token_dir no-break-space-token)|rule|holds an empty token
+$(token_dir ideographic-space-token)|rule|holds an empty token
 |accept|"
+token_dir "y\$\$z" >/dev/null
 judged=0
 for docker in "$root/docker-2.40" "$root/docker-2.12"; do
   target=
@@ -287,6 +295,15 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
   [[ "$refusal" == "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, is bound nowhere: the dispatch service has no bind at /run/dispatch-nats"* ]] ||
     fail "Compose ($docker): a compose file that sets NATS_SERVICE_TOKEN_FILE with no bind at /run/dispatch-nats is answered '$refusal'"
   judged=$((judged + 1))
+  for row in "$(token_dir "price\$5")|" "$root/token-dirs/y\$z|is not an existing directory"; do
+    IFS='|' read -r value why <<<"$row"
+    render "$docker" "DISPATCH_NATS_TOKEN_DIR='$value'" >"$root/config.json"
+    refusal=$(nats_token_dir_refusal <"$root/config.json")
+    if [[ -z "$why" && -n "$refusal" ]] || [[ -n "$why" && "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* ]]; then
+      fail "Compose ($docker): DISPATCH_NATS_TOKEN_DIR='$value', whose \$ Compose's config writes as \$\$, is answered '$refusal', want ${why:-no refusal}"
+    fi
+    judged=$((judged + 1))
+  done
   for row in "../../token-dirs/good|$root/token-dirs/good|" "token-dirs/good|$root/deploy/compose/token-dirs/good|is not an existing directory"; do
     IFS='|' read -r value source why <<<"$row"
     json=$(render "$docker" "DISPATCH_NATS_TOKEN_DIR=$value" "$root" deploy/compose/dispatch.compose.yml)
@@ -300,7 +317,7 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done
 done
-[[ "$judged" == 114 ]] || fail "UNKNOWN: judged $judged cases, want 114"
+[[ "$judged" == 124 ]] || fail "UNKNOWN: judged $judged cases, want 124"
 render "$root/docker-2.40" "DISPATCH_NATS_TOKEN_DIR=$good" >"$root/config.json"
 mkdir -p "$root/expired"
 for status in 124 137; do

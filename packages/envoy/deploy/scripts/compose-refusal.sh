@@ -22,6 +22,7 @@ nats_token_dir_refusal() {
 import errno, json, os, stat, sys
 service = json.load(sys.stdin)["services"]["dispatch"]
 OPEN = stat.S_IROTH | stat.S_IXOTH
+GO_IS_SPACE = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 class Refusal(Exception):
     pass
 def refuse(why):
@@ -33,7 +34,7 @@ def check():
     if not (service.get("environment") or {}).get("NATS_SERVICE_TOKEN_FILE"):
         return
     directory = next((v.get("source") or "" for v in service.get("volumes") or []
-        if v.get("type") == "bind" and v.get("target") == "/run/dispatch-nats"), "")
+        if v.get("type") == "bind" and v.get("target") == "/run/dispatch-nats"), "").replace("$$", "$")
     if not directory:
         refuse("is bound nowhere: the dispatch service has no bind at /run/dispatch-nats")
     try:
@@ -88,7 +89,7 @@ def check():
     if not held & stat.S_IROTH:
         refuse("holds a token that not every user can read (mode 0644)")
     with open(token, "rb") as opened:
-        if not opened.read().strip():
+        if not opened.read().decode("utf-8", "surrogateescape").strip(GO_IS_SPACE):
             refuse("holds an empty token")
 try:
     check()

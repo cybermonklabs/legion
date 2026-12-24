@@ -230,7 +230,7 @@ The tests need no Docker daemon. Bazel supplies standalone Compose 2.12.2 and 2.
 resolve the real Compose file; the harnesses record rather than execute container operations.
 
 ```sh
-bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test
+bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test //packages/envoy/deploy/scripts:compose_nats_token_test
 ```
 
 Both scripts read `compose/.env` through `docker compose config --format json`. Compose resolves
@@ -823,7 +823,6 @@ listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL
 Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its clients through the auth service.
 Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
 An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
-A hub without the auth service refuses the user `service`, so leave the setting unset there.
 
 - `DISPATCH_NATS_TOKEN_DIR` is the host directory that holds the token, as the file `token`.
   Compose binds the directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`.

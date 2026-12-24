@@ -162,7 +162,7 @@ render_holds() {
     ([.volumes[] | select(.target == "/run/dispatch-nats") | "\(.source):\(if .read_only then "ro" else "rw" end)"] | join(","))] | join(" ")' "$json")
   if [ "$got" != "$want_file $want_source:ro" ]; then
     failed "render-$name" "the dispatch service gets '$got', want '$want_file $want_source:ro'"
-  elif grep -qF -- "$(<"$token_dir/token")" "$json"; then
+  elif grep -qF -f "$token_dir/token" "$json"; then
     failed "render-$name" "the render holds the token's value"
   else
     pass "render-$name ($got)"
