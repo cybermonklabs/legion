@@ -32,7 +32,7 @@ func TestTwoStopsOfOnePodWhileItsReleaseMarkStandsBothLand(t *testing.T) {
 	}
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, marked_at, kind)
-		values ('legion', $1, 1, 18, 20, 22, 0, $2, now(), 'unowned')`, pauseIssue, string(claim.RoleImplementer)); err != nil {
+		values ('legion', $1, 1, 18, 20, 22, 0, $2, now(), 'unowned')`, pauseIssue, ""); err != nil {
 		t.Fatalf("mark the release of %s: %v", pauseIssue, err)
 	}
 	var mu sync.Mutex
