@@ -32,10 +32,18 @@ The body is decoded in memory for those three envelope keys and never written.
 `-out` holds:
 
 - `stream-<first>-<last>.jsonl`: one chunk of `-chunk` sequences, one JSON object for each message the stream still holds;
-- `state.json`: the day's range and the first sequence no written chunk holds, written after each chunk;
-- `progress.jsonl`: the stream's information, the range and the day's sequence count, the latency baseline, each change of rate with the p99s that caused it, and each minute's rate, gets, p50 and p99.
+- `state.json`: the day's range, the first sequence no written chunk holds and the written chunks' kept, deleted and undecoded totals, written after each chunk;
+- `progress.jsonl`: the stream's information, the range and the day's sequence count, the latency baseline, each change of rate with the p99s that caused it, each minute's rate, gets, p50 and p99, and the closing check's `done` or `check_failed`.
 
 A copy started again with the same `-out` resumes at the state's next sequence; one started with other flags refuses the directory.
+
+When the copy reaches the day's end, and when it starts on a copy that has, it checks `-out` before it logs `done`.
+The chunks' names must cover the range from its first sequence to the one before its end, with no gap, no overlap and none outside it.
+Each chunk's lines must hold sequences of its range, in order, each once.
+The chunks' lines (kept) and the sequences of their ranges with no line (deleted) must equal the state's totals, so a chunk that lost a whole line fails too.
+`done` then gives the range, `kept` (each message a chunk holds a line for, the undecoded among them), `deleted`, `undecoded` (the kept messages whose body was no envelope), and this run's own `process_timeouts` and `process_errors`.
+A state without totals is held to the first two checks, and its `done` names `deleted` and `undecoded` in `unverified` and gives no `undecoded` count.
+A failed check logs `check_failed` with the first failure and no `done`, and the command exits 1.
 
 At most `-in-flight` (4) gets wait at once, and `-rate` (200 a second) is the ceiling.
 The p99 of the first minute's gets is the baseline; whenever the p99 of a 10-second window passes twice the baseline, or a get times out, the rate halves, and the rate it halved from becomes the ceiling.

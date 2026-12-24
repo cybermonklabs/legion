@@ -275,11 +275,49 @@ func requireNoRefusal(t *testing.T, server *testnats.Server) {
 	}
 }
 
+func requireFields(t *testing.T, event map[string]any, want map[string]float64) {
+	t.Helper()
+	for key, value := range want {
+		if got, ok := event[key].(float64); !ok || got != value {
+			t.Errorf("the %s event's %s is %v, want %v: %v", event["event"], key, event[key], value, event)
+		}
+	}
+}
+
+func copyUntil(t *testing.T, cfg streamCopy, next uint64) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	cfg.inFlight = 1
+	cfg.afterChunk = func(written uint64) {
+		if written == next {
+			cancel()
+		}
+	}
+	if err := copyStream(ctx, cfg, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the copy stopped at %d returned %v, want context.Canceled", next, err)
+	}
+}
+
+func streamArgs(cfg streamCopy) []string {
+	return []string{
+		"-nats-url", cfg.natsURL, "-nats-user", cfg.user, "-token-file", cfg.tokenFile, "-inbox-prefix", cfg.inboxPrefix,
+		"-out", cfg.out, "-from", cfg.from.UTC().Format(time.RFC3339Nano), "-to", cfg.to.UTC().Format(time.RFC3339Nano),
+		"-chunk", fmt.Sprint(cfg.chunk), "-rate", fmt.Sprint(cfg.ceiling),
+	}
+}
+
 // The copy finds the day by two stored-message gets by start time, copies the day's sequences
 // with gets that skip each deleted one, keeps the agreed fields of each message and no part of a
 // body, and resumes after an interruption from the first sequence no written chunk holds. Its user
 // may send only the stream's information request and stored-message gets and read only its own
 // inbox, so any other request would be refused.
+//
+// Its done line counts the whole range however many runs copied it: the day's 11 sequences from
+// its first kept message to the message after it are 7 kept, one of them the body that is no
+// envelope, and 4 deleted, which a copy stopped after its first chunk and again after its third,
+// whose last run copies 1 kept and 1 deleted, still logs, and logs again when run once whole. The
+// second stop runs one get at a time, so no answer moves the frontier past two chunks' ends.
 func TestTheStreamCopyKeepsTheDaysMessagesWithoutTheirBodies(t *testing.T) {
 	rig := newStreamRig(t)
 	from, to, after, want := rig.day(t, 6)
@@ -324,6 +362,7 @@ func TestTheStreamCopyKeepsTheDaysMessagesWithoutTheirBodies(t *testing.T) {
 	}
 
 	cfg.afterChunk = nil
+	copyUntil(t, cfg, first+3*cfg.chunk)
 	if err := copyStream(testwait.Context(t), cfg, io.Discard); err != nil {
 		t.Fatalf("the resumed copy: %v", err)
 	}
@@ -332,11 +371,146 @@ func TestTheStreamCopyKeepsTheDaysMessagesWithoutTheirBodies(t *testing.T) {
 	if again, err := os.Stat(chunks[0]); err != nil || !again.ModTime().Equal(firstChunk.ModTime()) {
 		t.Errorf("the resumed copy wrote the first chunk again (%v)", err)
 	}
-	if len(progressEvents(t, rig.out, "resume")) != 1 || len(progressEvents(t, rig.out, "done")) != 1 {
-		t.Errorf("the progress file does not show one resume and one done")
+	if resumes, done := progressEvents(t, rig.out, "resume"), progressEvents(t, rig.out, "done"); len(resumes) != 2 || len(done) != 1 {
+		t.Fatalf("the progress file shows %d resumes and %d done, want 2 and 1", len(resumes), len(done))
 	}
+	wantDone := map[string]float64{
+		"first_seq": float64(first), "end_seq": float64(end), "kept": 7, "deleted": 4, "undecoded": 1,
+		"process_timeouts": 0, "process_errors": 0,
+	}
+	requireFields(t, progressEvents(t, rig.out, "done")[0], wantDone)
+	if err := copyStream(testwait.Context(t), cfg, io.Discard); err != nil {
+		t.Fatalf("the copy run again once whole: %v", err)
+	}
+	done := progressEvents(t, rig.out, "done")
+	if len(done) != 2 {
+		t.Fatalf("the copy run again once whole left %d done events, want 2", len(done))
+	}
+	requireFields(t, done[1], wantDone)
 	requireNoBody(t, rig.out)
 	requireNoRefusal(t, rig.server)
+}
+
+// A copy whose chunk files no longer hold what it wrote logs the first thing wrong with them and
+// no done, and the command exits 1. A chunk removed before the copy ends leaves sequences no chunk
+// holds, found when the resumed copy reaches its end. A whole copy's first chunk cut by its last
+// line reads as 6 kept and 5 deleted sequences against the 7 and 4 the state counted as the chunks
+// were written, found when the copy is run again.
+func TestTheStreamCopyLogsNoDoneOverChunksThatLostSequences(t *testing.T) {
+	cases := []struct {
+		name    string
+		damage  func(t *testing.T, cfg streamCopy, first uint64)
+		failure func(first uint64) []string
+	}{
+		{
+			name: "a chunk removed before the end",
+			damage: func(t *testing.T, cfg streamCopy, first uint64) {
+				copyUntil(t, cfg, first+cfg.chunk)
+				_, chunks := readCopy(t, cfg.out)
+				if err := os.Remove(chunks[0]); err != nil {
+					t.Fatal(err)
+				}
+			},
+			failure: func(first uint64) []string {
+				return []string{fmt.Sprintf("no chunk holds sequences %d to %d", first, first+2)}
+			},
+		},
+		{
+			name: "a chunk cut at a line's end after the end",
+			damage: func(t *testing.T, cfg streamCopy, _ uint64) {
+				if err := copyStream(testwait.Context(t), cfg, io.Discard); err != nil {
+					t.Fatalf("the whole copy: %v", err)
+				}
+				_, chunks := readCopy(t, cfg.out)
+				data, err := os.ReadFile(chunks[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := slices.Collect(strings.Lines(string(data)))
+				if err := os.WriteFile(chunks[0], []byte(strings.Join(lines[:len(lines)-1], "")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			failure: func(uint64) []string { return []string{"6 kept and 5 deleted", "7 kept and 4 deleted"} },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newStreamRig(t)
+			from, to, _, want := rig.day(t, 6)
+			cfg := rig.config(from, to)
+			first := want[0].Seq
+			tc.damage(t, cfg, first)
+			doneBefore := len(progressEvents(t, rig.out, "done"))
+
+			var stderr strings.Builder
+			if code := runStream(testwait.Context(t), streamArgs(cfg), &stderr); code != 1 {
+				t.Errorf("the copy over the damaged chunks exited %d, want 1:\n%s", code, stderr.String())
+			}
+			if done := len(progressEvents(t, rig.out, "done")); done != doneBefore {
+				t.Errorf("the copy over the damaged chunks logged %d done events, want none", done-doneBefore)
+			}
+			failed := progressEvents(t, rig.out, "check_failed")
+			if len(failed) != 1 {
+				t.Fatalf("the progress file holds %d check_failed events, want 1:\n%s", len(failed), stderr.String())
+			}
+			for _, part := range tc.failure(first) {
+				if failure, _ := failed[0]["failure"].(string); !strings.Contains(failure, part) {
+					t.Errorf("the check_failed event names %q, want it to name %q", failure, part)
+				}
+			}
+		})
+	}
+}
+
+// A state that holds no totals, as one an earlier copier wrote, leaves the chunk files' counts
+// nothing to agree with: the copy still holds its chunks to the range and each line to its chunk,
+// logs done with the 7 kept and 4 deleted sequences the files hold, not the 1 and 1 its resumed
+// run after the third chunk copied, and names the deleted and undecoded counts unverified, with
+// no undecoded count, through that resume and once the copy is whole.
+func TestTheStreamCopyNamesItsCountsUnverifiedForAStateWithoutTotals(t *testing.T) {
+	rig := newStreamRig(t)
+	from, to, after, want := rig.day(t, 6)
+	cfg := rig.config(from, to)
+	first := want[0].Seq
+	copyUntil(t, cfg, first+3*cfg.chunk)
+
+	path := filepath.Join(rig.out, "state.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	for key := range state {
+		if !slices.Contains([]string{"stream", "from", "to", "chunk", "first_seq", "end_seq", "next_seq"}, key) {
+			delete(state, key)
+		}
+	}
+	if data, err = json.Marshal(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for run := range 2 {
+		if err := copyStream(testwait.Context(t), cfg, io.Discard); err != nil {
+			t.Fatalf("run %d over the state without totals: %v", run+1, err)
+		}
+	}
+	done := progressEvents(t, rig.out, "done")
+	if len(done) != 2 {
+		t.Fatalf("the progress file holds %d done events, want 2", len(done))
+	}
+	for _, event := range done {
+		requireFields(t, event, map[string]float64{"first_seq": float64(first), "end_seq": float64(after), "kept": 7, "deleted": 4})
+		if undecoded, ok := event["undecoded"]; ok || fmt.Sprint(event["unverified"]) != "[deleted undecoded]" {
+			t.Errorf("done %v holds undecoded %v and unverified %v, want no undecoded and unverified [deleted undecoded]", event, undecoded, event["unverified"])
+		}
+	}
 }
 
 // A token that changes while the copy runs is the one the connection is made again with, and a

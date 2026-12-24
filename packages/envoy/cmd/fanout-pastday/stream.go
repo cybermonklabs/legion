@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -201,15 +203,24 @@ func keptRow(msg *storedMessage) (streamRow, bool, error) {
 	return row, true, nil
 }
 
-// copyState is the state file: the day's range and the first sequence no written chunk holds.
+// copyState is the state file: the day's range, the first sequence no written chunk holds and the
+// written chunks' totals. A state without totals leaves the closing check nothing to hold the
+// chunks' kept and deleted counts to, and no undecoded count.
 type copyState struct {
-	Stream   string    `json:"stream"`
-	From     time.Time `json:"from"`
-	To       time.Time `json:"to"`
-	Chunk    uint64    `json:"chunk"`
-	FirstSeq uint64    `json:"first_seq"`
-	EndSeq   uint64    `json:"end_seq"`
-	NextSeq  uint64    `json:"next_seq"`
+	Stream   string      `json:"stream"`
+	From     time.Time   `json:"from"`
+	To       time.Time   `json:"to"`
+	Chunk    uint64      `json:"chunk"`
+	FirstSeq uint64      `json:"first_seq"`
+	EndSeq   uint64      `json:"end_seq"`
+	NextSeq  uint64      `json:"next_seq"`
+	Totals   *copyTotals `json:"totals,omitempty"`
+}
+
+type copyTotals struct {
+	Kept      uint64 `json:"kept"`
+	Deleted   uint64 `json:"deleted"`
+	Undecoded uint64 `json:"undecoded"`
 }
 
 // tokenFile is the password file, read again at each connect so a reconnect takes its newest
@@ -454,8 +465,7 @@ func copyStream(ctx context.Context, cfg streamCopy, stderr io.Writer) error {
 		c.log.event("resume", map[string]any{"first_seq": state.FirstSeq, "end_seq": state.EndSeq, "next_seq": state.NextSeq})
 	}
 	if state.NextSeq >= state.EndSeq {
-		c.log.event("done", map[string]any{"first_seq": state.FirstSeq, "end_seq": state.EndSeq})
-		return nil
+		return c.finish(state, 0, 0)
 	}
 	return c.copyRange(ctx, state)
 }
@@ -629,7 +639,9 @@ func (c *copier) findRange(ctx context.Context) (*copyState, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &copyState{Stream: c.cfg.stream, From: c.cfg.from, To: c.cfg.to, Chunk: c.cfg.chunk, FirstSeq: first.Seq}
+	state := &copyState{
+		Stream: c.cfg.stream, From: c.cfg.from, To: c.cfg.to, Chunk: c.cfg.chunk, FirstSeq: first.Seq, Totals: &copyTotals{},
+	}
 	endFrom, endTime := "start_time get", time.Time{}
 	if after != nil {
 		state.EndSeq, endTime = after.Seq, after.Time
@@ -703,21 +715,30 @@ func (c *copier) chunkPath(first, end uint64) string {
 	return filepath.Join(c.cfg.out, fmt.Sprintf("stream-%020d-%020d.jsonl", first, end-1))
 }
 
-func (c *copier) writeChunk(first, end uint64, rows map[uint64]streamRow) (int, error) {
+type heldRow struct {
+	row       streamRow
+	undecoded bool
+}
+
+func (c *copier) writeChunk(first, end uint64, rows map[uint64]heldRow) (copyTotals, error) {
 	var data bytes.Buffer
-	kept := 0
+	var written copyTotals
 	for seq := first; seq < end; seq++ {
-		row, ok := rows[seq]
+		held, ok := rows[seq]
 		if !ok {
 			continue
 		}
 		delete(rows, seq)
-		if err := appendLine(&data, row); err != nil {
-			return 0, err
+		if err := appendLine(&data, held.row); err != nil {
+			return copyTotals{}, err
 		}
-		kept++
+		written.Kept++
+		if held.undecoded {
+			written.Undecoded++
+		}
 	}
-	return kept, writeAtomic(c.chunkPath(first, end), data.Bytes())
+	written.Deleted = end - first - written.Kept
+	return written, writeAtomic(c.chunkPath(first, end), data.Bytes())
 }
 
 // appendLine writes v to data as one line of JSON, with a subject's `>` as it is rather than
@@ -730,10 +751,10 @@ func appendLine(data *bytes.Buffer, v any) error {
 
 // copyStats is what the progress file counts.
 type copyStats struct {
-	gets, kept, deleted, undecoded, timeouts, errors int
-	minute                                           []time.Duration
-	minuteGets                                       int
-	lastMinute                                       time.Time
+	gets, kept, deleted, timeouts, errors int
+	minute                                []time.Duration
+	minuteGets                            int
+	lastMinute                            time.Time
 }
 
 // copyRange copies the sequences from state's next sequence to its end. Up to cfg.inFlight gets
@@ -745,7 +766,7 @@ func (c *copier) copyRange(ctx context.Context, state *copyState) error {
 	end := state.EndSeq
 	next, frontier, chunkStart := state.NextSeq, state.NextSeq, state.NextSeq
 	covered := map[uint64]uint64{}
-	rows := map[uint64]streamRow{}
+	rows := map[uint64]heldRow{}
 	var retries []uint64
 	results := make(chan getResult, c.cfg.inFlight)
 	inFlight := 0
@@ -765,11 +786,16 @@ func (c *copier) copyRange(ctx context.Context, state *copyState) error {
 	for {
 		for chunkStart < end && frontier >= chunkEnd(chunkStart) {
 			last := chunkEnd(chunkStart)
-			kept, err := c.writeChunk(chunkStart, last, rows)
+			written, err := c.writeChunk(chunkStart, last, rows)
 			if err != nil {
 				return fmt.Errorf("write the chunk of %d to %d: %w", chunkStart, last-1, err)
 			}
-			stats.deleted += int(last-chunkStart) - kept
+			stats.deleted += int(written.Deleted)
+			if state.Totals != nil {
+				state.Totals.Kept += written.Kept
+				state.Totals.Deleted += written.Deleted
+				state.Totals.Undecoded += written.Undecoded
+			}
 			chunkStart = last
 			state.NextSeq = chunkStart
 			if err := c.writeState(state); err != nil {
@@ -780,11 +806,7 @@ func (c *copier) copyRange(ctx context.Context, state *copyState) error {
 			}
 		}
 		if chunkStart >= end {
-			c.log.event("done", map[string]any{
-				"first_seq": state.FirstSeq, "end_seq": end, "kept": stats.kept, "deleted": stats.deleted,
-				"undecoded": stats.undecoded, "timeouts": stats.timeouts, "errors": stats.errors,
-			})
-			return nil
+			return c.finish(state, stats.timeouts, stats.errors)
 		}
 
 		now = time.Now()
@@ -875,10 +897,7 @@ func (c *copier) copyRange(ctx context.Context, state *copyState) error {
 					if err != nil {
 						return err
 					}
-					if !decoded {
-						stats.undecoded++
-					}
-					rows[r.msg.Seq] = row
+					rows[r.msg.Seq] = heldRow{row: row, undecoded: !decoded}
 					stats.kept++
 				}
 				r.msg = nil
@@ -936,4 +955,104 @@ func (c *copier) logMinute(stats *copyStats, control *rateControl, now time.Time
 	}
 	c.log.event("minute", fields)
 	stats.minute, stats.minuteGets, stats.lastMinute = stats.minute[:0], 0, now
+}
+
+func (c *copier) finish(state *copyState, processTimeouts, processErrors int) error {
+	files, err := c.checkChunks(state)
+	if err == nil && state.Totals != nil && (files.Kept != state.Totals.Kept || files.Deleted != state.Totals.Deleted) {
+		err = fmt.Errorf("the chunks hold %d kept and %d deleted sequences, but the state counted %d kept and %d deleted as it wrote them",
+			files.Kept, files.Deleted, state.Totals.Kept, state.Totals.Deleted)
+	}
+	if err != nil {
+		c.log.event("check_failed", map[string]any{"first_seq": state.FirstSeq, "end_seq": state.EndSeq, "failure": err.Error()})
+		return fmt.Errorf("the closing check: %w", err)
+	}
+	fields := map[string]any{
+		"first_seq": state.FirstSeq, "end_seq": state.EndSeq, "kept": files.Kept, "deleted": files.Deleted,
+		"process_timeouts": processTimeouts, "process_errors": processErrors,
+	}
+	if state.Totals != nil {
+		fields["undecoded"] = state.Totals.Undecoded
+	} else {
+		fields["unverified"] = []string{"deleted", "undecoded"}
+	}
+	c.log.event("done", fields)
+	return nil
+}
+
+func (c *copier) checkChunks(state *copyState) (copyTotals, error) {
+	paths, err := filepath.Glob(filepath.Join(c.cfg.out, "stream-*.jsonl"))
+	if err != nil {
+		return copyTotals{}, err
+	}
+	type chunkFile struct {
+		name        string
+		first, last uint64
+	}
+	chunks := make([]chunkFile, 0, len(paths))
+	for _, path := range paths {
+		chunk := chunkFile{name: filepath.Base(path)}
+		_, err := fmt.Sscanf(chunk.name, "stream-%d-%d.jsonl", &chunk.first, &chunk.last)
+		if err != nil || chunk.last < chunk.first || filepath.Base(c.chunkPath(chunk.first, chunk.last+1)) != chunk.name {
+			return copyTotals{}, fmt.Errorf("%s is not the name of a chunk the copy writes", chunk.name)
+		}
+		chunks = append(chunks, chunk)
+	}
+	slices.SortFunc(chunks, func(a, b chunkFile) int { return cmp.Compare(a.first, b.first) })
+	var files copyTotals
+	next := state.FirstSeq
+	for _, chunk := range chunks {
+		switch {
+		case chunk.first < state.FirstSeq:
+			return copyTotals{}, fmt.Errorf("%s starts before the range's first sequence %d", chunk.name, state.FirstSeq)
+		case chunk.first < next:
+			return copyTotals{}, fmt.Errorf("%s holds sequences %d to %d, which the chunk before it holds too", chunk.name, chunk.first, min(chunk.last, next-1))
+		case chunk.first > next && next < state.EndSeq:
+			return copyTotals{}, fmt.Errorf("no chunk holds sequences %d to %d", next, min(chunk.first, state.EndSeq)-1)
+		case chunk.last >= state.EndSeq:
+			return copyTotals{}, fmt.Errorf("%s ends after the range's last sequence %d", chunk.name, state.EndSeq-1)
+		}
+		lines, err := checkChunk(filepath.Join(c.cfg.out, chunk.name), chunk.first, chunk.last)
+		if err != nil {
+			return copyTotals{}, err
+		}
+		files.Kept += lines
+		files.Deleted += chunk.last - chunk.first + 1 - lines
+		next = chunk.last + 1
+	}
+	if next < state.EndSeq {
+		return copyTotals{}, fmt.Errorf("no chunk holds sequences %d to %d", next, state.EndSeq-1)
+	}
+	return files, nil
+}
+
+func checkChunk(path string, first, last uint64) (uint64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	name := filepath.Base(path)
+	var lines, prev uint64
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		var row struct {
+			Seq uint64 `json:"seq"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
+			return 0, fmt.Errorf("line %d of %s is not a row: %w", lines+1, name, err)
+		}
+		switch {
+		case row.Seq < first || row.Seq > last:
+			return 0, fmt.Errorf("line %d of %s holds sequence %d, outside the chunk's %d to %d", lines+1, name, row.Seq, first, last)
+		case lines > 0 && row.Seq <= prev:
+			return 0, fmt.Errorf("line %d of %s holds sequence %d after %d", lines+1, name, row.Seq, prev)
+		}
+		prev = row.Seq
+		lines++
+	}
+	if err := scanner.Err(); err != nil {
+		return 0, fmt.Errorf("read %s: %w", name, err)
+	}
+	return lines, nil
 }
