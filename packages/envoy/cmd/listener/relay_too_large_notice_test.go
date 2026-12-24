@@ -274,3 +274,23 @@ func TestAPendingNoticeRestartedManyTimesKeepsABoundedSliceAndOneRefusal(t *test
 		t.Fatalf("the relay's end counted %d refusals (%q), want one too_large", got.refused, got.refusal)
 	}
 }
+
+// A pause probe sends a message again as its notice, and while the notice's publish is under way
+// the session answers the whole copy the frame first went out as nak, which retires the frame. The
+// notice's publish then fails, so the notice never went out: the relay takes its pending mark back
+// through the frame it holds, and each step counts as the oracle says, the relay's end counting no
+// too_large refusal. Control: taking the mark back through the frames the relay still holds misses
+// the retired frame, and the relay's end counts a too_large refusal.
+func TestANoticeWhosePublishFailsAfterItsFrameRetiredLeavesNothingPending(t *testing.T) {
+	t.Parallel()
+	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0, notice: true}}}, events: []orderEvent{
+		{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+		{kind: orderFramed, copy: 1}, {kind: orderTooLarge, copy: 1},
+		{kind: orderAnswered, answer: orderAnswer{token: orderToken{frame: 0}, reply: bus.RelayReplyNak}},
+		{kind: orderPublishFailed, copy: 1},
+		{kind: orderRelayEnd},
+	}}
+	if failure := checkOrder(s, 0); failure != nil {
+		t.Fatal(failure)
+	}
+}

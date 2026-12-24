@@ -444,6 +444,7 @@ type orderScope struct {
 	firstHandling  bool
 	hostless       bool
 	extras, breaks int
+	forgets        []orderEventKind
 	features       orderFeature
 	withholdings   []orderEvent
 	roles          []bool
@@ -549,7 +550,11 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 		}
 	}
 	if w.mustBreak || w.breaks < w.scope.breaks && w.extras < w.scope.extras {
-		for _, kind := range []orderEventKind{orderRestart, orderRestartAtFloor, orderHandOver} {
+		forgets := w.scope.forgets
+		if forgets == nil {
+			forgets = []orderEventKind{orderRestart, orderRestartAtFloor, orderHandOver}
+		}
+		for _, kind := range forgets {
 			w.branch(visit, func(n *orderWalk) bool {
 				if !n.mustBreak {
 					n.breaks, n.extras = n.breaks+1, n.extras+1
@@ -988,7 +993,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *test
 	scope := orderScope{copies: 2, frames: 1, plain: true, firstHandling: true, extras: 2, breaks: 2, features: orderAll,
 		withholdings: orderWithheldAnswers, roles: []bool{true}}
 	if raceEnabled || testing.Short() {
-		scope.extras, scope.breaks = 1, 1
+		scope.extras, scope.breaks, scope.forgets = 1, 1, []orderEventKind{orderRestartAtFloor}
 	}
 	checkOrderScope(t, scope)
 }
@@ -1033,7 +1038,7 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes(t *t
 	t.Parallel()
 	scope := orderScope{copies: 3, frames: 2, plain: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}
 	if raceEnabled || testing.Short() {
-		scope.layout, scope.features = []orderCopy{{frame: 0}, {frame: 0, notice: true}, {frame: 1}}, 0
+		scope.layout, scope.features, scope.forgets = []orderCopy{{frame: 0}, {frame: 0, notice: true}, {frame: 1}}, 0, []orderEventKind{orderRestartAtFloor}
 	}
 	checkOrderScope(t, scope)
 }
@@ -1044,7 +1049,7 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 	t.Parallel()
 	scope := orderScope{copies: 3, frames: 2, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}
 	if raceEnabled || testing.Short() {
-		scope.layout, scope.features = []orderCopy{{frame: 0, notice: true}, {frame: 0}, {frame: 1}}, 0
+		scope.layout, scope.features, scope.forgets = []orderCopy{{frame: 0, notice: true}, {frame: 0}, {frame: 1}}, 0, []orderEventKind{orderRestartAtFloor}
 	}
 	checkOrderScope(t, scope)
 }
