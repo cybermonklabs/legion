@@ -1,5 +1,5 @@
-["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	300
-["TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom"]	300
-["TestSearchScanTakesARowWithANullHeadline"]	300
-["TestSearchSnippetKeepsEveryTagShapeTheParserReads"]	300
-["TestSearchSnippetOriginsAreStatementArguments"]	300
+["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	60
+["TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom"]	60
+["TestSearchScanTakesARowWithANullHeadline"]	60
+["TestSearchSnippetKeepsEveryTagShapeTheParserReads"]	60
+["TestSearchSnippetOriginsAreStatementArguments"]	60

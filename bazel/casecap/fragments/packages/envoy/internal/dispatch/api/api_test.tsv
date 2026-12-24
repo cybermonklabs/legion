@@ -1490,6 +1490,7 @@
 ["TestAV2AskWriteCountsItsBacklinksAsItsCaller"]	300
 ["TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter"]	300
 ["TestAV2FollowReadsItsAnswerBeforeItCommits"]	300
+["TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read"]	300
 ["TestAV2LensWriteAppendsNoEvent"]	300
 ["TestAV2ListsThatRenderEachRowTakeAPageOfTwenty"]	300
 ["TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing"]	300
@@ -4607,6 +4608,8 @@
 ["TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing"]	300
 ["TestV2RoleHolderSessionSetRefusesABadClaim"]	300
 ["TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing"]	300
+["TestV2RouteTour"]	300
+["TestV2RouteTourRefusalsAreListedOnTheirOperations"]	300
 ["TestV2StepTasksMatchV1AndPage"]	300
 ["TestV2StepWriteOfWhatTheRecordHoldsWritesNothing"]	300
 ["TestV2UploadReplacingADocumentChecksTheBaseItNames"]	300

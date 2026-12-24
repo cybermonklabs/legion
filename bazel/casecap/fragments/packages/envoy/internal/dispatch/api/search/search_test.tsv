@@ -1,3 +1,3 @@
-["TestEachPipelineInputChangesTheVersion"]	300
-["TestEqualPipelineInputsGiveOneVersion"]	300
-["TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks"]	300
+["TestEachPipelineInputChangesTheVersion"]	60
+["TestEqualPipelineInputsGiveOneVersion"]	60
+["TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks"]	60

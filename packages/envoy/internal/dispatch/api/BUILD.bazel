@@ -189,21 +189,18 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
-# CONTRACTS read files of //packages/contracts or run Bun. They run in api_contracts_test, which
-# has that data and those tools, so the 48 api_test shards rerun only when code they use changes.
+# CONTRACTS read fixtures or sources of //packages/contracts, or run Bun. They run in
+# api_contracts_test, which has that data and those tools, so the 48 api_test shards rerun only
+# when code they use changes. The OpenAPI documents stay with the shards: every change to them
+# changes this package too.
 CONTRACTS = [
-    "TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read",
     "TestAVersionReadListsRequirementsAndChecksThatHoldAList",
     "TestAVersionsBlocksCarryTheIssueOfATaskBlock",
     "TestAVersionsBlocksCarryTheOwnerOfATaskBlock",
     "TestAVersionsBlocksCarryTheParentOfATaskBlock",
-    "TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted",
     "TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers",
     "TestAnIssuesLegionRead",
     "TestEachCIRecordCaseGivesItsState",
-    "TestEveryContentWriteNamesItsDeleteCount",
-    "TestEveryContentWriteRouteTakesTheDeleteCount",
-    "TestParentApprovalOpenAPIDescribesItsRequiredShape",
     "TestPriorityIDFromTitleThroughTheRoute",
     "TestTheAnswersReadRecordsTheRowsTheDoneViewDraws",
     "TestTheApprovalReaderFixturesAreThisBuildsAnswers",
@@ -215,8 +212,6 @@ CONTRACTS = [
     "TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession",
     "TestTheStopRouteLogsOneLineForEachStop",
     "TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow",
-    "TestV2RouteTour",
-    "TestV2RouteTourRefusalsAreListedOnTheirOperations",
 ]
 
 _API_CONTRACTS_DATA = [
@@ -225,7 +220,6 @@ _API_CONTRACTS_DATA = [
     "//packages/contracts:files_fixtures_dispatch_version_blocks_any",
     "//packages/contracts:files_fixtures_historical_tree_any",
     "//packages/contracts:files_fixtures_live_any",
-    "//packages/contracts:files_schemas_dispatch_openapiany_all",
     "//packages/contracts:files_src_dispatch_apiany_ts",
     "//packages/contracts:fixtures/agent-interrupt-no-answer.json",
     "//packages/contracts:fixtures/agent-stream-stop.json",
@@ -261,6 +255,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
