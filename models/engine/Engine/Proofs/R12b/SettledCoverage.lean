@@ -24,8 +24,7 @@ structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   noWake : ∀ i id, (world s).daemon.personWaits i = some id → (world s).dispatch.personAnswers id ≠ some ()
   askCommitted : ∀ id ask, (world s).agents.personAskIntents id = some ask → (world s).dispatch.personAsks id ≠ none
   reportClosed : ∀ id r, (world s).agents.reports id = some r → (world s).dispatch.recordedReports id ≠ none
-  decisionClosed : ∀ id d, (world s).agents.decisions id = some d →
-    (world s).dispatch.decided id ≠ none ∨ (world s).dispatch.workRejections id ≠ none
+  decisionClosed : ∀ id d, (world s).agents.decisions id = some d → (world s).dispatch.decided id ≠ none
   workAnswered : ∀ id duty, (fleet s).workRequests id = some duty → (fleet s).workReplies id ≠ none
   noParentPending : ∀ key, (fleet s).engine.pending key = none
   noParentOwed : ∀ key, (fleet s).engine.owed key = none
@@ -84,10 +83,8 @@ private theorem noWorkReady {s mail} (q : CutQuiet s mail) (duty : DispatchDuty)
     rintro ⟨_, _, found, _, _, unrecorded, _, _⟩
     exact q.reportClosed id _ found unrecorded
   | commit id _ =>
-    rintro ⟨_, _, _, _, _, _, found, allowed, undecided, _⟩
-    rcases q.decisionClosed id _ found with decided | refused
-    · exact decided undecided
-    · exact refused allowed.2.2.2.2.2.1
+    rintro ⟨_, _, _, _, _, _, found, _, undecided, _⟩
+    exact q.decisionClosed id _ found undecided
 
 private def daemonTimed (e : TimedFleet.Event) : Prop :=
   DaemonHandler e ∨ (match e with | .start .. | .base (.work (.enqueue ..)) => True | _ => False)
@@ -143,12 +140,10 @@ private theorem noDaemonTimed {s mail e t} (q : CutQuiet s mail)
     {rules : Rules} (release : ReleaseQuiet rules s) (permitted : rules.permitsNativeFleet s e t) : False := by
   cases move
   case base =>
-    expose_names
     refine noDaemonBase q (by assumption) (by assumption) selected ?_
     intro res held equal
-    have allowed := permitted
-    rw [equal] at allowed
-    exact release res held (s.fleet.afterBase _ _) allowed
+    rw [equal] at permitted
+    exact release res held _ permitted
   case start =>
     obtain ⟨key, _, _, intent⟩ : ∃ key id t,
       Fleet.Step (fleet s) .daemon (.engine (.retryArchitect key id)) t := ⟨_, _, _, by assumption⟩
@@ -302,11 +297,8 @@ private theorem noInDrain {s mail i} (q : CutQuiet s mail)
   exact noDraining q draining
 
 private theorem nativeQuiet {s mail} {profile : Profile} (q : CutQuiet s mail)
-    (release : ReleaseQuiet profile.rules s)
-    (publish : ∀ id t, ¬ RuleRunner.Step profile.rules s .dispatch (.request (.publish id)) t)
-    (receive : ∀ id t, ¬ RuleRunner.Step profile.rules s .daemon (.request (.receive id)) t)
-    {p selects} (need : NativeNeed p selects)
-    (retry : ∀ id t, selects (.request (.retry id)) → ¬ RuleRunner.Step profile.rules s .daemon (.request (.retry id)) t) :
+    (release : ReleaseQuiet profile.rules s) (transport : RetryTrace.NoAutomaticRequest profile.rules s)
+    {p selects} (need : NativeNeed p selects) :
     ¬ NativeOffer profile.rules ⟨s, mail⟩ p selects := by
   rintro ⟨e, t, selected, step, _⟩
   cases need
@@ -325,9 +317,9 @@ private theorem nativeQuiet {s mail} {profile : Profile} (q : CutQuiet s mail)
     cases step
     obtain ⟨_, tracked⟩ : ∃ cursor, s.gap = some cursor := ⟨_, by assumption⟩
     exact impossible q.ungapped tracked
-  case retry => subst e; exact retry _ _ rfl step
-  case receive => subst e; exact receive _ _ step
-  case publishReply => subst e; exact publish _ _ step
+  case retry => subst e; exact transport.2.2 _ _ step
+  case receive => subst e; exact transport.2.1 _ _ step
+  case publishReply => subst e; exact transport.1 _ _ step
   case expire => subst e; cases step; exact noPending q _ _ (by assumption)
   case workerDue | workerExhaust =>
     subst e
@@ -401,9 +393,7 @@ private theorem scopedQuiet {s mail} {profile : Profile} (q : CutQuiet s mail) {
     obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
     exact noDraining q draining
   case rejectDecision =>
-    rcases q.decisionClosed _ _ selected.1.2.1 with decided | refused
-    · exact decided selected.1.2.2.1
-    · exact refused selected.1.2.2.2.1
+    exact q.decisionClosed _ _ selected.1.2.1 selected.1.2.2.1
   case preTicketCancellation =>
     obtain ⟨_, _, enabled⟩ := selected
     exact noInDrain q enabled.1
@@ -459,10 +449,8 @@ def policyWithRelease {s mail} (q : CutQuiet s mail) (profile : Profile)
     refine ⟨?_, rfl, ?_⟩
     · exact nextClock s profile.rules (s.fleet.now + n) q.unattached q.ungapped q.unbuffered q.unqueued q.ended
     · cases profile <;> exact Or.inr (Or.inl (by simp only [RuleRunner.Rules.allowsNormal, atClock, q.unbuffered]))
-  native need := ⟨1, fun n offer => by
-    have offered := transport (s.fleet.now + n)
-    exact (nativeQuiet (quietAtClock q _) (release (s.fleet.now + n)) offered.1 offered.2.1
-      need (fun id t _ => offered.2.2 id t) offer).elim,
+  native need := ⟨1, fun n offer => (nativeQuiet (quietAtClock q _) (release (s.fleet.now + n))
+    (transport (s.fleet.now + n)) need offer).elim,
     fun _ _ _ served => by cases served.1⟩
   stateService need := ⟨1, fun _ offer => (scopedQuiet (quietAtClock q _) need offer).elim, fun _ _ _ served => by cases served.1⟩
   sender need := ⟨1, fun _ offer => (senderQuiet (quietAtClock q _) need offer).elim, fun _ _ _ served => by cases served.1⟩
@@ -513,92 +501,5 @@ theorem sameClockSchedule {s t mail otherMail} (a : CutQuiet s mail) (b : CutQui
 
 #print axioms policyWithRelease
 #print axioms policy
-
-end Engine.V7.Proofs.R12b.Settled
-
-namespace Engine.V7.Proofs.R12b.Settled
-
-open Engine.V6 Contracts FairContinuation
-
-private def retrySchedule : Schedule Nat Bool where
-  legal n extra m := m = if extra then n else n + 1
-  serves id n extra m :=
-    (m = if extra then n else n + 1) ∧ id = if extra then 1 else 0
-  next n := ⟨false, n + 1, rfl⟩
-
-private theorem retryOfferIsDaemon {p selects} (need : NativeNeed p selects) {id : Nat}
-    (selected : selects (.request (.retry id))) : p = .daemon := by
-  cases need <;> first | rfl | simp [timedEvent, RuleRunner.Event.capturedFleet] at selected
-
-/-- At a settled cut every offered transport retry selects the one real
-repeatable step. Other handler families keep the same exact quiet proof. -/
-def policyWithRetryPulse {s mail} (q : CutQuiet s mail) (profile : Profile)
-    (release : ∀ n, ReleaseQuiet profile.rules (atClock s n)) (pulse : RuleRunner.Event)
-    (pulseStep : ∀ n, RuleRunner.Step profile.rules (atClock s n) .daemon pulse (atClock s n))
-    (publish : ∀ n id t, ¬ RuleRunner.Step profile.rules (atClock s n) .dispatch (.request (.publish id)) t)
-    (receive : ∀ n id t, ¬ RuleRunner.Step profile.rules (atClock s n) .daemon (.request (.receive id)) t)
-    (retry : ∀ n id t, RuleRunner.Step profile.rules (atClock s n) .daemon (.request (.retry id)) t →
-      pulse = .request (.retry id)) : Policy profile.rules Nat Bool where
-  view n := ⟨atClock s (s.fleet.now + n), mail⟩
-  choice extra := { owner := .daemon, event := if extra then pulse else .fleet .tick, senderEvent := none }
-  scheduler := retrySchedule
-  sound n extra m legal := by
-    cases extra
-    · change m = n + 1 at legal
-      subst m
-      exact ⟨nextClock s profile.rules (s.fleet.now + n) q.unattached q.ungapped q.unbuffered q.unqueued q.ended,
-        rfl, by cases profile <;> exact Or.inr (Or.inl (by simp only [RuleRunner.Rules.allowsNormal, atClock, q.unbuffered]))⟩
-    · change m = n at legal
-      subst m
-      refine ⟨pulseStep _, rfl, ?_⟩
-      have normal : profile.rules.allowsNormal (atClock s (s.fleet.now + n)).native := by
-        simp only [RuleRunner.Rules.allowsNormal, atClock, q.unbuffered]
-      cases profile <;> exact Or.inr (Or.inl normal)
-  native := by
-    intro part selects need
-    classical
-    by_cases served : part = Part.daemon ∧ selects pulse
-    · refine ⟨1, fun n _ => ⟨true, n, rfl, ⟨rfl, rfl⟩⟩, ?_⟩
-      intro n extra m moved
-      cases extra
-      · cases moved.2
-      · exact ⟨served.1.symm, served.2⟩
-    · refine ⟨2, ?_, ?_⟩
-      · intro n offer
-        apply (nativeQuiet (quietAtClock q _) (release _) (publish _) (receive _) need ?_ offer).elim
-        intro id t selected edge
-        exact served ⟨retryOfferIsDaemon need selected, (retry _ id t edge).symm ▸ selected⟩
-      · intro n extra m moved
-        cases extra <;> cases moved.2
-  stateService need := ⟨2, fun _ offer => (scopedQuiet (quietAtClock q _) need offer).elim,
-    fun _ extra _ served => by cases extra <;> cases served.2⟩
-  sender need := ⟨2, fun _ offer => (senderQuiet (quietAtClock q _) need offer).elim,
-    fun _ extra _ served => by cases extra <;> cases served.2⟩
-  duty duty attempt := ⟨2, fun _ offer => (dutyQuiet (quietAtClock q _) duty attempt offer).elim,
-    fun _ extra _ served => by cases extra <;> cases served.2⟩
-  clock := by
-    refine ⟨0, ?_, ?_⟩
-    · intro states actions _ n
-      exact ⟨n, Nat.le_refl _, false, states n + 1, rfl, rfl, rfl⟩
-    · intro n extra m served
-      cases extra
-      · have advances : m = n + 1 := served.1
-        change s.fleet.now + n < s.fleet.now + m
-        omega
-      · cases served.2
-  clockFrame n extra m legal := by
-    change s.fleet.now + n ≤ s.fleet.now + m
-    cases extra
-    · change m = n + 1 at legal; omega
-    · change m = n at legal; omega
-  release _ := ⟨2, fun _ active _ => by
-      obtain ⟨_, ready⟩ := q.ready
-      exact (by cases ready.symm.trans active),
-    fun _ extra _ served => by cases extra <;> cases served.2⟩
-  carryRelease episode _ _ _ _ active _ _ := by
-    obtain ⟨_, ready⟩ := q.ready
-    cases ready.symm.trans active
-
-#print axioms policyWithRetryPulse
 
 end Engine.V7.Proofs.R12b.Settled
