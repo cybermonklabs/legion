@@ -2320,8 +2320,11 @@ def OpaqueTrain {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 
 abbrev Scenario (rules : Rules) := Runner rules → Boundary → Prop
 
-/-- The owner of an active release episode eventually reports its end, with
-one of the nonactive outcomes. -/
+/-- Named premise (INFRA-3570's owner, 2026-12-24 16:41Z): "the operator that
+started a release episode eventually ends it". The owner of an active episode
+eventually reports its end, with one of the nonactive outcomes. Only
+`R64Resume`, the liveness of starts resuming after a release, uses it; it is
+not part of `Temporal`, so no other statement rests on it. -/
 def ReleaseOperatorService {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n episode, (fleet (r.state n)).release = .active episode →
     (r.state n).native.releaseEnds episode = none →
@@ -2329,7 +2332,13 @@ def ReleaseOperatorService {rules : Rules} (r : Runner rules) : Prop :=
       ∃ outcome, r.event m = .releaseEndInput episode outcome
 
 def Temporal {rules : Rules} (r : Runner rules) : Prop :=
-  DaemonService r ∧ DispatchService r ∧ EnvoyService r ∧ ClockRuns r ∧ ReleaseOperatorService r
+  DaemonService r ∧ DispatchService r ∧ EnvoyService r ∧ ClockRuns r
+
+/-- R64: starts resume after a release. An active episode ends and the start
+gate reopens. This liveness, and only it, uses `ReleaseOperatorService`. -/
+def StartsResume {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ n episode, (fleet (r.state n)).release = .active episode →
+    ∃ m ≥ n, (fleet (r.state m)).release = .ready episode
 
 inductive Input where
   | ready (attempt : SessionId)
@@ -3086,6 +3095,10 @@ def R9A : Prop := CertifiedOriginal Temporal (fun r b =>
 def R9B : Prop := CertifiedOriginal Temporal (fun r b => r9B r b ∧ ParentTimerSafe r b)
 def R9C : Prop := CertifiedOriginal (fun r => DispatchService r ∧ EnvoyService r) (fun r _ => r9C r)
 def R9Ownership : Prop := CertifiedOriginal (fun _ => True) (fun r _ => singleOwnership r)
+/-- R64's start-resume liveness: the only statement whose premise includes
+`ReleaseOperatorService`. -/
+def R64Resume : Prop :=
+  CertifiedOriginal (fun r => Temporal r ∧ ReleaseOperatorService r) (fun r _ => StartsResume r)
 
 def RootAlwaysFails (r : Runner Original) (b : Boundary) : Prop :=
   Boots r ∧ Temporal r ∧ StartProgress r b ∧ ∃ n key,
