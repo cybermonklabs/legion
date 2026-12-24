@@ -59,12 +59,14 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	h1 := repo.Commit(t, "a", map[string]string{"a.txt": "a at h1\n"}, "a's work after its merge")
 	hb := repo.Commit(t, "b", map[string]string{"b.txt": "b\n"}, "b's work, merged as #13")
 	hc := repo.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c's work, never merged")
+	leftMerge := repo.Commit(t, "main", map[string]string{"a.txt": "a at h0\n"}, "Squash left onto main")
+	rightMerge := repo.Commit(t, "main", map[string]string{"b.txt": "b\n"}, "Squash right onto main")
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !repo.Handler(w, r) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	passed := map[string]string{"a0": first, "b": hb, "t": h1, "c": hc, "u": hc}
+	passed := map[string]string{"a0": first, "b": hb, "t": h1, "c": hc, "u": hc, "follow": leftMerge}
 	read := func(t *testing.T, merged bool) []unmergedHeadEvidence {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
@@ -75,7 +77,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenAt: since}
 		var tasks []record.PlanTask
-		for _, id := range []string{"a0", "b", "t", "c", "u", "w"} {
+		for _, id := range []string{"a0", "b", "t", "c", "u", "w", "follow"} {
 			tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1,
 				BlockText: "Task " + id + ".", State: record.TaskWaiting})
 		}
@@ -83,7 +85,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 			if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
 				return err
 			}
-			for _, id := range []string{"a0", "b", "t", "c", "u"} {
+			for _, id := range []string{"a0", "b", "t", "c", "u", "follow"} {
 				if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, id, passed[id]); err != nil {
 					return err
 				}
@@ -91,7 +93,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 			if !merged {
 				return nil
 			}
-			if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: h0, SHA: h0, Base: "main",
+			if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: h0, SHA: leftMerge, Base: "main",
 				Repo: "acme/widgets", MergedAt: since}); err != nil {
 				return err
 			}
@@ -99,7 +101,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 13, Branch: "b",
-				Base: "main", HeadSHA: hb, MergeSHA: hb, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
+				Base: "main", HeadSHA: hb, MergeSHA: rightMerge, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
 		}); err != nil {
 			t.Fatalf("store the plan and merges of %s: %v", issue.Key, err)
 		}
@@ -115,10 +117,10 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 		return capturedUnmergedHeads(t, handler)
 	}
 	if got, want := read(t, true), []unmergedHeadEvidence{{Task: "c", Head: hc}, {Task: "t", Head: h1}}; !slices.Equal(got, want) {
-		t.Errorf("the unmerged heads = %+v, want %+v: a0 and b are each held by a merged head, and u's head is c's", got, want)
+		t.Errorf("the unmerged heads = %+v, want %+v: b's squashed head and follow's protected merge are each covered", got, want)
 	}
 	t.Run("control: with no merge every passed commit is unmerged", func(t *testing.T) {
-		want := []unmergedHeadEvidence{{Task: "a0", Head: first}, {Task: "b", Head: hb}, {Task: "c", Head: hc}, {Task: "t", Head: h1}}
+		want := []unmergedHeadEvidence{{Task: "a0", Head: first}, {Task: "b", Head: hb}, {Task: "c", Head: hc}, {Task: "follow", Head: leftMerge}, {Task: "t", Head: h1}}
 		if got := read(t, false); !slices.Equal(got, want) {
 			t.Fatalf("the unmerged heads with no merge = %+v, want %+v", got, want)
 		}
