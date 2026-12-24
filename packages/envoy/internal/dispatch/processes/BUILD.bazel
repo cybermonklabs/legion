@@ -33,6 +33,7 @@ go_test(
         "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/processes/processes_test.tsv",
     data = [
         "//packages/envoy/scripts:excerpt-writes.sh",  # keep
     ],

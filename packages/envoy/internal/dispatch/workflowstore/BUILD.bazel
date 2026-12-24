@@ -44,6 +44,7 @@ go_test(
         "runs_signal_test.go",
         "workflowstore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/workflowstore/workflowstore_test.tsv",
     embed = [":workflowstore"],
     services = ["postgres"],
     deps = [

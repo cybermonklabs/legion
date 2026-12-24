@@ -84,6 +84,7 @@ go_test(
         "tested_bases_test.go",
         "unknown_stagings_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebotstore/mergebotstore_test.tsv",
     embed = [":mergebotstore"],
     services = ["postgres"],  # keep
     deps = [

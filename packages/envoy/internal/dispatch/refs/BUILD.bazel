@@ -183,6 +183,7 @@ go_test(
         "-test.skip",
         anchored(MEASUREMENTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -246,6 +247,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_measurements_test.tsv",
     env_inherit = [
         "DISPATCH_BENCH_DATABASE_URL",
         "DISPATCH_EXCERPT_REPAIR_PLANS",

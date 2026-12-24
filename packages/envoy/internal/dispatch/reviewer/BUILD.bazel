@@ -53,6 +53,7 @@ go_test(
         "rules_test.go",
         "session_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/reviewer/reviewer_test.tsv",
     embed = [":reviewer"],
     services = ["postgres"],
     deps = [

@@ -67,6 +67,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
 )
 
 # keep
@@ -108,4 +109,5 @@ go_test_part(
         "go",
         "postgresql",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
 )

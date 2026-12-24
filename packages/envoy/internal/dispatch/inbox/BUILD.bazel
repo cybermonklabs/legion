@@ -38,6 +38,7 @@ go_test(
         "read_test.go",
         "statement_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/inbox/inbox_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":inbox"],
     race = "on",  # keep
