@@ -82,7 +82,9 @@ func TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast(t *testing.T) {
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, cfg, sweep)
 	sweepAgain(t, cfg, sweep)
-	walked := counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
+	// The seed reads no copy here (the lane's cursor passed its one copy), so the counter may not
+	// exist yet: counterValue answers -1 for a series the registry has not shown.
+	walked := max(0, counterValue(t, metricsBody(t, harness), sweepWalkedSeries))
 
 	blocks := streamBlocks(t, server)
 	if len(blocks) < 4 {
