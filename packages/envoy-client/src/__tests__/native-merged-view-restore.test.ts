@@ -197,9 +197,11 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
   }
 
   /**
-   * After the context's tail answer for the new identity is held and the republish of each of its
-   * new stream's items `seqs` reached its live subject, releases the answer: every one of them is
-   * then decided by that answer.
+   * Once the republish of each of the new stream's items `seqs` reached the context's live subject
+   * and the stand-in holds the context's tail answer for the new identity, releases the answer:
+   * every one of them is then decided by that answer. The context sends that tail check only once
+   * it takes a live frame of the new identity, which can be after the fence, and a release before
+   * the answer is held would leave it held.
    */
   async function decideLive(
     context: Scoped,
@@ -209,7 +211,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
   ) {
     await until("the new stream's live frames", () => observedEach(seen, seqs));
     await fence(harness, context.user.sid, started.controls);
-    catchup.release("tail");
+    await until("the held tail answer released", () => catchup.release("tail") > 0);
   }
 
   /** The context takes `options`' copy live, by its predecessor: no live frame is dropped before

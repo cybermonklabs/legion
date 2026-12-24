@@ -423,7 +423,9 @@ interface GapItemRun {
     /** Case (4)'s mailbox of `predecessor`, whose chain names it gone for `user` from now on:
      *  copy 30, `user`'s, then 31 and 32, which are not, 32's `Envoy-Mailbox-Predecessor` naming 31
      *  with time 0, each stored before the link's end an hour on. The first inherited read hands
-     *  the host copy 30, and the next tail check has catch-up store the progress at 30. */
+     *  the host copy 30, and the next tail check has catch-up store the progress at 30. That check
+     *  can also start an inherited read, which ends before this returns: a read still running when
+     *  the row deletes copy 31 would tell the gap item before the row's next heartbeat. */
     async function gapItemMailbox(
       run: GapItemRun,
       user: NativeSessionUser,
@@ -457,6 +459,7 @@ interface GapItemRun {
           (await predecessorProgressOf(harness, user, predecessor.sid))?.progress.progress ===
           c30.seq
       );
+      await requestsAnswered(run.clock, GAP_ITEM_PERIODS);
       return { c30, c31, c32 };
     }
 
@@ -521,8 +524,11 @@ interface GapItemRun {
         expect(decodeCatchup("CatchupInheritedAnswer", reads()[2]?.answer as string)).toMatchObject(
           { result: { covered: [{ session: PRED_SUCCESSOR.sid, last_seq: BigInt(c32.seq) }] } }
         );
-        const inside = service.requestsOf("tail", SUCCESSOR).at(-1);
-        expect(decodeCatchup("CatchupTailAnswer", inside?.answer as string)).toMatchObject({
+        const inside = await until(
+          "the tail check inside the wait answered on the service's observer",
+          () => service.requestsOf("tail", SUCCESSOR).at(-1)?.answer
+        );
+        expect(decodeCatchup("CatchupTailAnswer", inside)).toMatchObject({
           result: { predecessor_mail: true },
         });
         expect(
