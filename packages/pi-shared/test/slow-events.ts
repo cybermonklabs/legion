@@ -1,4 +1,4 @@
-export function spin(micros: number): void {
+function spin(micros: number): void {
   const end = performance.now() + micros / 1_000;
   while (performance.now() < end);
 }

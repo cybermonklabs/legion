@@ -100,36 +100,40 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	stands := standing(t)
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
-	worker := entry.Claim
+	checked := entry
+	if place == 0 {
+		checked, _ = roleEntryRun(s.Runs, r.Role)
+	}
+	worker := checked.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
 		worker = claimOf(s, t, place)
 	}
 	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
-	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
-		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
+	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, checked.Entry); Superseded(superseding, checked.Entry) {
+		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, checked.Entry, superseding))
 	}
-	if r.Entry != 0 && entry.Entry != 0 && r.Entry != entry.Entry {
+	if r.Entry != 0 && checked.Entry != 0 && r.Entry != checked.Entry {
 		switch {
 		case !runsAt(s, stands, r.Role):
 			return st.refuse(409, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
-		case r.Entry > entry.Entry:
-			return st.refuse(409, "HANDOFF_STALE_ENTRY", unraisedEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry))
+		case r.Entry > checked.Entry:
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", unraisedEntryWords(s.Issue, r.Role, stands, checked.Entry, r.Entry))
 		}
 		word, _ := handoffOf(stands)
-		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if i, ok := freeTaskAt(s.Tasks, entry.Task, entry.Place); ok {
-				step, _ := stepAt(s.Tasks[i], entry.Place)
-				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
-				if owes(s.Owed, r.Claim, entry) {
+		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, checked.MovedBack); clause != "" {
+			if i, ok := freeTaskAt(s.Tasks, checked.Task, checked.Place); ok {
+				step, _ := stepAt(s.Tasks[i], checked.Place)
+				owe := Owe{Claim: r.Claim, Role: checked.Role, Task: checked.Task, Place: checked.Place, Phase: step.Phase, Entry: checked.Entry, MovedBack: checked.MovedBack}
+				if owes(s.Owed, r.Claim, checked) {
 					owe.Resent = true
 					st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
 				} else {
 					st.owe(EffectOweEntry, owe)
 				}
 			}
-			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, checked.Entry, r.Entry, clause))
 		}
 	}
 	reported := reportedPhase(s, r, stands)
@@ -811,6 +815,13 @@ func reportPlaced(s State, t Task, place int64, r Report) bool {
 		Own: found && run.Role == r.Role, RunTask: run.Task, RunPlace: run.Place})
 }
 
+func ownRunOn(s State, r Report, task string) (Run, bool) {
+	if run, ok := reportedRun(s, r); ok && run.Task == task && run.Role == r.Role {
+		return run, true
+	}
+	return Run{}, false
+}
+
 type ReportSite struct {
 	Task  int
 	Place int64
@@ -826,14 +837,17 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	}
 	t := s.Tasks[ti]
 	place := reportPlace(s, t, r)
-	row := rowAt(s.Rows, t.ID, place, r.Role)
-	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	var entry Run
+	var ran bool
+	rowPlace := place
 	if place == 0 {
-		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
-			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
+		if entry, ran = ownRunOn(s, r, t.ID); ran {
+			rowPlace = entry.Place
 		}
+	} else {
+		entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
 	}
-	return ReportSite{Task: ti, Place: place, Row: row, Entry: entry, Ran: ran}, true
+	return ReportSite{Task: ti, Place: place, Row: rowAt(s.Rows, t.ID, rowPlace, r.Role), Entry: entry, Ran: ran}, true
 }
 
 func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {

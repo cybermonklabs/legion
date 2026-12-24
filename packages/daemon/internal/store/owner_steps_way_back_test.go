@@ -48,7 +48,7 @@ func undoSharedReturnReports(t *testing.T, store *Store) {
 
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{
-		"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
+		"phase-finished", "worker-died", "worker-stalled", obsoleteWorkerSilentNotice, "worker-background-stalled", "held",
 		"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
 		"design-approved", "design-changes-requested", "carried-gate-opened",
 		"child-closed", "child-status", "children-first", "child-release-stalled", "child-not-recorded",
