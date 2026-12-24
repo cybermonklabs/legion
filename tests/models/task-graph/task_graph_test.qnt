@@ -4,9 +4,9 @@
 /// stopped by that rule or ending with the property holding.
 
 module task_graph_test_no_r4 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "R5", "R6", "R7"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "R5", "R6", "R7", "MC"), MAX_FAULTS = 3) as M from "./task_graph"
 
-  run voidedPassMergesTest =
+  run voidedPassStallsTest =
     M::init
     .then(M::mv("save", "A"))
     .then(M::mv("launch", "A"))
@@ -27,11 +27,11 @@ module task_graph_test_no_r4 {
     .then(M::mv("save", "M"))
     .then(M::mv("launch", "M"))
     .then(M::mv("pass", "M"))
-    .expect(not(M::p2))
+    .expect(M::p2 and not(M::s.merged) and not(M::p3))
 }
 
 module task_graph_test_no_r6 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R7"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R7", "MC"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run stalePassMergesTest =
     M::init
@@ -69,7 +69,7 @@ module task_graph_test_no_r6 {
 }
 
 module task_graph_test_no_r1 {
-  import task_graph(RULES = Set("R2", "R3", "R4", "R5", "R6", "R7"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R2", "R3", "R4", "R5", "R6", "R7", "MC"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run lateReportHidesCurrentTest =
     M::init
@@ -98,7 +98,7 @@ module task_graph_test_no_r1 {
 }
 
 module task_graph_test_no_r3 {
-  import task_graph(RULES = Set("R1", "R2", "R4", "R5", "R6", "R7"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R4", "R5", "R6", "R7", "MC"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run secondFailureLostTest =
     M::init
@@ -123,7 +123,7 @@ module task_graph_test_no_r3 {
 }
 
 module task_graph_test_all {
-  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7", "MC"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidedPassBlocksMergeTest =
     M::init
@@ -221,10 +221,33 @@ module task_graph_test_all {
     .then(M::failAs("R", Set("A")))
     .then(M::mv("settle", "R"))
     .expect(M::p4 and M::s.round.get("A") == 1)
+
+  run voidAfterStartRefusedTest =
+    M::init
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::mv("pass", "T"))
+    .then(M::mv("pass", "R"))
+    .then(M::mv("save", "M"))
+    .then(M::mv("launch", "M"))
+    .then(M::voidAs("T"))
+    .then(M::mv("pass", "M"))
+    .expect(M::p2 and not(M::s.merged) and M::p3)
 }
 
 module task_graph_test_no_r7 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "MC"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run toldPassStillBlockedTest =
     M::init
@@ -256,4 +279,31 @@ module task_graph_test_no_r7 {
     .then(M::mv("launch", "R"))
     .then(M::mv("pass", "R"))
     .expect(M::p2 and not(M::canMove(M::s, { kind: "save", task: "M" })) and M::canMove(M::s, { kind: "advance", task: "T" }))
+}
+
+module task_graph_test_no_mc {
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run voidAfterStartMergesTest =
+    M::init
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::mv("pass", "T"))
+    .then(M::mv("pass", "R"))
+    .then(M::mv("save", "M"))
+    .then(M::mv("launch", "M"))
+    .then(M::voidAs("T"))
+    .then(M::mv("pass", "M"))
+    .expect(not(M::p2))
 }

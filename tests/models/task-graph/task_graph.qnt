@@ -118,10 +118,19 @@ module task_graph {
   def store(rs: Set[Report], r: Report): Set[Report] =
     if (on("R1")) rs.union(Set(r)) else rs.filter(x => x.task != r.task).union(Set(r))
 
+  /// MC, Dispatch's before-merge check: at the moment of merging, every pass that M's round started
+  /// on still counts. A refused merge leaves M open: M's round ends without a merge, and M runs again
+  /// once the voided check has passed again. Without MC, Dispatch merges whatever M's agent asks.
+  def mergeAllowed(st: State, p: Proc): bool = {
+    val base = getOr(st.began, (p.task, p.round), Map())
+    not(on("MC")) or base.keys().forall(u => not(st.voided.contains((u, base.get(u)))))
+  }
+
   def finish(st: State, p: Proc, pass: bool, names: Set[str]): State = {
-    val r = { task: p.task, round: p.round, pass: pass, names: names }
     val counts = inPlan(st, p.task) and p.round == rnd(st, p.task)
-    val merging = p.task == "M" and pass and counts and not(st.merged)
+    val attempt = p.task == "M" and pass and counts and not(st.merged)
+    val merging = attempt and mergeAllowed(st, p)
+    val r = { task: p.task, round: p.round, pass: pass and (merging or not(attempt)), names: names }
     { ...st,
       procs: st.procs.exclude(Set(p)),
       reports: store(st.reports, r),
@@ -162,7 +171,7 @@ module task_graph {
       not(liveKey(st, cur(st, t))) and not(finishedKey(st, cur(st, t)))
     else if (mv.kind == "pass") procsOf(st, t) != Set()
     else if (mv.kind == "advance")
-      st.up and inPlan(st, t) and t != "M" and reported(st, t) and
+      st.up and inPlan(st, t) and not(t == "M" and st.merged) and reported(st, t) and
       (staleD(st, t) or (on("R4") and voidedNow(st, t)))
     else false
   }
@@ -255,14 +264,10 @@ module task_graph {
     all { procsOf(s, c) != Set(), s' = { ...finish(s, pick(procsOf(s, c)), false, names), faults: s.faults + 1 } }
   }
 
-  /// Dispatch voids a pass of T or R while M waits (M not started).
+  /// Dispatch voids a pass of T or R before the merge: while M waits, or after M has started.
   action voidPass = {
     nondet c = CHECKS.oneOf()
-    all {
-      inPlan(s, c), s.sent.exists(r => r.task == c and r.round == rnd(s, c) and r.pass),
-      not(s.voided.contains(cur(s, c))), not(s.saved.keys().contains(cur(s, "M"))),
-      s' = { ...s, voided: s.voided.union(Set(cur(s, c))), faults: s.faults + 1 },
-    }
+    voidAs(c)
   }
 
   /// A report arrives again: a duplicate, or late from a replaced agent (the oldest one sent).
@@ -314,7 +319,7 @@ module task_graph {
   }
   action voidAs(c: str): bool = all {
     inPlan(s, c), s.sent.exists(r => r.task == c and r.round == rnd(s, c) and r.pass),
-    not(s.voided.contains(cur(s, c))), not(s.saved.keys().contains(cur(s, "M"))),
+    not(s.voided.contains(cur(s, c))), not(s.merged),
     s' = { ...s, voided: s.voided.union(Set(cur(s, c))), faults: s.faults + 1 },
   }
   action redeliverAs(t: str): bool = {
