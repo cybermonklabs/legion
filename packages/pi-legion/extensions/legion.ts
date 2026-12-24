@@ -860,11 +860,11 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("before_provider_request", async (event, context) => {
     if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
-    const { payload, failure } = await vendorBaseTrial.payload({
+    const { payload, exposure } = await vendorBaseTrial.payload({
       ...(await vendorBaseInput(context)),
       payload: event.payload,
     });
-    if (failure) journalVendorBase(context, failure);
+    if (exposure) journalVendorBase(context, exposure);
     return payload;
   });
   pi.on("agent_end", async (event, context) => {
