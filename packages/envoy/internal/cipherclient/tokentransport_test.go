@@ -58,6 +58,43 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 }
 
+func TestARefusalWithAnotherCodeKeepsTheToken(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
+	})
+	const refusal = `{"code":"FORBIDDEN","error":"this caller may not read that"}`
+	var mu sync.Mutex
+	var presented []string
+	server := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		presented = append(presented, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, refusal)
+	})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
+
+	for range 2 {
+		if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusUnauthorized || body != refusal {
+			t.Fatalf("the request was answered %d %q, want the server's 401 %q as it wrote it", status, body, refusal)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(presented) != 2 || presented[0] != "DPoP token-0" || presented[1] != "DPoP token-0" {
+		t.Fatalf("the server was presented %q, want DPoP token-0 both times: a 401 with another code is not a sign the token ended", presented)
+	}
+	if trades := len(broker.Requests()); trades != 1 {
+		t.Fatalf("the client traded %d times, want 1", trades)
+	}
+}
+
 func TestAFailedTradeSendsNothing(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
