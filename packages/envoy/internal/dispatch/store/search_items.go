@@ -402,7 +402,7 @@ var ErrSearchItemsFillGone = errors.New("the search items fill has no progress r
 
 // SearchItemsFillBatch is the most items one transaction of FillSearchItems reads and writes. A
 // pass starts at one item, and each kind at one item again, and climbs to it while its batches
-// run short of SearchItemsFillBatchTarget (nextSearchItemsFillBatch).
+// run short of SearchItemsFillBatchTarget (NextTimedBatch).
 //
 // What a batch costs a person is nothing: it reads the live tables and takes no lock of theirs,
 // and the rows it writes are search_items' alone, which no person's write touches. What it costs
@@ -414,7 +414,7 @@ var ErrSearchItemsFillGone = errors.New("the search items fill has no progress r
 const SearchItemsFillBatch = 200
 
 // SearchItemsFillBatchTarget is how long one batch of the fill may hold the search items lock
-// before the next batch reads fewer items (nextSearchItemsFillBatch).
+// before the next batch reads fewer items (NextTimedBatch).
 //
 // Why a time and not a count. The worker and the fill take one lock (lockSearchItemsQuery), so a
 // worker batch that comes while a fill batch holds it waits for that batch's commit: the fill
@@ -429,49 +429,6 @@ const SearchItemsFillBatch = 200
 // fill batch it can wait behind well inside them, and is still long beside the fixed costs each
 // batch pays, which a shorter target would pay for fewer items.
 const SearchItemsFillBatchTarget = 250 * time.Millisecond
-
-// nextSearchItemsFillBatch is how many items the fill's next batch reads, after a batch that
-// read up to size items held the lock for held, and moved the cursor to the next kind where
-// newKind says so, in a pass whose batches read at most most: one item where the batch moved to
-// the next kind; where the batch held the lock past SearchItemsFillBatchTarget, size scaled down
-// by the target over held, and never fewer than one; where it held it for under half of that
-// target, twice size, and never more than most; and size again in between. FillSearchItems starts
-// every pass at one item, a pass that resumes too, and the size is the running pass's own: it
-// stores none.
-//
-// Why a pass starts at one item and a long batch is corrected at once. A batch's time is set by
-// the size of its items, which the pass does not know before it reads them, and a worker batch
-// that comes meanwhile waits for the whole of it. Measured on a live envoy-dispatch over a
-// database dispatch-seed --scale 0.1 wrote (57,001 items, issue specs and documents of hundreds
-// of KB), with a pass that started at SearchItemsFillBatch and halved the size after a long
-// batch: the first batch, of 200 issues, held the lock about 8 s, and halving took five long
-// batches to get under the target, so the writes made in the first 9 s of the fill waited 2.2 to
-// 6.4 s for their rows. Of the 400 writes made while the fill ran, p50 was 903 ms, p95 1,796 ms
-// and the slowest 6,366 ms, and the 11 slowest were all in those 9 s.
-// Under this rule the first batch costs the worker one item's time; a size doubles only after a
-// batch under half the target, so the doubled batch stays under the target unless its items are
-// larger than the ones before; and a batch past the target sets the next to the size that would
-// have held the lock for the target at that batch's time per item, so a batch of 200 that held
-// it 8 s is followed by one of 6, not by a run of long batches. The band between half the target
-// and the target keeps a size whose batches run near it from swinging at every batch.
-//
-// Why each kind starts at one item again. A batch's time per item is that of the kind it read -
-// an issue's text is its title and its spec, a document's its whole markdown, a comment's its
-// body - so the size one kind's batches reached says nothing of the next kind's items. And the
-// batch that ends a kind reads its short end, which is fast and would double the size, so the
-// next kind's first batch, documents after issues, would read up to most items of a cost the pass
-// has not seen. One item is the first read of each kind, as it is of the pass.
-func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) int {
-	switch {
-	case newKind:
-		return 1
-	case held > SearchItemsFillBatchTarget:
-		return max(int(time.Duration(size)*SearchItemsFillBatchTarget/held), 1)
-	case held < SearchItemsFillBatchTarget/2:
-		return min(size*2, most)
-	}
-	return size
-}
 
 // searchItemsFillProgressEvery is how often a running fill says where it has got to: often
 // enough that a reader of a rolling deploy's log sees the rows climbing, and far short of a line
@@ -506,7 +463,7 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // A pass already finished costs one row: the record 20261201082431 creates says so, and this
 // reads nothing else. Otherwise it loops, each iteration one short transaction
 // (fillSearchItemsBatch), so the worker waits for one batch at most. Each batch reads up to the
-// size the last one's time left (nextSearchItemsFillBatch), from one item at the pass's start and
+// size the last one's time left (NextTimedBatch), from one item at the pass's start and
 // at each kind's, and at most SearchItemsFillBatch. A process that stops mid-pass leaves the
 // cursor at its last committed batch, and the next pass resumes from it, at one item again.
 //
@@ -526,7 +483,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 	// One item, not most: the pass cannot tell what its first batch's items cost until it has
-	// read some, and a worker batch waits behind the whole of it (nextSearchItemsFillBatch).
+	// read some, and a worker batch waits behind the whole of it (NextTimedBatch).
 	size := 1
 	started := time.Now()
 	slog.Info(searchItemsFillBeganLine, "from_kind", fromKind, "from_id", fromID, "batch", size)
@@ -543,7 +500,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 			slog.Info(searchItemsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, batch.held, batch.newKind)
+		size = NextTimedBatch(size, SearchItemsFillBatch, batch.held, SearchItemsFillBatchTarget, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
@@ -576,7 +533,7 @@ type searchItemsFillBatchResult struct {
 // answering the rows it inserted or changed, whether the pass is finished, whether it moved the
 // cursor to the next kind, and how long it held the shared lock on the store's clock (clk), from
 // the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
-// it. The last two size the next batch (nextSearchItemsFillBatch).
+// it. The last two size the next batch (NextTimedBatch).
 //
 // It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
@@ -752,7 +709,7 @@ func nextBM25CountsFillBatch(size int, batch searchItemsFillBatchResult) int {
 	if batch.newKind || batch.written == 0 {
 		return 1
 	}
-	return nextSearchItemsFillBatch(min(size, int(batch.written)), SearchItemsFillBatch, batch.held, false)
+	return NextTimedBatch(min(size, int(batch.written)), SearchItemsFillBatch, batch.held, SearchItemsFillBatchTarget, false)
 }
 
 const bm25CountsFillScanQuery = `

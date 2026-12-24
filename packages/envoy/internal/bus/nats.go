@@ -3452,9 +3452,9 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
-	watch, read := c.watchConnectionWithin(ctx)
-	if !read {
-		return nil, reconnectWaitEnded(ctx)
+	watch, err := c.watchConnectionWithin(ctx)
+	if err != nil {
+		return nil, err
 	}
 	conn := watch.conn
 	forward.Reply = conn.NewInbox()

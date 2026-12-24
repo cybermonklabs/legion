@@ -556,9 +556,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
-//   - refs-forms-result: the reference forms drain (docs.RefsFormsLease), at the block index's
-//     pace, on a goroutine of its own, one lease for its four queues and one pass of each active
-//     queue per tick.
+//   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
+//     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
+//     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).

@@ -109,7 +109,8 @@ The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 If the Job cannot supply a fixture, it still runs the tests.
 It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
-For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
+For a tested branch, the Job uses the merge base with its fetched `origin/main` for the migration fixture.
+It stages the Dispatch migration files before asking Bazel to build that fixture.
 A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
