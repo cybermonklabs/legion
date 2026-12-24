@@ -33,6 +33,60 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+func TestABranchPushCredentialFollowsTheEffectiveGitConfiguration(t *testing.T) {
+	t.Parallel()
+	git := fixturegit.CompiledGit(t)
+	const branch = "legion/ACME-9.join"
+	const repo = "acme/widgets"
+	dir := t.TempDir()
+	hosts := ghconfig.Render("ghs_branch_reviewer", "review", time.Now().Add(time.Hour)).
+		WithBranchCredential(ghconfig.BranchCredential{Repository: repo, Branch: branch, Token: "ghs_branch_preparer"}).Hosts
+	if err := os.WriteFile(filepath.Join(dir, ghconfig.HostsFile), []byte(hosts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, global string
+		local        [][2]string
+		push         []string
+		want         string
+	}{
+		{name: "follow tags in global file", global: "[push]\n\tfollowTags = true\n", push: []string{"origin", "HEAD"}},
+		{name: "configured remote push refspec", local: [][2]string{{"remote.origin.push", "refs/heads/*:refs/heads/x/*"}}, push: []string{"origin"}},
+		{name: "source-only push maps to upstream", local: [][2]string{{"push.default", "upstream"}, {"branch." + branch + ".remote", "origin"}, {"branch." + branch + ".merge", "refs/heads/main"}}, push: []string{"origin", branch}},
+		{name: "matching default", local: [][2]string{{"push.default", "matching"}}, push: []string{"origin"}},
+		{name: "mirror remote", local: [][2]string{{"remote.origin.mirror", "true"}}, push: []string{"origin", branch}},
+		{name: "on-demand submodule pushes", local: [][2]string{{"push.recurseSubmodules", "on-demand"}}, push: []string{"origin", branch}},
+		{name: "inherited submodule recursion", local: [][2]string{{"submodule.recurse", "true"}}, push: []string{"origin", branch}},
+		{name: "malformed config", global: "[push\n", push: []string{"origin", branch}},
+		{name: "no-follow-tags overrides config", global: "[push]\n\tfollowTags = true\n", push: []string{"--no-follow-tags", "origin", "HEAD"}, want: branch},
+		{name: "no submodule recursion overrides config", local: [][2]string{{"push.recurseSubmodules", "on-demand"}}, push: []string{"--recurse-submodules=no", "origin", branch}, want: branch},
+		{name: "current default", local: [][2]string{{"push.default", "current"}}, push: []string{"origin"}, want: branch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			work, home := t.TempDir(), t.TempDir()
+			run := fixturegit.Isolated(t, home)
+			run.Run(work, git, "init", "-q", "--initial-branch="+branch)
+			run.Run(work, git, "commit", "-q", "--allow-empty", "-m", "Prepare the task")
+			run.Run(work, git, "remote", "add", "origin", "https://github.com/"+repo)
+			for _, pair := range tc.local {
+				run.Run(work, git, "config", "--local", "--add", pair[0], pair[1])
+			}
+			global := filepath.Join(home, "global.gitconfig")
+			if err := os.WriteFile(global, []byte(tc.global), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := withVariable(run.Env, "GIT_CONFIG_GLOBAL", global)
+			env = withVariable(env, "GH_CONFIG_DIR", dir)
+			args := slices.Concat([]string{"-C", work, "push"}, tc.push)
+			pushing := gitBranchPushEnvironment(testwait.Context(t), git, args, 2, env)
+			if got := envValue(pushing, ghconfig.GitPushCredentialEnv); got != tc.want {
+				t.Errorf("git push %q selects preparation branch %q, want %q", tc.push, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *testing.T) {
 	t.Parallel()
 	candidates, _ := realGHCandidates()

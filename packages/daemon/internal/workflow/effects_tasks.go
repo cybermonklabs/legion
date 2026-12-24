@@ -30,7 +30,7 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 
 // UpgradeSavedBranchPreparation refreshes a queued start at the caller's resolved place.
 // It uses the plan and own pull request snapshots and does not read the repository.
-func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, own *record.PullRequest, text string) (string, error) {
+func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, givenPull record.PullRequestSnapshot, own *record.PullRequest, text string) (string, error) {
 	if stored == nil || text == "" {
 		return text, nil
 	}
@@ -53,12 +53,12 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		return text, nil
 	}
 	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
-	told, err := planToldOf(issue, stored, taskID)
+	told, err := planToldOf(issue, stored, taskID, place, givenPull)
 	if err != nil {
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
-	told.hasOwnPull = own != nil
+	told.hasOwnPull = givenPull.Number > 0 || !givenPull.Known && own != nil
 	if !told.prepares() {
 		merging, _ := stored.MergingTask()
 		w.Merges = taskID == merging

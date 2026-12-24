@@ -390,22 +390,36 @@ func implements(steps []PlanStep) bool {
 	return slices.ContainsFunc(steps, func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
 }
 
-// PreparesAt gives the place of the step that prepares the task's branch and opens its pull
-// request: the built-in implementer's, or, with no implementation step, the first step's where the
-// task merges or joins several inputs. It is 0 where no step prepares the branch.
-func (p *StoredPlan) PreparesAt(task string) int {
+// PreparesAt names the preparation step for this start. A later step of a task without
+// implementation can prepare when its recorded start found no pull request.
+func (p *StoredPlan) PreparesAt(task string, place TaskPlace, givenPull PullRequestSnapshot) int {
+	if p == nil {
+		return 0
+	}
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return 0
 	}
 	steps := p.Steps[task]
-	if implements(steps) {
-		return slices.IndexFunc(steps, func(step PlanStep) bool { return step.Role == string(claim.RoleImplementer) }) + 1
+	step, atStep := StepAt(steps, place)
+	if atStep && step.Type == plan.TypeImplementation {
+		return place.Position
 	}
-	if merging, _ := p.MergingTask(); len(steps) > 0 && (merging == task || len(row.Needs) > 1) {
-		return 1
+	if first := slices.IndexFunc(steps, func(step PlanStep) bool { return step.Type == plan.TypeImplementation }); first >= 0 {
+		return first + 1
 	}
-	return 0
+	if len(steps) == 0 {
+		return 0
+	}
+	if len(row.Needs) < 2 {
+		if merging, _ := p.MergingTask(); merging != task {
+			return 0
+		}
+	}
+	if atStep && !step.Together && givenPull.Known && givenPull.Number == 0 {
+		return place.Position
+	}
+	return 1
 }
 
 func OwnersRetro(steps []PlanStep) bool {

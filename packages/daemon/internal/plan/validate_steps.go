@@ -61,19 +61,10 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			})
 		}
 	}
-	if implementerAt == 0 {
-		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation }) + 1
-		switch {
-		case len(t.Needs) == 0:
-			found.yet(noImplementer, t.ID, func() string {
-				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
-			})
-		case implementsAt > 0:
-			found.yet(noImplementer, t.ID, func() string {
-				return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
-					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
-			})
-		}
+	if implementerAt == 0 && len(t.Needs) == 0 {
+		found.yet(noImplementer, t.ID, func() string {
+			return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
+		})
 	}
 	for i, step := range t.Steps {
 		at := i + 1

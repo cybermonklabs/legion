@@ -111,7 +111,7 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 		if err != nil || retro == nil || !retro.AfterClose() || !retro.Open() || retro.Agent != target.claim {
 			return task, err
 		}
-		return workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, record.TaskPlace{Kind: record.PlaceRetro}, nil, task)
+		return workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, record.TaskPlace{Kind: record.PlaceRetro}, record.PullRequestSnapshot{}, nil, task)
 	}
 
 	active, ok := stored.TaskOf(taskID)
@@ -136,23 +136,18 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 		if place, ok := branchBriefPlace(active, steps, run, target.phase); ok {
 			var own *record.PullRequest
 			branch := active.BranchOf(issue.Key)
-			if step, ok := record.StepAt(steps, place); ok {
-				preparesAt := stored.PreparesAt(taskID)
-				prepares := step.Type == stepplan.TypeImplementation || place.Position == preparesAt
-				ownMerge := prepares && branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue)
-				unpreparedCheck := stepplan.RunsAs(step.Role) == phase.Step && !prepares &&
-					(place.Position < preparesAt || preparesAt == 0 && len(active.Needs) == 1 && !stored.Implements(taskID))
-				switch {
-				case ownMerge:
-					own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
-				case unpreparedCheck:
-					own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)
-				}
-				if err != nil {
-					return "", err
-				}
+			given := run.Entry.GivenPull
+			switch {
+			case place.Kind == record.PlaceStep && branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue) &&
+				stored.PreparesAt(taskID, place, given) == place.Position:
+				own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
+			case place.Kind == record.PlaceStep && !given.Known && stepplan.RunsAs(string(run.Role)) == phase.Step:
+				own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)
 			}
-			task, err = workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, place, own, task)
+			if err != nil {
+				return "", err
+			}
+			task, err = workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, place, given, own, task)
 			if err != nil {
 				return "", err
 			}

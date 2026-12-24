@@ -57,7 +57,7 @@ func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.
 	w := walkOfTask(joinTextKey, stored, row, merging)
 	w.Place = place
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
-	told, err := planToldOf(issue, stored, id)
+	told, err := planToldOf(issue, stored, id, place, record.PullRequestSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}

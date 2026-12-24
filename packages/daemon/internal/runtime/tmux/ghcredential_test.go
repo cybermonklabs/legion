@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -399,29 +400,40 @@ func TestAPreparingPaneRefreshesItsSecondCredentialUntilTheStepEnds(t *testing.T
 		t.Fatal(err)
 	}
 	dir := ghconfig.Dir(runtime.GHConfigDir(f.stateDir, spec.Claim), "acme")
-	check := func(want ghconfig.BranchCredential) {
+	check := func(wantLease, wantBranch string) []byte {
 		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, ghconfig.HostsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ghconfig.BranchCredential{}
+		if wantBranch != "" {
+			want = ghconfig.BranchCredential{Repository: "acme/widgets", Branch: wantBranch, Token: "ghs_implement_" + wantLease}
+		}
 		if got := ghconfig.BranchCredentialIn(dir); got != want {
-			t.Errorf("pane's second credential has repository %q, branch %q, and a matching token: %t; want repository %q, branch %q, and a matching token",
-				got.Repository, got.Branch, got.Token == want.Token, want.Repository, want.Branch)
+			t.Errorf("pane's preparation credential for lease %s: repo %q, branch %q, matching token %t; want repo %q, branch %q",
+				wantLease, got.Repository, got.Branch, got.Token == want.Token, want.Repository, want.Branch)
 		}
-		if got := readHostsToken(t, dir); got != "ghs_review_"+lease {
-			t.Error("the pane's ordinary review token did not refresh")
+		if got := readHostsToken(t, dir); got != "ghs_review_"+wantLease {
+			t.Errorf("the pane's ordinary review token does not match lease %s", wantLease)
 		}
+		return data
 	}
-	check(ghconfig.BranchCredential{Repository: "acme/widgets", Branch: branch, Token: "ghs_implement_first"})
+	check("first", branch)
 	lease = "second"
 	f.refreshGitHubCredentials(ctx)
-	check(ghconfig.BranchCredential{Repository: "acme/widgets", Branch: branch, Token: "ghs_implement_second"})
+	before := check("second", branch)
 	readErr, lease = errors.New("the branch preparation record is unavailable"), "third"
 	f.refreshGitHubCredentials(ctx)
-	check(ghconfig.BranchCredential{})
+	if after := check("second", branch); !bytes.Equal(before, after) {
+		t.Error("a failed preparation read changed the pane's hosts.yml")
+	}
 	readErr = nil
 	f.refreshGitHubCredentials(ctx)
-	check(ghconfig.BranchCredential{Repository: "acme/widgets", Branch: branch, Token: "ghs_implement_third"})
+	check("third", branch)
 	branch = ""
 	f.refreshGitHubCredentials(ctx)
-	check(ghconfig.BranchCredential{})
+	check("third", "")
 }
 
 func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {

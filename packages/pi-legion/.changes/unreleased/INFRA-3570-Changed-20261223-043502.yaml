@@ -1,7 +1,6 @@
 kind: Changed
 body: |-
-  `register_plan` explains that a task with no needs, or with a step of the type implementation, includes the built-in `implementer`. A task that needs other tasks and has no step of the type implementation may omit it. If such a task is the one that merges, or needs two or more tasks, the agent of its first step prepares the branch, merges the input commits and opens the pull request.
-  A task that needs exactly one other task and is not the one that merges opens no pull request unless it has `implementer`.
+  `register_plan` explains when a task can use a custom implementation role instead of `implementer`, and which step prepares the branch when a task has no implementation step. A task with one input, no implementation step and no merge opens no pull request.
 time: 2026-12-23T04:35:02Z
 custom:
   Issue: INFRA-3570

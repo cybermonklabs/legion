@@ -416,9 +416,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			branch, readErr = r.branchPreparation(reading, secret.Annotations[annotationIssue], role, write.holder)
 			done()
 			if readErr != nil {
-				r.log.Warn("sandbox runtime: could not read branch preparation while refreshing the github credential",
-					"sandbox", pod.Name, "slot", slot, "role", role, "err", readErr)
-				branch = ""
+				return slotCredential{}, role, fmt.Errorf("read branch preparation: %w", readErr)
 			}
 		}
 		minting, cancel := call(ctx)

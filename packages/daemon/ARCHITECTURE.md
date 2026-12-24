@@ -100,15 +100,16 @@ The daemon is one pipeline, and each stage has one home:
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A task with no needs, or with a step of the type implementation, has the built-in implementer, and its built-in tester, reviewer and acceptance steps follow it.
-  A task that needs other tasks can omit the implementer.
+  A task with no needs must include the built-in implementer. A task with needs can use a custom implementation role in its place.
+  If the task names the built-in implementer, custom implementation steps precede it and built-in testing, review, and acceptance follow it.
   A plan may omit testing and review steps.
   When a plan has them, the engine uses the stored step type to decide which steps attest.
   The owner's sign-off does not attest.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own;
   the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  The daemon records a task's input revisions and names them in the brief of the step that prepares the task's branch: its implementer, or, in a task without implementation that merges or joins several inputs, its first step.
+  The daemon pins a task's input revisions and names them in the branch preparation brief. An implementation step prepares its task's branch.
+  In a task without implementation that merges or joins several inputs, step 1 prepares, as does a later step whose recorded start found no pull request.
   That step prepares the branch on origin, merges those revisions and opens the pull request.
   In a task without implementation that neither merges nor joins several inputs, a custom check reads its pinned input in the issue's working copy without preparing a task branch.
   An input's own last pass lets a dependent task start but does not make the input done.
@@ -215,7 +216,6 @@ The daemon is one pipeline, and each stage has one home:
   The daemon's delivery of a task changes no working copy.
   The daemon queues no standalone issue-branch creation or reset.
   The step that prepares the task's branch runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
-  That step is the task's implementer, or, in a task with no implementation step that merges or joins several inputs, its first step.
   The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
   On a next change, that step on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
   The commit is the merged pull request's final head, not the merge or squash commit.
@@ -266,9 +266,10 @@ The daemon is one pipeline, and each stage has one home:
 
 - The daemon serves a repository only where both role Apps are installed.
   Legion's implementer and merger use the implement App and the other built-in roles use the review App.
-  When a task without implementation needs its branch prepared, only the claim of its first step receives a second lease, from the implement App for the repository owner's whole installation.
+  Only a claim that prepares a branch for a task without implementation receives a second lease, from the implement App for the repository owner's whole installation.
   Legion uses that lease only to create and push the task's branch in that repository and to open its pull request.
   The role uses its usual App for every other act, including submitting a review of that pull request.
+  If the credential refresher cannot read the claim's branch preparation, it leaves the installed bundle unchanged.
   Credential separation is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.

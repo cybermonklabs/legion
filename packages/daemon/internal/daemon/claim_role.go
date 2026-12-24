@@ -129,7 +129,8 @@ func preparationOfRun(planned *record.StoredPlan, run record.Run) string {
 		return ""
 	}
 	task := run.Ref.Task().String()
-	if planned.PreparesAt(task) != run.Ref.Position() || planned.Implements(task) {
+	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
+	if planned.Implements(task) || planned.PreparesAt(task, place, run.Entry.GivenPull) != place.Position {
 		return ""
 	}
 	row, _ := planned.TaskOf(task)

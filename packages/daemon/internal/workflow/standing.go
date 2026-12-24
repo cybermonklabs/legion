@@ -405,17 +405,18 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, pull taskPull) (Standing, error) {
 	issue, w := s.issue, s.walk
-	if place, _ := w.placeIn(w.workPhase(issue)); w.Stored && place.Kind == record.PlaceStep && rows == nil {
+	place, _ := w.placeIn(w.workPhase(issue))
+	if w.Stored && place.Kind == record.PlaceStep && rows == nil {
 		var err error
 		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
 			return Standing{}, err
 		}
 	}
-	told, err := planToldOf(issue, s.plan, w.Task)
+	pull, err := e.readTaskPull(ctx, tx, s, pull)
 	if err != nil {
 		return Standing{}, err
 	}
-	pull, err = e.readTaskPull(ctx, tx, s, pull)
+	told, err := planToldOf(issue, s.plan, w.Task, place, pull.snapshot())
 	if err != nil {
 		return Standing{}, err
 	}
@@ -532,9 +533,9 @@ type planTold struct {
 	keepIssueBranchDeleted bool
 }
 
-func (t planTold) prepares() bool { return t.implements || t.preparesAt != 0 }
+func (t planTold) prepares() bool { return t.preparesAt != 0 }
 
-func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (planTold, error) {
+func planToldOf(issue record.Issue, stored *record.StoredPlan, task string, place record.TaskPlace, givenPull record.PullRequestSnapshot) (planTold, error) {
 	if stored == nil {
 		return planTold{}, nil
 	}
@@ -542,7 +543,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 	if !ok {
 		return planTold{}, fmt.Errorf("the brief of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
-	told := planTold{implements: stored.Implements(task), preparesAt: stored.PreparesAt(task)}
+	told := planTold{implements: stored.Implements(task), preparesAt: stored.PreparesAt(task, place, givenPull)}
 	if !told.prepares() {
 		return planTold{inputs: of.JoinedInputs}, nil
 	}
@@ -685,8 +686,8 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
 	needs := w.Needs
-	step, hasStep := record.StepAt(w.Steps, place)
-	prepares := hasStep && (step.Type == plan.TypeImplementation || place.Position == told.preparesAt)
+	_, hasStep := record.StepAt(w.Steps, place)
+	prepares := hasStep && place.Position == told.preparesAt
 	singleInputCheck := !told.prepares() && !w.Merges && len(needs) == 1 && workPhase == phase.Step
 	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.preparesAt || singleInputCheck) {
 		at := workingCopyOf(issue, workPhase, issue.Key, dir)

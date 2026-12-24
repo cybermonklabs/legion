@@ -86,7 +86,7 @@ The provisioning token is the implement App's token on the issue owner's install
 That is what makes it and an implement role's own token two different leases.
 A claim preparing a task branch without an implementation step also holds the implement App's token for the repository owner's whole installation.
 Legion uses it only to create and push the task's branch in that repository and open its pull request, not for reads or other writes.
-The review App still does not resolve threads on an implement-App pull request, so the reviewer names those threads to its author.
+On GitHub, the pull request's author or anyone with write access to the repository can resolve a review thread, and a task may have no implementer, so the reviewer names each settled thread by node id in its review.
 That split keeps each role's tokens out of a sibling's own reads.
 It is not a boundary against code an agent of the same issue plants:
 each role's `gh`, `git`, jj, Oh My Pi and tools run on the issue's volume, with whatever an agent of the issue planted there, and the plant runs with the credentials of the role that runs it.

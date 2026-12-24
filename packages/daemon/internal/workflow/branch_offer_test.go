@@ -89,6 +89,29 @@ func TestTheFirstStepOfAMergingTaskWithNoImplementerPreparesItsBranch(t *testing
 	lacks(t, "reviewer", reviewer, "legion working-copy", "gh pr create")
 }
 
+func TestThePreparingFirstStepStillGetsTheJoinOfferWithABoundPullRequest(t *testing.T) {
+	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	stored := wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "tester reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State = record.TaskPassed
+	stored.Tasks[1].State, stored.Tasks[1].Place = record.TaskRunning, stepPlace(1)
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+	saved := branchOfferText(t, issue, stored, stepPlace(1))
+
+	stored.Tasks[1].JoinAttempt = 2
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "updated-head-a"}
+	own := &record.PullRequest{Repo: "acme/widgets", Number: 17, Branch: "legion/LEGION-208.b", State: record.PullRequestOpen}
+	given := record.PullRequestSnapshot{Known: true, Repo: own.Repo, Number: own.Number}
+	resumed, err := UpgradeSavedBranchPreparation(issue, stored, "b", stepPlace(1), given, own, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds(t, "returning tester", resumed, "`legion working-copy --branch legion/LEGION-208.b --from updated-head-a`")
+	holds(t, "returning tester", resumed, "Input revisions: a at `updated-head-a`.")
+	holds(t, "returning tester", resumed, "Merge each listed commit the branch does not contain")
+}
+
 func TestOnANextChangeOnlyTheFirstStepOfAMergingTaskWithNoImplementerIsMarkedToPrepare(t *testing.T) {
 	issue := record.Issue{Key: joinTextKey, Generation: 1, NextChange: 1, DefaultBranch: "main", Repo: "acme/widgets",
 		NextChangeStart: record.Merge{Number: 7, Head: "merged-head", Base: "main"}}
@@ -99,11 +122,11 @@ func TestOnANextChangeOnlyTheFirstStepOfAMergingTaskWithNoImplementerIsMarkedToP
 	s := scopeOfTask(issue, stored, row, "b")
 	s.walk.Place = stepPlace(1)
 	want := record.StartAt{Bookmark: "legion/LEGION-208", Base: "main", MergedHead: "merged-head", PreparesBranch: true}
-	if at := startAtOf(s, claim.RoleTester); at == nil || *at != want {
+	if at := startAtOf(s, claim.RoleTester, record.PullRequestSnapshot{Known: true}); at == nil || *at != want {
 		t.Errorf("the tester's start at step 1 of b = %+v, want %+v", at, want)
 	}
 	s.walk.Place = stepPlace(2)
-	if at := startAtOf(s, claim.RoleReviewer); at != nil {
+	if at := startAtOf(s, claim.RoleReviewer, record.PullRequestSnapshot{Known: true, Repo: "acme/widgets", Number: 8}); at != nil {
 		t.Errorf("the reviewer's start at step 2 of b = %+v, want none", at)
 	}
 }
@@ -115,7 +138,7 @@ func TestTheDefaultPlannerGetsNoBranchPreparationOffer(t *testing.T) {
 	w := walkOfTask(issue.Key, stored, stored.Tasks[0], "default")
 	w.Place = stepPlace(1)
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
-	told, err := planToldOf(issue, stored, "default")
+	told, err := planToldOf(issue, stored, "default", w.Place, record.PullRequestSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,14 +171,14 @@ func TestAnOwnMergeKeepsTheIssueBranchDeletedUntilTheNextChange(t *testing.T) {
 	const preparation = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`"
 	issue := record.Issue{Key: joinTextKey, Generation: 1, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
 	stored := wordsPlan(t, map[string]string{"a": "implementer"}, textTask{id: "a"})
-	given, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), nil, copyLine+body)
+	given, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), record.PullRequestSnapshot{Known: true}, nil, copyLine+body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hasPrefix(t, "implementer before own merge", given, copyLine+preparation)
 
 	merged := &record.PullRequest{Repo: "acme/widgets", Branch: "legion/LEGION-208", State: record.PullRequestMerged}
-	resumed, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), merged, given)
+	resumed, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), record.PullRequestSnapshot{Known: true}, merged, given)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +187,7 @@ func TestAnOwnMergeKeepsTheIssueBranchDeletedUntilTheNextChange(t *testing.T) {
 	}
 
 	issue.NextChange = issue.Generation
-	next, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), merged, resumed)
+	next, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), record.PullRequestSnapshot{Known: true}, merged, resumed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +201,7 @@ func branchOfferText(t *testing.T, issue record.Issue, stored *record.StoredPlan
 	w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
 	w.Place = place
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
-	told, err := planToldOf(issue, stored, "b")
+	told, err := planToldOf(issue, stored, "b", place, record.PullRequestSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}

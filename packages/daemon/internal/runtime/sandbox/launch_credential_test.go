@@ -1,9 +1,12 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -125,20 +128,28 @@ func TestALaunchIntoAKeptPodWaitsForTheBranchPreparationCredential(t *testing.T)
 	loc := g.spawn(spec)
 	name := root.Sandbox.Name
 	slot := roleSecretName(name, spec.Role)
-	check := func(want string) []byte {
+	dir := t.TempDir()
+	check := func(wantLease, wantBranch string) []byte {
 		t.Helper()
 		data := g.secret(slot).Data[GitHubHostsKey("sjawhar")]
 		ordinary, err := ghconfig.TokenFromHosts(data)
-		if err != nil || ordinary != "ghs_review_"+lease {
-			t.Fatalf("slot's ordinary credential is not the review App's current token: %v", err)
+		if err != nil || ordinary != "ghs_review_"+wantLease {
+			t.Errorf("the slot's ordinary review token does not match lease %s: %v", wantLease, err)
 		}
-		matches := strings.Contains(string(data), `"token":"`+want+`"`)
-		if want != "" && !matches || want == "" && strings.Contains(string(data), "# legion-branch-preparation ") {
-			t.Errorf("slot's hosts.yml did not match the required branch-preparation credential")
+		if err := os.WriteFile(filepath.Join(dir, ghconfig.HostsFile), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := ghconfig.BranchCredential{}
+		if wantBranch != "" {
+			want = ghconfig.BranchCredential{Repository: spec.Repository.String(), Branch: wantBranch, Token: "ghs_implement_" + wantLease}
+		}
+		if got := ghconfig.BranchCredentialIn(dir); got != want {
+			t.Errorf("slot's preparation credential for lease %s: repo %q, branch %q, matching token %t; want repo %q, branch %q",
+				wantLease, got.Repository, got.Branch, got.Token == want.Token, want.Repository, want.Branch)
 		}
 		return data
 	}
-	first := check("ghs_implement_first")
+	first := check("first", branch)
 	start := lastStart(t, g, spec.Claim).GitHubCredential
 	if start == nil || start.HostsDigest != shimwire.GitHubTokenDigest(string(first)) || start.TokenDigest == start.HostsDigest {
 		t.Fatal("the kept pod's launcher was not told to wait for the hosts file containing both credentials")
@@ -148,16 +159,18 @@ func TestALaunchIntoAKeptPodWaitsForTheBranchPreparationCredential(t *testing.T)
 	g.store.mu.Unlock()
 	lease = "second"
 	g.r.refreshGitHubCredentials(g.ctx)
-	check("ghs_implement_second")
+	before := check("second", branch)
 	readErr, lease = errors.New("the branch preparation record is unavailable"), "third"
 	g.r.refreshGitHubCredentials(g.ctx)
-	check("")
+	if after := check("second", branch); !bytes.Equal(before, after) {
+		t.Error("a failed preparation read changed the slot's hosts.yml")
+	}
 	readErr = nil
 	g.r.refreshGitHubCredentials(g.ctx)
-	check("ghs_implement_third")
+	check("third", branch)
 	branch = ""
 	g.r.refreshGitHubCredentials(g.ctx)
-	check("")
+	check("third", "")
 }
 
 func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {

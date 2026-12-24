@@ -285,7 +285,7 @@ func TestATaskWhoseTextQuotesTheRoundsSentenceIsStillGivenIt(t *testing.T) {
 			const key = "LEGION-208"
 			outboxRan(t, pool)
 			onTask(t, pool, engine, key, entry.Ref.Task().String(), func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				return engine.started(ctx, tx, s, claim.RoleReviewer, tc.work, entry.Entry.Entry, startMarks{})
+				return engine.started(ctx, tx, s, claim.RoleReviewer, tc.work, entry.Entry.Entry, entry.Entry.GivenPull, startMarks{})
 			})
 			if got, want := deliveredTask(t, pool, tc.name), tc.work+reviewedPartOf(commit); got != want {
 				t.Fatalf("the queued review task = %q, want exactly %q", got, want)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,14 +45,14 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	}
 	if args[0] == "--real" {
 		if sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack") {
-			if gitArgs[sub] == "push" {
-				env = gitBranchPushEnvironment(ctx, args[1], gitArgs, sub, env)
-			}
 			var err error
 			env, err = workspace.GitPushEnvironment(env)
 			if err != nil {
 				fmt.Fprintf(stderr, "legion git: %v\n", err)
 				return 2
+			}
+			if gitArgs[sub] == "push" {
+				env = gitBranchPushEnvironment(ctx, args[1], gitArgs, sub, env)
 			}
 		}
 		if !commit {
@@ -92,10 +93,11 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 	if credential.Branch == "" || credential.Token == "" || !gitBranchPushGlobals(args[:sub]) {
 		return env
 	}
-	refspec, ok := gitBranchPushRefspec(args[sub+1:])
+	push, ok := parseBranchPush(args[sub+1:])
 	if !ok {
 		return env
 	}
+	refspec := push.refspec
 	if refspec == "" {
 		refspec = "HEAD"
 	}
@@ -118,7 +120,83 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 	if dst != credential.Branch && dst != "refs/heads/"+credential.Branch {
 		return env
 	}
+	if !gitPushConfigAllowsPreparation(ctx, git, args[:sub], env, push, explicit) {
+		return env
+	}
 	return withVariable(env, ghconfig.GitPushCredentialEnv, credential.Branch)
+}
+
+func gitPushConfigAllowsPreparation(ctx context.Context, git string, globals, env []string, push branchPush, explicit bool) bool {
+	if i := slices.IndexFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "GIT_CONFIG=") }); i >= 0 {
+		env = slices.Concat(env[:i], env[i+1:])
+	}
+	config := func(args ...string) (string, bool) {
+		cmd := exec.CommandContext(ctx, git, slices.Concat(globals, []string{"config", "--null"}, args)...)
+		cmd.Env = env
+		out, err := cmd.Output()
+		if err == nil {
+			return string(out), true
+		}
+		var exit *exec.ExitError
+		return "", errors.As(err, &exit) && exit.ExitCode() == 1
+	}
+	if !push.noFollowTags {
+		if value, ok := config("--type=bool", "--get", "push.followTags"); !ok || value != "" && value != "false\x00" {
+			return false
+		}
+	}
+	if mappings, ok := config("--get-regexp", `^remote\..*\.push$`); !ok || mappings != "" {
+		return false
+	}
+	mirrors, ok := config("--type=bool", "--get-regexp", `^remote\..*\.mirror$`)
+	if !ok {
+		return false
+	}
+	var enabled map[string]struct{}
+	for item := range strings.SplitSeq(strings.TrimSuffix(mirrors, "\x00"), "\x00") {
+		if item == "" {
+			continue
+		}
+		split := strings.LastIndexByte(item, '\n')
+		if split < 0 {
+			return false
+		}
+		key := item[:split]
+		switch item[split+1:] {
+		case "true":
+			if enabled == nil {
+				enabled = make(map[string]struct{})
+			}
+			enabled[key] = struct{}{}
+		case "false":
+			delete(enabled, key)
+		default:
+			return false
+		}
+	}
+	if len(enabled) != 0 {
+		return false
+	}
+	if !push.noSubmodules {
+		value, ok := config("--get", "push.recurseSubmodules")
+		if !ok {
+			return false
+		}
+		switch value {
+		case "":
+			if value, ok := config("--type=bool", "--get", "submodule.recurse"); !ok || value != "" && value != "false\x00" {
+				return false
+			}
+		case "no\x00", "check\x00":
+		default:
+			return false
+		}
+	}
+	if !explicit {
+		value, ok := config("--get", "push.default")
+		return ok && (value == "" || value == "simple\x00" || value == "current\x00")
+	}
+	return true
 }
 
 func gitBranchPushGlobals(args []string) bool {
@@ -151,9 +229,16 @@ func gitBranchPushGlobals(args []string) bool {
 	return true
 }
 
-func gitBranchPushRefspec(args []string) (string, bool) {
+type branchPush struct {
+	refspec      string
+	noFollowTags bool
+	noSubmodules bool
+}
+
+func parseBranchPush(args []string) (branchPush, bool) {
 	options, hasRepoOption := true, false
-	var remote, refspec string
+	var remote string
+	var push branchPush
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if options && strings.HasPrefix(arg, "-") {
@@ -168,41 +253,47 @@ func gitBranchPushRefspec(args []string) (string, bool) {
 			switch key {
 			case "-u", "--set-upstream", "-f", "--force", "--force-if-includes",
 				"-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress", "--porcelain", "--atomic",
-				"--verify", "--no-verify", "--no-follow-tags", "--no-signed", "-4", "-6", "--ipv4", "--ipv6":
+				"--verify", "--no-verify", "--no-signed", "-4", "-6", "--ipv4", "--ipv6":
 				if attached {
-					return "", false
+					return branchPush{}, false
 				}
+			case "--no-follow-tags":
+				if attached {
+					return branchPush{}, false
+				}
+				push.noFollowTags = true
 			case "--force-with-lease", "--signed":
 			case "--recurse-submodules":
 				if !attached || value != "no" {
-					return "", false
+					return branchPush{}, false
 				}
+				push.noSubmodules = true
 			case "-o", "--push-option", "--repo", "--receive-pack", "--exec":
 				hasRepoOption = hasRepoOption || key == "--repo"
 				if !attached {
 					i++
 					if i == len(args) {
-						return "", false
+						return branchPush{}, false
 					}
 				}
 			default:
-				return "", false
+				return branchPush{}, false
 			}
 			continue
 		}
-		if arg == "" || refspec != "" {
-			return "", false
+		if arg == "" || push.refspec != "" {
+			return branchPush{}, false
 		}
 		if remote == "" {
 			remote = arg
 		} else {
-			refspec = arg
+			push.refspec = arg
 		}
 	}
-	if hasRepoOption && remote != "" && refspec == "" {
-		return "", false
+	if hasRepoOption && remote != "" && push.refspec == "" {
+		return branchPush{}, false
 	}
-	return refspec, true
+	return push, true
 }
 
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {

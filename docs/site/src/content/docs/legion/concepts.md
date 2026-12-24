@@ -248,7 +248,7 @@ The plan defines each of its roles in a `plan_role` block such as `:::plan_role{
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step may also name a role the issue's repository defines with a role file, `.legion/roles/<role>.md`, which Legion adds to the roles the plan defines when it takes the plan (below).
 A step of such a role runs in the phase `step`: its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for another type or for none.
-For a task without implementation that prepares a branch, the first step uses the implement App to create and push that branch and open the pull request.
+In a task without implementation, the step that prepares the branch uses the implement App to create and push that branch and open the pull request.
 It uses its role's usual App for every other act, including submitting a review.
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`.
 This records that one agent works those steps.
@@ -268,10 +268,10 @@ A plan can name several tasks and their `needs`. A task starts after its inputs 
 steps. The brief of the step that prepares the task's branch lists the input commits. That step
 merges them into the task's branch, pushes the result, and opens the pull request. Use the
 repository's default branch unless the task text names another base.
-A task with no needs, or with a step of the type implementation, has an `implementer`, and that
-step prepares the branch. A task that needs other tasks can omit it. If such a task merges or
-joins several inputs, the agent of its first step prepares the branch and opens the pull request.
-A task with one input that does not merge the issue can run a custom check without a pull request.
+A task with no needs must include `implementer`. A task with needs can use a custom implementation role instead.
+If a task has no implementation step but merges or joins several inputs, its first step prepares the branch and opens the pull request.
+A later step also does that when its recorded start found no pull request.
+With exactly one input, no implementation step and no separate merge, a custom check needs no pull request.
 The check inspects the input in the issue's working copy. In `handoff_complete`, give `report`
 as JSON text with `head` set to the commit you checked. The tool sends only that commit, even if a
 pull request opens during the check. If the brief gives you a prepared task copy instead, omit

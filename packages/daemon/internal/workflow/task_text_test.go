@@ -371,7 +371,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			}
 			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
 			w.Place = tc.place
-			told, err := planToldOf(issue, stored, "b")
+			told, err := planToldOf(issue, stored, "b", tc.place, record.PullRequestSnapshot{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -381,7 +381,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			}
 			saved := taskCopy + tc.oldOffer + opening + tc.oldInputs + kept
 			held := startTaskOf(record.WaitedStart{StartTask: saved}, issue, at)
-			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, nil, saved)
+			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, record.PullRequestSnapshot{}, nil, saved)
 			if err != nil {
 				t.Fatal(err)
 			}
