@@ -71,11 +71,17 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 	if !slices.Contains(windowAppRuns(view.Summary), want) {
 		t.Fatalf("a replay or a recreated record restored the pinned success: %+v", view)
 	}
-	// GitHub can update a conclusion without changing the reported completion time.
+	// A later recorder stamp on an equal GitHub time cannot clear another record's failure.
 	corrected := report("o/R", "success", 200, 5341305, 11, after, 600)
 	view = reduceWindowChecks(&view, corrected)
+	if !slices.Contains(windowAppRuns(view.Summary), want) {
+		t.Fatalf("an equal-time replay cleared the pinned failure: %+v", view)
+	}
+	// A correction with a strictly later GitHub completion can clear it.
+	corrected = report("o/R", "success", 200, 5341305, 12, "2026-11-22T00:06:01Z", 601)
+	view = reduceWindowChecks(&view, corrected)
 	if !slices.Contains(windowAppRuns(view.Summary), corrected.CheckRuns[0]) {
-		t.Fatalf("a later update of the same GitHub completion was not applied: %+v", view)
+		t.Fatalf("a later GitHub completion was not applied: %+v", view)
 	}
 }
 
