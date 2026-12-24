@@ -397,6 +397,19 @@ private def RetainedNudge (s : State) (limits : NativeTiming.Limits) (id : Nat) 
     w.daemon.attempts record.worker = some ⟨owed.key, .worker, .running⟩ ∧
     s.native.spent record.worker < limits.workerBudget owed.key.issue
 
+/-- A stuttering moved-parent handler must still have a genuinely enabled
+configured enqueue. Checking the stuttering poststate alone cannot establish
+the lost write's admission deadline and clock. -/
+def Rules.permitsMovedParentReconciliation (rules : Rules) (s : State) (limits : Limits)
+    (event : TimedFleet.Event) : Prop :=
+  match rules.fleet with
+  | .skipsMovedParentReconciliation old new =>
+    (event = .base (.engine (.cancelParentChoice old)) ∨ event = .base (.engine (.enqueue new))) →
+      Audit.MovedParentReconciliation s.fleet old new →
+      ∃ next, TimedFleet.Step s.fleet .daemon (.base (.engine (.enqueue new))) next ∧
+        NativeTiming.parentEnvelope s.fleet next new limits
+  | _ => True
+
 def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
   | none => if rules.fleet = .renudgesAfterRetention then
@@ -423,7 +436,14 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .timeout id => s.fleet.sent id = some () ∧ ¬ s.protectedReady id
     | .runtimeRefused id => ¬ s.protectedReady id
     | .beginRelease ep => rules.permitsReleaseBegin s ep t
-    | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
+    | .base (.engine (.enqueue key)) =>
+      match rules.fleet with
+      | .skipsMovedParentReconciliation .. =>
+        NativeTiming.parentEnvelope s.fleet t key limits ∧
+          rules.permitsMovedParentReconciliation s limits (.base (.engine (.enqueue key)))
+      | _ => NativeTiming.parentEnvelope s.fleet t key limits
+    | .base (.engine (.cancelParentChoice key)) =>
+      rules.permitsMovedParentReconciliation s limits (.base (.engine (.cancelParentChoice key)))
     | .base (.admission (.release id)) =>
       if rules.admission = .dropsStoppedSlotRelease then
         ¬ ∃ res row stop,

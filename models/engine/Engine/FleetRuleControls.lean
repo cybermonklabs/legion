@@ -11,6 +11,8 @@ inductive Variant where
   | ignoresBlockerVerdict | oversubscribes | losesStopRelease
   | staleReleaseCompletion
   | staleParentChoice | staleParentStop
+  | splitsParentStop
+  | skipsMovedParentReconciliation (old new : ParentDutyKey)
   | acceptsUndelivered | creditsOldCheck
   | startsUnrequestedWorker
   | stopsParentOnly
@@ -109,6 +111,20 @@ theorem omitWorkIntentExact (before after : State) (d : AuthoredDecision) :
   · simp [omitWorkIntent, same]
 
 #print axioms omitWorkIntentExact
+
+/-- Leaving one old choice unresolved strands both halves of the same child
+move. The selected fault takes the real reconciliation labels but writes
+neither the old cancellation nor the new parent's outbox entry. -/
+def MovedParentReconciliation (s : State) (old new : ParentDutyKey) : Prop :=
+  old.child = new.child ∧ old.parent.issue ≠ new.parent.issue ∧
+    ¬ old.current s.fleet.engine.world ∧ new.current s.fleet.engine.world ∧
+    (s.fleet.engine.owed old).isSome ∧ s.fleet.engine.cancelledChoices old = none ∧
+    s.fleet.engine.parentEffects old = none ∧
+    ∃ next, Step s .daemon (.base (.engine (.enqueue new))) next
+
+inductive MovedParentEvent (old new : ParentDutyKey) : Part → Event → Prop where
+  | cancel : MovedParentEvent old new .dispatch (.base (.engine (.cancelParentChoice old)))
+  | enqueue : MovedParentEvent old new .daemon (.base (.engine (.enqueue new)))
 
 -- Original and mutant schedules use the same fleet states and events. Each
 -- alternative below replaces one rule at the point of the real event.
@@ -230,6 +246,29 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (unapplied : s.fleet.engine.parentEffects key = none) (notCancelled : s.fleet.engine.cancelledChoices key = none) :
       MoveWith variant s .dispatch (.base (.engine (.stopForChild key))) { s with fleet := {
         s.fleet with engine := s.fleet.engine.recordParentStop key choice parent } }
+  | commitSplitParentStop (s t : State) (key : ParentDutyKey)
+      (mutant : variant = .splitsParentStop)
+      (actual : Step s .dispatch (.base (.engine (.stopForChild key))) t)
+      (written : t.fleet.engine.decisions key = some .stopParent) :
+      MoveWith variant s .dispatch (.base (.engine (.stopForChild key))) { s with fleet := {
+        s.fleet with engine := { s.fleet.engine with decisions := put s.fleet.engine.decisions key (some .stopParent) } } }
+  | finishSplitParentStop (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent : Issue)
+      (mutant : variant = .splitsParentStop)
+      (decided : s.fleet.engine.decisions key = some .stopParent)
+      (sent : s.fleet.engine.parentChoices key = some choice) (intended : choice.choice = .stopParent)
+      (current : key.current s.fleet.engine.world)
+      (found : s.fleet.engine.world.dispatch.issues key.parent.issue = some parent)
+      (epoch : key.parent = parent.key key.parent.issue) (custody : choice.actor = parent.custody.architect)
+      (mode : choice.mode = parent.modeEpoch) (session : s.fleet.engine.world.currentArchitect key.parent choice.authority)
+      (active : parent.active) (unapplied : s.fleet.engine.parentEffects key = none)
+      (notCancelled : s.fleet.engine.cancelledChoices key = none) :
+      MoveWith variant s .dispatch (.base (.engine (.stopForChild key))) { s with fleet := {
+        s.fleet with engine := s.fleet.engine.recordParentStop key choice parent } }
+  | skipMovedParentReconciliation (s t : State) (old new : ParentDutyKey) (p : Part) (e : Event)
+      (mutant : variant = .skipsMovedParentReconciliation old new)
+      (stale : MovedParentReconciliation s old new) (picked : MovedParentEvent old new p e)
+      (actual : Step s p e t) :
+      MoveWith variant s p e s
   | staleParentEffect (s : State) (key : ParentDutyKey) (choice : ParentChoice) (parent child : Issue)
       (mutant : variant = .staleParentEffect)
       (sent : s.fleet.engine.parentChoices key = some choice)
@@ -690,6 +729,7 @@ private theorem fairAfterReply {variant : Variant} (before after : State)
     case acceptsWrongCloseEvidence => exact ⟨⟨_, by assumption⟩, by assumption⟩
     case stopsParentOnly => exact ⟨⟨_, by assumption⟩, by assumption⟩
     case dropsRecoveredTerminalReceipt => exact ⟨⟨_, by assumption⟩, by assumption⟩
+    case skipMovedParentReconciliation => cases ‹MovedParentEvent _ _ _ _›
   obtain ⟨⟨req, sent⟩, pending⟩ := needs step
   change after.fleet.finalRequests id = some req at sent
   change after.fleet.finalReplies id = none at pending
