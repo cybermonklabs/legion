@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -222,9 +219,10 @@ func TestQueuedLegacyArchitectNewsDoesNotLaunchA2(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			root := r.member(reconcileRoot, "", phase.Implementing)
 			ctx := t.Context()
-			w := &workflowRuntime{pool: r.pool, dispatchProject: root.Project, records: r.records, outbox: r.runner}
-			client := architectNewsDispatch{sessionFactWriter{Client: r.runner.dispatch}}
-			w.dispatch, r.runner.dispatch = client, client
+			w := &workflowRuntime{pool: r.pool, dispatchProject: root.Project,
+				engineFacts: sessionFactWriter(func(context.Context, string, engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+					return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+				})}
 			w.attachEngineSessionHooks(&r.sup.deps)
 			r.sup.deps.EngineSpecs = specs{}
 			r.sup.deps.EngineOwnsIssue = func(ctx context.Context, issue string) (bool, error) {
@@ -305,25 +303,6 @@ func TestQueuedLegacyArchitectNewsDoesNotLaunchA2(t *testing.T) {
 			}
 		})
 	}
-}
-
-type architectNewsDispatch struct{ sessionFactWriter }
-
-func (architectNewsDispatch) IssueRow(_ context.Context, issue string) (dispatch.Issue, error) {
-	return dispatch.Issue{Key: issue, LastSeq: 1}, nil
-}
-
-func (d architectNewsDispatch) PostQueuedEngineRequest(ctx context.Context, issue, kind, id string, body json.RawMessage) (engineevent.EngineHTTPAnswer, error) {
-	if kind != "architect_authority" {
-		return d.sessionFactWriter.PostQueuedEngineRequest(ctx, issue, kind, id, body)
-	}
-	var grant engineevent.EngineArchitectAuthorityRequest
-	if err := json.Unmarshal(body, &grant); err != nil || grant.AuthorityEpoch != 1 || grant.ExpectedRevision != 1 ||
-		grant.RequestID != id || grant.SessionAttempt == "" || grant.RunEpoch != 1 || grant.ModeEpoch != 1 {
-		return engineevent.EngineHTTPAnswer{}, fmt.Errorf("invalid initial architect grant: %+v (%v)", grant, err)
-	}
-	return engineevent.EngineHTTPAnswer{RequestID: id, RequestKind: kind, Answer: "committed", CurrentRevision: 2,
-		Result: json.RawMessage(`{"authority_epoch":1}`)}, nil
 }
 
 func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {

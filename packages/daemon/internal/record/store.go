@@ -977,8 +977,7 @@ const outboxEpochFree = `(not outbox.run_scoped or coalesce((
 		select ` + outboxCurrentInProjection + ` from engine_issues i
 		cross join lateral (select outbox.run_epoch) o
 		where i.issue_key = outbox.issue and i.project = outbox.project),
-		outbox.kind <> 'engine_request' and (outbox.run_epoch is null
-			or outbox.run_epoch = (select d.run_epoch from issues d where d.key = outbox.issue))))`
+		outbox.run_epoch is null or outbox.run_epoch = (select d.run_epoch from issues d where d.key = outbox.issue)))`
 
 var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree + ` and ` + outboxEpochFree
 

@@ -2,7 +2,6 @@
 package enginefault
 
 const (
-	AfterIntent        = "after-intent"
-	AfterReceipt       = "after-receipt"
-	AfterRequestCommit = "after-request-commit"
+	AfterIntent  = "after-intent"
+	AfterReceipt = "after-receipt"
 )

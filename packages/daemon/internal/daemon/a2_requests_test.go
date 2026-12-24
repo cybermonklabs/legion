@@ -21,10 +21,9 @@ func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *en
 	pool := isolatedOutboxPool(t)
 	sup, rt := newOutboxSupervisor(t, "test", t.TempDir())
 	w := &workflowRuntime{pool: pool, dispatchProject: "TEST", records: record.NewStore(), outbox: &outbox{supervisor: sup}, log: quietLogger()}
-	w.outbox.pool, w.outbox.records = pool, w.records
-	w.outbox.now, w.outbox.log = w.clockNow, w.log
-	w.outbox.dispatchProject = w.dispatchProject
-	w.outbox.dispatch = sessionFactWriter{}
+	w.engineFacts = sessionFactWriter(func(context.Context, string, engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+	})
 	sup.deps.EngineSpecs = specs{}
 	w.attachEngineSessionHooks(&sup.deps)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)

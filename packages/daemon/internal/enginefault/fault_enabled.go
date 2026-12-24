@@ -5,7 +5,6 @@ package enginefault
 import (
 	"fmt"
 	"os"
-	"sync/atomic"
 )
 
 func Crash(point string) {
@@ -19,11 +18,4 @@ func SkipReceiptEpoch() bool { return atPoint("skip-receipt-epoch") }
 
 func atPoint(point string) bool {
 	return point != "" && os.Getenv("LEGION_ENGINEFAULT_POINT") == point
-}
-
-var answerHeld atomic.Bool
-
-// HoldAnswer leaves one answer unsettled so the next delivery or retry can recover it.
-func HoldAnswer(kind string) bool {
-	return kind != "" && os.Getenv("LEGION_ENGINEFAULT_HOLD_ANSWER") == kind && answerHeld.CompareAndSwap(false, true)
 }

@@ -40,7 +40,7 @@ func (r *OutboxRow) scopeRun(payload OutboxPayload) {
 		r.runClaim = p.Claim
 	case MergeForwardMessage:
 		r.runClaim = r.recipient(p.Claim, p.Role)
-	case EngineRequestPost, MergeQueueRead, MergeQueueRemoval, ConflictConfirm:
+	case MergeQueueRead, MergeQueueRemoval, ConflictConfirm:
 	default:
 		r.runScoped = false
 	}

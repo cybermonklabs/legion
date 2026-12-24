@@ -1,5 +1,5 @@
 kind: Added
-body: Engine test builds can stop at named recovery points, withhold one request answer, or skip run-epoch recovery checks. Production builds ignore these controls.
+body: Engine test builds can stop at named recovery points or skip the run-epoch receipt check. Production builds ignore these controls.
 time: 2026-12-23T11:08:38Z
 custom:
     Issue: INFRA-3570

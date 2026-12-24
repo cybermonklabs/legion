@@ -32,7 +32,7 @@ fi
 case "$case_name:$control" in
   *: | v-engine-replay:omit-retained-publication | \
   v-engine-run-epoch:skip-receipt-epoch | \
-  v-engine-request-answer:skip-request-ledger | v-engine-request-answer:omit-status-answer) ;;
+  v-engine-request-answer:omit-status-answer) ;;
   *) printf 'Unknown control for %s: %s\n' "$case_name" "$control" >&2; exit 2 ;;
 esac
 

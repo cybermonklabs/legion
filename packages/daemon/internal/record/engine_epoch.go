@@ -18,9 +18,13 @@ type EngineRunStop struct {
 
 func (EngineRunStop) OutboxKind() OutboxKind { return OutboxKindEngineRunStop }
 
+type runStopQueue interface {
+	EnqueueID(context.Context, pgx.Tx, OutboxRow) (int64, error)
+}
+
 // RetireEngineRuns uses the committed projection in this transaction. It writes process stops
 // with the ending attempts so a restart cannot lose a stop between recording it and acting on it.
-func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, project, issue string, at time.Time, wake ...func(string)) error {
+func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue runStopQueue, project, issue string, at time.Time, wake ...func(string)) error {
 	if _, err := tx.Exec(ctx, `with bound as (
 		update issues d set run_epoch = i.run_epoch from engine_issues i
 		where i.project = $1 and i.issue_key = d.key and ($2 = '' or i.issue_key = $2) and d.run_epoch is null
@@ -94,16 +98,9 @@ func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, 
 		  and ($2 = '' or i.issue_key = $2) and w.run_epoch < i.run_epoch and w.state = 'open'`, project, issue); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `with stopped as (
-			update engine_requests r set state = 'cancelled', answered_at = $3
-			from engine_issues i where i.project = $1 and i.issue_key = r.issue_key
-			  and ($2 = '' or i.issue_key = $2) and r.run_epoch < i.run_epoch and r.state = 'owed'
-			returning r.outbox_id
-		)
-		delete from outbox o using engine_issues i
+	_, err = tx.Exec(ctx, `delete from outbox o using engine_issues i
 		where i.project = $1 and i.issue_key = o.issue and ($2 = '' or i.issue_key = $2)
-		  and ((o.run_scoped and o.run_epoch < i.run_epoch and not (`+outboxCurrentInProjection+`))
-		       or exists (select 1 from stopped where outbox_id = o.id))`, project, issue, at)
+		  and o.run_scoped and o.run_epoch < i.run_epoch and not (`+outboxCurrentInProjection+`)`, project, issue)
 	return err
 }
 

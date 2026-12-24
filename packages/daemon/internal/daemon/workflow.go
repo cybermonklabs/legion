@@ -50,6 +50,7 @@ type workflowRuntime struct {
 	admission                                                          *admit.Admission
 	handlers                                                           []intake.Handler
 	dispatch                                                           dispatch.Client
+	engineFacts                                                        engineSessionFactWriter
 	engineEvents                                                       engineEventReader
 	engineFeed                                                         jetstream.Consumer
 	engineWaitChanged                                                  chan struct{}
@@ -250,6 +251,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
+		engineFacts:  client,
 		engineEvents: client,
 		grants:       credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),

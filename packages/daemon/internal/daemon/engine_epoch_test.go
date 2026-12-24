@@ -43,10 +43,6 @@ func TestEngineStopRetiresOnlyWorkFromTheOldRun(t *testing.T) {
 				return err
 			}
 		}
-		if _, err := record.QueueEngineRequest(ctx, tx, w.records, record.EngineRequest{ID: requestID, Issue: issue,
-			Kind: "session_fact", RunEpoch: 2, ModeEpoch: 1, ExpectedRevision: 10, Body: []byte(`{}`)}, now); err != nil {
-			return err
-		}
 		if _, running, err := record.RunSessionAttempt(ctx, tx, oldID, oldClaim.Generation, oldClaim.Session, now); err != nil || !running {
 			return fmt.Errorf("seed old running attempt: running %t, error %v", running, err)
 		}
@@ -94,9 +90,5 @@ func TestEngineStopRetiresOnlyWorkFromTheOldRun(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	request, ok, err := record.ReadEngineRequest(ctx, w.pool, requestID)
-	if err != nil || !ok || request.State != "cancelled" || rowsOf(t, w.pool, record.OutboxKindEngineRequest) != 0 {
-		t.Errorf("old request or its outbox row survived: %+v, %t, %v", request, ok, err)
 	}
 }

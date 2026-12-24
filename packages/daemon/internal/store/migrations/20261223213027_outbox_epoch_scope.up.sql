@@ -29,7 +29,7 @@ where (kind = 'supervise' and payload->>'op' = 'start')
     or (kind = 'notice' and payload->>'kind' not in ('child-status', 'child-closed'))
     or (kind = 'controller_notice' and payload->>'kind' not in
         ('claim-write-refused', 'session-store-fault', 'worker-stalled', 'stall-stopped', 'core-obligation-alert'))
-    or kind in ('engine_request', 'role_message', 'agent_message', 'phase_ended',
+    or kind in ('role_message', 'agent_message', 'phase_ended',
                 'hook_prompt', 'cap_prompt', 'update_ask', 'merge_queue_read',
                 'merge_queue_removal', 'conflict_confirm', 'merge_forward', 'wait_due');
 
@@ -55,7 +55,6 @@ update outbox o set run_generation = case
 where run_scoped;
 
 update outbox o set run_epoch = case
-    when kind = 'engine_request' then (select r.run_epoch from engine_requests r where r.request_id::text = o.payload->>'request_id')
     when run_generation is not null then daemon_legacy_run_epoch(issue, run_generation)
     else (select i.run_epoch from issues i where i.key = o.issue)
 end where run_scoped;

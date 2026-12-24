@@ -32,9 +32,7 @@ The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential
   `--control omit-retained-publication` leaves the committed authority fact readable but removes the publisher's obligation.
 
 - `v-engine-request-answer` loses keyed status and stop replies after commit and retries the original sequence and key.
-  It also checks the tagged `legion engine request` authority grant and the answer received by the requester.
   `--control omit-status-answer` removes the recovery answer for the status request.
-  `--control skip-request-ledger` removes the saved authority answer and fails when the requester cannot recover that committed answer.
 
 - `v-engine-run-epoch` holds an old A1 worker connection and process before its first ready request, across a disconnected stop and return.
   `--control skip-receipt-epoch` lets that connection take its queued work.
@@ -62,10 +60,7 @@ Build the daemon for the scratch rig with `go build -tags enginefault ./cmd/legi
 A build without `enginefault` ignores these settings.
 Set `LEGION_ENGINEFAULT_POINT` in the daemon's environment to select one point in a case that calls it:
 
-- `after-intent`, `after-receipt`, `after-request-commit`: the daemon prints the point and exits with status 86 without running its deferred cleanup.
+- `after-intent`, `after-receipt`: the daemon prints the point and exits with status 86 without running its deferred cleanup.
   Restart without the setting to test recovery.
 
 - `skip-receipt-epoch`: the late process passes the receipt fence.
-
-Set `LEGION_ENGINEFAULT_HOLD_ANSWER` to a request kind, such as `architect_authority`, to withhold the first matching answer in that daemon process.
-Other kinds and later answers are not held.

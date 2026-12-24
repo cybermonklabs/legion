@@ -28,11 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -46,8 +44,6 @@ import (
 func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	w, _, requested := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	now := time.Now().UTC()
-	w.now = func() time.Time { return now }
 	const issue = "TEST-215"
 	c := supervise.Claim{Token: "legion-test-test-215-implementer", Project: "test", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 4}
 	wanted := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000003", Issue: issue, Revision: 10,
@@ -106,7 +102,8 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	w.outbox.dispatch = dispatch.New(server.URL, 1, nil)
+	client := dispatch.New(server.URL, 1, nil)
+	w.dispatch, w.engineFacts = client, client
 	start, err := w.prepareEngineLaunch(ctx, c)
 	if err != nil || start.AttemptID != wanted.ID || start.SessionID == "" {
 		t.Fatalf("prepared attempt: %+v, error %v", start, err)
@@ -141,18 +138,6 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	revision.Store(11)
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST",
-			Status: "in_progress", Revision: 11, RunEpoch: 2, Mode: "a2", ModeEpoch: 1, Legion: true, AppliedEventSeq: 10})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	now = now.Add(time.Minute)
-	if err := w.outbox.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if err := w.recordEngineReceipt(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -177,9 +162,6 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	if err := w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary"); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.outbox.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if len(facts) != 1 {
 		t.Fatalf("repeated exit wrote %d facts, want one end fact", len(facts))
 	}
@@ -192,44 +174,24 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 
 func TestTerminalSessionFactUsesTheSameIDOnlyForTheSameCause(t *testing.T) {
 	t.Parallel()
-	w, _, _ := newEngineRequestFixture(t)
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	attempt := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000020", Issue: "TEST-215",
 		Role: "implementer", RunEpoch: 2, ModeEpoch: 1, Revision: 10, LaunchGeneration: 5}
 	var posts []engineevent.EngineSessionFactRequest
 	lostReply := errors.New("Dispatch committed the terminal fact but its answer was lost")
-	w.outbox.dispatch = sessionFactWriter{post: func(_ context.Context, _ string, fact engineevent.EngineSessionFactRequest) error {
+	w := workflowRuntime{engineFacts: sessionFactWriter(func(_ context.Context, _ string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
 		posts = append(posts, fact)
 		if len(posts) == 1 {
-			return lostReply
+			return engineevent.EngineHTTPAnswer{}, lostReply
 		}
-		return nil
-	}}
-	send := func(cause string) error {
-		var id string
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			id, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionFailed, cause, attempt.Revision, w.clockNow(), "")
-			return err
-		}); err != nil {
-			return err
-		}
-		req, found, err := record.ReadEngineRequest(ctx, w.pool, id)
-		if err != nil || !found {
-			t.Fatalf("read queued terminal request %s: found %v, err %v", id, found, err)
-		}
-		return w.outbox.engineRequest(ctx, record.OutboxRow{ID: req.OutboxID, Issue: req.Issue}, record.EngineRequestPost{RequestID: id})
-	}
-	if err := send("process_lost"); !errors.Is(err, lostReply) {
+		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+	})}
+	if err := w.postEngineSessionFact(t.Context(), attempt, record.SessionFailed, "process_lost"); !errors.Is(err, lostReply) {
 		t.Fatalf("first post returned %v, want a lost reply", err)
 	}
 	for _, cause := range []string{"process_lost", "start_timeout"} {
-		if err := send(cause); err != nil {
+		if err := w.postEngineSessionFact(t.Context(), attempt, record.SessionFailed, cause); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if len(posts) != 3 {
-		t.Fatalf("sent %d terminal posts, want the first, its retry and the changed cause", len(posts))
 	}
 	first, retry, changed := posts[0], posts[1], posts[2]
 	if first.RequestID == "" || first.RequestID != retry.RequestID || first.Cause != retry.Cause {
@@ -245,19 +207,16 @@ func TestStaleHandleEndRecordsTheFailedAttempt(t *testing.T) {
 	w, rt, requested := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	var posted []engineevent.EngineSessionFactRequest
-	w.outbox.dispatch = sessionFactWriter{post: func(_ context.Context, _ string, fact engineevent.EngineSessionFactRequest) error {
+	w.engineFacts = sessionFactWriter(func(_ context.Context, _ string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
 		posted = append(posted, fact)
-		return nil
-	}}
+		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+	})
 	rt.ScriptSpawn(fake.SpawnResult{Err: runtime.ErrStaleHandle})
 	if err := w.applyA2SessionRequest(ctx, requested); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.startEngineRequests(ctx); !errors.Is(err, runtime.ErrStaleHandle) {
 		t.Fatalf("the runtime refused the handle as %v, want stale_handle", err)
-	}
-	if err := w.outbox.RunOnce(ctx); err != nil {
-		t.Fatal(err)
 	}
 	if len(posted) != 2 || posted[0].State != "starting" || posted[1].State != "failed" ||
 		posted[1].Cause != "stale_handle" || posted[1].SessionAttempt != posted[0].SessionAttempt {
@@ -274,25 +233,10 @@ func TestStaleHandleEndRecordsTheFailedAttempt(t *testing.T) {
 	}
 }
 
-type sessionFactWriter struct {
-	dispatch.Client
-	post func(context.Context, string, engineevent.EngineSessionFactRequest) error
-}
+type sessionFactWriter func(context.Context, string, engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error)
 
-func (f sessionFactWriter) PostQueuedEngineRequest(ctx context.Context, issue, kind, id string, body json.RawMessage) (engineevent.EngineHTTPAnswer, error) {
-	var fact engineevent.EngineSessionFactRequest
-	if err := json.Unmarshal(body, &fact); err != nil {
-		return engineevent.EngineHTTPAnswer{}, err
-	}
-	if kind != "session_fact" || fact.RequestID != id {
-		return engineevent.EngineHTTPAnswer{}, fmt.Errorf("unexpected queued %s request %s with body ID %s", kind, id, fact.RequestID)
-	}
-	if f.post != nil {
-		if err := f.post(ctx, issue, fact); err != nil {
-			return engineevent.EngineHTTPAnswer{}, err
-		}
-	}
-	return engineevent.EngineHTTPAnswer{RequestID: id, RequestKind: kind, Answer: "committed"}, nil
+func (f sessionFactWriter) PostEngineSessionFact(ctx context.Context, issue string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+	return f(ctx, issue, fact)
 }
 
 type engineLaunchFinder func(context.Context, runtime.EngineLaunch) (runtime.LocatedEngineLaunch, bool, error)
@@ -640,32 +584,20 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 	posted := make(chan engineevent.EngineSessionFactRequest, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
-		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + c.Issue:
-			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, c.Issue)
-		case "POST /api/v2/issues/" + c.Issue + "/session-facts":
-			var fact engineevent.EngineSessionFactRequest
-			if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
-				http.Error(rw, err.Error(), http.StatusBadRequest)
-				return
-			}
-			posted <- fact
-			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
-		case "POST /api/v2/issues/" + c.Issue + "/architect-authority":
-			var grant engineevent.EngineArchitectAuthorityRequest
-			if err := json.NewDecoder(r.Body).Decode(&grant); err != nil || grant.ExpectedRevision != 10 || grant.AuthorityEpoch < 1 {
-				t.Errorf("invalid replacement authority grant: %+v (%v)", grant, err)
-				rw.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"architect_authority","answer":"committed","current_revision":11,"result":{"authority_epoch":%d}}`, grant.RequestID, grant.AuthorityEpoch)
-		default:
+		if r.Method != "POST" || r.URL.Path != "/api/v2/issues/"+c.Issue+"/session-facts" {
 			http.NotFound(rw, r)
+			return
 		}
+		var fact engineevent.EngineSessionFactRequest
+		if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		posted <- fact
+		fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
 	}))
 	defer server.Close()
-	w.dispatch = dispatch.New(server.URL, 1, nil)
-	w.outbox.dispatch = w.dispatch
+	w.engineFacts = dispatch.New(server.URL, 1, nil)
 	sup := w.outbox.supervisor
 	loc, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
 		Role: c.Role, Generation: c.Generation})
@@ -713,29 +645,5 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 	}
 	if running := <-posted; running.State != record.SessionRunning || running.SessionAttempt != start.AttemptID {
 		t.Fatalf("wrong replacement ready: %+v", running)
-	}
-}
-
-func TestA1RuntimeStartCarriesTheDispatchEpochWithoutAnA2Request(t *testing.T) {
-	t.Parallel()
-	w, _, _ := newEngineRequestFixture(t)
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	const issue = "TEST-215"
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST",
-			Status: "in_progress", Revision: 11, RunEpoch: 3, Mode: "a1", ModeEpoch: 2, Legion: true, AppliedEventSeq: 11})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c := supervise.Claim{Issue: issue, Role: claim.RoleImplementer, ServingGeneration: 8}
-	if _, err := w.prepareEngineLaunch(ctx, c); !errors.Is(err, supervise.ErrStartLeft) {
-		t.Fatalf("unbound A1 runtime start = %v, want ErrStartLeft", err)
-	}
-	recordtest.Seed(t, w.pool, record.Issue{Key: issue, Tree: issue, Project: "TEST", Title: issue, Generation: 8, DispatchRunEpoch: 3,
-		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "in_progress"}, phase.Implementing)
-	start, err := w.prepareEngineLaunch(ctx, c)
-	if err != nil || start.Mode != "a1" || start.RunEpoch != 3 || start.ModeEpoch != 2 || start.AttemptID != "" || start.RequestID != "" {
-		t.Fatalf("A1 runtime start = %+v, error %v; want Dispatch epoch 3 and no A2 attempt", start, err)
 	}
 }

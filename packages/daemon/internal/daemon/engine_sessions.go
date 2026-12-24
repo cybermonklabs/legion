@@ -3,8 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+type engineSessionFactWriter interface {
+	PostEngineSessionFact(context.Context, string, engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error)
+}
 
 func (w *workflowRuntime) attachEngineSessionHooks(deps *supervise.Deps) {
 	deps.CheckEngineLaunch = w.checkEngineLaunch
@@ -59,7 +63,6 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	var attempt record.SessionAttempt
 	var replacementRevision int64
 	var replacing bool
-	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
@@ -95,8 +98,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		}
 		if attempt.ReceiptAt != nil && attempt.LaunchGeneration < c.Generation {
 			replacing, replacementRevision = true, issue.Revision
-			factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionFailed, "process_lost", replacementRevision, w.clockNow(), "")
-			return err
+			return nil
 		}
 		session := attempt.SessionID
 		if session == "" {
@@ -112,8 +114,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		if !found {
 			return supervise.ErrStartLeft
 		}
-		factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionStarting, "starting", issue.Revision, w.clockNow(), "")
-		return err
+		return nil
 	}); err != nil {
 		return start, err
 	}
@@ -121,7 +122,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		return start, nil
 	}
 	if replacing {
-		if err := w.requireEngineFact(ctx, factID); err != nil {
+		if err := w.postEngineSessionFact(ctx, attempt, record.SessionFailed, "process_lost"); err != nil {
 			return start, err
 		}
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -132,13 +133,8 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		return w.prepareEngineLaunch(ctx, c)
 	}
 	enginefault.Crash(enginefault.AfterIntent)
-	if err := w.requireEngineFact(ctx, factID); err != nil {
+	if err := w.postEngineSessionFact(ctx, attempt, record.SessionStarting, "starting"); err != nil {
 		return start, err
-	}
-	if c.Role == claim.RoleArchitect {
-		if err := w.pinArchitectAuthority(ctx, &attempt); err != nil {
-			return start, err
-		}
 	}
 	return runtime.SessionStart{Issue: attempt.Issue, Role: attempt.Role, RequestID: attempt.RequestID,
 		AttemptID: attempt.ID, SessionID: attempt.SessionID, RunEpoch: attempt.RunEpoch, Mode: "a2", ModeEpoch: attempt.ModeEpoch,
@@ -146,55 +142,12 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		AuthorityEpoch: attempt.AuthorityEpoch}, nil
 }
 
-func (w *workflowRuntime) pinArchitectAuthority(ctx context.Context, attempt *record.SessionAttempt) error {
-	var revision int64
-	if attempt.AuthorityEpoch == 0 {
-		issue, err := w.dispatch.IssueRow(ctx, attempt.Issue)
-		if err != nil {
-			return err
-		}
-		revision = issue.LastSeq
-	}
-	for retried := false; ; retried = true {
-		var id string
-		var epoch int64
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			id, epoch, err = record.QueueArchitectAuthority(ctx, tx, w.records, *attempt, revision, w.clockNow())
-			return err
-		}); err != nil {
-			return err
-		}
-		attempt.AuthorityEpoch = epoch
-		answer, err := w.awaitEngineRequest(ctx, id)
-		if err != nil {
-			request, found, readErr := record.ReadEngineRequest(ctx, w.pool, id)
-			if readErr != nil {
-				return errors.Join(err, readErr)
-			}
-			switch {
-			case found && request.ArchitectAuthorityRevisionMoved() && !retried:
-				continue
-			case found && (request.ArchitectAuthorityRevisionMoved() || request.State == "owed"):
-				return fmt.Errorf("%w: %w", supervise.ErrLaunchWaits, err)
-			default:
-				return err
-			}
-		}
-		var granted engineevent.EngineRequestArchitectAuthorityResult
-		if err := json.Unmarshal(answer.Result, &granted); err != nil || granted.AuthorityEpoch != epoch {
-			return fmt.Errorf("Dispatch did not confirm authority epoch %d of architect attempt %s", epoch, attempt.ID)
-		}
-		return nil
-	}
-}
-
 func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.Claim) error {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil
 	}
 	var attempt record.SessionAttempt
-	var factID string
+	var running bool
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
@@ -216,12 +169,12 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		if attempt.AgentKey == "" {
 			attempt.AgentKey = record.FreshSessionKey(attempt.ID)
 		}
-		factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionRunning, "running", run.Issue.Revision, w.clockNow(), "")
-		return err
-	}); err != nil || factID == "" {
+		running = true
+		return nil
+	}); err != nil || !running {
 		return err
 	}
-	if err := w.requireEngineFact(ctx, factID); err != nil {
+	if err := w.postEngineSessionFact(ctx, attempt, record.SessionRunning, "running"); err != nil {
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -270,70 +223,67 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil
 	}
-	var queued bool
+	var attempt record.SessionAttempt
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
-		attempt := run.Attempt
-		if err != nil || attempt.ID == "" {
+		if err != nil || run.Attempt.ID == "" {
 			return err
 		}
-		if attempt.LaunchGeneration != c.Generation || (c.Session != "" && c.Session != attempt.SessionID) {
+		if run.Attempt.LaunchGeneration != c.Generation || (c.Session != "" && c.Session != run.Attempt.SessionID) {
 			return nil
 		}
-		revision := attempt.Revision
-		if run.Projected {
-			if !run.Current {
-				return nil
-			}
-			revision = run.Issue.Revision
+		if run.Projected && !run.Current {
+			return nil
 		}
-		now := w.clockNow()
-		_, ended, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, now)
-		if err != nil || !ended {
-			return err
-		}
-		_, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, state, cause, revision, now, "")
-		queued = err == nil
-		return err
-	}); err != nil {
+		attempt = run.Attempt
+		return nil
+	}); err != nil || attempt.ID == "" {
 		return err
 	}
-	if queued {
-		w.outbox.wake(c.Issue, record.OutboxKindEngineRequest)
+	if err := w.postEngineSessionFact(ctx, attempt, state, cause); err != nil {
+		return err
+	}
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, w.clockNow())
+		return err
+	})
+}
+
+func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string, eventKey ...string) error {
+	if w.engineFacts == nil {
+		return fmt.Errorf("cannot record engine session fact without the Dispatch engine writer")
+	}
+	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
+	if state == record.SessionFailed || state == record.SessionEnded {
+		identity += ":" + cause
+	}
+	for _, key := range eventKey {
+		identity += ":" + key
+	}
+	request := engineevent.EngineSessionFactRequest{
+		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(),
+		RunEpoch:  attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch, ExpectedRevision: attempt.Revision,
+		AuthorityEpoch: json.RawMessage("null"), SessionAttempt: attempt.ID, Role: attempt.Role, State: state, Cause: cause,
+	}
+	if attempt.RequestID != "" {
+		request.RequestIDOfSession = &attempt.RequestID
+	}
+	if attempt.SessionID != "" {
+		request.SessionID = &attempt.SessionID
+	}
+	if attempt.AgentKey != "" {
+		request.AgentKey = &attempt.AgentKey
+	}
+	answer, err := w.engineFacts.PostEngineSessionFact(ctx, attempt.Issue, request)
+	if err != nil {
+		return err
+	}
+	if answer.Answer != "committed" {
+		reason := answer.Answer
+		if answer.Reason != nil {
+			reason = *answer.Reason
+		}
+		return fmt.Errorf("Dispatch did not record %s for attempt %s: %s", state, attempt.ID, reason)
 	}
 	return nil
-}
-
-func (w *workflowRuntime) requireEngineFact(ctx context.Context, id string) error {
-	_, err := w.awaitEngineRequest(ctx, id)
-	return err
-}
-
-func (w *workflowRuntime) awaitEngineRequest(ctx context.Context, id string) (engineevent.EngineHTTPAnswer, error) {
-	request, found, err := record.ReadEngineRequest(ctx, w.pool, id)
-	if err != nil {
-		return engineevent.EngineHTTPAnswer{}, err
-	}
-	if !found {
-		return engineevent.EngineHTTPAnswer{}, fmt.Errorf("engine request %s was not queued", id)
-	}
-	if request.State == "owed" {
-		row := record.OutboxRow{ID: request.OutboxID, Issue: request.Issue, Kind: record.OutboxKindEngineRequest}
-		if err := w.outbox.runRow(ctx, row); err != nil {
-			return engineevent.EngineHTTPAnswer{}, err
-		}
-		w.outbox.wake(request.Issue, row.Kind)
-		request, found, err = record.ReadEngineRequest(ctx, w.pool, id)
-		if err != nil {
-			return engineevent.EngineHTTPAnswer{}, err
-		}
-	}
-	if found && request.State == "committed" {
-		return request.Answer, nil
-	}
-	reason := request.State
-	if request.Answer.Reason != nil {
-		reason = *request.Answer.Reason
-	}
-	return engineevent.EngineHTTPAnswer{}, fmt.Errorf("Dispatch has not committed engine request %s: %s", id, reason)
 }

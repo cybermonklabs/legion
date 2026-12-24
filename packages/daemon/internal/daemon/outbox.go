@@ -948,8 +948,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.deliverMessage(ctx, row, value)
-	case record.EngineRequestPost:
-		return r.engineRequest(ctx, row, value)
 	case record.EngineRunStop:
 		machine, ok := r.supervisor.supervisedMachine(value.Claim)
 		if !ok {

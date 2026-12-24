@@ -353,7 +353,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindIssueRelease:      {{"an idle release's teardown", record.IssueRelease{}, true}},
 		record.OutboxKindDispatchStatus:    {{"a status write", record.StatusWrite{}, false}},
 		record.OutboxKindDispatchMessage:   {{"a message post", record.MessagePost{}, false}},
-		record.OutboxKindEngineRequest:     {{"an engine request", record.EngineRequestPost{}, false}},
 		record.OutboxKindEngineRunStop:     {{"a run stop", record.EngineRunStop{}, false}},
 		record.OutboxKindClaimRelease: {
 			{"a Dispatch claim's release", record.ClaimRelease{}, false},

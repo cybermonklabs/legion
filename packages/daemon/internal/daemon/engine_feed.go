@@ -159,13 +159,6 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		if err := projectEngineEvent(ctx, tx, event); err != nil {
 			return err
 		}
-		if fact, ok := event.Value.(*engineevent.RequestAnsweredEngine); ok {
-			at, err := time.Parse(time.RFC3339Nano, fact.CommittedAt)
-			if err != nil {
-				return fmt.Errorf("decode Dispatch request answer time: %w", err)
-			}
-			return w.outbox.applyEngineAnswer(ctx, tx, fact.IssueKey, fact.Payload, at)
-		}
 		switch event.Value.(type) {
 		case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine:
 			return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, event.IssueKey, w.clockNow(), w.wakeEngineStop)
@@ -175,12 +168,6 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		return err
 	}
 	if event.Type == engineevent.EngineEventWorkObligationOpened {
-		w.signalEngineWait()
-	}
-	if fact, ok := event.Value.(*engineevent.RequestAnsweredEngine); ok {
-		if fact.Payload.Answer == "refused" {
-			w.outbox.wake(fact.IssueKey, record.OutboxKindRoleMessage)
-		}
 		w.signalEngineWait()
 	}
 	return nil

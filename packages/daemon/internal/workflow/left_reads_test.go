@@ -112,7 +112,6 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindDispatchStatus:        droppedByMainsLeave,
 	record.OutboxKindGatewayClass:          keptByLeave,
 	record.OutboxKindSupervise:             keptByLeave,
-	record.OutboxKindEngineRequest:         keptByLeave,
 	record.OutboxKindEngineRunStop:         keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
 	record.OutboxKindIssueBundle:           keptByLeave,
@@ -205,7 +204,6 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	branch := "legion/" + waitRoot
 	payloads := []record.OutboxPayload{
 		record.SuperviseRequest{Op: "suspend", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
-		record.EngineRequestPost{RequestID: "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"},
 		record.EngineRunStop{Claim: implementer, Generation: waitGeneration},
 		record.IssueSuspend{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.IssueWorkspaceCheck{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration, Role: claim.RoleImplementer},

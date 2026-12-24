@@ -117,7 +117,7 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 		fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":12,"result":null}`, fact.RequestID)
 	}))
 	defer writer.Close()
-	w.outbox.dispatch = dispatch.New(writer.URL, 1, nil)
+	w.engineFacts = dispatch.New(writer.URL, 1, nil)
 	if err := w.deliverEngineWake(ctx, wait); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestEngineWaitPassIsolatesFailedFactsAndStoppedRecipients(t *testing.T) {
 	}))
 	defer server.Close()
 	w.outbox.notices = notify.New(server.URL, "")
-	w.outbox.dispatch = dispatch.New(server.URL, 1, nil)
+	w.engineFacts = dispatch.New(server.URL, 1, nil)
 	retries := make(engineDeliveryRetries)
 	if deadline, err := w.engineWaitPass(ctx, retries); !errors.Is(err, notify.ErrSessionNotConnected) ||
 		deadline == nil || deadline.Before(now.Add(500*time.Millisecond)) || deadline.After(now.Add(time.Second)) {
@@ -282,7 +282,7 @@ func TestEngineWakeRetriesOnlyWhileItsExactAttemptCanReceive(t *testing.T) {
 			}))
 			defer server.Close()
 			w.outbox.notices = notify.New(server.URL, "")
-			w.outbox.dispatch = dispatch.New(server.URL, 1, nil)
+			w.engineFacts = dispatch.New(server.URL, 1, nil)
 			retries := make(engineDeliveryRetries)
 			var deadline *time.Time
 			for n := 1; n <= 3; n++ {

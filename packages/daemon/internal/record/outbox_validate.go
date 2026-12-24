@@ -38,10 +38,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Claim == "" || value.Generation == 0 {
 			return fmt.Errorf("an engine run stop requires a claim and its launch generation")
 		}
-	case EngineRequestPost:
-		if value.RequestID == "" {
-			return fmt.Errorf("an engine request outbox row requires a request ID")
-		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()

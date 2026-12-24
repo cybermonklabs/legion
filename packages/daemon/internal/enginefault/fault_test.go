@@ -17,25 +17,20 @@ func TestFaultProcess(t *testing.T) {
 		Crash(AfterIntent)
 	case "after-receipt":
 		Crash(AfterReceipt)
-	case "after-request-commit":
-		Crash(AfterRequestCommit)
 	case "controls":
 		fmt.Printf("receipt=%t\n", SkipReceiptEpoch())
-	case "answer":
-		fmt.Printf("other=%t first=%t retry=%t\n", HoldAnswer("session_fact"), HoldAnswer("architect_authority"), HoldAnswer("architect_authority"))
 	default:
 		t.Fatal("unknown subprocess call")
 	}
 	fmt.Println("hook returned")
 }
 
-func checkFaultProcess(t *testing.T, call, point, kind string, wantExit int, wantOutput string) {
+func checkFaultProcess(t *testing.T, call, point string, wantExit int, wantOutput string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestFaultProcess$")
 	cmd.Env = append(os.Environ(),
 		"LEGION_ENGINEFAULT_TEST_CALL="+call,
 		"LEGION_ENGINEFAULT_POINT="+point,
-		"LEGION_ENGINEFAULT_HOLD_ANSWER="+kind,
 	)
 	out, err := cmd.CombinedOutput()
 	exit := 0
@@ -47,6 +42,6 @@ func checkFaultProcess(t *testing.T, call, point, kind string, wantExit int, wan
 		exit = exitErr.ExitCode()
 	}
 	if exit != wantExit || !strings.Contains(string(out), wantOutput) || wantExit != 0 && strings.Contains(string(out), "hook returned") {
-		t.Fatalf("fault subprocess (%s, %s, %s): exit %d, output %q; want exit %d and %q", call, point, kind, exit, out, wantExit, wantOutput)
+		t.Fatalf("fault subprocess (%s, %s): exit %d, output %q; want exit %d and %q", call, point, exit, out, wantExit, wantOutput)
 	}
 }

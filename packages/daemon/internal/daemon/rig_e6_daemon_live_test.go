@@ -24,12 +24,10 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -38,18 +36,6 @@ import (
 func init() {
 	registerEngineContractCase("v-engine-replay", e6DaemonReplay)
 	registerEngineContractCase("v-engine-request-answer", e6DaemonRequestAnswer)
-}
-
-func TestE6TaggedLegionCanBuildFromTheDriverPackage(t *testing.T) {
-	legion := filepath.Join(t.TempDir(), "legion")
-	if _, err := compileLegion(legion, "enginefault"); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), legion, "engine", "request", "--help")
-	out, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte("--body-file")) {
-		t.Fatalf("the rebuilt tagged command did not expose the request sender: %v: %s", err, out)
-	}
 }
 
 type e6IdentityTransport func(*http.Request)
@@ -317,13 +303,7 @@ func awaitE6Consumer(t *testing.T, consumer jetstream.Consumer, floor uint64) {
 }
 
 func e6DaemonRequestAnswer(t *testing.T) {
-	if os.Getenv(rigLeaveOutEnv) != "skip-request-ledger" {
-		t.Run("keyed-status-and-stop", e6KeyedStatusAnswer)
-	}
-	if os.Getenv(rigLeaveOutEnv) == "omit-status-answer" {
-		return
-	}
-	t.Run("authority-grant", e6AuthorityAnswer)
+	t.Run("keyed-status-and-stop", e6KeyedStatusAnswer)
 }
 
 type e6StatusIssue struct {
@@ -468,140 +448,4 @@ func e6KeyedStatusAnswer(t *testing.T) {
 	if row := read(); row.Status != "todo" || row.RunEpoch != stopped.RunEpoch {
 		t.Fatalf("fresh decision after the stop left %+v, want todo at epoch %d", row, stopped.RunEpoch)
 	}
-}
-
-func e6AuthorityAnswer(t *testing.T) {
-	r := startEngineContract(t)
-	d := r.startDispatch("DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_LOSE_ANSWER_KINDS=architect_authority")
-	issue := createScratchDispatchIssue(t, d.base)
-	dispatchDB, err := pgx.Connect(t.Context(), d.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dispatchDB.Close(t.Context())
-	if _, err := dispatchDB.Exec(t.Context(), `update issues set mode='a2',status='in_progress' where key=$1`, issue); err != nil {
-		t.Fatal(err)
-	}
-	architect := r.token("architect", "LEGION")
-	code, body := dispatchAnswerWith(t, d.base, http.MethodPut, "/api/v2/issues/"+issue+"/claim",
-		map[string]any{"actor": map[string]string{"kind": "session", "id": r.caller(architect).Session}}, architect)
-	if code != http.StatusOK {
-		t.Fatalf("establish the architect's custody of %s: HTTP %d: %s", issue, code, body)
-	}
-	f := newE6DaemonFeed(t, r)
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	current := f.view(issue)
-	architectClaim := mustClaimToken(t, issue, claim.RoleArchitect)
-	if err := f.store.PutClaim(ctx, supervise.Claim{Token: architectClaim, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleArchitect, State: supervise.StateReady, Generation: 1, ServingGeneration: 1,
-		Session: r.caller(architect).Session}); err != nil {
-		t.Fatalf("UNKNOWN: could not record the architect claim for the refusal: %v", err)
-	}
-	id := uuid.NewString()
-	grant := engineevent.EngineArchitectAuthorityRequest{
-		RequestID: id, RunEpoch: current.RunEpoch, ModeEpoch: current.ModeEpoch,
-		ExpectedRevision: current.Revision, AuthorityEpoch: 1, SessionAttempt: uuid.NewString(),
-	}
-	legion := filepath.Join(t.TempDir(), "legion-enginefault")
-	if _, err := compileLegion(legion, "enginefault"); err != nil {
-		t.Fatal(err)
-	}
-	row := queueE6AuthorityRequest(t, f, legion, issue, grant)
-	now := time.Now().UTC()
-	f.w.now, f.w.outbox.now = func() time.Time { return now }, func() time.Time { return now }
-	if err := f.w.outbox.runRow(ctx, row); err != nil {
-		t.Fatal(err)
-	}
-	owed, found, err := record.ReadEngineRequest(ctx, f.w.pool, id)
-	if err != nil || !found || owed.State != "owed" || owed.OutboxID != row.ID {
-		t.Fatalf("lost authority answer left request %+v, found %t, error %v; want a pending outbox row", owed, found, err)
-	}
-	var durable string
-	var committedRevision int64
-	var committedResult []byte
-	if err := dispatchDB.QueryRow(t.Context(), `select answer, current_revision, result from engine_requests where request_id=$1 and issue_key=$2`,
-		id, issue).Scan(&durable, &committedRevision, &committedResult); err != nil || durable != "committed" {
-		t.Fatalf("the first request did not commit before the reply was lost: %q, error %v", durable, err)
-	}
-	if os.Getenv(rigLeaveOutEnv) == "skip-request-ledger" {
-		tag, err := dispatchDB.Exec(t.Context(), `delete from engine_requests where request_id=$1 and issue_key=$2`, id, issue)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("UNKNOWN: could not omit the first Dispatch ledger row: rows %d, error %v", tag.RowsAffected(), err)
-		}
-	}
-	now = now.Add(time.Minute)
-	f.w.outbox = &outbox{pool: f.w.pool, records: record.NewStore(), dispatch: f.client,
-		dispatchProject: "LEGION", log: f.w.log, now: f.w.now}
-	if err := f.w.outbox.runRow(ctx, row); err != nil {
-		t.Fatal(err)
-	}
-	finished, found, err := record.ReadEngineRequest(ctx, f.w.pool, id)
-	if err != nil || !found || finished.Answer.RequestID != id || !bytes.Equal(finished.Body, owed.Body) {
-		t.Fatalf("UNKNOWN: could not read the requester's settled authority answer: %+v, found %t, error %v", finished, found, err)
-	}
-	var granted, original engineevent.EngineRequestArchitectAuthorityResult
-	if err := json.Unmarshal(committedResult, &original); err != nil || original.AuthorityEpoch != 1 {
-		t.Fatalf("UNKNOWN: could not read the original committed result: %s (%v)", committedResult, err)
-	}
-	if finished.State != "committed" || finished.Answer.CurrentRevision != committedRevision ||
-		json.Unmarshal(finished.Answer.Result, &granted) != nil || granted != original {
-		t.Fatalf("ENGINE_CASE_FAIL skip-request-ledger: the requester could not recover committed authority request %s at revision %d: %+v", id, committedRevision, finished.Answer)
-	}
-	var count int
-	if err := dispatchDB.QueryRow(ctx, `select count(*) from events where issue_key=$1
-		and type='request.answered' and engine_payload->'payload'->>'request_id'=$2`, issue, id).Scan(&count); err != nil {
-		t.Fatalf("UNKNOWN: could not read the authority answer count for %s: %v", id, err)
-	}
-	if count != 1 {
-		t.Fatalf("ENGINE_CASE_FAIL authority-answer-publication: Dispatch recorded %d engine-visible answers for request %s; want one", count, id)
-	}
-	stale := engineevent.EngineArchitectAuthorityRequest{RequestID: uuid.NewString(), RunEpoch: current.RunEpoch, ModeEpoch: current.ModeEpoch,
-		ExpectedRevision: 0, AuthorityEpoch: 2, SessionAttempt: uuid.NewString()}
-	staleRow := queueE6AuthorityRequest(t, f, legion, issue, stale)
-	now = time.Now().UTC()
-	if err := f.w.outbox.runRow(ctx, staleRow); err != nil {
-		t.Fatal(err)
-	}
-	refusal, found, err := record.ReadEngineRequest(ctx, f.w.pool, stale.RequestID)
-	if err != nil || !found || refusal.State != "refused" || refusal.Answer.Reason == nil || *refusal.Answer.Reason != "revision_moved" {
-		t.Fatalf("stale request answer = %+v, %t, %v; want revision_moved", refusal, found, err)
-	}
-	var recipient *string
-	if err := f.w.pool.QueryRow(ctx, `select count(*), min(payload->>'role') from outbox where issue=$1
-		and kind='role_message' and strpos(payload->>'body',$2)>0`, issue, stale.RequestID).Scan(&count, &recipient); err != nil {
-		t.Fatalf("UNKNOWN: could not read architect refusal notices: %v", err)
-	}
-	if count != 1 || recipient == nil || *recipient != string(architectClaim) {
-		t.Fatalf("ENGINE_CASE_FAIL authority-refusal-recipient: got %d notices to %v, want one to %s", count, recipient, architectClaim)
-	}
-	t.Logf("tagged CLI request %s recovered authority epoch %d with one Dispatch answer; stale request %s queued one architect notice", id, granted.AuthorityEpoch, stale.RequestID)
-}
-
-func queueE6AuthorityRequest(t *testing.T, f *e6DaemonFeed, legion, issue string, in engineevent.EngineArchitectAuthorityRequest) record.OutboxRow {
-	t.Helper()
-	wire, err := json.Marshal(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "request.json")
-	writeProofFile(t, file, string(wire))
-	cmd := exec.CommandContext(t.Context(), legion, "engine", "request", "--kind", "architect_authority",
-		"--issue", issue, "--body-file", file, "--config", f.config)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("legion engine request: %v: %s", err, out)
-	}
-	var queued struct {
-		RequestID string `json:"request_id"`
-		OutboxID  int64  `json:"outbox_id"`
-	}
-	if err := json.Unmarshal(out, &queued); err != nil || queued.RequestID != in.RequestID || queued.OutboxID <= 0 {
-		t.Fatalf("tagged request sender answer %s: %v", out, err)
-	}
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	got, found, err := record.ReadEngineRequest(ctx, f.w.pool, in.RequestID)
-	if err != nil || !found || got.OutboxID != queued.OutboxID || got.State != "owed" || !bytes.Equal(got.Body, wire) {
-		t.Fatalf("tagged request sender did not save %s byte for byte: %+v, found %t, error %v", in.RequestID, got, found, err)
-	}
-	return record.OutboxRow{ID: queued.OutboxID, Issue: issue, Kind: record.OutboxKindEngineRequest}
 }
