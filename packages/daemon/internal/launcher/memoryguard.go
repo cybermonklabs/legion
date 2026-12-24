@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -166,6 +167,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			whole = append(whole, p.PID)
 		}
 	}
+	testPGRoots := whole[len(trees):]
 	protectTrees(t, whole, protected)
 	protectServers(t, servers, protected)
 
@@ -236,7 +238,13 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		if !found {
 			role = byNamespace[p.PIDNamespace]
 		}
-		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID], Agent: agents[p.PID], WarmUp: sets[p.PID]}); class != (memoryguard.Class{}) {
+		testPGClient := false
+		if slices.Contains(testPGRoots, p.PPID) {
+			postmaster, _ := t.Get(p.PPID)
+			testPGClient = postmaster.Exe == p.Exe && testPGClientTitle(argument(p, 0))
+		}
+		if class := (memoryguard.Class{Role: role, Protected: protected[p.PID], Session: session[p.PID],
+			Agent: agents[p.PID], WarmUp: sets[p.PID], TestPGClient: testPGClient}); class != (memoryguard.Class{}) {
 			classes[p.PID] = class
 		}
 	}
@@ -399,6 +407,32 @@ func codegraphBuild(p *memoryguard.Process) bool {
 func (c *podClassifier) isTestPG(t *memoryguard.Table, pid int) bool {
 	cwd, err := t.Cwd(pid)
 	return err == nil && slices.Contains(c.testPGData, cwd)
+}
+
+func testPGClientTitle(title string) bool {
+	title, ok := strings.CutPrefix(title, "postgres: ")
+	if !ok || strings.HasPrefix(title, "autovacuum worker ") || strings.HasPrefix(title, "walsender ") {
+		return false
+	}
+	user, rest, _ := strings.Cut(title, " ")
+	database, rest, _ := strings.Cut(rest, " ")
+	host, _, _ := strings.Cut(rest, " ")
+	if user == "" || database == "" {
+		return false
+	}
+	if host == "[local]" {
+		return true
+	}
+	port, ok := strings.CutPrefix(host, "127.0.0.1(")
+	if !ok {
+		return false
+	}
+	port, ok = strings.CutSuffix(port, ")")
+	if !ok {
+		return false
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n != 0
 }
 
 func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memoryguard.Process {
