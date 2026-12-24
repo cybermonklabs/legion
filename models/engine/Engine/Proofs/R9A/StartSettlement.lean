@@ -26,6 +26,15 @@ private theorem queueExpiresExactly {rules : Rules} {s t : RuleRunner.State} {p 
     simp [NativeTiming.expireQueue, TimedFleet.State.afterFailure, put]
 
 /-- Expiry before sending has a conclusive, distinct queue-failure result. -/
+theorem observedQueueExpiryWritesExactOutcome (r : Runner Original) (input : InputTrace)
+    (n id : Nat) (expired : (project r input).queueExpired n id) :
+    ∃ ticket, PendingStart (r.state n) id ticket ∧ (fleet (r.state n)).startsOpen ∧
+      ticket.dueAt ≤ (timed (r.state n)).now ∧ (fleet (r.state (n+1))).engine.failures id = some .queueExpired ∧
+      (world (r.state (n+1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ :=
+  queueExpiresExactly ((projectedQueueExpiry r input n id).mp expired).2
+
+#print axioms observedQueueExpiryWritesExactOutcome
+
 theorem queueExpirySettlesUnsent (r : Runner Original) (input : InputTrace) (n id : Nat)
     (expired : (project r input).queueExpired n id) :
     ∃ ticket, PendingStart (r.state n) id ticket ∧ StartSettled r (project r input) n id ticket := by
@@ -140,6 +149,20 @@ private theorem retireWritesExactResult {s t : TimedFleet.State} {p id} {ticket 
   have same := Option.some.inj (pending.1.symm.trans known)
   subst_vars
   exact ⟨obsolete, by simp [put]⟩
+
+theorem observedRetirementRequiresObsoleteRun (r : Runner Original) (n id : Nat) (ticket : StartClock)
+    (known : (timed (r.state n)).starts id = some ticket) (seen : Seen r n (.retire id)) :
+    ¬ (timed (r.state n)).current ticket.key := by
+  have step := r.nativeStepAt n (r.event n) rfl (by
+    intro action impossible
+    change timedEvent (r.event n) = some (.retire id) at seen
+    rw [impossible] at seen
+    cases seen)
+  have original : r.policy n = Original := by simp [Runner.policy]
+  rw [original] at step
+  exact (retireWritesExactResult (actualTimedRetires step seen) known).1
+
+#print axioms observedRetirementRequiresObsoleteRun
 
 /-- The ordinary, current-view retirement is distinct from receipt,
 failure, and the older-attempt repair. It records exact obsolescence. -/
