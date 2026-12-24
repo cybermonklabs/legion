@@ -186,6 +186,20 @@ done
   PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, "bazel"); import json, tomllib, xml; print(sys.argv[1], json.__file__, tomllib.__file__, xml.__file__)' "$1 \$where" >> "\$CASE_DIR/imports"
 sed "s#@PWD@#\$PWD#g" "\$CASE_DIR/$1-\$where-lines" 2>/dev/null | if [ "\$graph" = doctored ]; then grep -v '^::error::'; else cat; fi
 status=\$(cat "\$CASE_DIR/$1-\$where-status" 2>/dev/null || echo 0)
+if [ -e "\$CASE_DIR/check-cap" ]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "bazel/casecap")
+from graph import CAP
+
+if int(Path("bazel/casecap/cap.txt").read_text()) > CAP:
+    print("::error::test case ratchet: //p:t: raised cap")
+    sys.exit(1)
+'
+  status=\$?
+fi
 [ ! -e "\$CASE_DIR/$1-\$where-incomplete" ] || exit "\$status"
 echo "test inventory: complete"
 exit "\$status"
@@ -196,6 +210,8 @@ inventory_stand_in base-inventory
 echo committed > "$tree/input.txt"
 mkdir -p "$tree/bazel/casecap/census"
 echo 'package main' > "$tree/bazel/casecap/census/main.go"
+echo 'CAP = 1' > "$tree/bazel/casecap/graph.py"
+echo 1 > "$tree/bazel/casecap/cap.txt"
 git_tree add -A
 git_tree commit -q -m "the base's checker"
 base=$(git_tree rev-parse HEAD)
@@ -366,6 +382,18 @@ run census --execution "$work/execution.json"
 check "a tree whose only checker change is the case census runs the base's checker on it" \
   "$(is "$(cat "$work/census.status") $(grep -c '^::group::the checker of the change base on this tree' "$work/census.out")" "0 1")"
 git_tree checkout -q -- bazel/test-inventory.sh bazel/casecap/census/main.go
+
+git_tree show "$base:bazel/test-inventory.sh" > "$tree/bazel/test-inventory.sh"
+mkdir "$tree/bazel/casecap/graph"
+echo 'CAP = 2' > "$tree/bazel/casecap/graph/__init__.py"
+echo 2 > "$tree/bazel/casecap/cap.txt"
+touch "$(case_dir nested_shadow)/check-cap"
+run nested_shadow --execution "$work/execution.json"
+check "a nested Python package that hides a raised cap from this tree's inventory does not hide it from the base's checker" \
+  "$(is "$(cat "$work/nested_shadow.status") $(grep -c '^::error::the test inventory failed' "$work/nested_shadow.out") $(grep -c '^::error::the checker of the change base .*: test case ratchet: //p:t: raised cap$' "$work/nested_shadow.out")" "1 0 1")"
+rm "$tree/bazel/casecap/graph/__init__.py"
+rmdir "$tree/bazel/casecap/graph"
+git_tree checkout -q -- bazel/test-inventory.sh bazel/casecap/cap.txt
 
 cat > "$work/legacy-inventory.sh" <<'SH'
 #!/usr/bin/env bash

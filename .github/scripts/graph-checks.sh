@@ -56,7 +56,7 @@ check() {
 }
 
 checker_files() {
-  grep -E '^bazel/((casecap/)?[^/]+\.(py|pyc|so)|[^/]+/__init__\.[^/]+|([^/]+/)?__pycache__/[^/]+|test-inventory\.sh|change-base\.sh|casecap/[^/]+\.cjs|casecap/census/[^/]+\.go)$' |
+  grep -E '^bazel/(.*\.(py|pyc|so)|[^/]+/__init__\.[^/]+|([^/]+/)?__pycache__/[^/]+|test-inventory\.sh|change-base\.sh|casecap/[^/]+\.cjs|casecap/census/[^/]+\.go)$' |
     grep -v '_test\.py$' | LC_ALL=C sort -u
 }
 
