@@ -572,6 +572,8 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		start(historyEvents, 9500072, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
 		start(liveEvents, 9500072, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
 		check(t, telemetrytest.DispatchReader, "SELECT actor_id FROM events.issue_facts WHERE project = 'FS' AND issue_key = 'FS-2' ORDER BY actor_id", "history-copy\nlive-copy")
+		dispatchRow(t, store, liveEvents, 9500066, "issue.created", "FS", "FS-1", filed, whole("", "todo"))
+		dispatchRow(t, store, liveEvents, 9500067, "issue.created", "FS", "FS-2", filed, whole("", "todo"))
 		refreshTreeFacts(t, store)
 		check(t, telemetrytest.DispatchReader, "SELECT issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'FS' ORDER BY issue_key",
 			"FS-1\t2026-12-16 08:00:00.250\tsession\thistory-actor\nFS-2\t2026-12-16 09:00:00.250\tsession\tlive-copy")

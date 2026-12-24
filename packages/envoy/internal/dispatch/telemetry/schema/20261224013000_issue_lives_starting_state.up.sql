@@ -19,6 +19,9 @@
 --     event of a done starting state that carries no closed_at. Each other rule of both views is as
 --     their newest migrations write them (20261222201500_issue_state_spans_linear and
 --     20261222150341_check_attempts).
+--   - events.first_starts gives no first start of an issue whose starting state is in_progress,
+--     from an event that is not its issue.created: events.tree_fact_rows_refresh stores no started
+--     row for it, and the migration stores a snapshot by that rule at its end.
 --   - events.issue_blocker_waits_rules, events.issue_blocked_by_edges_rules and their stored rows
 --     read status_at and status_to alone, which do not change, so they do not change.
 --
@@ -27,8 +30,8 @@
 -- them again from these views.
 --
 -- Every statement can run again over what it made: CREATE OR REPLACE VIEW, a MODIFY QUERY to the
--- query the view already has, and the INSERT, where a mark written twice computes an issue once
--- more. The views keep their grants, by name.
+-- query the view already has, and the INSERTs, where a mark written twice computes an issue once
+-- more and a snapshot stored twice is one snapshot more. The views keep their grants, by name.
 
 -- The life of each issue, one row per issue whose events the store holds: its title, its type from
 -- its one `type:` label (`unknown` with the reason where it has none or several), when it was
@@ -751,3 +754,136 @@ INSERT INTO events.timeline_changes (project, issue_key)
 SELECT project, issue_key
 FROM events.issue_lives
 WHERE status = 'done' AND done_count = 0;
+
+-- The refresh of 20261223065720_tree_facts_stored, with one change: an issue whose starting state
+-- (its first status, as events.issue_lives orders its events) is in_progress, from an event that is
+-- not its issue.created, has no first start. It was started before the store holds it, so the store
+-- holds no first start of it, and a later move into in_progress is not its first. Its period does
+-- not change.
+ALTER TABLE events.tree_fact_rows_refresh MODIFY QUERY
+WITH RECURSIVE
+    toDateTime64(0, 3, 'UTC') AS no_time,
+    (SELECT groupArray((issue_key, project, segments, started, first))
+     FROM (
+        SELECT project, issue_key,
+            arraySort(fact -> (fact.1, fact.2), groupArrayIf((issued_at, event_id, parent), whole AND project = splitByChar('-', issue_key)[1])) AS facts,
+            arrayFilter((fact, i) -> i = length(facts) OR fact.1 != facts[i + 1].1, facts, arrayEnumerate(facts)) AS lasts,
+            arrayFilter((fact, i) -> i = 1 OR fact.3 != lasts[i - 1].3, lasts, arrayEnumerate(lasts)) AS changes,
+            arrayMap((fact, i) -> (fact.1, if(i = length(changes), NULL, changes[i + 1].1), fact.3), changes, arrayEnumerate(changes)) AS segments,
+            argMinIf((type, status), (issued_at, event_id), status != '') AS starting_state,
+            countIf(status = 'in_progress') > 0 AND NOT (starting_state.2 = 'in_progress' AND starting_state.1 != 'issue.created') AS started,
+            argMinIf((issued_at, actor_kind, actor_id), (issued_at, event_id), status = 'in_progress') AS first
+        FROM events.issue_facts FINAL
+        GROUP BY project, issue_key
+        HAVING notEmpty(segments) OR started
+     )) AS issues,
+    arrayFilter(issue -> notEmpty(issue.3), issues) AS tree,
+    arrayMap(issue -> issue.1, tree) AS tree_keys,
+    pieces AS (
+        SELECT issue.1 AS issue_key, issue.2 AS project, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent,
+            [issue.1] AS path, segment.3 AS next
+        FROM (SELECT arrayJoin(tree) AS issue)
+        ARRAY JOIN issue.3 AS segment
+        UNION ALL
+        SELECT p.issue_key, p.project, greatest(p.from_at, n.from_at),
+            if(p.to_at IS NULL, n.to_at, if(n.to_at IS NULL, p.to_at, least(p.to_at, n.to_at))),
+            p.parent, arrayPushBack(p.path, p.next), n.parent
+        FROM pieces AS p
+        INNER JOIN (
+            SELECT issue.1 AS issue_key, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent
+            FROM (SELECT arrayJoin(tree) AS issue)
+            ARRAY JOIN issue.3 AS segment
+        ) AS n ON n.issue_key = p.next
+        WHERE (p.to_at IS NULL OR n.from_at < p.to_at) AND (n.to_at IS NULL OR n.to_at > p.from_at)
+            AND NOT has(p.path, p.next) AND length(p.path) < 33
+    )
+SELECT now64(3, 'UTC') AS snapshot_at, queryID() AS snapshot_id, if(header = 1, count() OVER (), 0) AS snapshot_rows,
+    project, issue_key, from_at, to_at, parent, root, depth, ancestors, started, start_at, start_actor_kind, start_actor_id
+FROM (
+    SELECT 1 AS header, '' AS project, '' AS issue_key, no_time AS from_at, CAST(no_time, 'Nullable(DateTime64(3, \'UTC\'))') AS to_at,
+        '' AS parent, '' AS root, toUInt8(0) AS depth, CAST([], 'Array(String)') AS ancestors, false AS started, no_time AS start_at,
+        '' AS start_actor_kind, '' AS start_actor_id
+    UNION ALL
+    SELECT 0, project, issue_key, from_at, until, parent, path[-1], toUInt8(length(path) - 1), arrayPopFront(path), false, no_time, '', ''
+    FROM (
+        SELECT project, issue_key, from_at, parent, path,
+            if(next != '' AND NOT has(path, next) AND length(path) < 33
+                    AND transform(next, tree_keys, arrayMap(key -> toUInt8(1), tree_keys), toUInt8(0)) = 1,
+                if(to_at IS NULL, greatest(from_at, first_next), least(to_at, greatest(from_at, first_next))),
+                to_at) AS until,
+            transform(next, tree_keys, arrayMap(issue -> issue.3[1].1, tree), no_time) AS first_next
+        FROM pieces
+    )
+    WHERE until IS NULL OR until > from_at
+    UNION ALL
+    SELECT 0, issue.2, issue.1, no_time, no_time, '', '', toUInt8(0), [], true, issue.5.1, toString(issue.5.2), issue.5.3
+    FROM (SELECT arrayJoin(issues) AS issue)
+    WHERE issue.4
+)
+SETTINGS max_threads = 2;
+
+-- A snapshot stored with the refresh's new query, the newest whole one, so that a read of
+-- events.first_starts right after the migration answers by the new rule rather than from the
+-- snapshot an earlier refresh stored.
+INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at, parent, root, depth, ancestors,
+    started, start_at, start_actor_kind, start_actor_id)
+WITH RECURSIVE
+    toDateTime64(0, 3, 'UTC') AS no_time,
+    (SELECT groupArray((issue_key, project, segments, started, first))
+     FROM (
+        SELECT project, issue_key,
+            arraySort(fact -> (fact.1, fact.2), groupArrayIf((issued_at, event_id, parent), whole AND project = splitByChar('-', issue_key)[1])) AS facts,
+            arrayFilter((fact, i) -> i = length(facts) OR fact.1 != facts[i + 1].1, facts, arrayEnumerate(facts)) AS lasts,
+            arrayFilter((fact, i) -> i = 1 OR fact.3 != lasts[i - 1].3, lasts, arrayEnumerate(lasts)) AS changes,
+            arrayMap((fact, i) -> (fact.1, if(i = length(changes), NULL, changes[i + 1].1), fact.3), changes, arrayEnumerate(changes)) AS segments,
+            argMinIf((type, status), (issued_at, event_id), status != '') AS starting_state,
+            countIf(status = 'in_progress') > 0 AND NOT (starting_state.2 = 'in_progress' AND starting_state.1 != 'issue.created') AS started,
+            argMinIf((issued_at, actor_kind, actor_id), (issued_at, event_id), status = 'in_progress') AS first
+        FROM events.issue_facts FINAL
+        GROUP BY project, issue_key
+        HAVING notEmpty(segments) OR started
+     )) AS issues,
+    arrayFilter(issue -> notEmpty(issue.3), issues) AS tree,
+    arrayMap(issue -> issue.1, tree) AS tree_keys,
+    pieces AS (
+        SELECT issue.1 AS issue_key, issue.2 AS project, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent,
+            [issue.1] AS path, segment.3 AS next
+        FROM (SELECT arrayJoin(tree) AS issue)
+        ARRAY JOIN issue.3 AS segment
+        UNION ALL
+        SELECT p.issue_key, p.project, greatest(p.from_at, n.from_at),
+            if(p.to_at IS NULL, n.to_at, if(n.to_at IS NULL, p.to_at, least(p.to_at, n.to_at))),
+            p.parent, arrayPushBack(p.path, p.next), n.parent
+        FROM pieces AS p
+        INNER JOIN (
+            SELECT issue.1 AS issue_key, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent
+            FROM (SELECT arrayJoin(tree) AS issue)
+            ARRAY JOIN issue.3 AS segment
+        ) AS n ON n.issue_key = p.next
+        WHERE (p.to_at IS NULL OR n.from_at < p.to_at) AND (n.to_at IS NULL OR n.to_at > p.from_at)
+            AND NOT has(p.path, p.next) AND length(p.path) < 33
+    )
+SELECT now64(3, 'UTC') AS snapshot_at, queryID() AS snapshot_id, if(header = 1, count() OVER (), 0) AS snapshot_rows,
+    project, issue_key, from_at, to_at, parent, root, depth, ancestors, started, start_at, start_actor_kind, start_actor_id
+FROM (
+    SELECT 1 AS header, '' AS project, '' AS issue_key, no_time AS from_at, CAST(no_time, 'Nullable(DateTime64(3, \'UTC\'))') AS to_at,
+        '' AS parent, '' AS root, toUInt8(0) AS depth, CAST([], 'Array(String)') AS ancestors, false AS started, no_time AS start_at,
+        '' AS start_actor_kind, '' AS start_actor_id
+    UNION ALL
+    SELECT 0, project, issue_key, from_at, until, parent, path[-1], toUInt8(length(path) - 1), arrayPopFront(path), false, no_time, '', ''
+    FROM (
+        SELECT project, issue_key, from_at, parent, path,
+            if(next != '' AND NOT has(path, next) AND length(path) < 33
+                    AND transform(next, tree_keys, arrayMap(key -> toUInt8(1), tree_keys), toUInt8(0)) = 1,
+                if(to_at IS NULL, greatest(from_at, first_next), least(to_at, greatest(from_at, first_next))),
+                to_at) AS until,
+            transform(next, tree_keys, arrayMap(issue -> issue.3[1].1, tree), no_time) AS first_next
+        FROM pieces
+    )
+    WHERE until IS NULL OR until > from_at
+    UNION ALL
+    SELECT 0, issue.2, issue.1, no_time, no_time, '', '', toUInt8(0), [], true, issue.5.1, toString(issue.5.2), issue.5.3
+    FROM (SELECT arrayJoin(issues) AS issue)
+    WHERE issue.4
+)
+SETTINGS max_threads = 2;

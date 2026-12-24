@@ -11,4 +11,6 @@ body: |-
   `events.issue_type_summaries` count it in no window, and ends its timeline at its close.
   `events.issue_intervals` and `events.stage_visits` read whether an issue is done from its status.
   The migration marks the issues whose status is a done starting state changed, so the refresh
-  stores their timeline rows again.
+  stores their timeline rows again. `events.first_starts` gives no first start of an issue whose
+  starting state is `in_progress`: `events.tree_fact_rows_refresh` stores none, and the migration
+  stores a snapshot by that rule.
