@@ -55,6 +55,7 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
@@ -86,6 +87,15 @@ _OMP_PARTS = {
         "resume": "[(]a[)] ",
     },
 }
+
+# resources:memory: the long-session case's processes held 1,139 MB at once (run 51343953782's
+# test-x86_64 (2), its leg's `ci-leg: machine` line at 14:26:39Z), with a tenth more.
+_OMP_MEDIUM = ["extensions/live-stop-long-session-omp.test.ts"]
+
+_MEDIUM_TIMEOUT = [
+    "--timeout",
+    "266000",
+]
 
 bun_test(
     name = "bun_test",
@@ -152,9 +162,9 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "small",
+    size = "medium" if src in _OMP_MEDIUM else "small",
     srcs = [src],
-    bun_args = _TIMEOUT + rows,
+    bun_args = (_MEDIUM_TIMEOUT if src in _OMP_MEDIUM else _TIMEOUT) + rows,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
@@ -162,7 +172,7 @@ bun_test(
     tags = [
         "cpu:2",
         "x86_64",
-    ],
+    ] + (["resources:memory:1300"] if src in _OMP_MEDIUM else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (
@@ -194,9 +204,14 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

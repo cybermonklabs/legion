@@ -366,15 +366,21 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
     data = _PLUGIN_SOURCES + _COMPILED + glob([
         "**/*.test.ts",
         "scripts/**/*.ts",
         "test/**/*.ts",
     ]) + [
-        "//packages/contracts:api_documents",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
+    overlay = API_GENERATED,
     tags = ["resources:memory:1800"],
     tools = ["node"],
 )

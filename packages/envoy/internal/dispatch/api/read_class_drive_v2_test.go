@@ -125,11 +125,12 @@ func init() {
 	}
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
+		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
 		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
-		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s*=\s*'attestation'`},
+		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}

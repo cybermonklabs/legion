@@ -123,28 +123,6 @@ func (w *window) completionIndex() completionIndex {
 	return x
 }
 
-func (w *window) completionQuestions() []conflicts.Question {
-	if w.s.Unread != "" {
-		return nil
-	}
-	x := w.completionIndex()
-	seen := map[conflicts.Question]bool{}
-	var questions []conflicts.Question
-	for _, run := range x.questions {
-		for _, q := range run {
-			if q.noHead {
-				continue
-			}
-			key := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
-			if !seen[key] {
-				seen[key] = true
-				questions = append(questions, key)
-			}
-		}
-	}
-	return questions
-}
-
 func (w *window) capContends(x completionIndex, members []int, contender int) bool {
 	if len(members) != 1 || x.firstSeats[contender] {
 		return true
@@ -164,7 +142,7 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 	return false
 }
 
-func (w *window) relevantFacts(x completionIndex, members []int, a Answers) ([]replayFact, []bool) {
+func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trackQueueWait bool) ([]replayFact, []bool) {
 	var facts []replayFact
 	ids := map[replayKey]int{}
 	add := func(key replayKey, cause string, member int) {
@@ -269,9 +247,9 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers) ([]r
 	for _, i := range members {
 		addRun(i)
 	}
-	if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] }) {
+	if trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] }) {
 		for i, viable := range x.viable {
-			if viable && !slices.Contains(members, i) && w.capContends(x, members, i) {
+			if viable && !slices.Contains(members, i) && (trackQueueWait || w.capContends(x, members, i)) {
 				addRun(i)
 			}
 		}
@@ -704,12 +682,20 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	for _, c := range admissions {
 		byNumber[c.Number] = c
 	}
+	passIncomplete := false
+	for _, qs := range x.questions {
+		if slices.ContainsFunc(qs, func(q question) bool { return !q.noHead && !answered(a[q.key]) }) {
+			passIncomplete = true
+			break
+		}
+	}
 	for k := range judged {
 		h := &judged[k]
 		if h.queued >= 0 || h.kept {
 			continue
 		}
-		inputs, relevant := w.relevantFacts(x, h.members, a)
+		trackQueueWait := passIncomplete && slices.ContainsFunc(h.judged, func(j judgement) bool { return j.kind == WaitsForCap })
+		inputs, relevant := w.relevantFacts(x, h.members, a, trackQueueWait)
 		if len(inputs) == 0 {
 			continue
 		}
@@ -747,6 +733,8 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 							if first.kind == Queued {
 								first.kind = Free
 							}
+						} else if passIncomplete && !sameCompletionWait(first, verdict) {
+							agree = false
 						}
 					}
 				}
@@ -763,6 +751,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			if original, exists := byNumber[n]; h.judged[m].kind == first.kind && first.kind != NotJudged &&
+				(!passIncomplete || sameCompletionWait(h.judged[m], first)) &&
 				(!exists || original.Kind == first.kind) {
 				continue
 			}
@@ -801,4 +790,17 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		}
 	}
 	return w.renderPass(judged, combined)
+}
+
+func sameCompletionWait(a, b judgement) bool {
+	switch a.kind {
+	case WaitsForCap:
+		x, y := a.wait, b.wait
+		return x.Length == y.Length && x.Cap == y.Cap && x.Above == y.Above && x.Given == y.Given &&
+			x.Needed == y.Needed && slices.Equal(x.Taken, y.Taken)
+	case WaitsForLayer:
+		return a.lowerLayer == b.lowerLayer
+	default:
+		return true
+	}
 }

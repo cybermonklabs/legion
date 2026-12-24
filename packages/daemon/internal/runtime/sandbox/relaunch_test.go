@@ -2214,6 +2214,7 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 type supervisedSandboxStore struct {
 	claim supervise.Claim
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -2222,6 +2223,11 @@ func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *supervisedSandboxStore) NextRetirementMark(context.Context) (int64, error) {
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim
@@ -2239,6 +2245,11 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 		c.PodReplacement = supervise.PodReplacementHold{}
 	}
 	return nil
+}
+
+// StampStop is the store's mark of a retired claim's stop, which no case here reads.
+func (s *supervisedSandboxStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
+	return false, nil
 }
 
 func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
