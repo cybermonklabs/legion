@@ -125,7 +125,6 @@ func (d *severableDialer) marked() bool {
 	return d.marking
 }
 
-// nats.go keeps no git_commit, so HubGate needs the first server INFO kept here.
 type severableConn struct {
 	net.Conn
 	socket net.Conn

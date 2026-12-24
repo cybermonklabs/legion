@@ -215,12 +215,6 @@ exports_files(
     ],
 )
 
-# keep
-exports_files(
-    ["excerpt-writes.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
-)
-
 _FORCED_ORDER_INTAKE = ["./internal/intake"]
 
 _FORCED_ORDER_INTAKE_SOURCES = [
@@ -385,6 +379,33 @@ with_tools_test(
     tools = ["jq"],
 )
 
+# keep
+go_srcs(
+    name = "forced_order_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/consumernames:consumernames_test"],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_linked_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/cmd/dispatch:dispatch_test",
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_intake_go_srcs",
+    testonly = True,
+    deps = ["//packages/daemon/internal/intake:intake_test"],
+)
+
 hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
@@ -429,6 +450,7 @@ harness_test(
     ],
     checkout = True,
     data = [
+        ":all_files",
         ":lastseqfault_binaries",
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
@@ -458,6 +480,7 @@ harness_test(
     ],
     checkout = True,
     data = [
+        ":all_files",
         ":lastseqfault_listener_binaries",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/lastseqfault:all_files",
@@ -467,26 +490,6 @@ harness_test(
     tags = [
         "merge-group-placement",
         "no-sandbox",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "forced_order_go_srcs",
-    testonly = True,
-    deps = ["//packages/envoy/consumernames:consumernames_test"],
-)
-
-# keep
-go_srcs(
-    name = "forced_order_linked_go_srcs",
-    testonly = True,
-    deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
 
@@ -502,13 +505,6 @@ go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/cmd/listener:listener_test"],
-)
-
-# keep
-go_srcs(
-    name = "forced_order_intake_go_srcs",
-    testonly = True,
-    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 # keep
@@ -686,7 +682,6 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
-        "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",

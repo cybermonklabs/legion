@@ -46,6 +46,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/appops",
@@ -71,7 +72,6 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
@@ -209,6 +209,8 @@ go_test(
     shard_count = 2,  # keep
     deps = [
         "//packages/envoy/cipherappops",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -257,8 +259,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -277,6 +277,7 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
 )
 
 # keep

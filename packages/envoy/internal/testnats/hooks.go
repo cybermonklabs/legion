@@ -443,6 +443,8 @@ func (hold *Hold) wasReached() bool {
 
 func (hold *Hold) Release() { hold.once.Do(func() { close(hold.release) }) }
 
+// Disarm takes back a hold, as Release does, and the test's end does not fail for it if it was
+// never reached: a writer that, by what it read, answers before it reaches the hold's point.
 func (hold *Hold) Disarm() {
 	hold.disarmed.Store(true)
 	hold.Release()

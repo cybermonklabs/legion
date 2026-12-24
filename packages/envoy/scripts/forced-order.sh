@@ -11,8 +11,6 @@ die() {
   exit 1
 }
 
-# go_seconds <duration>: a duration of go's syntax made of whole hours, minutes and seconds (12m,
-# 1h30m, 90s), in seconds; it fails on any other.
 go_seconds() {
   local rest=$1 seconds=0
   [[ $rest =~ ^([0-9]+[hms])+$ ]] || return 1
@@ -28,8 +26,8 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-tests <prefix>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
-  echo "       forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... -prepare <dir>" >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
 
@@ -118,14 +116,13 @@ if [ -n "$preparing" ]; then
 else
   [ $# -ge 1 ] || usage
 fi
-[ -z "$output" ] || { [ -z "$build_only" ] && [ -z "$binaries" ]; } || usage
+[ -z "$output" ] || { [ -z "$build_only" ] && [ -z "$binaries" ]; } ||
+  die "-compile, -build-only and -binaries are three runs: give one of them"
 [ -z "$build_only" ] || [ -z "$binaries" ] ||
   die "-build-only and -binaries are two runs: build the test binaries with one and run them with the other"
 if [ -n "$binaries" ]; then
   [ -z "$server" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
     die "-binaries runs test binaries built already: -server, -drop and -norace belong to the -build-only run that built them"
-  # Under Bazel the script runs from the checkout (bazel/sh/checkout.sh), and a $(rootpath) names a
-  # runfile of the main repository.
   if [[ $binaries != /* ]] && [ -n "${TEST_SRCDIR:-}" ]; then
     binaries="$TEST_SRCDIR/_main/$binaries"
   fi
@@ -134,8 +131,6 @@ if [ -n "$binaries" ]; then
     die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
 fi
 timeout="${GO_TEST_TIMEOUT:-10m}"
-# The seconds of a deadline kept past a test binary's timeout, for a hung test's goroutine dump and
-# what the script does after the tests end.
 deadline_margin=60
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   timeout_seconds="$(go_seconds "$timeout")" ||
@@ -158,10 +153,6 @@ else
   trap cleanup EXIT
 fi
 
-# Under a deadline, go test starts each test binary through this launcher (go test -exec), which
-# takes the binary's timeout at that binary's own start: go test counts -timeout from there, and a
-# package that starts once another package's -p slot frees would otherwise get a budget the
-# deadline no longer holds. The -list step's run of a binary starts no test, so it keeps its own.
 exec_flags=()
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   cat >"$work/capped" <<EOF
@@ -185,13 +176,9 @@ EOF
   exec_flags=(-exec "$work/capped")
 fi
 
-# follow <runner> <package>...: runs the tests through <runner>, which writes go test -json's
-# events, and prints Go's verbose output from them.
 follow() {
   local runner=$1
   shift
-  # Every package named must also run one. A package whose forced-order tests all skip would end
-  # in `ok`: the script prints a FAIL line instead and fails the run.
   events_dir="$work"
   if [ -n "${RUNNER_TEMP:-}" ]; then
     events_dir="$RUNNER_TEMP/go-test-events"
@@ -199,8 +186,6 @@ follow() {
   fi
   events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 
-  # Follow each package's events independently: another package's output may interrupt a line.
-  # Merge stderr into the log outside the pipeline so it never enters the events file.
   {
     "$runner" "$@" |
       tee --output-error=exit "$events" |
@@ -246,7 +231,6 @@ follow() {
         )
       ' || {
       statuses=("${PIPESTATUS[@]}")
-      # Keep the first failure, in pipeline order: Go, tee, then jq.
       for status in "${statuses[@]}"; do
         if [ "$status" -ne 0 ]; then
           exit "$status"
@@ -256,7 +240,6 @@ follow() {
   } 2>&1
 }
 
-# -binaries: each package's binary from the manifest a -build-only run wrote, by its directory.
 if [ -n "$binaries" ]; then
   given_binaries=()
   given_imports=()
@@ -275,7 +258,6 @@ if [ -n "$binaries" ]; then
   export ENVOY_FORCED_ORDER_NATS_VERSION
   echo "forced-order.sh: test binaries of nats-server $ENVOY_FORCED_ORDER_NATS_VERSION, hooked, from $binaries, in $module" >&2
 
-  # Every package named must declare a test of the prefix, as go test -list says for a build.
   undeclared=()
   for i in "${!given_binaries[@]}"; do
     listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "^$tests")" ||
@@ -284,18 +266,9 @@ if [ -n "$binaries" ]; then
   done
   [ ${#undeclared[@]} -eq 0 ] || die "no $tests test in: ${undeclared[*]}"
 
-  # Each binary in its package's directory, as go test runs it, through the launcher under a
-  # deadline. Each binary's events go on to follow as they come, so the log shows the run as it
-  # goes and keeps what came before a kill. jq flushes each line as it prints it, and a pipe keeps a
-  # write of up to PIPE_BUF bytes whole, so another binary's lines do not split a short event.
   launch=()
   [ -z "${LEGION_DEADLINE_END:-}" ] || launch=("$work/capped")
 
-  # given_verdicts <import path>: one binary's events from test2json, then a line with test2json's
-  # exit status. A binary prints no `ok` or `FAIL` line of its package, so the verdict line is
-  # written before the package's pass or fail event, where go test writes it. A binary that panics,
-  # on its timeout among others, ends with no event of its package: its FAIL line then comes from
-  # the exit status, and the run fails.
   # shellcheck disable=SC2329 # run_given_binaries runs it, and follow runs that by its name
   given_verdicts() {
     jq --unbuffered -nRr --arg package "$1" '
@@ -465,9 +438,6 @@ if [ -n "$output" ]; then
   exit
 fi
 
-
-# -build-only: each package's test binary, named as go test -c names it, and what -binaries reads
-# beside them.
 if [ -n "$build_only" ]; then
   "${go_cmd[@]}" test "${flags[@]}" -c -o "$build_only/" "$@" || die "go test -c could not build the test binaries"
   : >"$build_only/manifest"
@@ -480,14 +450,11 @@ if [ -n "$build_only" ]; then
     printf '%s\t%s\t%s\n' "$binary" "$import_path" "$dir" >>"$build_only/manifest"
   done
   printf '%s\n' "$ENVOY_FORCED_ORDER_NATS_VERSION" >"$build_only/nats-version"
-  # Go builds test2json on demand (go tool test2json) rather than shipping it in GOTOOLDIR.
   "${go_cmd[@]}" build -trimpath -o "$build_only/test2json" cmd/test2json || die "go build could not build test2json"
   echo "forced-order.sh: the test binaries of $# package(s) are in $build_only" >&2
   exit 0
 fi
 
-# Every package named must declare a test of the prefix: go test -list prints each matching name,
-# then the package's own `ok` line, or a `?` line for a package with no test files.
 "${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "^$tests" "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
 empty="$(awk -v prefix="^$tests" '

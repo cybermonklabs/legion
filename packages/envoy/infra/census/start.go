@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/layoutstep"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natsversion"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
