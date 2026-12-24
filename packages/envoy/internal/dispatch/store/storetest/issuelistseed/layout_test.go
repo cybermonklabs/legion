@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -71,7 +72,8 @@ func indexOf(l *layout, key string) int {
 // deeper than production's deepest; and the shares of the issues with a parent and of those with
 // a parent in another project within 1% of Production's. The corpus names the largest subtree, the
 // parent of 20, the tree 6 levels deep and a leaf, and no subtree of 869 or 525 issues, and its walk
-// reader, LargestProjectReader, whom Seed lists on P01 alone.
+// reader, LargestProjectReader, whom Seed lists on P01 alone. Its share of titles that hold a
+// character outside ASCII is at least production's (843 of 28,591), and Production holds none.
 func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 	t.Parallel()
 	production, tenfold := productionLayout(), tenfoldLayout()
@@ -137,6 +139,18 @@ func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 	within(t, "Tenfold's share of issues with a parent", share(tenfoldShape.parented, len(tenfold.issues)), parented-10, parented+10)
 	cross := share(productionShape.crossProject, productionShape.parented)
 	within(t, "Tenfold's share of parents in another project", share(tenfoldShape.crossProject, tenfoldShape.parented), cross-10, cross+10)
+	nonASCII := func(l *layout) int {
+		n := 0
+		for _, node := range l.issues {
+			if len(node.title) != utf8.RuneCountInString(node.title) {
+				n++
+			}
+		}
+		return n
+	}
+	if got, none := nonASCII(tenfold), nonASCII(production); got*28591 < 843*len(tenfold.issues) || none != 0 {
+		t.Errorf("%d of Tenfold's %d titles and %d of Production's hold a character outside ASCII, want at least production's share (843 of 28,591) and none", got, len(tenfold.issues), none)
+	}
 
 	for _, named := range []struct {
 		what          string

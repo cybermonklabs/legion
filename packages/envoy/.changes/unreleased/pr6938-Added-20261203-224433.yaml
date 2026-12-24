@@ -31,8 +31,13 @@ body: |-
   `advances=` and `own=` filters alike, while what the row inherits from the issues it may see
   below the first one it may not stays. The Board's filters (`q`, `roots`, `open_asks`, `unread`
   and `claim`) keep the same rule beside every other filter and sort: `roots=true` keeps the rows
-  that read as roots to their reader, a row under an issue it may not see among them. A page of it with none of the three
-  filters reads, from one snapshot, its keys in the
+  that read as roots to their reader, a row under an issue it may not see among them.
+  `roots=true` reads its matches and counts them from `issues_list_order`, which holds each
+  issue's parent; `claim=` leaves out the claimed issues its filter refuses, read through the new
+  index `issues_claimed`, and `unread=true` the issues its reader's read marks say are read, so
+  none of them reads every issue's row; `q=` folds an ASCII key or title with the cheap
+  ASCII fold, which gives ICU's answer. A page of it with none of the three filters reads, from
+  one snapshot, its keys in the
   list's order through the indexes `issues_list_order` and `issues_project_list_order`, stopping at
   its offset and limit, their count, and the summaries of its own issues alone, and under
   `route_status` the keys and routes of its matches and no summary; every page of it reads each

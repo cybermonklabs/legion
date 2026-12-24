@@ -523,6 +523,11 @@ type visibilityReading struct {
 	RelAllVisible   int64     `json:"relallvisible"`
 	AutovacuumCount int64     `json:"autovacuum_count"`
 	Tries           int64     `json:"tries"`
+	ListOrder       *struct {
+		Scans   int64 `json:"idx_scan"`
+		Read    int64 `json:"idx_tup_read"`
+		Fetched int64 `json:"idx_tup_fetch"`
+	} `json:"list_order"`
 }
 
 var visibilityMoments = []string{"after the updates", "window start", "window end"}
@@ -648,6 +653,15 @@ func (rep *issueListReport) writeVisibility(md *markdown) {
 		first, start.AutovacuumCount-updated.AutovacuumCount, updated.AutovacuumCount, where, start.AutovacuumCount)
 	md.line("Autovacuum runs on `issues` in the window: %d (its autovacuum_count %d at the window's start and %d at its end).",
 		end.AutovacuumCount-start.AutovacuumCount, start.AutovacuumCount, end.AutovacuumCount)
+	if start.ListOrder != nil && end.ListOrder != nil {
+		read, fetched := end.ListOrder.Read-start.ListOrder.Read, end.ListOrder.Fetched-start.ListOrder.Fetched
+		share := "-"
+		if read > 0 {
+			share = fmt.Sprintf("%.2f%%", 100*float64(fetched)/float64(read))
+		}
+		md.line("Reads of `issues_list_order` in the window, which the plain list and the Board's `q=`, `roots=` and `claim=` page through: %d scans, %d entries read, %d of them fetched from the heap (%s), where the visibility map did not hold the entry's page all-visible (`idx_scan`, `idx_tup_read` and `idx_tup_fetch` of `pg_stat_user_indexes`).",
+			end.ListOrder.Scans-start.ListOrder.Scans, read, fetched, share)
+	}
 }
 
 func notAllVisibleShare(r visibilityReading) string {

@@ -283,6 +283,9 @@ func TestClaimRefusalNamesTheHolderAndOnlyWhatTheRouteOffers(t *testing.T) {
 	}
 }
 
+// TestClaimRecordsTheRequestsOwnActor holds a claim to the actor its request proves, with that
+// actor's origin whole, among them a session title of 3,000 bytes that no compression shrinks,
+// which an index row of claimed_by could not hold.
 func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -305,8 +308,9 @@ func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	if release.Code != http.StatusOK {
 		t.Fatalf("human release: status=%d body=%s", release.Code, release.Body.String())
 	}
+	sessionTitle := "Implementer " + distinctIdeographs(3)
 	session := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-		"actor":      claimActorBody("session-one", "Implementer"),
+		"actor":      claimActorBody("session-one", sessionTitle),
 		"session_id": "session-two",
 	})
 	if session.Code != http.StatusOK {
@@ -316,7 +320,7 @@ func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	if took.Claim == nil || took.Claim.Actor.Kind != "session" || took.Claim.Actor.ID != "session-one" {
 		t.Fatalf("a bearer claim must record the requesting session: %+v", took.Claim)
 	}
-	if took.Claim.Actor.Origin == nil || took.Claim.Actor.Origin.SessionTitle != "Implementer" {
+	if took.Claim.Actor.Origin == nil || took.Claim.Actor.Origin.SessionTitle != sessionTitle {
 		t.Fatalf("the claim keeps the session's title for the surfaces that name it: %+v", took.Claim)
 	}
 }

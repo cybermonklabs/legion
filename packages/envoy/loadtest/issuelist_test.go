@@ -322,7 +322,10 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"changed-after", "changed_after={il_page_cursor}"},
 	{"keys", "{il_keys_100}"},
 	{"ref", "ref={il_leaf}"},
+	{"in-project", "project={il_big_project}"},
 	{"q", "q=Cursor"},
+	{"q-key", "q=P01-75580"},
+	{"q-none", "q=Zqxv"},
 	{"roots", "roots=true"},
 	{"open-asks", "open_asks=true"},
 	{"unread", "unread=true"},
@@ -330,20 +333,24 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"claim-unclaimed", "claim=unclaimed"},
 }
 
-var issueListV2BoardFilters = []string{"q", "roots", "open-asks", "unread", "claim-takeable", "claim-unclaimed"}
+var issueListV2BoardFilters = []string{"q", "q-key", "q-none", "roots", "open-asks", "unread", "claim-takeable", "claim-unclaimed"}
+
+// issueListV2OneRouteFilters are the filters only GET /api/v2/issues takes.
+var issueListV2OneRouteFilters = []string{"ref", "in-project"}
 
 var issueListV2ThreeReaderFilters = append([]string{"priority", "advances", "advances-own", "changed-after"}, issueListV2BoardFilters...)
 
 // TestTheV2TenfoldMixNamesEveryFormAtOneASecond holds routes-INFRA-7548-v2-tenfold.txt to
 // c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
-// with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
-// limit=250 and 1 a second, in identity encoding with no trees header, read as the reader who sees
-// every project but the private one (v2OutsideReader, a person's token) but for the pinned forms,
-// which read as the corpus's pinner (person:person-0); the changed_after, priority, advances,
-// advances with own and the board's forms (q, roots, open_asks, unread, claim=takeable and
-// claim=unclaimed) twice more as the every-project and restricted readers. Priority and
-// advances also run as the walk reader on both routes. Each aggregate form keeps one rate and
-// each cycled value keeps its own pager.
+// with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), ref= and
+// project= on GET /api/v2/issues alone, each at limit=250 and 1 a second, in identity encoding with
+// no trees header, read as the reader who sees every project but the private one
+// (v2OutsideReader, a person's token) but for the pinned forms, which read as the corpus's pinner
+// (person:person-0); the changed_after, priority, advances, advances with own and the board's
+// forms (q of a word, of a key no other key or title holds and of no match, roots, open_asks,
+// unread, claim=takeable and claim=unclaimed) twice more as the every-project and restricted
+// readers. Priority and advances also run as the walk reader on both routes. Each aggregate form
+// keeps one rate and each cycled value keeps its own pager.
 // Each form pages through its own answer, by offset= ({il_page_offset}, a pager from
 // offset 0) and the changed_after forms by their cursor ({il_page_cursor}, a pager from the
 // corpus's cursor); the mix holds nothing else, and every issue-list mix's checks hold it
@@ -369,7 +376,7 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 			reader = pinner
 		}
 		want["v2-"+f.name] = line{"/api/v2/issues?" + query, reader}
-		if f.name != "ref" {
+		if !slices.Contains(issueListV2OneRouteFilters, f.name) {
 			want["v2-project-"+f.name] = line{"/api/v2/projects/{il_big_project}/issues?" + query, reader}
 		}
 		if !slices.Contains(issueListV2ThreeReaderFilters, f.name) {
@@ -385,8 +392,8 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 		want["v2-"+v2WalkReader.mark+name] = line{"/api/v2/issues?" + query, v2WalkReader}
 		want["v2-project-"+v2WalkReader.mark+name] = line{"/api/v2/projects/{il_big_project}/issues?" + query, v2WalkReader}
 	}
-	if len(want) != 89 {
-		t.Fatalf("c-v2-tenfold names %d forms, want 45 token/pinned forms, 20 of each other reader and 4 walk-reader forms", len(want))
+	if len(want) != 102 {
+		t.Fatalf("c-v2-tenfold names %d forms, want 50 token/pinned forms, 24 of each other reader and 4 walk-reader forms", len(want))
 	}
 	corpus := testIssueListCorpus()
 	for _, rt := range mix.Routes {
@@ -431,8 +438,10 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 // project's route, {il_restricted_project}, as c-v2-tenfold's mix reads it, since the largest
 // project's answers it 404) and as the walk reader (v2WalkReader); each reader's forms named with
 // its mark after the route's prefix and priority-none, priority-all, priority-levels, priority-3 or
-// advances-none, each paging by offset from 0. Concrete values enumerated from the load mix
-// match these gate paths, which v2-explain reads once.
+// advances-none, each paging by offset from 0; and the Board's forms, q=Cursor, q of a key no
+// other key or title holds, a q no issue matches, roots, open_asks, unread and each claim, as the
+// three readers, named board-<filter> after the reader's mark. Concrete values enumerated from the
+// load mix match these gate paths, which v2-explain reads once.
 func TestTheV2PriorityGateMixNamesEachReaderOnBothRoutes(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2PriorityGateMixName)
 	type line struct {
@@ -448,6 +457,16 @@ func TestTheV2PriorityGateMixNamesEachReaderOnBothRoutes(t *testing.T) {
 			query += "&limit=250&offset={il_page_offset}"
 			want["v2-"+reader.mark+name] = line{"/api/v2/issues?" + query, reader}
 			want["v2-project-"+reader.mark+name] = line{"/api/v2/projects/" + project + "/issues?" + query, reader}
+		}
+	}
+	for reader, project := range map[v2Reader]string{
+		v2OutsideReader: "{il_big_project}", v2EveryProjectReader: "{il_big_project}", v2RestrictedReader: "{il_restricted_project}",
+	} {
+		for name, query := range map[string]string{"q": "q=Cursor", "q-key": "q=P01-75580", "q-none": "q=Zqxv",
+			"roots": "roots=true", "open-asks": "open_asks=true", "unread": "unread=true", "claim-takeable": "claim=takeable", "claim-unclaimed": "claim=unclaimed"} {
+			query += "&limit=250&offset={il_page_offset}"
+			want["v2-"+reader.mark+"board-"+name] = line{"/api/v2/issues?" + query, reader}
+			want["v2-project-"+reader.mark+"board-"+name] = line{"/api/v2/projects/" + project + "/issues?" + query, reader}
 		}
 	}
 	tenfold, err := loadRouteMix(issueListV2TenfoldMixName)
@@ -2236,8 +2255,8 @@ func TestTheV2FormsEnumerateConcreteValuesWithoutSchedulingThem(t *testing.T) {
 		total += form.Rate
 	}
 	concrete := concreteIssueListForms(forms)
-	if len(forms) != 89 || total != 89 || len(concrete) != 129 {
-		t.Fatalf("scheduled %d forms at %g/s and enumerated %d value paths, want 89 at 89/s and 129 paths", len(forms), total, len(concrete))
+	if len(forms) != 102 || total != 102 || len(concrete) != 142 {
+		t.Fatalf("scheduled %d forms at %g/s and enumerated %d value paths, want 102 at 102/s and 142 paths", len(forms), total, len(concrete))
 	}
 	paths := map[string]string{}
 	for _, f := range concrete {

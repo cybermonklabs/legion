@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -47,13 +48,16 @@ func loadBoardIssues(t *testing.T, issues map[string]storedIssueMeta, query func
 }
 
 // TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds q=, roots=, open_asks=, unread=,
-// claim=takeable and claim=unclaimed to the access rule on both /api/v2 issue-list routes, in both
-// sorts and beside ancestor=, over issuelistseed.AccessTree with the board's asks and read marks
-// (issuelistseed.WriteBoard) and one claiming session the listener lists: as PB's member and as the
+// claim=takeable, claim=unclaimed and roots=, claim=unclaimed and unread= together to the access
+// rule on both /api/v2 issue-list routes, in both sorts and beside ancestor=, over
+// issuelistseed.AccessTree with the board's asks and read marks (issuelistseed.WriteBoard), one
+// claiming session the listener lists and one issue a person claims: as PB's member and as the
 // outsider PB is hidden from, every page joined is exactly the oracle's issues of the projects the
 // reader may read, with the oracle's count as total. A row whose parent the reader may not read
 // reads as a root, so roots=true answers PA's issues under PB's for the outsider and not for the
-// member; the outsider's PB route answers 404 under each filter.
+// member; the outsider's PB route answers 404 under each filter. The member's marks read every
+// issue it marks, where the outsider's leave half of them unread, so unread=true answers each
+// reader by its own marks alone.
 func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -65,6 +69,11 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 	}
 	if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
 		t.Fatalf("write the board: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update user_issue_state m set last_read_seq = i.last_seq
+		from issues i where i.key = m.issue_key and m.login = $1 and m.last_read_seq < i.last_seq`, corpus.Member); err != nil {
+		t.Fatalf("read every issue %s marks: %v", corpus.Member, err)
 	}
 	query := func(text string, args ...any) [][]any {
 		t.Helper()
@@ -94,6 +103,11 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 		t.Fatal("AccessTree holds no issue a session claims, which claim=takeable's oracle needs")
 	}
 	roster.set(blocking)
+	if _, err := database.Pool.Exec(ctx, `
+		update issues set claimed_by = jsonb_build_object('kind', 'user', 'id', 'alice'), claimed_at = now()
+		where key = (select key from issues where project_key = $1 and claimed_by is null order by key limit 1)`, corpus.PublicProject); err != nil {
+		t.Fatalf("claim one of %s's issues as a person: %v", corpus.PublicProject, err)
+	}
 	stored := loadStoredIssues(t, database)
 	issues := loadBoardIssues(t, stored, query)
 
@@ -119,6 +133,9 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 		}},
 		{"claim=takeable", "claim=takeable", func(b boardIssue, _ string, _ func(storedIssueMeta) bool) bool {
 			return b.claimKind == nil || *b.claimKind == "session" && *b.claimID != blocking
+		}},
+		{"roots, claim=unclaimed and unread", "roots=true&claim=unclaimed&unread=true", func(b boardIssue, login string, sees func(storedIssueMeta) bool) bool {
+			return (b.Parent == nil || !sees(issues[*b.Parent].storedIssueMeta)) && b.claimKind == nil && b.lastSeq > b.readThrough[login]
 		}},
 	}
 	counts := map[string]map[string]int{}
@@ -196,4 +213,105 @@ func keysOnlyIn(a, b map[string]bool) []string {
 		out = append(out[:10], "...")
 	}
 	return out
+}
+
+// TestACreatedIssueHoldsItsCreatedEvent holds what unread=true's read through its reader's marks
+// rests on. An issue the reader has not marked is unread only when its last_seq is above 0, and
+// that read counts every unmarked issue as unread, so no issue may stay at last_seq 0. Each create
+// route appends issue.created in the create's own transaction, and the append sets last_seq to the
+// event's seq; no migration inserts an issue, and only the append writes last_seq.
+func TestACreatedIssueHoldsItsCreatedEvent(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "BOARD")
+	root := createProjectIssue(t, handler, "BOARD", "Created through /api/v1", "")
+	createAtCutIssue(t, handler, "BOARD", "A child created through /api/v1", map[string]any{"parent": root})
+	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{"project": "BOARD", "title": "Created through /api/v2"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v2/issues: status=%d body=%s", created.Code, created.Body.String())
+	}
+	rows, err := database.Pool.Query(t.Context(), `
+		select i.key, i.last_seq, coalesce((select max(e.seq) from events e where e.issue_key = i.key), 0)
+		from issues i where i.project_key = 'BOARD' order by i.key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := 0
+	for rows.Next() {
+		var key string
+		var lastSeq, newest int64
+		if err := rows.Scan(&key, &lastSeq, &newest); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		if lastSeq < 1 || lastSeq != newest {
+			t.Errorf("%s holds last_seq %d, its newest event's seq %d: want both at 1 or more and equal", key, lastSeq, newest)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 3 {
+		t.Fatalf("BOARD holds %d issues, want the 3 the test created", seen)
+	}
+}
+
+// TestTheQFilterAnswersWhatTheICUFoldAnswers holds q= on both /api/v2 issue-list routes to main's
+// text, strpos over lower(... collate "und-x-icu") of the key and of the title, which PostgreSQL
+// answers here as the oracle. Titles outside ASCII take ICU's fold, where the dotted capital I folds
+// to i and a combining dot, the Kelvin sign to k, the capital sharp s to ß and a final capital
+// sigma to the final small sigma, against ASCII and non-ASCII queries alike; %, _ and \ match
+// themselves.
+func TestTheQFilterAnswersWhatTheICUFoldAnswers(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "BOARD")
+	for _, title := range []string{"İstanbul ships", "ΟΔΟΣ plans", "Plain ascii plan", "Straße und Ünïcode", `50% under_score back\slash`, "\u212A scale", "Éclair", "GROẞE"} {
+		createProjectIssue(t, handler, "BOARD", title, "")
+	}
+	oracle := func(q string) map[string]bool {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `
+			select key from issues where project_key = 'BOARD'
+			  and (strpos(lower(key collate "und-x-icu"), lower($1 collate "und-x-icu")) > 0
+			    or strpos(lower(title collate "und-x-icu"), lower($1 collate "und-x-icu")) > 0)`, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		want := map[string]bool{}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			want[key] = true
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return want
+	}
+	for q, matches := range map[string]int{"i\u0307stanbul": 1, "istanbul": 0, "οδος": 1, "οδοσ": 0, "k": 2, "ß": 2, "é": 1} {
+		if got := len(oracle(q)); got != matches {
+			t.Fatalf("PostgreSQL's ICU fold matches q=%q in %d titles, want %d: the corpus no longer tells ICU's fold from an ASCII one", q, got, matches)
+		}
+	}
+	send := func(target string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	}
+	for _, q := range []string{"i\u0307stanbul", "istanbul", "i", "k", "K", "οδος", "οδοσ", "ΟΔΟΣ", "plain", "PLAIN", "a", "pl", "straße", "strasse", "ß", "ẞ", "é", "É", "ÜNÏ", "%", "_", `\`, "board-", "-2", "zq"} {
+		want := oracle(q)
+		for _, route := range []string{"/api/v2/issues?project=BOARD&", "/api/v2/projects/BOARD/issues?"} {
+			target := route + "q=" + url.QueryEscape(q)
+			items, total := fetchAllV2IssuePages(t, send, target, 2)
+			got := map[string]bool{}
+			for _, item := range items {
+				got[item.Key] = true
+			}
+			if total != len(want) || !maps.Equal(got, want) {
+				t.Errorf("%s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", target, len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
+			}
+		}
+	}
 }

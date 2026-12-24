@@ -172,7 +172,7 @@
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 89 requests a second (each form at 1 a second, the plain
+#                 load's step at the mix's 102 requests a second (each form at 1 a second, the plain
 #                 forms too, as the mix's header says), load's sessions, writes and 5-minute
 #                 warm-up, and a 30-minute window. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
@@ -181,8 +181,8 @@
 #                 reads with a person's token, the reader who sees every project but the seed's
 #                 private one (a token that lists no project, as every one the harness mints,
 #                 sees the public projects alone), but the pinned forms, as person-0, who owns
-#                 every project; the changed_after, priority, advances and
-#                 advances with own forms read twice more, as person-7, on the private project's
+#                 every project; the changed_after, priority, advances, advances with own and Board
+#                 forms read twice more, as person-7, on the private project's
 #                 list, who sees every project, and as person-10, whom the seed lists on one small
 #                 project alone. The priority and advances forms also read as person-11, who sees
 #                 the largest project alone. Priority values rotate [0,none,0,all,0,levels,0,3];
@@ -201,7 +201,8 @@
 #                 its end, the share of the heap pages of issues that are all-visible (relallvisible
 #                 over relpages of pg_class, each read just after an analyze (skip_locked) of
 #                 issues, asked again while an autovacuum holds the table) with its
-#                 autovacuum_count of pg_stat_user_tables and the tries its analyze took. Then
+#                 autovacuum_count of pg_stat_user_tables, the tries its analyze took and the scans,
+#                 entries read and heap fetches of issues_list_order (pg_stat_user_indexes). Then
 #                 loadgen accesslog -judge -v2-forms over the window with the step's summary.json
 #                 and samples.json and the three readings (-visibility; -expect-head on the head
 #                 side): for each /api/v2 route,
@@ -324,8 +325,8 @@
 #                 base runs' difference of it and one 8 KiB page (8,192 bytes), its line giving the
 #                 base values, which allowance it took and each head run's value (a head run that
 #                 lacks such an index fails (c) and is not judged on its size); (c) its
-#                 indexes of issues the base's and issues_list_order and issues_project_list_order
-#                 and no other, and each index of issues the base lacks reported at both snapshots
+#                 indexes of issues the base's and issues_list_order, issues_project_list_order
+#                 and issues_claimed and no other, and each index of issues the base lacks reported at both snapshots
 #                 and failed when its definition names a column the append writes (last_seq,
 #                 last_event_at, last_event_at_seq or updated_at); and (d) for each kind of the
 #                 kinds phase (append, create, status, rank), per write over the kind's range, as
@@ -1570,14 +1571,16 @@ explain_statement_timeout=60s
 
 
 explain_forms() {
-  local pages=$1 mixes=$2 dir=$out/explain how_pages="" version extensions
+  local pages=$1 mixes=$2 dir=$out/explain how_pages="" version extensions titles
   mkdir -p -- "$dir"
   logged explain-reset "$lt/stack.sh" reset "$out/explain-dispatch.log" || fail "stack.sh reset before the forms' EXPLAIN failed (explain-reset.log)"
 
 
   version=$(stack_psql dispatch -c 'select version()') || fail "the stack's database answers no select version()"
   extensions=$(stack_psql dispatch -c "select extname || ' ' || extversion from pg_extension order by extname") || fail "the stack's database lists no extensions"
-  printf 'version: %s\nextensions:\n  %s\n' "$version" "${extensions//$'\n'/$'\n  '}" >"$out/database.txt"
+  titles=$(stack_psql dispatch -c "select count(*) filter (where octet_length(title) <> char_length(title)) || ' of ' || count(*) from issues") ||
+    fail "the stack's database counts no titles of issues"
+  printf 'version: %s\nextensions:\n  %s\ntitles outside ASCII: %s\n' "$version" "${extensions//$'\n'/$'\n  '}" "$titles" >"$out/database.txt"
   upload "$out/database.txt"
 
   explain_pass "$dir" "$pages" "${@:3}"
@@ -2538,7 +2541,9 @@ v2_visibility_reading() {
     sleep "$v2_visibility_every_s"
   done
   stack_psql dispatch -c "select json_build_object('reading', '$reading', 'at', clock_timestamp(), 'relpages', c.relpages,
-      'relallvisible', c.relallvisible, 'autovacuum_count', s.autovacuum_count, 'tries', $try)
+      'relallvisible', c.relallvisible, 'autovacuum_count', s.autovacuum_count, 'tries', $try,
+      'list_order', (select json_build_object('idx_scan', x.idx_scan, 'idx_tup_read', x.idx_tup_read, 'idx_tup_fetch', x.idx_tup_fetch)
+        from pg_stat_user_indexes x where x.indexrelname = 'issues_list_order'))
     from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass" >>"$file"
 }
 
@@ -2727,11 +2732,13 @@ v2_start_state() {
 
 
 run_v2_tenfold() {
-  local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues
+  local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues non_ascii
   local -a judge
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
   db_issues=$(stack_psql dispatch_seed -c 'select count(*) from issues') || fail "could not count the issues of the seeded template dispatch_seed"
+  non_ascii=$(stack_psql dispatch_seed -c 'select count(*) from issues where octet_length(title) <> char_length(title)') ||
+    fail "could not count the titles outside ASCII in the seeded template dispatch_seed"
   corpus_issues=$(jq -er .issues "$out/issue-list-corpus.json") || fail "issue-list-corpus.json names no count of issues"
   mkdir -p -- "$out/visibility"
   : >"$out/visibility/window.jsonl"
@@ -2758,8 +2765,8 @@ run_v2_tenfold() {
   totals_failed=$(jq '[.[] | select(.pass | not)] | length' "$out/totals.json") || fail "could not read the totals' verdicts (totals.json)"
   {
     report_head c-v2-tenfold " ($from to $to)"
-    printf 'The database: the seeded template every reset clones holds %s issues (select count(*) from issues), the corpus'"'"'s %s (issue-list-corpus.json) and %s of the stack'"'"'s own seed.\n\n' \
-      "$db_issues" "$corpus_issues" "$((db_issues - corpus_issues))"
+    printf 'The database: the seeded template every reset clones holds %s issues (select count(*) from issues), the corpus'"'"'s %s (issue-list-corpus.json) and %s of the stack'"'"'s own seed; %s of its titles (%s%%) hold a character outside ASCII.\n\n' \
+      "$db_issues" "$corpus_issues" "$((db_issues - corpus_issues))" "$non_ascii" "$(awk -v n="$non_ascii" -v d="$db_issues" 'BEGIN { printf "%.2f", 100 * n / d }')"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
     # shellcheck disable=SC2016 # jq's string interpolation and Markdown's code spans
@@ -2775,11 +2782,11 @@ run_v2_tenfold() {
   jq -n --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" --arg harness "$head_commit" --arg base "$base_commit" \
     --arg postgres "$pg" --arg locale "$pg_locale" --arg mix "$(basename -- "$mix")" --arg from "$from" --arg to "$to" --arg command "loadgen accesslog ${judge[*]}" \
     --arg judged "$judged" --arg how "$v2_totals_how" --rawfile report "$out/report.log" --slurpfile corpus "$out/issue-list-corpus.json" \
-    --argjson database_issues "$db_issues" \
+    --argjson database_issues "$db_issues" --argjson database_non_ascii_titles "$non_ascii" \
     --slurpfile totals "$out/totals.json" --slurpfile visibility "$out/visibility/readings.jsonl" --slurpfile start "$out/start-state.json" "$v2_judge_rows_def"'
     {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, locale: $locale, mix: $mix,
      corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, private_project}),
-     database_issues: $database_issues,
+     database_issues: $database_issues, database_non_ascii_titles: $database_non_ascii_titles,
      window: {from: $from, to: $to}, start_state: $start[0], visibility: $visibility,
      judge: {command: $command, verdict: $judged, rows: ($report | judge_rows),
        value_paging_report: ($report | split("\n") | map(select(startswith("| v2-") or startswith("### Value paging") or startswith("### Last five minutes: value paging"))))},
@@ -2818,7 +2825,7 @@ heap_only_lsn='
 heap_only_append_columns="last_seq last_event_at last_event_at_seq updated_at"
 
 
-heap_only_added_indexes="issues_list_order issues_project_list_order"
+heap_only_added_indexes="issues_list_order issues_project_list_order issues_claimed"
 
 
 

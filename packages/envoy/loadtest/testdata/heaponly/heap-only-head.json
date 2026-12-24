@@ -155,10 +155,14 @@
       44859392
     ],
     "indexes_bytes": [
-      6012928,
-      6750208
+      6029312,
+      6766592
     ],
     "indexes": {
+      "issues_claimed": [
+        16384,
+        16384
+      ],
       "issues_list_order": [
         1982464,
         2359296
@@ -185,6 +189,7 @@
       ]
     },
     "index_definitions": {
+      "issues_claimed": "CREATE INDEX issues_claimed ON public.issues USING btree (key) WHERE (claimed_by IS NOT NULL)",
       "issues_list_order": "CREATE INDEX issues_list_order ON public.issues USING btree ((CASE status WHEN 'in_progress'::text THEN 0 WHEN 'todo'::text THEN 1 WHEN 'backlog'::text THEN 2 WHEN 'done'::text THEN 3 ELSE 4 END), rank, created_at, key)",
       "issues_parent_key": "CREATE INDEX issues_parent_key ON public.issues USING btree (parent_key)",
       "issues_pkey": "CREATE UNIQUE INDEX issues_pkey ON public.issues USING btree (key)",

@@ -669,7 +669,9 @@ func (l *layout) writeBoard(ctx context.Context, tx pgx.Tx) error {
 // an open ask on each issue whose number is 7 in 85, about ten times the 194 open asks production
 // held on 2026-12-24 (GET /api/v1/projects), and for each of BoardReaders a read mark on each issue
 // whose number is 3 in 20, at its last_seq where the number is 3 in 40 and one below it otherwise.
-// It writes in one transaction and answers corpus with their counts.
+// An issue with no event (AccessTree's Eventless, at last_seq 0, a state no create leaves) gets
+// each reader's mark at 0, so unread=true answers it alike whether it reads the reader's marks or
+// the issues. It writes in one transaction and answers corpus with their counts.
 func WriteBoard(ctx context.Context, db DB, corpus Corpus) (Corpus, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -698,9 +700,9 @@ func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int,
 	}
 	marked, err := tx.Exec(ctx, `
 		insert into user_issue_state (login, issue_key, last_read_seq)
-		select r.login, i.key, case when i.number % 40 = 3 then i.last_seq else i.last_seq - 1 end
+		select r.login, i.key, case when i.last_seq = 0 then 0 when i.number % 40 = 3 then i.last_seq else i.last_seq - 1 end
 		from issues i cross join unnest($2::text[]) r (login)
-		where i.project_key = any($1::text[]) and i.number % 20 = 3
+		where i.project_key = any($1::text[]) and (i.number % 20 = 3 or i.last_seq = 0)
 		on conflict (login, issue_key) do update set last_read_seq = excluded.last_read_seq`, keys, logins)
 	if err != nil {
 		return 0, 0, err

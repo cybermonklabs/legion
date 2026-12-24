@@ -21,7 +21,7 @@ const (
 
 const (
 	termHOT          = "the HOT share of issues updates"
-	termIndexes      = "the indexes of issues: those of the base and issues_list_order and issues_project_list_order, and no other"
+	termIndexes      = "the indexes of issues: those of the base and issues_list_order and issues_project_list_order and issues_claimed, and no other"
 	termLastEventFmt = "the inserts plus updates of issue_last_event in the %s range, at most the inserts of events"
 )
 
@@ -278,9 +278,9 @@ func judgeHeapOnly(t *testing.T, runs []heapOnlyRun) heapOnlyVerdict {
 // negative control names, each in one head run beside the committed runs, which pass: one more
 // update of issues per write, heap-only, fails term (d)(1) of that kind alone, for each kind; one
 // more update of issues that is not heap-only per create fails (d)(2); two writes of
-// issue_last_event per event fail (d)(3); and a third added index of issues fails (c), as does a
-// head without one of the two indexes of the list order, and a head without an index of the base,
-// whose size term (b) then does not judge in that head.
+// issue_last_event per event fail (d)(3); and a fourth added index of issues fails (c), as does a
+// head without one of the three added indexes, and a head without an index of the base, whose size
+// term (b) then does not judge in that head.
 func TestTheHeapOnlyJudgeFailsEachTermOnItsFixtureCase(t *testing.T) {
 	type fixtureCase struct {
 		name   string
@@ -302,7 +302,7 @@ func TestTheHeapOnlyJudgeFailsEachTermOnItsFixtureCase(t *testing.T) {
 		fixtureCase{"two writes of issue_last_event per event fail (3)", func(t *testing.T, runs []heapOnlyRun) {
 			runs[2].addRows(t, "append", "issue_last_event", "updates", 200)
 		}, termLastEvent("append"), termChanged("append")},
-		fixtureCase{"a third added index of issues fails (c)", func(t *testing.T, runs []heapOnlyRun) {
+		fixtureCase{"a fourth added index of issues fails (c)", func(t *testing.T, runs []heapOnlyRun) {
 			runs[2].addIndex(t, "issues_title", "CREATE INDEX issues_title ON public.issues USING btree (title)")
 		}, termIndexes, "the index issues_title of issues, which the base lacks"},
 		fixtureCase{"a head without issues_project_list_order fails (c)", func(t *testing.T, runs []heapOnlyRun) {

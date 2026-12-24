@@ -283,6 +283,10 @@ with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-ref' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r) and i.key = :'leaf';
 
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-in-project' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r);
+
 -- GET /api/v2/projects/{key}/issues on the largest project, as that reader
 
 with readable as (select p.key from projects p where p.visibility = 'public')
@@ -1206,6 +1210,16 @@ where i.project_key in (select r.key from readable r)
 	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
 
 with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-q-key' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-q-none' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-roots' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r)
 	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
@@ -1234,6 +1248,16 @@ with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-project-q' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
 	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-q-key' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-q-none' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
 
 with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-project-roots' as form, count(*) as total from issues i
@@ -1265,6 +1289,12 @@ where i.project_key = :'big_project' and i.project_key in (select r.key from rea
 select 'v2-listed-q' as form, count(*) as total from issues i
 where (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
 
+select 'v2-listed-q-key' as form, count(*) as total from issues i
+where (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+select 'v2-listed-q-none' as form, count(*) as total from issues i
+where (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
+
 select 'v2-listed-roots' as form, count(*) as total from issues i
 where i.parent_key is null;
 
@@ -1283,6 +1313,14 @@ where i.claimed_by is null;
 select 'v2-project-listed-q' as form, count(*) as total from issues i
 where i.project_key = :'big_project'
 	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+select 'v2-project-listed-q-key' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+select 'v2-project-listed-q-none' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
 
 select 'v2-project-listed-roots' as form, count(*) as total from issues i
 where i.project_key = :'big_project'
@@ -1314,6 +1352,24 @@ with readable as (
 select 'v2-restricted-q' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r)
 	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-q-key' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-q-none' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
 
 with readable as (
 	select p.key from projects p
@@ -1368,6 +1424,24 @@ with readable as (
 select 'v2-project-restricted-q' as form, count(*) as total from issues i
 where i.project_key = (select r.key from readable r)
 	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-q-key' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (position('p01-75580' in lower(i.title)) > 0 or position('p01-75580' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-q-none' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (position('zqxv' in lower(i.title)) > 0 or position('zqxv' in lower(i.key)) > 0);
 
 with readable as (
 	select p.key from projects p

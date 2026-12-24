@@ -1,4 +1,4 @@
-# Each row is one scheduled form at 1 request/s; --requests 89 drives all rows at that rate.
+# Each row is one scheduled form at 1 request/s; --requests 102 drives all rows at that rate.
 # Value sets share their form's slots, never add scheduled load, and retain independent pagers.
 # cycle-priority repeats [0,none,0,all,0,levels,0,3]; cycle-advances repeats [id,none].
 # Original values page in order. Added values stride over at most 33 offsets per pass, including
@@ -27,6 +27,7 @@
 1 v2-changed-after token GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
 1 v2-keys token GET /api/v2/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
 1 v2-ref token GET /api/v2/issues?ref={il_leaf}&limit=250&offset={il_page_offset} identity
+1 v2-in-project token GET /api/v2/issues?project={il_big_project}&limit=250&offset={il_page_offset} identity
 
 1 v2-project-plain token GET /api/v2/projects/{il_big_project}/issues?limit=250&offset={il_page_offset} identity
 1 v2-project-status token GET /api/v2/projects/{il_big_project}/issues?status=in_progress&limit=250&offset={il_page_offset} identity
@@ -71,12 +72,16 @@
 # The board's filters (q, roots, open_asks, unread, claim=takeable and claim=unclaimed) as each of the three readers on both routes.
 
 1 v2-q token GET /api/v2/issues?q=Cursor&limit=250&offset={il_page_offset} identity
+1 v2-q-key token GET /api/v2/issues?q=P01-75580&limit=250&offset={il_page_offset} identity
+1 v2-q-none token GET /api/v2/issues?q=Zqxv&limit=250&offset={il_page_offset} identity
 1 v2-roots token GET /api/v2/issues?roots=true&limit=250&offset={il_page_offset} identity
 1 v2-open-asks token GET /api/v2/issues?open_asks=true&limit=250&offset={il_page_offset} identity
 1 v2-unread token GET /api/v2/issues?unread=true&limit=250&offset={il_page_offset} identity
 1 v2-claim-takeable token GET /api/v2/issues?claim=takeable&limit=250&offset={il_page_offset} identity
 1 v2-claim-unclaimed token GET /api/v2/issues?claim=unclaimed&limit=250&offset={il_page_offset} identity
 1 v2-project-q token GET /api/v2/projects/{il_big_project}/issues?q=Cursor&limit=250&offset={il_page_offset} identity
+1 v2-project-q-key token GET /api/v2/projects/{il_big_project}/issues?q=P01-75580&limit=250&offset={il_page_offset} identity
+1 v2-project-q-none token GET /api/v2/projects/{il_big_project}/issues?q=Zqxv&limit=250&offset={il_page_offset} identity
 1 v2-project-roots token GET /api/v2/projects/{il_big_project}/issues?roots=true&limit=250&offset={il_page_offset} identity
 1 v2-project-open-asks token GET /api/v2/projects/{il_big_project}/issues?open_asks=true&limit=250&offset={il_page_offset} identity
 1 v2-project-unread token GET /api/v2/projects/{il_big_project}/issues?unread=true&limit=250&offset={il_page_offset} identity
@@ -84,12 +89,16 @@
 1 v2-project-claim-unclaimed token GET /api/v2/projects/{il_big_project}/issues?claim=unclaimed&limit=250&offset={il_page_offset} identity
 
 1 v2-listed-q person:person-7 GET /api/v2/issues?q=Cursor&limit=250&offset={il_page_offset} identity
+1 v2-listed-q-key person:person-7 GET /api/v2/issues?q=P01-75580&limit=250&offset={il_page_offset} identity
+1 v2-listed-q-none person:person-7 GET /api/v2/issues?q=Zqxv&limit=250&offset={il_page_offset} identity
 1 v2-listed-roots person:person-7 GET /api/v2/issues?roots=true&limit=250&offset={il_page_offset} identity
 1 v2-listed-open-asks person:person-7 GET /api/v2/issues?open_asks=true&limit=250&offset={il_page_offset} identity
 1 v2-listed-unread person:person-7 GET /api/v2/issues?unread=true&limit=250&offset={il_page_offset} identity
 1 v2-listed-claim-takeable person:person-7 GET /api/v2/issues?claim=takeable&limit=250&offset={il_page_offset} identity
 1 v2-listed-claim-unclaimed person:person-7 GET /api/v2/issues?claim=unclaimed&limit=250&offset={il_page_offset} identity
 1 v2-project-listed-q person:person-7 GET /api/v2/projects/{il_big_project}/issues?q=Cursor&limit=250&offset={il_page_offset} identity
+1 v2-project-listed-q-key person:person-7 GET /api/v2/projects/{il_big_project}/issues?q=P01-75580&limit=250&offset={il_page_offset} identity
+1 v2-project-listed-q-none person:person-7 GET /api/v2/projects/{il_big_project}/issues?q=Zqxv&limit=250&offset={il_page_offset} identity
 1 v2-project-listed-roots person:person-7 GET /api/v2/projects/{il_big_project}/issues?roots=true&limit=250&offset={il_page_offset} identity
 1 v2-project-listed-open-asks person:person-7 GET /api/v2/projects/{il_big_project}/issues?open_asks=true&limit=250&offset={il_page_offset} identity
 1 v2-project-listed-unread person:person-7 GET /api/v2/projects/{il_big_project}/issues?unread=true&limit=250&offset={il_page_offset} identity
@@ -97,12 +106,16 @@
 1 v2-project-listed-claim-unclaimed person:person-7 GET /api/v2/projects/{il_big_project}/issues?claim=unclaimed&limit=250&offset={il_page_offset} identity
 
 1 v2-restricted-q person:person-10 GET /api/v2/issues?q=Cursor&limit=250&offset={il_page_offset} identity
+1 v2-restricted-q-key person:person-10 GET /api/v2/issues?q=P01-75580&limit=250&offset={il_page_offset} identity
+1 v2-restricted-q-none person:person-10 GET /api/v2/issues?q=Zqxv&limit=250&offset={il_page_offset} identity
 1 v2-restricted-roots person:person-10 GET /api/v2/issues?roots=true&limit=250&offset={il_page_offset} identity
 1 v2-restricted-open-asks person:person-10 GET /api/v2/issues?open_asks=true&limit=250&offset={il_page_offset} identity
 1 v2-restricted-unread person:person-10 GET /api/v2/issues?unread=true&limit=250&offset={il_page_offset} identity
 1 v2-restricted-claim-takeable person:person-10 GET /api/v2/issues?claim=takeable&limit=250&offset={il_page_offset} identity
 1 v2-restricted-claim-unclaimed person:person-10 GET /api/v2/issues?claim=unclaimed&limit=250&offset={il_page_offset} identity
 1 v2-project-restricted-q person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?q=Cursor&limit=250&offset={il_page_offset} identity
+1 v2-project-restricted-q-key person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?q=P01-75580&limit=250&offset={il_page_offset} identity
+1 v2-project-restricted-q-none person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?q=Zqxv&limit=250&offset={il_page_offset} identity
 1 v2-project-restricted-roots person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?roots=true&limit=250&offset={il_page_offset} identity
 1 v2-project-restricted-open-asks person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?open_asks=true&limit=250&offset={il_page_offset} identity
 1 v2-project-restricted-unread person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?unread=true&limit=250&offset={il_page_offset} identity

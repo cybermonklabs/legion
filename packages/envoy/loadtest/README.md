@@ -2059,12 +2059,12 @@ set again.
 
 `routes-INFRA-7548-v2-tenfold.txt` is R7's mix of the `/api/v2` list at ten times the data,
 over the corpus `seed-issue-lists -profile tenfold` writes:
-each form c-v2-tenfold names, one line a form at 1 a second, `--requests 89` in all.
+each form c-v2-tenfold names, one line a form at 1 a second, `--requests 102` in all.
 `GET /api/v2/issues` and `GET /api/v2/projects/{il_big_project}/issues` are each read with no filter
 and with each of `status`, `parent`, `label`, `priority`, `advances` with and without `own`, `open`,
 `moved`, `pinned` (as `person:person-0`), `route_status`, the `updated` and `closed` windows,
-`ancestor`, `changed_after` and `key`, and `GET /api/v2/issues` with `ref` too,
-which the project's route does not take.
+`ancestor`, `changed_after` and `key`, and `GET /api/v2/issues` with `ref` and `project`
+(`project={il_big_project}`, `v2-in-project`) too, which the project's route does not take.
 Each form uses `limit=250`, `identity`, and a person's own token.
 The seed makes one project private (The issue list's corpus, above), and a personal token that lists no project, as every token the harness mints, sees the public projects alone,
 so each of those forms reads as the reader who sees every project but the private one;
@@ -2080,7 +2080,7 @@ since the project's route answers `404 PROJECT_NOT_FOUND` to a reader who may no
 The `priority` and `advances` forms also run as the walk reader, `person:person-11`,
 whom the seed lists on the largest project alone.
 `issuelist.go`'s `v2Reader` names each reader in one place.
-The Board's filters, `q=Cursor`, `roots=true`, `open_asks=true`, `unread=true`, `claim=takeable` and `claim=unclaimed`,
+The Board's filters, `q=Cursor`, which about a fifth of the seed's titles hold, `q` of a key that no other key or title holds (`q=P01-75580`, the largest project's last), a `q` no issue matches (`q=Zqxv`), `roots=true`, `open_asks=true`, `unread=true`, `claim=takeable` and `claim=unclaimed`,
 run on both routes as each of the three readers: the token reader and `person:person-7` on the largest project's route,
 and `person:person-10` on its own project's route (`v2-q`, `v2-listed-q`, `v2-project-restricted-q` and the rest).
 The `claim=takeable` forms' totals are read with the `route_status` forms, between the two reads of the listener's roster.
@@ -4642,7 +4642,11 @@ mode, which the script's header describes in full:
   with every priority level (`priority=0`, `1`, `2`, `3` and `none`), with the four levels without `none`
   (`priority=0`, `1`, `2` and `3`), with `priority=3` and with `advances=none`,
   as the v2 mix's three readers (`person-10` on its own project's route) and as the walk reader,
-  whom the seeded template must hold as the corpus names it (`walk-reader.txt`);
+  whom the seeded template must hold as the corpus names it (`walk-reader.txt`),
+  and each with the Board's filters, `q=Cursor`, `q` of a key that no other key or title holds (`P01-75580`),
+  a `q` no issue matches (`Zqxv`), `roots=true`, `open_asks=true`,
+  `unread=true`, `claim=takeable` and `claim=unclaimed`, as the v2 mix's three readers,
+  under names of their own (`v2-board-q`, `v2-project-restricted-board-unread` and the rest);
   a form both mixes name is the same line in each and is read once.
   Then `load`'s `EXPLAIN` of the forms of both mixes, each form at its first page and at its last:
   the last page is a form of its own, `<form>-last`, with its own User-Agent,
@@ -4695,7 +4699,7 @@ mode, which the script's header describes in full:
   at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
   `v2-explain`'s setup and seed with `routes-INFRA-7548-v2-tenfold.txt` over `Tenfold`'s corpus, no `EXPLAIN`,
   and `load`'s step, its sessions, writes and 5-minute warm-up, and a 30-minute window,
-  the mix at its 89 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
+  the mix at its 102 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
   each form paging through its own value set's whole answer at `limit=250` in order,
   by offset and the `changed_after` forms by `changed_through` (The INFRA-7548 mix, above),
   every form with a person's token, as the reader who sees every project but the private one,
@@ -4846,7 +4850,7 @@ mode, which the script's header describes in full:
   at most the larger base value plus the larger of the two base runs' difference of it and one 8 KiB page (8,192 bytes),
   its line giving the base values, which allowance it took and each head run's value
   (a head run that lacks such an index fails (c), and (b) does not judge that index in it);
-  (c) its indexes of `issues` the base's and `issues_list_order` and `issues_project_list_order`, which R7's page needs, and no other,
+  (c) its indexes of `issues` the base's and `issues_list_order`, `issues_project_list_order` and `issues_claimed`, which R7's pages need, and no other,
   and each index of `issues` that the base lacks reported at both snapshots, not judged on its size,
   and failed when its definition names a column the append writes
   (`last_seq`, `last_event_at`, `last_event_at_seq` or `updated_at`, which `QueueAppendWithLogins` in `internal/dispatch/events/broker.go` writes);

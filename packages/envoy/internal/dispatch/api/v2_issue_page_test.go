@@ -198,6 +198,8 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 		},
 		{name: "q", values: url.Values{"q": {"Cursor"}}, board: true,
 			count: issues + ` and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0)`},
+		v2PageQForm("q of a key's fragment", "P01-1"),
+		v2PageQForm("q that no issue matches", "Zqxv"),
 		{
 			name: "roots", values: url.Values{"roots": {"true"}}, readable: true, board: true,
 			count: issues + ` and (i.parent_key is null or not exists (
@@ -219,6 +221,15 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			count:          issues + ` and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and i.claimed_by->>'id' <> $2))`,
 			countArguments: []any{v2PageLiveSession},
 		},
+	}
+}
+
+func v2PageQForm(name, q string) v2PageForm {
+	return v2PageForm{
+		name: name, values: url.Values{"q": {q}}, board: true,
+		count: `select count(*) from issues i where i.project_key = any($1::text[])
+			and (position(lower($2) in lower(i.title)) > 0 or position(lower($2) in lower(i.key)) > 0)`,
+		countArguments: []any{q},
 	}
 }
 

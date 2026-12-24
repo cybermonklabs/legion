@@ -159,6 +159,7 @@ type v2IssueListTextKey struct {
 	examined     bool
 	count        bool
 	index        bool
+	board        bool
 	stored       bool
 	drops        bool
 	counted      bool
@@ -179,6 +180,9 @@ func (k v2IssueListTextKey) name() string {
 	}
 	if k.index {
 		name += "_index"
+	}
+	if k.board {
+		name += "_board"
 	}
 	if k.stored {
 		name += "_stored"
@@ -365,10 +369,16 @@ const issueBoardFiltersV2Parameters = 6
 
 const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1 + issueBoardFiltersV2Parameters
 
+func issueFoldedV2(column string) string {
+	return `(case when octet_length(` + column + `) = char_length(` + column + `)
+		    then lower(` + column + ` collate "C") collate "default"
+		    else lower(` + column + ` collate "und-x-icu") collate "default" end)`
+}
+
 var issueBoardFilterArmsV2 = `
 		  and ($20::text = ''
-		    or strpos(lower(i.key collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0
-		    or strpos(lower(i.title collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0)
+		    or strpos(` + issueFoldedV2("i.key") + `, (select lower($20 collate "und-x-icu"))) > 0
+		    or strpos(` + issueFoldedV2("i.title") + `, (select lower($20 collate "und-x-icu"))) > 0)
 		  and (not $21::boolean or (i.closed_at is null and exists (
 		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
 		  )))
@@ -376,10 +386,7 @@ var issueBoardFilterArmsV2 = `
 		    select mark.last_read_seq from user_issue_state mark
 		    where mark.issue_key = i.key and mark.login = $22
 		  ), 0))
-		  and (not $23::boolean or i.parent_key is null or (` + v2ReaderCuts + ` and not exists (
-		    select 1 from issues board_parent
-		    where board_parent.key = i.parent_key and ` + issueSeenV2("$19")("board_parent") + `
-		  )))
+		  and ` + issueBoardRootsArmV2("$23", "$19") + `
 		  and ($24::text[] is null or i.claimed_by is null
 		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
 		  and (not $25::boolean or i.claimed_by is null)`
@@ -529,22 +536,53 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 	if k.filters.ProjectScan {
 		project = issuePlainOneProjectFilterV2
 	}
+	board, limit := "", 4
+	if k.board {
+		board, limit = issueBoardIndexArmsV2, 8
+	}
 	read := func(columns string) string {
 		return `select ` + columns + `
 	from issues i
 	where ` + project + `
 	  and ` + issueListStatusFilter + `
-	  and ` + access.ProjectClause("i.project_key", "$3")
+	  and ` + access.ProjectClause("i.project_key", "$3") + board
 	}
 	if k.count {
 		return read(`count(*)`) + `
 `
 	}
 	return read(`i.key`) + `
-	order by ` + k.order.terms() + `
-	limit $4 offset $5
-`
+	order by ` + k.order.terms() + fmt.Sprintf(`
+	limit $%d offset $%d
+`, limit, limit+1)
 }
+
+func issueBoardRootsArmV2(roots, viewer string) string {
+	return `(not ` + roots + `::boolean or i.parent_key is null or (not (` + access.EveryProjectClause(viewer) + `) and not exists (
+		    select 1 from issues board_parent
+		    where board_parent.key = i.parent_key and ` + issueSeenV2(viewer)("board_parent") + `
+		  )))`
+}
+
+// issueBoardIndexArmsV2 answers roots=, claim= and unread=true as issueBoardFilterArmsV2 does,
+// reading from the issue's own row only columns issues_list_order holds. claim= and unread=true
+// leave out a set read beside the walk: the claimed issues the filter refuses, through
+// issues_claimed, and the issues the reader's marks say are read. An issue with no mark is unread
+// as the plain text has it only while its last_seq is above 0, which every create's
+// issue.created event leaves it (TestACreatedIssueHoldsItsCreatedEvent).
+var issueBoardIndexArmsV2 = `
+	  and ` + issueBoardRootsArmV2("$4", "$3") + `
+	  and ($5::text[] is null or i.key not in (
+	    select claimed.key from issues claimed
+	    where claimed.claimed_by is not null
+	      and (claimed.claimed_by->>'kind' = 'session' and not (claimed.claimed_by->>'id' = any($5::text[]))) is not true
+	  ))
+	  and (not $6::boolean or i.key not in (select claimed.key from issues claimed where claimed.claimed_by is not null))
+	  and ($7::text is null or i.key not in (
+	    select read_mark.issue_key from user_issue_state read_mark
+	    where read_mark.login = $7
+	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
+	  ))`
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
@@ -553,7 +591,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		for _, key := range []v2IssueListTextKey{
 			{}, {count: true}, {routes: true},
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
-			{index: true}, {index: true, count: true},
+			{index: true}, {index: true, count: true}, {index: true, board: true}, {index: true, board: true, count: true},
 			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
 			{stored: true, drops: true}, {stored: true, drops: true, count: true}, {stored: true, drops: true, counted: true},
 			{counted: true},
@@ -563,6 +601,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				key.order = order
 				switch {
 				case (key.count || key.counted) && order != v2OrderStatus:
+				case key.board && order.rank():
 				case order.rank() && !key.pinned && !key.count && !key.routes:
 					add(key)
 					if !plain.ProjectScan {
@@ -1475,6 +1514,7 @@ type v2PlainRead struct {
 	statuses    []string
 	viewer      []byte
 	login       string
+	board       []any
 	moved       bool
 	routeStatus string
 	page        pageQuery
@@ -1499,7 +1539,7 @@ func (read v2PlainRead) text(count, routes bool) (string, error) {
 func (read v2PlainRead) arguments(page bool) []any {
 	var arguments []any
 	if read.texts.index {
-		arguments = []any{read.projects, read.statuses, read.viewer}
+		arguments = append([]any{read.projects, read.statuses, read.viewer}, read.board...)
 	} else {
 		arguments = slices.Grow(slices.Clone(read.common), 4)
 		if read.texts.pinned {

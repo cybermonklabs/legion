@@ -191,7 +191,14 @@ var (
 		fetch body byte plan statement census migration column walk chain parent child claim route session holder
 		roster listener webhook delivery outbox notice thread comment document version search vector queue worker
 		lease lock retry backoff in on for each when its`)
+	// nonASCIIWords are the commonest characters outside ASCII in production's titles.
+	nonASCIIWords = []string{"γ", "∗", "…", "’", "§"}
 )
+
+// nonASCIIEvery puts one of nonASCIIWords in one title of this many in Tenfold's corpus, above
+// production's share of titles that hold a character outside ASCII (843 of 28,591 on 2026-12-24),
+// so that q= folds those titles under ICU as it would there.
+const nonASCIIEvery = 25
 
 const (
 	drawTitle uint64 = iota + 1
@@ -205,6 +212,7 @@ const (
 	drawMoments
 	drawComponents
 	drawLinks
+	drawNonASCII
 )
 
 func (i *issue) draw(field uint64) uint64 { return mix(i.hash + field*0x9e3779b97f4a7c15) }
@@ -441,7 +449,7 @@ func (b *builder) finish(priorities []priority) (*layout, []int) {
 
 func (l *layout) fill(node *issue) {
 	projectKey := l.projects[node.project].key
-	node.title = title(node)
+	node.title = title(node, false)
 	node.rank = rank(node.number)
 	if pick := node.draw(drawLabels) % 100; pick < 34 {
 		count := 1
@@ -527,11 +535,14 @@ const componentsPerProject = 6
 
 func componentID(n int) string { return "component-" + strconv.Itoa(n+1) }
 
-func title(node *issue) string {
+func title(node *issue, nonASCII bool) string {
 	pick := node.draw(drawTitle)
 	limit := 112 + int(pick%29)
 	var text strings.Builder
 	text.WriteString(titleVerbs[pick>>8%uint64(len(titleVerbs))])
+	if nonASCII {
+		text.WriteString(" " + nonASCIIWords[pick>>16%uint64(len(nonASCIIWords))])
+	}
 	for k := uint64(0); ; k++ {
 		word := titleWords[mix(pick+k)%uint64(len(titleWords))]
 		if text.Len()+1+len(word) > limit {
@@ -789,6 +800,11 @@ func tenfoldLayout() *layout {
 	l.corpus.Profile = Tenfold.String()
 	l.corpus.LargestProjectReader = LargestProjectReader
 	l.board = true
+	for k := range l.issues {
+		if node := &l.issues[k]; node.draw(drawNonASCII)%nonASCIIEvery == 0 {
+			node.title = title(node, true)
+		}
+	}
 	l.nameTrees(roles, largest)
 	return l
 }
