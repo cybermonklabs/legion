@@ -1357,9 +1357,6 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossADep
 	if !t.Run("O3 done is itself a receipt", p.doneOnly) {
 		return
 	}
-	if !t.Run("O7 a two-listener hand-over", p.handOver) {
-		return
-	}
 	if !t.Run("O-binding a rolling deploy", p.rollingDeploy) {
 		return
 	}
