@@ -1198,11 +1198,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	var transport http.RoundTripper
 	boot := rigWrite{write: "boot: the trade and the whoami check of the daemon's own token", client: "the daemon's client", ok: true, outcome: "ok"}
 	boot.records = r.during(func() { client, transport = r.daemonClient(subject) })
-	onP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return client.PostMessage(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
+	onP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return client.PostComment(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
 	})
-	onQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return client.PostMessage(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
+	onQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return client.PostComment(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
 	})
 	var shownQ, writtenOnQ dispatch.Issue
 	readOfQ := r.daemonCall("IssueRow on "+r.qIssue, true, func() error {
@@ -1250,8 +1250,8 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		eventsOfQ, err = client.EventsAfter(ctx, r.qIssue, 0)
 		return err
 	})
-	outside := r.daemonCall("PostMessage on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
-		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
+	outside := r.daemonCall("PostComment on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
+		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostComment(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
 	})
 	role := r.registeredRole("k2")
 	on := r.environment(role, "")
@@ -1259,11 +1259,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 
 	shared := r.file("dispatch-shared-token", r.dispatch.token)
 	bearer := r.sharedDaemonClient(shared)
-	offP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
+	offP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return bearer.PostComment(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
 	})
-	offQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
+	offQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return bearer.PostComment(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
 	})
 	off := r.environment(role, shared)
 	whoamiOff := r.command(role, off, "whoami")
@@ -1392,7 +1392,7 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 		{"the dispatch command's client", comment("cli")},
 		{"the pi-envoy plugin's client", comment("plugin")},
 		{"the daemon's client", func() (bool, string, error) {
-			err := daemonClient.PostMessage(ctx, r.pIssue, "An issue message of the daemon's, made as long after its start as the rig asked.", "")
+			err := daemonClient.PostComment(ctx, r.pIssue, "A comment of the daemon's, made as long after its start as the rig asked.", "")
 			if err != nil {
 				return false, "failed: " + err.Error(), err
 			}
@@ -1669,7 +1669,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
-	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.", "") })
+	call("PostComment", false, func() error { return client.PostComment(ctx, issueKey, "The daemon's notice on its own issue.", "") })
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
@@ -1811,7 +1811,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return nil
 	})
-	call("MessageBodiesSince", true, func() error { _, err := client.MessageBodiesSince(ctx, issueKey, since); return err })
+	call("NoticeBodiesSince", true, func() error { _, err := client.NoticeBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })

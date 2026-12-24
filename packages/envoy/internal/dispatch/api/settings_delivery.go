@@ -3,13 +3,17 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
@@ -58,12 +62,16 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	for name, value := range map[string]string{
-		"deploy_workflow_path":    input.DeployWorkflowPath,
-		"pr_checks_workflow_path": input.PRChecksWorkflowPath,
-	} {
-		if strings.TrimSpace(value) == "" {
-			writeError(w, r, apicode.DeliverySettingsInput, name+" is required")
+	workflows := [...]struct {
+		field string
+		path  *string
+	}{
+		{"deploy_workflow_path", &input.DeployWorkflowPath},
+		{"pr_checks_workflow_path", &input.PRChecksWorkflowPath},
+	}
+	for _, workflow := range workflows {
+		if strings.TrimSpace(*workflow.path) == "" {
+			writeError(w, r, apicode.DeliverySettingsInput, workflow.field+" is required")
 			return
 		}
 	}
@@ -77,7 +85,14 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := s.deps.GitHub.CheckSource(r.Context(), repoOwner, repoName); err != nil {
+	ctx := r.Context()
+	client := s.deps.GitHub
+	source, err := client.CheckSource(ctx, repoOwner, repoName)
+	var token string
+	if err == nil {
+		token, err = client.Token(ctx, source.InstallationID)
+	}
+	if err != nil {
 		if words := githubAccessWords(err); words != "" {
 			writeError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("Dispatch cannot read the deploy repository %s/%s: %s", repoOwner, repoName, words))
 			return
@@ -86,7 +101,37 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	settings, err := delivery.PutSettings(r.Context(), s.deps.Store.Pool, delivery.DeliverySettings{
+	for _, workflow := range workflows {
+		path, err := client.WorkflowPath(ctx, token, repoOwner, repoName, *workflow.path)
+		if err != nil {
+			status, ok := errors.AsType[*githubapp.StatusError](err)
+			limited, rateLimited := githubapp.AsRateLimit(err)
+			switch {
+			case rateLimited || (ok && status.Status >= http.StatusInternalServerError):
+				slog.Warn("dispatch: GitHub did not answer the read of a delivery workflow",
+					append([]any{"repository", repoOwner + "/" + repoName, "field", workflow.field}, apirefusal.LogFields(err)...)...)
+				refusal := errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q. Nothing was saved", workflow.field, *workflow.path)
+				if rateLimited && limited.Wait > 0 {
+					refusal.retryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
+				}
+				s.writeHandlerError(w, r, refusal)
+				return
+			case ok && status.Status == http.StatusNotFound:
+				writeError(w, r, apicode.DeliverySettingsInput, fmt.Sprintf("%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName))
+				return
+			case ok && status.Status == http.StatusForbidden:
+				slog.Warn("dispatch: the GitHub App cannot read a delivery workflow",
+					append([]any{"repository", repoOwner + "/" + repoName, "field", workflow.field}, apirefusal.LogFields(err)...)...)
+				writeError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s", repoOwner, repoName))
+				return
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		*workflow.path = path
+	}
+
+	settings, err := delivery.PutSettings(ctx, s.deps.Store.Pool, delivery.DeliverySettings{
 		DeployRepo:              repoOwner + "/" + repoName,
 		DeployWorkflowPath:      input.DeployWorkflowPath,
 		ProductionJobNames:      productionJobNames,

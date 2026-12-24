@@ -161,7 +161,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+# This package's all_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
 # This BUILD file and the family files it loads, which the Bun report reader reads to tell a

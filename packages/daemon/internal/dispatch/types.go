@@ -30,8 +30,8 @@ type Client interface {
 	SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error)
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
-	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
-	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
+	PostComment(ctx context.Context, key, body, idempotencyKey string) error
+	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)

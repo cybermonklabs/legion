@@ -512,7 +512,7 @@ From this directory:
 ```sh
 bun run test
 bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
-bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
+bun run typecheck
 bun run lint
 bun run build
 ```
