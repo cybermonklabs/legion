@@ -29,6 +29,7 @@ import {
   COMPONENT_REFERENCE,
   COMPONENT_REPO,
   COMPONENT_TITLE,
+  expandedComment,
   expectIssueReference,
   type NamedIssue,
   PERSON_LOGIN,
@@ -42,7 +43,6 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { searchable, searchPath } from "./search";
-import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -558,19 +558,6 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     await alice.close();
   }
 });
-
-async function expandedComment(page: Page, id: string): Promise<Locator> {
-  const card = page.locator(`[data-turn="comment:${id}"]`);
-  const collapse = card.getByRole("button", { name: "Collapse thread" });
-  const expand = card.getByRole("button", { name: "Expand thread" });
-  const state = await settledState("the comment's card", [
-    ["open", collapse],
-    ["shut", expand],
-  ]);
-  if (state === "shut") await expand.click();
-  await expect(collapse).toBeVisible();
-  return card;
-}
 
 function rowsOfKind(list: Locator, name: string): Locator {
   const kind = Object.entries(rowKinds).find(([, label]) => label === name)?.[0];

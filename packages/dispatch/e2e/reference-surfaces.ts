@@ -4,6 +4,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { Issue } from "../web/src/api/types";
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { statusText } from "../web/src/features/project/board-model";
+import { parseIssuePath } from "../web/src/features/refs/page-routes";
 import { type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -20,8 +21,10 @@ import { blockId, openedThreadCard, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { answerEntries, inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { searchable } from "./search";
+import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { clickWithRendererDiagnosis } from "./settled";
 
@@ -402,8 +405,11 @@ export function conversationTurn(
 }
 
 export async function expandedComment(page: Page, id: string): Promise<Locator> {
-  const card = conversationTurn(page, "comment", id);
-  await card.getByRole("button", { name: "Expand thread" }).click();
-  await expect(card.getByRole("button", { name: "Collapse thread" })).toBeVisible();
-  return card;
+  const route = parseIssuePath(new URL(page.url()).pathname);
+  if (route === undefined) throw new Error("Cannot open an issue comment outside an issue page");
+  const path = threadsPath(route.key, id);
+  if (new URL(page.url()).pathname !== path) await navigateInApp(page, path);
+  const entry = recordEntry(page, id);
+  await expect(entry).toBeVisible();
+  return entry;
 }

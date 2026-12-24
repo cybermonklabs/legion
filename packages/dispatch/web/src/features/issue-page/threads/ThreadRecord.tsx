@@ -219,6 +219,7 @@ export function OpenedRecord({
     const drawn = (
       <RecordEntry
         author={nameOf(post.author, names)}
+        defaultPage={defaultPage}
         delivery={
           !defaultPage || (post.deliveries ?? []).length === 0 ? undefined : "in_reply_to" in
             post ? (

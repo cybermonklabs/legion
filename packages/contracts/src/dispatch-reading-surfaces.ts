@@ -386,8 +386,11 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "not-architectural-reason",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
-    reach: "/issues/<ISSUE>/conversation, a reply turn's body",
+    files: [
+      "packages/dispatch/web/src/features/conversation/ConversationCards.tsx",
+      "packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx",
+    ],
+    reach: "/issues/<ISSUE>/threads, open a message thread",
     record: true,
     rendered: true,
     surface: "conversation-reply",
@@ -951,8 +954,11 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "margin-suggestion-diff",
   },
   {
-    files: ["packages/dispatch/web/src/features/margin/ThreadCard.tsx"],
-    reach: "/projects/<PROJECT>/documents/<SLUG>, a thread card's comment body",
+    files: [
+      "packages/dispatch/web/src/features/margin/ThreadCard.tsx",
+      "packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx",
+    ],
+    reach: "Open a comment in Threads or in the document margin",
     record: true,
     rendered: true,
     surface: "margin-comment-body",

@@ -180,9 +180,9 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     kind: "reviewed",
     layers: ["scan"],
     name: "issue-conversation",
-    path: (seed) => `/issues/${seed.issue}/conversation`,
+    path: (seed) => `/issues/${seed.issue}/threads`,
     pattern: "/issues/:key/*",
-    ready: (page) => [page.getByRole("list", { name: "Conversation turns" })],
+    ready: (page) => [page.getByRole("region", { name: "Threads", exact: true })],
   },
   {
     kind: "reviewed",

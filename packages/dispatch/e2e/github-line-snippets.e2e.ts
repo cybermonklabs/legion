@@ -42,14 +42,10 @@ import {
   withReads,
 } from "./github-snippet-sources";
 import { dispatchProcesses, pinnedTo } from "./harness-processes";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { frontLiveView } from "./live-views";
 import { sql } from "./psql";
-import {
-  conversationTurn,
-  expandedComment,
-  referenceSession,
-  SESSION_ID,
-} from "./reference-surfaces";
+import { expandedComment, referenceSession, SESSION_ID } from "./reference-surfaces";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
@@ -221,10 +217,9 @@ async function openSurface(page: Page, surface: Surface, written: Written): Prom
     await page.goto(`/issues/${written.issue}/asks/${written.ask}`);
     return page.getByTestId("main-content").getByTestId(`ask-${written.ask}`);
   }
-  await page.goto(`/issues/${written.issue}/conversation`);
-  return surface === "comment"
-    ? expandedComment(page, written.comment)
-    : conversationTurn(page, "message", written.message);
+  const id = surface === "comment" ? written.comment : written.message;
+  await page.goto(threadsPath(written.issue, id));
+  return recordEntry(page, id);
 }
 
 async function checkPlainForBob(
