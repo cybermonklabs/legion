@@ -960,7 +960,6 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	r.until(string(token)+" with its shim connected", retroWait, func() bool {
 		return r.d.claim(token).State == string(supervise.StateShimConnected)
 	})
-	// Retirement can evict the machine before the test shim closes its connection.
 	machine, supervised := r.supervisor.supervisedMachine(token)
 	conn, connected := r.built.conns.Conn(token)
 	if !supervised || !connected {
