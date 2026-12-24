@@ -374,9 +374,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
 		// The enclosing grant and its rules do not change when the App's slot changes, so what the
-		// kind's and the profile's allow refuse, and a forbidden GraphQL operation, are refused
-		// before any installation spends a lookup.
-		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
+		// kind's and the profile's allow refuse, and a body an operation row refuses on any path,
+		// are refused before any installation spends a lookup.
 		if _, why := proxyrules.Admit(rules, grant, request); why != "" {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
 			return
@@ -385,7 +384,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if graphql.attempted {
 			info.route = graphqlRoute(graphql)
 		}
-		if graphQLPath && operationRefused() {
+		if operationRefused() {
 			return
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}

@@ -7,8 +7,8 @@
 -		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
 +		isGitHubHost(info.host, s.gitHubAPIHost) {
  		// The enclosing grant and its rules do not change when the App's slot changes, so what the
-@@ -379,3 +379,3 @@
- 		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
+@@ -378,3 +378,3 @@
+ 		// are refused before any installation spends a lookup.
 -		if _, why := proxyrules.Admit(rules, grant, request); why != "" {
 +		if _, why := proxyrules.Admit(rules, grant, request); why != "" && request.HostHeader == info.host && request.SNI == info.host {
  			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)

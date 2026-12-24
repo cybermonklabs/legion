@@ -684,22 +684,29 @@ func TestGraphQLPolicyRefusesBeforeRepositoryLookup(t *testing.T) {
 
 // TestRESTPolicyRefusesBeforeRepositoryLookup: a GitHub App REST call its profile's allow refuses
 // is refused 403 REQUEST_NOT_ALLOWED before any owner lookup, so GitHub sees nothing of it, whether
-// or not an installation of the App reads the repository it names by id. A call the list allows is
-// forwarded under its account's installation, and on an App with no allow a repository named by id
-// alone is still looked up and then forwarded.
+// or not an installation of the App reads the repository it names by id; so is a REST POST whose
+// path a row of the GraphQL operation query admits, whose body holds no such query. A call the
+// list allows is forwarded under its account's installation, and on an App with no allow a
+// repository named by id alone is still looked up and then forwarded.
 //
-// The negative control: proxy-rest-admits-after-lookup, which runs the allow lists before the
-// lookup for /graphql alone, and the refused rows reach the stand.
+// The negative controls: proxy-rest-admits-after-lookup, which runs the allow lists before the
+// lookup for /graphql alone, and proxy-operation-checked-after-lookup, which runs the operation
+// check before it for /graphql alone; under each, refused rows reach the stand.
 func TestRESTPolicyRefusesBeforeRepositoryLookup(t *testing.T) {
 	t.Parallel()
 	narrowed, open := appGrant(routedApp, "acme"), appGrant(routedOther, "acme")
-	narrowed.allow = []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/repos/acme/a/"}}
+	narrowed.allow = []proxyrules.Allow{
+		{Method: http.MethodGet, PathPrefix: "/repos/acme/a/"},
+		{Method: http.MethodPost, PathPrefix: "/repositories/", Operation: proxyrules.OperationQuery},
+	}
 	rr := newRoutedRig(t, routedStand(), narrowed, open)
 	held := rr.holder(routedApp, "acme")
 	for _, path := range []string{"/repositories/101", "/repositories/1900000202"} {
 		answer, body := rr.call(http.MethodGet, path, "", held)
 		checkRefused(t, rr.rig, "GET "+path+" on the narrowed App", answer, body, http.StatusForbidden, codeNotAllowed, "not allowed by the profile's rule")
 	}
+	answer, body := rr.call(http.MethodPost, "/repositories/101/issues", `{"title":"t"}`, held)
+	checkRefused(t, rr.rig, "POST /repositories/101/issues, which only a query row admits, on the narrowed App", answer, body, http.StatusForbidden, codeNotAllowed, "rows of the GraphQL operation query alone")
 	if calls := rr.standCalls(0); len(calls) != 0 {
 		t.Fatalf("the refused calls reached the GitHub stand: %+v; want no lookup and no call", calls)
 	}
