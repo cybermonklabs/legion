@@ -1,23 +1,7 @@
-// The Codex CLI's `SessionStart` and `SessionEnd` hooks for the Envoy plugin:
-// `codex/hooks/hooks.json` runs `dist/codex-hook.js session-start` at a session's first prompt and
-// again after `/new`, and `dist/codex-hook.js session-end` when Codex unloads a thread.
-//
-// At SessionStart it records the thread, where the plugin's MCP
-// servers read it (`../src/codex/codex-session-record`): they are that process's children too, but
-// Codex hands them no session id. For a session in a process of its own it also writes
-// (`sessions/<pid>/session-id`), so the server that owns the process's session
-// (`../src/codex/codex-owner`) follows `/new` to the new id the way it follows a Claude Code
-// `/clear`. Then it tells the model this session's open Dispatch asks and how to run `dispatch`
-// here, as plain output, which Codex adds to the model's context (measured on 0.154.0). The
-// dispatch-first skill and the answers list come from `dist/session-hook.js`, which
-// `codex/hooks/hooks.json` runs beside this. At SessionEnd it leaves the session's ended marker.
-// It always exits 0: a session must start without Envoy.
-
 import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
-import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
@@ -56,10 +40,13 @@ import {
   SHARED_RECORD_TIMEOUT_MS,
   timeLeft,
 } from "./codex-hook-bounds"
+import {
+  leavesReadToReader,
+  openAsksFromReader,
+  readerEntryBeside,
+  readOpenAsks,
+} from "./detached-reader"
 
-/** What every Dispatch request of this hook names it as: the program and the release of the
- *  package a Codex session runs (`codex/package.json`), as Claude Code's session hooks name
- *  themselves `claude-envoy-hooks/<version>`. The Codex MCP server names itself apart. */
 const CODEX_HOOKS_USER_AGENT = `codex-envoy-hooks/${codexPackageVersion}`
 
 const SessionStartInput = z.object({
@@ -77,20 +64,6 @@ const NO_TRANSCRIPT_NOTE =
 
 const SessionEndInput = z.object({ session_id: z.string().min(1) })
 
-/**
- * `SessionEnd`, which Codex runs when it unloads a thread (`thread_unload_delay`, 60 s by default,
- * after the thread is idle with no subscriber) or at exit, and stops after 3 s whatever timeout the
- * hook asks for. It leaves the ended marker of the session the record names, and only then:
- *
- * - In a process of its own, the marker is the process's, so the server delivers nothing more to
- *   the session until the next `SessionStart` names the session that follows.
- * - In a shared app server, each thread has its own record and immutable generation-addressed
- *   markers. A delayed end cannot overwrite a resumed load's end, and publishing that load
- *   cannot remove an end its hook has already captured.
- *
- * It writes a file of its own and never the record, which a `SessionStart` may be writing at that
- * moment. The end of a fork leaves nothing.
- */
 async function sessionEnd(raw: unknown): Promise<void> {
   const input = SessionEndInput.parse(raw)
   const pluginData = pluginDataDirectory(process.env, "codex")
@@ -159,9 +132,6 @@ async function sessionStart(raw: unknown): Promise<void> {
         failure = why
       })
       if (input.transcript_path === null || input.transcript_path === undefined) {
-        // A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`): it keeps no
-        // transcript, recording a fork would move its session's registration to it, and Codex
-        // refuses `codex queue` for an ephemeral thread, so nothing could reach it.
         process.stdout.write(`${NO_TRANSCRIPT_NOTE}\n\n`)
       } else if (started === undefined) {
         process.stderr.write(
@@ -212,11 +182,6 @@ async function sessionStart(raw: unknown): Promise<void> {
               `envoy: this thread was not recorded because the shared-record gate was not acquired within ${SHARED_RECORD_TIMEOUT_MS} ms. It gets no Envoy messages.\n`,
             )
           }
-          // Codex can leave its MCP subprocess lazy for a new thread even after its first
-          // prompt. A trusted hook can start the owner when no existing MCP process can.
-          // The owner check reads each owner's start inside this hook's time: a start read in the
-          // background would end after the hook exits, and an owner whose pid another process
-          // reused would then pass for a live one.
           const servers = codexServersDirectory(pluginData, pid)
           if (
             recorded &&
@@ -228,7 +193,7 @@ async function sessionStart(raw: unknown): Promise<void> {
               pid,
               started,
               codexStandbyLogFile(servers),
-              pluginData,
+              { kind: "hook", stateDirectory: pluginData },
             )
             child.once("error", (error) => {
               process.stderr.write(
@@ -237,7 +202,6 @@ async function sessionStart(raw: unknown): Promise<void> {
             })
           }
         } else {
-          // Remove the old marker first so no watcher sees the new record beside that marker.
           await rm(codexEndedFile(pluginData, pid, input.session_id), { force: true })
           await writeCodexSessionRecord(codexSessionRecordFile(pluginData, pid), record)
           await writeSessionHandoff(sessionHandoffFile(pluginData, pid), input.session_id)
@@ -279,21 +243,24 @@ async function sessionStart(raw: unknown): Promise<void> {
     )
     return
   }
-  try {
-    // Under a token that carries a cut, Dispatch answers at that cut: the summary names a person
-    // that the answer left out as left out at the cut, as `dispatch open-asks` does, not as
-    // `asked of nobody`, and prints no `Left out at <cut>:` line (session-hook.ts's `openAsks`).
-    const cut = new AnswerCut()
-    const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
-      signal: AbortSignal.timeout(asksMs),
-      userAgent: CODEX_HOOKS_USER_AGENT,
-    }).openAsks(input.session_id, undefined, cut)
-    process.stdout.write(
-      `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: cut.cut })}\n`,
-    )
-  } catch (error) {
-    process.stdout.write(`Dispatch authored-ask summary unavailable: ${messageFor(error)}\n`)
-  }
+  const read = leavesReadToReader(dispatch)
+    ? await openAsksFromReader({
+        entry: readerEntryBeside(import.meta.url),
+        session: input.session_id,
+        cwd: input.cwd,
+        host: "codex",
+        dispatchUrl: dispatch.url,
+        waitMs: asksMs,
+      })
+    : await readOpenAsks(dispatch, input.session_id, {
+        deadlineMs: asksMs,
+        userAgent: CODEX_HOOKS_USER_AGENT,
+      })
+  process.stdout.write(
+    "snapshot" in read
+      ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: read.asOf })}\n`
+      : `Dispatch authored-ask summary unavailable: ${read.reason}\n`,
+  )
 }
 
 if (import.meta.main) {

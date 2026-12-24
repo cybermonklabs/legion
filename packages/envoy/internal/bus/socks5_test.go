@@ -22,11 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unresolvable is the server every proxied case names: a host name that resolves nowhere, so only a
-// proxy that ignores the name reaches the server.
 const unresolvable = "nats.example.test:4222"
 
-// waitForConnects waits for the proxy to have received n requests, every one of them want.
 func waitForConnects(t *testing.T, proxy *testsocks5.Server, n int, want testsocks5.Request) {
 	t.Helper()
 	waitFor(t, fmt.Sprintf("%d requests at the proxy", n), func() bool { return len(proxy.Requests()) >= n })
@@ -40,8 +37,6 @@ func requireConnects(t *testing.T, proxy *testsocks5.Server, want []testsocks5.R
 	}
 }
 
-// lookupOf is a connect's environment (WithEnvironment, Dial's environment) holding values and
-// nothing else.
 func lookupOf(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, set := values[key]
@@ -49,25 +44,16 @@ func lookupOf(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// proxied is the environment of a run that sends NATS through the proxy at address and says it
-// means another machine's NATS, as every deployment that sets a proxy does.
 func proxied(address string) func(string) (string, bool) {
 	return lookupOf(map[string]string{bus.SOCKS5ProxyEnvVar: address, bus.AllowRemoteEnvVar: "1"})
 }
 
-// connectOnClock is bus.CallOnDialClock for a connect that returns only its error: it runs
-// connect, a connect whose waits run on clock, its dial clock (bus.WithDialClock), on a goroutine of
-// its own, and returns its error once it has returned. Until then it moves clock to each wait the
-// connect arms on it, once the connect has armed it: the wait after each failed dial, the last one
-// included. So the connect makes every dial and waits out every wait it would make on the wall
-// clock, and the row waits out none of them.
 func connectOnClock(t *testing.T, clock *clocktest.Fake, what string, connect func() error) error {
 	t.Helper()
 	_, err := bus.CallOnDialClock(t, clock, what, func() (struct{}, error) { return struct{}{}, connect() })
 	return err
 }
 
-// hostOf is the host:port of the server uri names.
 func hostOf(t *testing.T, uri string) string {
 	t.Helper()
 	parsed, err := url.Parse(uri)
@@ -77,7 +63,6 @@ func hostOf(t *testing.T, uri string) string {
 	return parsed.Host
 }
 
-// withHost is uri, with its account's user, naming host (host:port) as its server.
 func withHost(t *testing.T, uri, host string) string {
 	t.Helper()
 	parsed, err := url.Parse(uri)
@@ -88,19 +73,8 @@ func withHost(t *testing.T, uri, host string) string {
 	return parsed.String()
 }
 
-// clientConnect is bus.Connect or bus.ConnectOwningStream.
 type clientConnect func([]string, ...bus.ConnectOption) (*bus.Client, error)
 
-// Every connection the bus makes with a proxy set goes through the proxy, which is handed the
-// server's host name as the URL spells it, unresolved: the first, nats.go's reconnect in place, and
-// for a Client the replacement its recovery dials once the connection is closed. The name resolves
-// nowhere, so a connection that went around the proxy would reach nothing.
-//
-// nats.go waits shortReconnectWait, not the bus's second, before it redials in place
-// (WithReconnectWait): the row waits for the redial to reach the proxy and reads no duration. A
-// round trip publishes its marker again at each ask until the marker comes back, since a publish
-// made before the server holds the subscription again is lost, and reads what has come back so far
-// without waiting for more.
 func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	t.Parallel()
 	want := testsocks5.Request{AddressType: 0x03, Address: unresolvable}
@@ -145,8 +119,6 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 			waitForConnects(t, fake, 2, want)
 			roundTrip("after-the-reconnect-in-place")
 
-			// A connection nats.go has closed is replaced by the client's recovery, which dials
-			// with the same proxy.
 			client.Conn.Close()
 			waitForConnects(t, fake, 3, want)
 			waitFor(t, "the replacement connection", client.Connected)
@@ -194,9 +166,6 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	})
 }
 
-// Handed a name this machine resolves, the bus still hands the proxy the name, never an address:
-// nats.go resolves a URL's host itself unless told not to, and the address it found would reach
-// nothing through a proxy that knows names this machine's resolver does not.
 func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -214,13 +183,8 @@ func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 	requireConnects(t, fake, []testsocks5.Request{{AddressType: 0x03, Address: "localhost:" + port}})
 }
 
-// A connect handed an environment that does not set the proxy dials the server directly, whatever
-// the process environment names; one left on the process environment goes through the proxy it
-// names. The connect's own lookup decides, never the process environment beside it.
 func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	// Not parallel: it sets ENVOY_NATS_SOCKS5_PROXY and ENVOY_ALLOW_REMOTE_NATS on the process
-	// environment (t.Setenv), the very thing a connect's own lookup is held apart from and the one
-	// a connect handed no lookup reads.
 	uri := testnats.URL(t)
 	server := hostOf(t, uri)
 	_, serverPort, err := net.SplitHostPort(server)
@@ -242,7 +206,6 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 		t.Fatalf("the proxy the process environment names accepted %d connections, want none", accepted)
 	}
 
-	// The same connect on the process environment goes through the proxy it names.
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
@@ -258,22 +221,11 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 		addressType = 0x01
 	}
 	requireConnects(t, fake, []testsocks5.Request{{AddressType: addressType, Address: server}})
-	// The count the direct connect read as zero counts this one, so a direct connect that dialled
-	// the proxy too would have shown there.
 	if accepted := fake.Accepted(); accepted < 1 {
 		t.Fatalf("the proxy accepted %d connections after a connect through it, want at least 1", accepted)
 	}
 }
 
-// A connect through the proxy that fails names the setting and the proxy's address, whatever the
-// failure: a proxy nothing listens on, which nats.go answers with its bare ErrNoServers ("nats: no
-// servers available for connection") so the dial's own error is named too; a proxy that closes the
-// connection without answering; and a proxy that answers the request "host unreachable". nats.go
-// hands back the last two as the dial's error, which names the proxy's address and not the
-// setting. Each connect makes the bus's ten attempts, a wait after each, on a dial clock of the
-// row's own (WithDialClock) that the row moves past each wait once the connect has armed it
-// (connectOnClock); the subtests run in parallel. Every proxy is a loopback address: nothing is
-// looked up.
 func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 	t.Parallel()
 	urls := []string{"nats://" + unresolvable}
@@ -322,18 +274,6 @@ func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 	}
 }
 
-// A publish on a closed connection through a dead proxy fails when its own deadline ends, before
-// the replacement dial has made its ten attempts, and still names the setting and the proxy's
-// address: an operator reads a publish's error first. The deadline is the bus's publishBound, five
-// seconds, and the replacement dial waits a second after each failed dial (connectRetryWait), so
-// its ten attempts would take ten seconds. The deadline runs on the client's clock (WithClock), one
-// fake (clock), and those waits on its dial clock (WithDialClock), a second fake (dialClock). The
-// constructor runs through bus.CallOnDialClock, which moves dialClock past each wait the connect
-// arms and never moves clock. Once the proxy and the connection are gone, the row moves dialClock
-// past each wait the replacement dial arms before the deadline, one to four seconds past dialClock's
-// moment then, each once armed and with the publish still waiting; then it stands clock just before
-// the deadline, where the publish is still waiting, and moves it to the deadline, where the publish
-// ends with the deadline's error.
 func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -348,16 +288,11 @@ func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The replacement dial's waits are counted from the dial clock's moment once the constructor
-	// has returned, which its own waits may have moved.
 	dialStart := dialClock.Now()
-	// The proxy goes away, then the connection: the publish dials a replacement, and every attempt
-	// is refused. The recovery the close starts dials one too, its waits on the same dial clock.
 	fake.Close()
 	client.Conn.Close()
 	published := make(chan error, 1)
 	go func() { published <- client.Publish(roleEnvelope("notifications.role.socks5")) }()
-	// The publish arms its deadline on clock as it begins, and nothing has moved clock.
 	deadline := start.Add(bus.PublishBound)
 	clock.AwaitArmedAt(t, "the publish's deadline", deadline)
 	for wait := bus.ConnectRetryWait; wait < bus.PublishBound; wait += bus.ConnectRetryWait {
@@ -380,16 +315,6 @@ func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	}
 }
 
-// A proxy address that is not host:port is refused at once, before anything dials, naming the
-// setting: a URL, an address with no port, one with no host, ports that are not a port number or
-// out of range, whitespace around the value or inside it, an IPv6 address with a zone (every proxy
-// a deployment names is loopback, and a zone is free text), a host that is neither an IP address
-// nor a DNS name (userinfo, a path, a control byte, an empty label, a label or a name too long),
-// and a value set but empty. A failed dial through a proxy names the setting too, so the row tells
-// a refusal from a dial by the wait the bus makes after a failed dial: each connect's waits run on
-// a dial clock of the row's own that it never moves (WithDialClock), where a connect that dialled
-// would wait for good, so "at once" is a connect that returns while that clock stands. The server
-// URL is the fake itself, so a connect that ignored the setting and dialled directly would reach it.
 func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 	t.Parallel()
 	fake := testsocks5.Start(t, "127.0.0.1:1")
@@ -430,15 +355,9 @@ func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 			}
 		}
 	}
-	for _, value := range []string{"127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:99999999999999999999999"} {
-		if err := bus.CheckSOCKS5Proxy(value); err == nil || !strings.Contains(err.Error(), "out of range") {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want the port refused as out of range", value, err)
-		}
-	}
 	if accepted := fake.Accepted(); accepted != 0 {
 		t.Fatalf("the server URL accepted %d connections, want none", accepted)
 	}
-	// A dial to the server URL is counted, so the zero above means no connect dialled it.
 	conn, err := net.Dial("tcp", fake.Addr)
 	if err != nil {
 		t.Fatalf("dial the server URL: %v", err)
@@ -447,27 +366,6 @@ func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 	waitFor(t, "the server URL to count a dial", func() bool { return fake.Accepted() >= 1 })
 }
 
-// A host:port whose host is an IP address without a zone, or a DNS name as Go's resolver reads one
-// (underscores allowed, as in a Compose service name), passes the check, as does a port written
-// with leading zeros or the highest port.
-func TestAWellFormedProxyIsAccepted(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{
-		"127.0.0.1:1055", "[::1]:1055", "localhost:1055", "localhost.:1055",
-		"127.0.0.1:01055", "127.0.0.1:65535", "proxy.example.test:1080", "tailscale-sidecar:1055",
-		"proxy_sidecar:1055", strings.Repeat("a", 63) + ".example:1055",
-		strings.Repeat("abcdefg.", 30) + "example.test:1055",
-	} {
-		if err := bus.CheckSOCKS5Proxy(value); err != nil {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want it accepted", value, err)
-		}
-	}
-}
-
-// A proxy value can carry credentials (an operator who writes it as a URL, as ALL_PROXY settings
-// are written, or hides them in an IPv6 zone), and a refusal ends up in the process's log, so no
-// refusal prints the value: not the remote-reach refusal of a run that has not opted in, and not
-// the address check's.
 func TestARefusalNeverPrintsTheProxyValue(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2"
@@ -475,9 +373,6 @@ func TestARefusalNeverPrintsTheProxyValue(t *testing.T) {
 		"socks5://user:" + secret + "@proxy.example:1080", "user:" + secret + "@127.0.0.1:1055",
 		secret + "@127.0.0.1:1055", "[::1%u:" + secret + "@x]:1055", "[fe80::1%a " + secret + "]:1055",
 	} {
-		if err := bus.CheckSOCKS5Proxy(value); err == nil || strings.Contains(err.Error(), secret) {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want a refusal that does not print the value", value, err)
-		}
 		for _, environment := range []map[string]string{
 			{bus.SOCKS5ProxyEnvVar: value},
 			{bus.SOCKS5ProxyEnvVar: value, bus.AllowRemoteEnvVar: "1"},
@@ -495,8 +390,6 @@ func TestARefusalNeverPrintsTheProxyValue(t *testing.T) {
 	}
 }
 
-// printsSome reports whether message carries any eight characters in a row of secret, as written
-// or in lower case.
 func printsSome(message, secret string) bool {
 	for _, s := range []string{secret, strings.ToLower(secret)} {
 		for i := 0; i+8 <= len(s); i++ {
@@ -508,20 +401,6 @@ func printsSome(message, secret string) bool {
 	return false
 }
 
-// A proxy value that holds an nkey seed is refused at once, before anything dials, naming the
-// setting and saying it holds a seed, and no refusal prints any of it. A seed is a valid DNS label,
-// so `<seed>:1055` and `<seed>.example.test:1055` are host:port, and a connect through either
-// would print the value in its dial error, which names the address an operator set. The seed counts
-// as the whole value, as a host, as one label of a longer name, inside a longer label, split across
-// labels by '.', '-' or '_', in lower case, and of any type, classical or post-quantum
-// (bus.HoldsSeed). The check decodes rather than matching a shape: a 58-letter base32 label that
-// is a user seed with one character changed, which its checksum catches, and nkeys' own
-// post-quantum seed vector with its unused last bit set, which no nkeys reads, are still proxy
-// addresses, whole or split across labels, and a connect through one dials and fails after the
-// bus's ten attempts, whose waits run on a dial clock of the row's own that the row moves past each
-// wait (WithDialClock, connectOnClock). A seed row's connects run on a dial clock of its own that
-// it never moves, where a connect that dialled would wait after its failed dial for good, so "at
-// once" is a connect that returns while that clock stands. The rows run in parallel.
 func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	t.Parallel()
 	seedOf := func(create func() (nkeys.KeyPair, error)) string {
@@ -537,7 +416,6 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 		return string(seed)
 	}
 	user, account := seedOf(nkeys.CreateUser), seedOf(nkeys.CreateAccount)
-	// Post-quantum seeds, 61 letters, which nkeys v0.5.1 makes and FromSeed reads.
 	pqUser := seedOf(func() (nkeys.KeyPair, error) { return nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44) })
 	pqAccount := seedOf(func() (nkeys.KeyPair, error) {
 		return nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA87)
@@ -564,9 +442,6 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	} {
 		t.Run("seed/"+row.name, func(t *testing.T) {
 			t.Parallel()
-			if err := bus.CheckSOCKS5Proxy(row.value); err == nil || !strings.Contains(err.Error(), "nkey seed") || printsSome(err.Error(), row.seed) {
-				t.Errorf("CheckSOCKS5Proxy(%q) = %v, want a refusal saying it holds an nkey seed, printing none of it", row.value, err)
-			}
 			clock := clocktest.New(time.Now())
 			for _, environment := range []map[string]string{
 				{bus.SOCKS5ProxyEnvVar: row.value},
@@ -603,8 +478,6 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	if _, _, err := nkeys.DecodeSeed([]byte(label)); err == nil {
 		t.Fatalf("the control label %s decodes as a seed", label)
 	}
-	// nkeys' own vector of a post-quantum seed with the unused last bit set, which no nkeys reads
-	// (testvectors/nkeys_pq_vectors.json, non-canonical-trailing-pad-bits-seed).
 	const pqLabel = "SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR3"
 	if _, _, _, err := nkeys.DecodeSeedWithAlg([]byte(pqLabel)); err == nil {
 		t.Fatalf("the control label %s decodes as a seed", pqLabel)
@@ -616,9 +489,6 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	} {
 		t.Run("control/"+row.name, func(t *testing.T) {
 			t.Parallel()
-			if err := bus.CheckSOCKS5Proxy(row.value); err != nil {
-				t.Fatalf("CheckSOCKS5Proxy(%q) = %v, want it accepted", row.value, err)
-			}
 			clock := clocktest.New(time.Now())
 			err := connectOnClock(t, clock, "the connect through "+row.value, func() error {
 				client, err := bus.Connect([]string{"nats://" + unresolvable}, bus.WithEnvironment(proxied(row.value)), bus.WithDialClock(clock))

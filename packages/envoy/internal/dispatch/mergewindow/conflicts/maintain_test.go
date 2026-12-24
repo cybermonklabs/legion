@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRollCountFollowsGitsGeometricSplit: of packs sorted by object count, a pass rolls the
-// lightest as git 2.47's split_pack_geometry splits them with factor 2, and rolls none where fewer
-// than two would roll.
 func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -51,32 +48,20 @@ func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 	}
 }
 
-// TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne: on a clone holding one large pack, its
-// first fetch, of a commit deep in history, and several small ones, those of later fetches and of
-// the blobs the merges read, a pass keeps the large pack's file, writes the small packs' objects
-// into one new promisor pack and removes the small packs. git with the worker's promisor
-// configuration then finds the maintained clone connected, reads a blob it lacks from the origin,
-// fetches a commit it lacks and merges two commits, and a fresh handler on the maintained clone
-// alone, with the origin moved away, answers as NewUnchangedHandler did before the move.
-//
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	main := o.SHA("main")
-	// deep is main and 300 commits each on the one before, and tip the last of them; every commit
-	// here has main's tree.
 	commits, parent := make([]mergewindowtest.ImportedCommit, 0, 307), main
 	for i := range 300 {
 		commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("deep %d", i)})
 		parent = fmt.Sprintf("#%d", i)
 	}
-	// Commits the clone fetches one by one after the deep one, each in a pack of its own.
 	for i := range 6 {
 		commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("later %d", i)})
 	}
-	// A commit the clone lacks until git fetches it after the pass.
 	commits = append(commits, mergewindowtest.ImportedCommit{Parent: parent, Message: "fetched after the pass"})
 	shas := o.Import(t, work, commits...)
 	deep := append([]string{main}, shas[:300]...)
@@ -87,7 +72,6 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
 	packDir := filepath.Join(clone, "objects", "pack")
-	// promisorGit runs git in the clone with the promisor remote the worker's git names.
 	promisorGit := func(args ...string) string {
 		t.Helper()
 		config := []string{"-c", "remote.origin.url=" + o.URL() + "/o/r.git", "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none", "-c", "protocol.file.allow=always"}
@@ -126,8 +110,6 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	for _, q := range questions {
 		askAll(t, client, main, q)
 	}
-	// p14's tree names a blob, its q.txt, that no pack holds and no merge here reads, so once its
-	// pack is rolled up only the new pack's .promisor keeps the clone connected for git fsck.
 	for _, sha := range append(later, o.SHA("p14")) {
 		forward(sha)
 	}
@@ -160,8 +142,6 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	}
 
 	after := clonePacks(t, packDir)
-	// Before anything else reads it, the maintained clone is connected: each object a commit or
-	// tree names is in the clone, or an object of a promisor pack names it, so the origin has it.
 	promisorGit("fsck", "--connectivity-only")
 	checkPromisors(t, packDir, after)
 	if p, ok := after[large]; !ok || !os.SameFile(p.info, first[large].info) {
@@ -202,12 +182,7 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	}
 }
 
-// TestMaintenancePassMovesPackRemnantsAside: a pass moves aside the files of a pack with no .idx,
-// what a pass that stopped while it installed or moved a pack leaves, and git's temporary pack
-// files, what a git stopped while it wrote a pack leaves, keeps those of a pack with no .idx that
-// carries a .keep, as a pack a fetch is writing does, and leaves the clone's packs as they are.
-//
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -229,7 +204,6 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 			t.Fatalf("pair %s: %s", main, r.Answers[0].Error)
 		}
 	}
-	// The first answer makes the clone and fetches main.
 	forward()
 	before := clonePacks(t, packDir)
 	if len(before) != 1 {
@@ -274,8 +248,6 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	}
 }
 
-// askAll asks qs at base of client in one request, and fails the test on a question it does not
-// judge.
 func askAll(t *testing.T, client *conflicts.Client, base string, qs ...conflicts.Question) []conflicts.Answer {
 	t.Helper()
 	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})
@@ -290,14 +262,11 @@ func askAll(t *testing.T, client *conflicts.Client, base string, qs ...conflicts
 	return r.Answers
 }
 
-// A clonePack is one pack of a clone, as a test reads it: the FileInfo of its .pack and the
-// names of the objects its .idx lists.
 type clonePack struct {
 	info    os.FileInfo
 	objects map[string]bool
 }
 
-// clonePacks reads each pack of packDir that has a .idx, by its name with no extension.
 func clonePacks(t *testing.T, packDir string) map[string]clonePack {
 	t.Helper()
 	idxs, err := fs.Glob(os.DirFS(packDir), "pack-*.idx")
@@ -316,8 +285,6 @@ func clonePacks(t *testing.T, packDir string) map[string]clonePack {
 	return packs
 }
 
-// idxObjectNames reads the object names of a version-2 pack index: after the magic, the version
-// and 256 four-byte fan-out counts, the last of which counts them, come the 20-byte names.
 func idxObjectNames(t *testing.T, idx string) map[string]bool {
 	t.Helper()
 	data, err := os.ReadFile(idx)
@@ -339,7 +306,6 @@ func idxObjectNames(t *testing.T, idx string) map[string]bool {
 	return names
 }
 
-// checkPromisors fails the test on a pack of packs with no .promisor in packDir.
 func checkPromisors(t *testing.T, packDir string, packs map[string]clonePack) {
 	t.Helper()
 	for stem := range packs {
@@ -349,7 +315,6 @@ func checkPromisors(t *testing.T, packDir string, packs map[string]clonePack) {
 	}
 }
 
-// checkRemoved fails the test on a file left in packDir of a pack of stems.
 func checkRemoved(t *testing.T, packDir string, stems map[string]bool) {
 	t.Helper()
 	for stem := range stems {
@@ -361,8 +326,6 @@ func checkRemoved(t *testing.T, packDir string, stems map[string]bool) {
 	}
 }
 
-// checkRollUp fails the test unless got, the pack a pass wrote, holds the objects of the packs of
-// rolled that no other pack of packs holds, and no other.
 func checkRollUp(t *testing.T, got clonePack, packs map[string]clonePack, rolled map[string]bool) {
 	t.Helper()
 	want := make(map[string]bool)
@@ -379,7 +342,6 @@ func checkRollUp(t *testing.T, got clonePack, packs map[string]clonePack, rolled
 	}
 }
 
-// addedPacks answers the packs of after that before lacks, sorted.
 func addedPacks(after, before map[string]clonePack) []string {
 	var added []string
 	for stem := range after {
@@ -391,8 +353,6 @@ func addedPacks(after, before map[string]clonePack) []string {
 	return added
 }
 
-// rolledPacks answers the packs of packs a pass rolls up, by the rule it follows: sorted by object
-// count, ties by name as the pass lists them, the lightest RollCount names.
 func rolledPacks(packs map[string]clonePack) map[string]bool {
 	stems := slices.Sorted(maps.Keys(packs))
 	slices.SortStableFunc(stems, func(a, b string) int { return cmp.Compare(len(packs[a].objects), len(packs[b].objects)) })

@@ -1,9 +1,3 @@
-/** What the task-comment drawing rows read of a page: an editor's own tree, selection and the
- *  drawing of each of its `html` nodes, a drawn body's box and following block, the words a
- *  surface shows a reader, and the JSON of the responses a page read. Every read is scoped to the
- *  production mount the row names, never `body.textContent`: a page holds other drawings, and the
- *  source panes and negative fixtures hold the comment's characters on purpose. */
-
 import { randomUUID } from "node:crypto";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
@@ -14,53 +8,33 @@ import { keepDocumentView } from "../unread-caret";
 import type { DrawingFixture } from "./fixtures";
 import { type FormInput, formInputOf, type HtmlOccurrence } from "./trees";
 
-/** One `html` node of an editor's document, with whether the page draws it where a reader sees
- *  it: whether its element paints a glyph of its text (`paintedReading`), the mark its element
- *  draws around its box, and whether the page's selection covers that element. */
 export interface DrawnHtml {
   readonly position: number;
   readonly value: string;
   readonly shown: boolean;
-  /** The outline the element draws around its box, or `null` where it draws none. */
   readonly mark: DrawnMark | null;
-  /** Whether the page's selection, its DOM range, covers the element whole. */
   readonly selected: boolean;
 }
 
-/** An outline an element draws around its box, as the live editor marks a hidden comment the
- *  selection covers (`.dispatch-task-form-comment-selected` in `@legion/proof-editor`'s
- *  `lib.css`): the extent it covers, the element's border box outset on each side by the
- *  outline's width and offset, and its colour as the page computes it. */
 export interface DrawnMark {
   readonly width: number;
   readonly height: number;
   readonly color: string;
 }
 
-/** An editor's state: its document, its selection as ProseMirror writes it, and each `html` node
- *  of the document with how it is drawn. */
 export interface EditorState {
   readonly doc: DocumentJSON;
   readonly selection: { readonly type: string; readonly anchor?: number; readonly head?: number };
   readonly html: readonly DrawnHtml[];
 }
 
-/** Which of a page's editors a read names: the live document's, kept by `keepDocumentView`
- *  (`e2e/unread-caret.ts`), or a past version's read-only one (`VersionView`), which a page of a
- *  version holds beside the hidden live one and which that helper cannot tell apart. */
 export type EditorOf = "document" | "version";
 
-/** Where the version's editor is kept on the page's window. */
 const VERSION_VIEW = "__taskDrawingVersionView";
 
-/** The version view's editor, the one `keepVersionView` keeps. */
 export const VERSION_EDITOR =
   '[data-testid="version-view"] [role="textbox"][aria-label="Document editor"]';
 
-/** Keeps the version view's ProseMirror `EditorView` on the page's window, read as
- *  `keepDocumentView` reads the live editor's: through Chromium's DevTools protocol, from the
- *  `this` its `DOMObserver` binds its `selectionchange` listener to, choosing the listener whose
- *  view's root is the version view's editor. */
 async function keepVersionView(page: Page): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
   try {
@@ -99,44 +73,13 @@ async function keepVersionView(page: Page): Promise<void> {
   }
 }
 
-/** Keeps the editor `of` names on the page's window. */
 export async function keepEditor(page: Page, of: EditorOf): Promise<void> {
   if (of === "document") await keepDocumentView(page);
   else await keepVersionView(page);
 }
 
-/** What a read of the page asks `paintedReading` for: the words `root` shows, or the state of the
- *  editor kept on the page's window as `key`. */
 type PaintedRequest = { readonly read: "text" } | { readonly read: "editor"; readonly key: string };
 
-/**
- * Runs in the page and answers what a person sees: the words `root` shows, or the kept editor's
- * state with whether each `html` node's element paints a glyph of its text. One function serves
- * both reads, so the words and the drawing are judged by one measure. An editor's read finds its
- * editor on the page's window by `key` and leaves `root` unused.
- *
- * An element paints a glyph where a rect of its contents has an area above zero inside its own
- * clip: its padding box, where its display makes it a box and its overflow is not `visible`. An
- * element that is not rendered, or whose visibility is not `visible`, paints none. A comment a
- * browser draws as text paints its glyphs; one drawn as a box of zero width that clips its text,
- * or taken out of the layout, paints none.
- *
- * The words are the browser's layout of `root` (`innerText`) without the text of each element
- * that paints none of it. `innerText` already leaves out an element that is not rendered or not
- * visible, but keeps the text of a rendered box that clips it all away; such an element is taken
- * out of a copy of `root`, laid out beside `root` for that one read and removed in the same task,
- * so the page's own elements are never changed.
- *
- * An editor's read also gives each `html` node's element the outline it draws around its box
- * (`DrawnMark`): one whose style is neither `none` nor `hidden`, whose width is above zero and
- * whose colour is not wholly transparent, where the box it outsets has an area above zero. An
- * outline on an element that is not visible, or that is or lies inside an element at opacity 0
- * (`checkVisibility`), counts as no mark: no reader sees it, whatever its own colour. The live
- * editor draws the mark of a selected hidden comment as an outline, which changes no layout and
- * leaves the comment's glyphs clipped. It gives each element, too, whether the page's selection
- * covers it: whether the DOM range the browser selects starts at or before the element and ends
- * at or after it, as a reader's drag or ProseMirror's own selection leaves it.
- */
 function paintedReading(root: Element, request: PaintedRequest): string | EditorState {
   const paints = (element: Element, look: CSSStyleDeclaration): boolean => {
     if (look.visibility !== "visible") return false;
@@ -237,10 +180,6 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
   }
 
   if (!(root instanceof HTMLElement)) throw new Error("the read's root is no HTML element");
-  // An element whose visibility is not `visible` is left to `innerText`, which already leaves out
-  // its own text and keeps the text of a visible element inside it. So is an element that is not
-  // rendered, whose text `root.innerText` leaves out too: one with no rect whose display is not
-  // `contents` (a `contents` element has no box of its own, but its children are drawn).
   const unpainted: HTMLElement[] = [];
   for (const element of Array.from(root.querySelectorAll("*"))) {
     if (!(element instanceof HTMLElement)) continue;
@@ -252,8 +191,6 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
     if (!paints(element, look)) unpainted.push(element);
   }
   if (unpainted.length === 0) return root.innerText;
-  // Each element's place in `root` as the child indexes that lead to it, read before the copy
-  // loses any node.
   const paths = unpainted.map((element) => {
     const path: number[] = [];
     for (let at: Node = element; at !== root && at.parentNode !== null; at = at.parentNode) {
@@ -274,7 +211,6 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
   }
 }
 
-/** The kept editor's state now (`EditorState`). */
 function editorState(page: Page, of: EditorOf): Promise<EditorState> {
   const request: PaintedRequest = {
     key: of === "document" ? "__unreadCaretView" : VERSION_VIEW,
@@ -283,14 +219,10 @@ function editorState(page: Page, of: EditorOf): Promise<EditorState> {
   return page.locator(":root").evaluate(paintedReading, request) as Promise<EditorState>;
 }
 
-/** The editor's state once two reads a poll apart agree. */
 export function settledEditor(page: Page, of: EditorOf): Promise<EditorState> {
   return settledValue(`the ${of} editor's state`, () => editorState(page, of));
 }
 
-/** Asserts that each `html` node the editor draws is drawn as the predicate says: hidden where
- *  the tree's own occurrence at that place is the form's comment, shown otherwise. The tree's
- *  occurrences are read off the editor's document itself, so the rule follows every transition. */
 export function expectHtmlFollowsPredicate(
   state: EditorState,
   occurrences: readonly HtmlOccurrence[],
@@ -304,32 +236,19 @@ export function expectHtmlFollowsPredicate(
   );
 }
 
-/** The widest a selected hidden comment's mark may be and still be the width of a caret: the
- *  live editor's mark is a 1 px outline on each side of a box of zero width, 2 px in all, and a
- *  browser draws its caret 1 or 2 px wide. */
 const CARET_MARK_MAX_WIDTH = 3;
 
-/** How an `html` node's element draws its mark: none, one no wider than a caret, or a wider one. */
 function markExtent(node: DrawnHtml): "none" | "caret-wide" | "wider" {
   if (node.mark === null) return "none";
   return node.mark.width <= CARET_MARK_MAX_WIDTH ? "caret-wide" : "wider";
 }
 
-/** Asserts that each `html` node the editor hides draws a mark the width of a caret, and that the
- *  page's selection, its DOM range, covers the node's element, exactly while the editor's own
- *  selection covers the node whole - a node selection of it, or a text or whole-document
- *  selection across it - as the live editor marks it, and that no other `html` node draws one.
- *  A node is hidden where the tree's own occurrence at that place is the form's comment
- *  (`expectHtmlFollowsPredicate`, which also holds that a hidden node paints no glyph). Each
- *  node is asserted on its own, so a failure names the node, and whether the editor's selection
- *  covered it. */
 export function expectMarksFollowSelection(
   state: EditorState,
   occurrences: readonly HtmlOccurrence[],
   what: string
 ): void {
   const { anchor, head = anchor, type } = state.selection;
-  // An `html` node is a leaf of size one.
   const covers = (position: number): boolean => {
     if (type === "all") return true;
     if (anchor === undefined || head === undefined) return false;
@@ -358,8 +277,6 @@ export function expectMarksFollowSelection(
   }
 }
 
-/** The words of `root` a person sees, as the browser lays them out, without the text of any
- *  element that paints none of it (`paintedReading`), read until two reads a poll apart agree. */
 export function shownText(root: Locator, what: string): Promise<string> {
   const request: PaintedRequest = { read: "text" };
   return settledValue(
@@ -368,9 +285,6 @@ export function shownText(root: Locator, what: string): Promise<string> {
   );
 }
 
-/** Asserts `text`, the words a form's surface shows, hold no character of the form's comment and
- *  hold the block after it, and answers the sentences of what failed rather than throwing, so a
- *  row can hold pinned main to failing it. */
 export function markerAbsence(text: string, form: FormInput): string[] {
   const failures: string[] = [];
   if (text.includes("<!--") || text.includes("-->")) {
@@ -382,8 +296,6 @@ export function markerAbsence(text: string, form: FormInput): string[] {
   return failures;
 }
 
-/** Asserts a surface of a negative fixture shows every one of its comments as pinned main draws
- *  it: the value of each `html` node, in document order. */
 export function expectCommentsShown(text: string, fixture: DrawingFixture, what: string): void {
   let from = 0;
   for (const occurrence of fixture.occurrences) {
@@ -399,10 +311,6 @@ export function expectCommentsShown(text: string, fixture: DrawingFixture, what:
   );
 }
 
-/** Asserts `root`, a full drawing of a task form, shows the form's box ticked as its task is and
- *  the block after its comment: an editor's task item draws its box as an input
- *  (`task-checkboxes` of the editor), a body's as `input[data-markdown-task-checkbox]`
- *  (`drawTaskCheckboxes`). */
 export async function expectBoxAndBlock(root: Locator, form: FormInput): Promise<void> {
   const item = root.locator('li[data-item-type="task"]').first();
   await expect(item).toBeVisible();
@@ -421,13 +329,10 @@ export async function expectBoxAndBlock(root: Locator, form: FormInput): Promise
   await expect(block.filter({ hasText: form.block.text }).first()).toBeVisible();
 }
 
-/** The form of `fixture`'s own tree: its comment, its box and its block. */
 export function formOf(fixture: DrawingFixture): FormInput {
   return formInputOf(fixture.tree, fixture.name);
 }
 
-/** Request timing comes from the browser, not the response observer's later JSON parsing.
- *  The same Request keeps its identity across watches and copied evidence. */
 export interface WatchedAnswers {
   readonly answers: {
     readonly path: string;
@@ -443,11 +348,6 @@ export interface WatchedAnswers {
 
 const requestIds = new WeakMap<Request, string>();
 
-/** Every JSON answer `page` reads with a GET from a path `wanted` takes, from now on. Each body
- *  is read on `requestfinished`, once the browser holds all of it: a response whose body never
- *  finishes (a request the page dropped, or one still open when the row ends) is no answer the
- *  page drew from, and reading it at `response` would leave `settled` waiting until the page
- *  closes, which only the row's own teardown, after `settled`, does. */
 export function watchAnswers(page: Page, wanted: (path: string) => boolean): WatchedAnswers {
   const answers: WatchedAnswers["answers"] = [];
   const reading = new Set<Promise<void>>();
@@ -481,7 +381,6 @@ export function watchAnswers(page: Page, wanted: (path: string) => boolean): Wat
   };
 }
 
-/** Every value of a `<field>` member of an object whose `id` is `id`, anywhere in `body`. */
 export function treesOf(body: unknown, id: string, field: string): DocumentJSON[] {
   const found: DocumentJSON[] = [];
   const walk = (value: unknown): void => {
@@ -501,13 +400,8 @@ export function treesOf(body: unknown, id: string, field: string): DocumentJSON[
   return found;
 }
 
-/** The evidence of each row still running, so a row that fails attaches what it recorded
- *  (`attachRowEvidence`). */
 const running = new Map<TestInfo, RowEvidence>();
 
-/** The evidence one row records, entry by entry, and attaches once, when it ends: each
- *  fixture's mount, input mode, tree and policy, its completed render state, the words it
- *  showed, its projected words and its source evidence. */
 export class RowEvidence {
   private readonly entries: Record<string, unknown>[] = [];
   private attached = false;
@@ -538,8 +432,6 @@ export class RowEvidence {
   }
 }
 
-/** Attaches the evidence of the row `testInfo` names where the row did not attach it itself, as
- *  a row that failed part-way does: each spec file calls it from its `afterEach`. */
 export async function attachRowEvidence(testInfo: TestInfo): Promise<void> {
   await running.get(testInfo)?.attach();
 }

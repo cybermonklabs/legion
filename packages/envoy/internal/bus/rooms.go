@@ -141,7 +141,7 @@ func newRoomSeal(keys [][]byte) (roomSeal, error) {
 	}
 	seal := make(roomSeal, len(keys))
 	for i, key := range keys {
-		aead, err := chacha20poly1305.NewX(key) // NewX copies the key.
+		aead, err := chacha20poly1305.NewX(key)
 		if err != nil {
 			return nil, fmt.Errorf("bus: room key %d must be %d bytes", i, chacha20poly1305.KeySize)
 		}
@@ -170,8 +170,6 @@ func (s roomSeal) open(subject string, wire []byte, now time.Time) ([]byte, bool
 	}
 	aad := roomAssociatedData(wire, subject)
 	nonce, ciphertext := wire[roomStampSize:roomHeaderSize], wire[roomHeaderSize:]
-	// Open may overwrite its destination on failure; reuse a separate buffer
-	// so that the next key still has the original ciphertext.
 	dst := make([]byte, 0, len(wire)-roomOverhead)
 	for _, key := range s {
 		if data, err := key.Open(dst, nonce, ciphertext, aad); err == nil {
@@ -267,13 +265,12 @@ func (r *Rooms) Close() error {
 	r.mu.Unlock()
 
 	if !r.client.Connected() {
-		// The client buffers no publishes while reconnecting.
 		r.client.Close()
 		return nil
 	}
 	drainErr := r.client.Drain(5 * time.Second)
 	if errors.Is(drainErr, nats.ErrConnectionReconnecting) {
-		return nil // Drain closed the connection.
+		return nil
 	}
 	return errors.Join(err, drainErr)
 }
@@ -329,7 +326,6 @@ func (r *Rooms) prepareSend(conn *nats.Conn, subject, reply string, data []byte)
 	return r.seal.seal(subject, data, time.Now()), nil
 }
 
-// checkRoomSubjectSize applies the bus's protocol-line limit after grammar validation.
 func checkRoomSubjectSize(size int) error {
 	if size > maxSubjectBytes {
 		return fmt.Errorf("%w: room subjects of %d bytes, past %d", ErrTooLarge, size, maxSubjectBytes)
@@ -412,8 +408,6 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 		return replies, ErrRoomsClosed
 	}
 	defer func() {
-		// Close can race the connection or the context that ends the request, so a request that
-		// fails once Close has begun reports the close. One whose callback finished keeps nil.
 		if err != nil && r.closed.Load() {
 			err = ErrRoomsClosed
 		}
@@ -430,8 +424,6 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	if err := ctx.Err(); err != nil {
 		return replies, err
 	}
-	// The connection events are taken before the connection is read, so a replacement between the
-	// two closes the channel the wait reads.
 	changed := r.client.ConnectionChanged()
 	conn := r.client.Connection()
 	reply := subject + "." + nuid.Next()
@@ -460,9 +452,6 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	if err := ctx.Err(); err != nil {
 		return replies, err
 	}
-	// The connection's close ends the wait: nats.go reports it to the connection's life (lifeOf)
-	// from inside its status change, before any callback of it runs, and the life's quit closes
-	// then.
 	closed := lifeOf(conn).quit
 	if err := r.sendRequest(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Data: wire}, len(data)); err != nil {
 		return replies, err
@@ -482,8 +471,6 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 			}
 			continue
 		}
-		// A reply queued before the loss was seen is the responder's answer, and is handed out
-		// first.
 		if lost {
 			return replies, fmt.Errorf("bus: room request to %q: %w", subject, r.client.lostOrClosed(nil, false))
 		}
@@ -494,11 +481,8 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 		case <-ctx.Done():
 			return replies, ctx.Err()
 		case <-closed:
-			// The client's own stop closes the connection too, and leaves the wait to ctx.
 			closed, lost = nil, !r.client.stopped()
 		case <-changed:
-			// The next channel is taken before the connection is read again, as above. A
-			// reconnect in place leaves the client's connection the same one.
 			changed = r.client.ConnectionChanged()
 			if r.client.stopped() {
 				changed = nil
@@ -509,15 +493,6 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	}
 }
 
-// sendRequest publishes msg, a room request's sealed message, on conn through the client's
-// confirmed publish, size being its body's length. It answers what the request cannot wait past:
-// a send refused before anything went out, as roomSendError names it (ErrTooLarge,
-// ErrReconnecting), and a window ctx ended before the publish (ErrWindowEndedBeforePublish, with
-// ctx's error or ErrReconnecting). Every other answer is nil, and the request's wait decides it: a
-// reply, the connection's replacement or close, or ctx's end. That is a publish that went out: one
-// the flush could not confirm, one whose flush a drop or a close failed, which nats.go fails at the
-// drop before it reconnects the connection in place, and one the server denied, which ends at the
-// deadline as a refused room request always has (Rooms.Request).
 func (r *Rooms) sendRequest(ctx context.Context, conn *nats.Conn, msg *nats.Msg, size int) error {
 	var refused error
 	err := r.client.publishConfirmed(ctx, conn, msg, func(sealed *nats.Msg) error {
@@ -534,8 +509,6 @@ func (r *Rooms) sendRequest(ctx context.Context, conn *nats.Conn, msg *nats.Msg,
 	}
 }
 
-// subscribe starts the common receive path. The caller holds r.mu. A reply
-// subscription belongs to its original connection, never to its replacement.
 func (r *Rooms) subscribe(pattern string, bound RoomQueueBound, conn *nats.Conn, requestSubject string, dropped func(RoomMessage)) (*RoomSubscription, error) {
 	if r.closed.Load() {
 		return nil, ErrRoomsClosed
@@ -552,7 +525,7 @@ func (r *Rooms) subscribe(pattern string, bound RoomQueueBound, conn *nats.Conn,
 	}
 	if conn != nil {
 		err := sub.bind(conn)
-		if err != nil && !(requestSubject == "" && errors.Is(err, nats.ErrConnectionClosed)) {
+		if err != nil && (requestSubject != "" || !errors.Is(err, nats.ErrConnectionClosed)) {
 			return nil, err
 		}
 	}
@@ -565,14 +538,6 @@ func (r *Rooms) subscribe(pattern string, bound RoomQueueBound, conn *nats.Conn,
 	return sub, nil
 }
 
-// rebind runs after the client's other reconnect hooks. It binds each open room subscription
-// (not request replies) to conn. A subscription is owed a Lost signal if it moved to a
-// replacement, was bound while its connection was down, or its connection has reconnected
-// since it was bound or last signalled. A subscription made after the event takes no signal.
-//
-// A run signals only after every bind succeeds and the run is still current. After a bind
-// to a replacement, up stays false until a completed run sets it true and signals Lost.
-// A failed or superseded run therefore leaves the signal owed.
 func (r *Rooms) rebind(ctx context.Context, conn *nats.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

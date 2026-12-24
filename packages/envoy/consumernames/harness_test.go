@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -11,23 +12,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The store and server the protocol's rows (names_test.go) run on: memStore keeps the records as
-// a store with conditional writes does, and fakeServer holds consumers by name, refuses a second
-// create of a name the way nats-server does, and records every create it is sent, so a row can
-// say which names were created and how often. Each row interrupts the protocol at one point, as a
-// process killed there leaves it, and runs the recovery in a second Names, as another process.
-
-// memStore is a Store in memory.
 type memStore struct {
-	mu      sync.Mutex
-	state   StoreState
-	missing error
-	records map[string]memRecord
-	// deleted holds the keys whose last write is a delete marker.
-	deleted map[string]bool
-	seq     uint64
-	// beforeWrite, when set, runs before each write and can fail it.
-	beforeWrite func(logical string, record Record) error
+	mu               sync.Mutex
+	sentinel         []byte
+	sentinelRevision uint64
+	missing          error
+	records          map[string]memRecord
+	deleted          map[string]bool
+	seq              uint64
+	reads            int
+	beforeWrite      func(logical string, record Record) error
 }
 
 type memRecord struct {
@@ -36,7 +30,15 @@ type memRecord struct {
 }
 
 func newMemStore() *memStore {
-	return &memStore{state: StoreState{Cutover: CutoverDone}, records: map[string]memRecord{}, deleted: map[string]bool{}}
+	m := emptyMemStore()
+	if _, err := m.WriteSentinel(context.Background(), StoreState{Cutover: CutoverDone}, 0); err != nil {
+		panic(err)
+	}
+	return m
+}
+
+func emptyMemStore() *memStore {
+	return &memStore{records: map[string]memRecord{}, deleted: map[string]bool{}}
 }
 
 func (m *memStore) State(context.Context) (StoreState, error) {
@@ -45,12 +47,54 @@ func (m *memStore) State(context.Context) (StoreState, error) {
 	if m.missing != nil {
 		return StoreState{}, m.missing
 	}
-	return m.state, nil
+	if m.sentinel == nil {
+		return StoreState{}, fmt.Errorf("%w: the store holds no %s", ErrNoSentinel, SentinelKey)
+	}
+	return DecodeSentinel(SentinelKey, SessionFamily, m.sentinel)
+}
+
+func (m *memStore) WriteSentinel(_ context.Context, state StoreState, revision uint64) (uint64, error) {
+	data, err := EncodeSentinel(state, SentinelKey, SessionFamily)
+	if err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sentinelRevision != revision {
+		return 0, fmt.Errorf("%w: %s at revision %d, not %d", ErrConflict, SentinelKey, m.sentinelRevision, revision)
+	}
+	m.seq++
+	m.sentinel, m.sentinelRevision = data, m.seq
+	return m.seq, nil
+}
+
+// The contract plants values that bypass the writer's family check.
+func (m *memStore) PutSentinel(data []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seq++
+	m.sentinel, m.sentinelRevision = slices.Clone(data), m.seq
+}
+
+func (m *memStore) setState(t *testing.T, change func(*StoreState)) {
+	t.Helper()
+	m.mu.Lock()
+	state, err := DecodeSentinel(SentinelKey, SessionFamily, m.sentinel)
+	revision := m.sentinelRevision
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(&state)
+	if _, err := m.WriteSentinel(context.Background(), state, revision); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (m *memStore) Read(_ context.Context, logical string) (Record, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reads++
 	if m.missing != nil {
 		return Record{}, 0, m.missing
 	}
@@ -64,6 +108,12 @@ func (m *memStore) Read(_ context.Context, logical string) (Record, uint64, erro
 	return stored.record.clone(), stored.revision, nil
 }
 
+func (m *memStore) readCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reads
+}
+
 func (m *memStore) Write(_ context.Context, logical string, record Record, revision uint64) (uint64, error) {
 	m.mu.Lock()
 	hook := m.beforeWrite
@@ -72,6 +122,10 @@ func (m *memStore) Write(_ context.Context, logical string, record Record, revis
 		if err := hook(logical, record); err != nil {
 			return 0, err
 		}
+	}
+	record.Key = logical
+	if _, err := EncodeRecord(record); err != nil {
+		return 0, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -104,7 +158,6 @@ func (m *memStore) put(logical string, record Record) {
 	m.records[logical] = memRecord{record: record.clone(), revision: m.seq}
 }
 
-// fakeConsumer is one consumer fakeServer holds.
 type fakeConsumer struct {
 	start  Start
 	floor  uint64
@@ -112,21 +165,14 @@ type fakeConsumer struct {
 	native Native
 }
 
-// fakeServer holds consumers by name.
 type fakeServer struct {
-	mu        sync.Mutex
-	consumers map[string]*fakeConsumer
-	creates   []string
-	deletes   []string
-	// capacity, when above 0, is the most consumers the server holds.
-	capacity int
-	// createFault, when set, decides what a create does: applied says whether the server holds
-	// the consumer afterwards, and err is what the caller is answered.
+	mu          sync.Mutex
+	consumers   map[string]*fakeConsumer
+	creates     []string
+	deletes     []string
+	capacity    int
 	createFault func(name string) (applied bool, err error)
-	// lastSeq is the stream's last sequence, which a native DeliverNew create starts after.
-	lastSeq uint64
-	// deleteFault, when set, decides what a delete answers: a non-nil error leaves the consumer
-	// held and is the caller's answer.
+	lastSeq     uint64
 	deleteFault func(name string) error
 }
 
@@ -160,8 +206,6 @@ func (f *fakeServer) infoLocked(name string, c *fakeConsumer) *jetstream.Consume
 		info.Config.OptStartSeq = c.start.Seq
 	}
 	info.AckFloor.Stream = c.floor
-	// A consumer that delivered nothing yet reports its delivered stream sequence at its floor, as
-	// nats-server does for a consumer created at deliver policy new (TestTheNativeOptionSavesTheStartTheServerReports).
 	info.Delivered.Stream = c.floor
 	return info
 }
@@ -179,7 +223,6 @@ func (f *fakeServer) Delete(_ context.Context, name string) error {
 	return nil
 }
 
-// create is the CreateFunc of logical, which the rows hand the protocol.
 func (f *fakeServer) create(logical string) CreateFunc {
 	return func(_ context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
 		f.mu.Lock()
@@ -232,7 +275,6 @@ func (f *fakeServer) startOf(name string) Start {
 	return f.consumers[name].start
 }
 
-// createdTwice fails t when any name was sent to the server's create more than once.
 func (f *fakeServer) createdTwice(t *testing.T) {
 	t.Helper()
 	f.mu.Lock()
@@ -246,62 +288,36 @@ func (f *fakeServer) createdTwice(t *testing.T) {
 	}
 }
 
-// harness is one row's store and server, and a Names over them, which is one process.
 type harness struct {
 	store  *memStore
 	server *fakeServer
-	clock  *fakeClock
-}
-
-type fakeClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *fakeClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
 }
 
 func newHarness() *harness {
-	return &harness{store: newMemStore(), server: newFakeServer(), clock: &fakeClock{now: time.Unix(1_700_000_000, 0)}}
+	return &harness{store: newMemStore(), server: newFakeServer()}
 }
 
-// testCreateBound is the create bound of the test families' Configs (Config.CreateBound).
 const testCreateBound = 10 * time.Second
 
-// testSettleAge is the settle age of the test families' Configs (Config.SettleAge): the age an open
-// operation's candidate is retired at, and the clock skew a dropper allows beside its until.
 const testSettleAge = 2 * time.Second
 
-// names is a process's Names over the row's store and server.
 func (h *harness) names(owner string) *Names {
 	return New(Config{
 		Store:  h.store,
 		Server: h.server,
 		Prefix: func(string) string { return "session" },
-		// The fixed name as a Config with no Fixed named it before Fixed was required: the prefix.
-		Fixed: func(string) string { return "session" },
-		Floor: func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
+		Fixed:  func(string) string { return "session" },
+		Floor:  func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
 		StreamID: func(context.Context) (string, error) {
 			return "stream-1", nil
 		},
 		Owner:       owner,
-		Now:         h.clock.Now,
 		SettleAge:   testSettleAge,
 		Poll:        time.Millisecond,
 		CreateBound: testCreateBound,
 	})
 }
 
-// first is a first-create rule that starts at seq.
 func first(seq uint64) func(context.Context) (Start, error) {
 	return func(context.Context) (Start, error) { return Start{Seq: seq}, nil }
 }
