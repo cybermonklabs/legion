@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/driver.go
 +++ b/packages/daemon/internal/agentsession/driver/driver.go
-@@ -173,6 +173,7 @@
+@@ -190,6 +190,7 @@
  
  	mu       sync.Mutex
  	sessions map[uuid.UUID]*entry
@@ -8,7 +8,7 @@
  	wg       sync.WaitGroup
  }
  
-@@ -272,6 +273,10 @@
+@@ -295,6 +296,10 @@
  	}
  	d.mu.Lock()
  	defer d.mu.Unlock()
@@ -29,8 +29,8 @@
  	cancel     context.CancelFunc
  	// cancelled is set when a cancel request stopped the call.
  	cancelled atomic.Bool
-@@ -85,6 +86,13 @@
- 	firstReq = configure(firstReq)
+@@ -99,6 +100,13 @@
+ 	firstReq = configure(firstReq, firstRoute)
  	ctx, cancel := context.WithCancel(s.ctx())
  	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 +	s.d.mu.Lock()
