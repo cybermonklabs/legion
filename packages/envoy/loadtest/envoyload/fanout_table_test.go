@@ -577,8 +577,8 @@ func fanoutGunzip(t *testing.T, file string) []byte {
 // each in a folder named for its Job: its results.json gzipped, as results.json.gz, and its trace
 // in artifacts/ beside it, as the run stored it.
 var fanoutShortJobs = []struct{ arm, job string }{
-	{NativeLayoutScan, "envoy-harness-short-p2-s20903-261224-024250-c652-cz9rn"},
-	{NativeLayoutRouter, "envoy-harness-short-p2-s20903-261224-024252-0c58-xkj9w"},
+	{NativeLayoutScan, "envoy-harness-short-p2-s20903-261224-080754-59e5-s94k7"},
+	{NativeLayoutRouter, "envoy-harness-short-p2-s20903-261224-080758-02d2-j5974"},
 }
 
 // fanoutShortRun is job's stored record, as an editable JSON object, with its stored trace.
