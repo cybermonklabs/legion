@@ -2,27 +2,12 @@ import { EmptyState } from "@legion/design/compositions";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, useEffect, useState } from "react";
 import { type Scope, type Selection, selectionFrom, selectionParams } from "../../shared/contract";
+import { type Address, pageHref, readAddress, replaceParameters } from "./address";
 import { resolveSurface, surfaces } from "./routes";
 
-interface Address {
-  pathname: string;
-  search: string;
-  selection: Selection | null;
-  error: string | null;
-}
-
-function readAddress(now?: number): Address {
+function currentAddress(now?: number): Address {
   const { pathname, search } = location;
-  try {
-    return {
-      pathname,
-      search,
-      selection: selectionFrom(new URLSearchParams(search), now),
-      error: null,
-    };
-  } catch (error) {
-    return { pathname, search, selection: null, error: (error as Error).message };
-  }
+  return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters, now);
 }
 
 function ScopePicker({
@@ -228,13 +213,13 @@ const windowKeys = ["hours", "from", "to"];
 
 export function App() {
   const [initialNow] = useState(() => Date.now());
-  const [address, setAddress] = useState(() => readAddress(initialNow));
+  const [address, setAddress] = useState(() => currentAddress(initialNow));
   const surface = resolveSurface(address.pathname);
   const View = surface?.Component;
   useEffect(() => {
     const restore = () =>
       setAddress(
-        readAddress(
+        currentAddress(
           typeof history.state?.activityNow === "number" ? history.state.activityNow : undefined
         )
       );
@@ -249,7 +234,7 @@ export function App() {
   function navigate(href: string, now = Date.now()) {
     if (href === `${location.pathname}${location.search}`) return;
     history.pushState({ activityNow: now }, "", href);
-    setAddress(readAddress(now));
+    setAddress(currentAddress(now));
   }
 
   function follow(event: MouseEvent<HTMLAnchorElement>) {
@@ -263,18 +248,25 @@ export function App() {
     window.scrollTo(0, 0);
   }
 
-  function update(keys: string[], values: URLSearchParams) {
-    const params = new URLSearchParams(address.search);
-    for (const key of keys) params.delete(key);
-    for (const [key, value] of values) params.append(key, value);
-    navigate(`${address.pathname}?${params}`);
+  function update(keys: readonly string[], values: URLSearchParams, reset?: readonly string[]) {
+    navigate(`${address.pathname}?${replaceParameters(address.search, keys, values, reset)}`);
   }
 
   const selection = address.selection;
+  function scopeReset(scope: Scope) {
+    return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
+      ? surface?.queryParameters
+          ?.filter((field) => field.resetOnScopeChange)
+          .map(({ name }) => name)
+      : undefined;
+  }
+  function hrefFor(path: string) {
+    return pageHref(path, address, resolveSurface(path) === surface);
+  }
   return (
     <>
       <header className="shell">
-        <a className="brand" href={`/${address.search}`} onClick={follow}>
+        <a className="brand" href={hrefFor("/")} onClick={follow}>
           <svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M5 17V7h3v7h4v3zm8 0V7h6v3h-3v4h3v3z" fill="currentColor" />
           </svg>
@@ -286,7 +278,7 @@ export function App() {
           {surfaces.map((item) => (
             <a
               key={item.path}
-              href={`${item.path}${address.search}`}
+              href={hrefFor(item.path)}
               onClick={follow}
               aria-current={surface === item ? "page" : undefined}
             >
@@ -296,7 +288,12 @@ export function App() {
         </nav>
         {selection && (
           <div className="shell-controls">
-            <ScopePicker scope={selection.scope} commit={(values) => update(scopeKeys, values)} />
+            <ScopePicker
+              scope={selection.scope}
+              commit={(values) =>
+                update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
+              }
+            />
             <WindowPicker
               address={{ ...address, selection }}
               commit={(values) => update(windowKeys, values)}
@@ -307,7 +304,13 @@ export function App() {
       {selection && View ? (
         <View
           selection={selection}
-          setSelection={(next) => update([...scopeKeys, ...windowKeys], selectionParams(next))}
+          setSelection={(next) =>
+            update([...scopeKeys, ...windowKeys], selectionParams(next), scopeReset(next.scope))
+          }
+          queryParameters={address.queryParameters}
+          setQueryParameters={(next) =>
+            update(surface?.queryParameters?.map(({ name }) => name) ?? [], next)
+          }
         />
       ) : (
         <main className="shell-empty">

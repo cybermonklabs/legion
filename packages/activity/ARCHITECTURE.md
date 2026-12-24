@@ -41,12 +41,16 @@ A missing interval read does not mean zero work.
    The production bundle uses the same discovery rule and imports the entries at build time.
    A route pairs the response schema with its handler, so the service uses the same schema for response validation and OpenAPI.
    Declare each route's accepted query fields.
+   A route that reads a request body declares its `requestSchema` for OpenAPI and parses the body in its handler.
    Store queries and row decoders belong to the surface that uses them.
    Use `deps.store(sql, params, decode, signal)` for a live query.
 
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.
    The shell owns the scope and window in the URL.
+   Declare page-specific fields on the surface's `queryParameters`.
+   Use `setQueryParameters` to replace those fields without modifying the shared selection.
+   Page navigation drops the previous page's fields. A scope change also drops fields marked `resetOnScopeChange`.
    A surface uses the shared schema to decode the service response.
 
 3. Export `migrations` from the server surface entry for the tables it owns.

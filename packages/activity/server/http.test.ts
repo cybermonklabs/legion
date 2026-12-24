@@ -180,6 +180,39 @@ test("refuses malformed route data and documents the success shape", async () =>
   });
 });
 
+test("documents a route's request schema without consuming its body", async () => {
+  const requestSchema = z.strictObject({ changeAt: z.iso.datetime() });
+  const handle = createHandler([
+    defineRoute({
+      path: "/api/probe",
+      method: "POST",
+      requestSchema,
+      schema: requestSchema,
+      handle: async ({ request }) => requestSchema.parse(await request.json()),
+    }),
+  ]);
+  const payload = { changeAt: "2026-01-01T00:00:00.000Z" };
+  const response = await handle(
+    new Request(path, {
+      method: "POST",
+      headers: {
+        "Tailscale-User-Login": "operator@example.com",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(payload);
+  const document = await (
+    await handle(new Request("http://localhost/api/openapi.json", { headers: caller }))
+  ).json();
+  expect(document.paths["/api/probe"].post.requestBody).toMatchObject({
+    required: true,
+    content: { "application/json": { schema: { type: "object", required: ["changeAt"] } } },
+  });
+});
+
 test("a single deadline cancels the signal an asynchronous route passes to its source", async () => {
   let cancelled = false;
   const handle = createHandler(

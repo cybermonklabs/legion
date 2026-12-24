@@ -92,7 +92,12 @@ function renderTimeline(
     createElement(
       QueryClientProvider,
       { client },
-      createElement(timeline.Component, { selection, setSelection: () => {} })
+      createElement(timeline.Component, {
+        selection,
+        setSelection: () => {},
+        queryParameters: new URLSearchParams(),
+        setQueryParameters: () => {},
+      })
     )
   );
 }

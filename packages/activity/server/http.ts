@@ -22,6 +22,7 @@ export type Route<T = unknown> = {
   path: string;
   method?: "GET" | "POST";
   schema: z.ZodType<T>;
+  requestSchema?: z.ZodType;
   handle: (context: RouteContext) => T | Promise<T>;
   summary?: string;
   parameters?: readonly Parameter[];
@@ -81,6 +82,9 @@ function openApi(routes: readonly Route[]) {
             : { type: "string" },
         ...(parameter.name === "related" ? { style: "form", explode: true } : {}),
       })),
+      ...(route.requestSchema
+        ? { requestBody: { required: true, content: content(route.requestSchema) } }
+        : {}),
       responses: {
         200: { description: "Success", content: content(route.schema) },
         ...genericFailures,
