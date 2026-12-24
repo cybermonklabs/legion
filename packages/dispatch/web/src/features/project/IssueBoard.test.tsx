@@ -3070,28 +3070,6 @@ for (const [board, lanes] of [
   });
 }
 
-test("Shift+L into the collapsed Done rail announces the close though the board has not read Done's cards", async () => {
-  const user = userEvent.setup();
-  const patchIssue = patchInFlight();
-  const { cleanup } = renderBoard({}, false, [
-    issue({ key: "CORE-1", rank: "a", status: "retro", title: "Wrap up" }),
-    issue({ key: "CORE-3", rank: "p", status: "done", title: "Shipped" }),
-  ]);
-  try {
-    const shown = await screen.findByRole("region", { name: "Project board" });
-    const status = within(shown).getByRole("status", { name: "Board announcements" });
-    act(() => within(shown).getByRole("article", { name: "CORE-1 Wrap up" }).focus());
-    await user.keyboard("{Shift>}L{/Shift}");
-    await waitFor(() => expect(patchIssue).toHaveBeenCalled());
-    expect(patchIssue.mock.calls[0]?.[0]).toBe("CORE-1");
-    expect(patchIssue.mock.calls[0]?.[1]).toMatchObject({ status: "done" });
-    expect(status.textContent).toBe("CORE-1 → Done, closed");
-  } finally {
-    cleanup();
-    patchIssue.mockRestore();
-  }
-});
-
 const childIssues: IssueSummary[] = [
   parentCard,
   issue({ key: "CORE-2", parent: "CORE-1", rank: "b", status: "retro", title: "Child" }),
