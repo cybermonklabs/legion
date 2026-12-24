@@ -540,32 +540,52 @@ export const ConversationTab = memo(function ConversationTab({
     }),
     [actions, composerSending, isClosed, issueArtifacts, issueKey, queryClient, viewerLogin]
   );
-  const turnProps = (item: Conversation): ConversationTurnProps => {
-    const current = item.id === focus?.id;
-    const comment = item.kind === "comment" ? item : undefined;
-    return {
-      actionFailure:
-        comment !== undefined && commentActions.actionFailure?.id === comment.root.id
-          ? commentActions.actionFailure
-          : undefined,
-      current,
-      currentReplyId: current ? focus?.replyId : undefined,
-      editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),
-      expanded: comment !== undefined && openThreads.has(comment.root.id),
-      hideReplyComposer:
-        comment !== undefined &&
-        replyTo?.parentKind === "comment" &&
-        replyTo.id === comment.root.id,
+  const focusId = focus?.id;
+  const focusReplyId = focus?.replyId;
+  const commentReplyId = replyTo?.parentKind === "comment" ? replyTo.id : undefined;
+  const phoneOpen = phoneThread !== undefined;
+  const dismissed = issueState.dismissed;
+  const { actionFailure, pendingActionIds } = commentActions;
+  const turnProps = useCallback(
+    (item: Conversation): ConversationTurnProps => {
+      const current = item.id === focusId;
+      const rootId = item.kind === "comment" ? item.root.id : undefined;
+      return {
+        actionFailure:
+          rootId !== undefined && actionFailure?.id === rootId ? actionFailure : undefined,
+        current,
+        currentReplyId: current ? focusReplyId : undefined,
+        editingCommentId: rootId === undefined ? undefined : editingIn.get(rootId),
+        expanded: rootId !== undefined && openThreads.has(rootId),
+        hideReplyComposer: rootId !== undefined && rootId === commentReplyId,
+        isPhoneViewport,
+        issueKey,
+        item,
+        pendingAction: rootId !== undefined && pendingActionIds.has(rootId),
+        pinned: dismissed !== undefined && isPinnedConversation(dismissed, item.id),
+        register: item.id === newestId && !phoneOpen ? registerNewest : undefined,
+        sendKey,
+        shared,
+      };
+    },
+    [
+      actionFailure,
+      commentReplyId,
+      dismissed,
+      editingIn,
+      focusId,
+      focusReplyId,
       isPhoneViewport,
       issueKey,
-      item,
-      pendingAction: comment !== undefined && commentActions.pendingActionIds.has(comment.root.id),
-      pinned: isPinnedConversation(issueState.dismissed ?? [], item.id),
-      register: item.id === newestId && phoneThread === undefined ? registerNewest : undefined,
+      newestId,
+      openThreads,
+      pendingActionIds,
+      phoneOpen,
+      registerNewest,
       sendKey,
       shared,
-    };
-  };
+    ]
+  );
 
   return (
     <TabValuesContext.Provider value={tabValues}>

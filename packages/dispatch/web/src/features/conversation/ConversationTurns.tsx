@@ -220,11 +220,25 @@ export function DrawnTurns({
   useEffect(() => {
     onFocusDrawn(focusDrawn ? focusId : undefined);
   }, [focusDrawn, focusId, onFocusDrawn]);
-  const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
-  return shown.slice(0, drawnCount).map((item, index) => {
+  const elements = useMemo(
+    () => new Map<string, { item: Conversation; index: number; node: ReactNode }>(),
+    [cards, resetKey, turnProps]
+  );
+  const turns: ReactNode[] = [];
+  for (let index = 0; index < drawnCount; index += 1) {
+    const item = shown[index];
+    if (item === undefined) break;
     const kept = elements.get(item.id);
-    if (kept !== undefined) return kept;
-    const element = (
+    if (
+      kept !== undefined &&
+      kept.index < FIRST_CARDS === index < FIRST_CARDS &&
+      (kept.index === 0) === (index === 0) &&
+      sameConversation(kept.item, item)
+    ) {
+      turns.push(kept.node);
+      continue;
+    }
+    const node = (
       <ConversationTurn
         {...turnProps(item)}
         cards={cards}
@@ -233,7 +247,8 @@ export function DrawnTurns({
         key={item.id}
       />
     );
-    elements.set(item.id, element);
-    return element;
-  });
+    elements.set(item.id, { item, index, node });
+    turns.push(node);
+  }
+  return turns;
 }

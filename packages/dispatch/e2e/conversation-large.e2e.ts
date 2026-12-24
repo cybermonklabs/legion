@@ -24,11 +24,13 @@ declare global {
   }
 }
 
-const ROW_MS = 300_000;
+// The stress run triples the fixture; the default browser suite keeps its original deadline.
+const SCALE = process.env.DISPATCH_E2E_CONVERSATION_STRESS === "1" ? 3 : 1;
+const ROW_MS = 300_000 * SCALE;
 
 const DRAW_BOUND_MS = 10_000;
 
-const DRAW_WATCH_MS = 240_000;
+const DRAW_WATCH_MS = 240_000 * SCALE;
 
 const LONG_TASK_MS = 500;
 
@@ -422,7 +424,7 @@ test.describe(() => {
   test.beforeAll(async () => {
     test.setTimeout(ROW_MS);
     await resetDatabase();
-    seed = await seedLargeConversation();
+    seed = await seedLargeConversation(SCALE);
     marks = await readerMarks(seed.key);
   });
 

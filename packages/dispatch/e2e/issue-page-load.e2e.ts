@@ -36,16 +36,17 @@ test("Conversation reads one page of each thread type before scrolling", async (
         if (recording) socketBytes += Buffer.byteLength(payload);
       });
     });
-    const reads: Promise<{ path: string; bytes: number }>[] = [];
+    const reads: Promise<{ path: string; bytes: number; startedAt: number }>[] = [];
     page.on("response", (response) => {
       if (!recording) return;
       const { pathname, search } = new URL(response.url());
       if (!pathname.startsWith("/api/") && !pathname.startsWith("/auth/")) return;
       const path = pathname + search;
+      const startedAt = response.request().timing().startTime;
       reads.push(
         response.status() === 304 || (response.status() >= 300 && response.status() < 400)
-          ? Promise.resolve({ path, bytes: 0 })
-          : response.body().then((body) => ({ path, bytes: body.length }))
+          ? Promise.resolve({ path, startedAt, bytes: 0 })
+          : response.body().then((body) => ({ path, startedAt, bytes: body.length }))
       );
     });
     const prefix = `/api/v1/issues/${encodeURIComponent(seed.key)}/`;
@@ -65,11 +66,16 @@ test("Conversation reads one page of each thread type before scrolling", async (
     const tab = page.getByRole("tab", { name: "Conversation" });
     await expectQueriesSettled(page, traffic, () => expect(tab).toBeVisible());
     recording = true;
-    await tab.click();
+    const pressedAt = await tab.evaluate((element: HTMLElement) => {
+      const at = performance.timeOrigin + performance.now();
+      element.click();
+      return at;
+    });
     const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
     await expectQueriesSettled(page, traffic, () => expect(turns.first()).toBeVisible());
     recording = false;
-    const answers = await Promise.all(reads);
+    const observed = await Promise.all(reads);
+    const answers = observed.filter(({ startedAt }) => startedAt >= pressedAt);
     const threads = answers.filter(({ path }) => {
       if (!path.startsWith(prefix)) return false;
       const [route, query] = path.slice(prefix.length).split("?");
@@ -93,7 +99,14 @@ test("Conversation reads one page of each thread type before scrolling", async (
     console.log(
       `page-reads view=Conversation trigger=press width=1440 total=${json + socketBytes} json=${json} socket=${socketBytes} reads=${answers.length} threads=${threads.length} thread_bytes=${threads.reduce((n, read) => n + read.bytes, 0)} cards=${turnsDrawn.length}`
     );
-    console.log(JSON.stringify(threads));
+    console.log(
+      JSON.stringify({
+        answers: answers.map(({ path, bytes }) => ({ path, bytes })),
+        alreadyInFlight: observed
+          .filter(({ startedAt }) => startedAt < pressedAt)
+          .map(({ path, bytes }) => ({ path, bytes })),
+      })
+    );
     expect(turnsDrawn.length).toBeGreaterThan(0);
     expect(new Set(turnsDrawn).size).toBe(turnsDrawn.length);
     expect(turnsDrawn.every((id) => id !== null && seededTurns.has(id))).toBe(true);
@@ -108,7 +121,7 @@ test("Conversation reads one page of each thread type before scrolling", async (
       ["asks", "25"],
       ["comments", "25"],
     ]);
-    expect(json + socketBytes).toBeLessThanOrEqual(2_000_000);
+    expect(json + socketBytes).toBeLessThanOrEqual(625_000);
 
     try {
       const oldest = turns.nth(turnsDrawn.length - 1);
