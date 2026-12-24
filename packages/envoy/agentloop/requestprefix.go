@@ -414,11 +414,10 @@ func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 
 // wireText is one text of the newest group that spliceNewest took out of the SDK's prompt: the
 // SDK writes placeholder in its place, at body[at:end] with its quotes, and the request carries
-// json there instead, the text as the SDK writes it.
+// there instead the text as the SDK writes it, size bytes of its wireBody's spliced.
 type wireText struct {
 	placeholder, text string
-	at, end           int
-	json              []byte
+	at, end, size     int
 }
 
 // spliceNewestBytes is the shortest text spliceNewest takes out of the SDK's prompt.
@@ -476,7 +475,8 @@ func (w *wirePrompt) spliceNewest(prompt []provider.Message, from int) []provide
 }
 
 // spliceTexts finds where the SDK wrote each placeholder, from the prompt array on, and encodes
-// the texts into one buffer of exactly their size for b to carry there.
+// the texts into one buffer of exactly their size for b to carry there. Only b holds the buffer:
+// the wirePrompt lives as long as its call, through the reply, and b no longer than the request.
 func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
 	if len(w.texts) == 0 {
 		return nil
@@ -489,15 +489,13 @@ func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
 			b.body[from+at-1] != '"' || b.body[from+at+len(t.placeholder)] != '"' {
 			return errors.New("agentloop: the SDK request does not hold a text it was to carry")
 		}
-		t.at, t.end = from+at-1, from+at+len(t.placeholder)+1
-		size += wireStringLen(t.text)
+		t.at, t.end, t.size = from+at-1, from+at+len(t.placeholder)+1, wireStringLen(t.text)
+		size += t.size
 	}
 	slices.SortFunc(w.texts, func(a, b wireText) int { return a.at - b.at })
-	buf := make([]byte, 0, size)
+	b.spliced = make([]byte, 0, size)
 	for i := range w.texts {
-		at := len(buf)
-		buf = appendWireString(buf, w.texts[i].text)
-		w.texts[i].json = buf[at:len(buf):len(buf)]
+		b.spliced = appendWireString(b.spliced, w.texts[i].text)
 	}
 	b.texts = w.texts
 	w.cache.spliced += len(w.texts)
@@ -506,21 +504,23 @@ func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
 
 // wireBody lends already encoded bytes to each reader, including a transport retry: the SDK's
 // body, with the cached groups inserted at insertAt and each spliced text in place of its
-// placeholder. The SDK's envelope, the cached groups and the texts are never written through it.
+// placeholder, the texts one after another in spliced. The SDK's envelope, the cached groups and
+// the texts are never written through it.
 type wireBody struct {
 	body     []byte
 	insertAt int
 	groups   []wireGroup
 	texts    []wireText
+	spliced  []byte
 }
 
 func (b wireBody) size() int64 {
-	size := int64(len(b.body))
+	size := int64(len(b.body) + len(b.spliced))
 	for _, group := range b.groups {
 		size += int64(len(group.json)) + 1
 	}
 	for _, t := range b.texts {
-		size += int64(len(t.json) - (t.end - t.at))
+		size -= int64(t.end - t.at)
 	}
 	return size
 }
@@ -536,10 +536,10 @@ func (b wireBody) reopen() (io.ReadCloser, error) {
 	for _, group := range b.groups {
 		parts = append(parts, group.json, wireComma)
 	}
-	at := b.insertAt
+	at, spliced := b.insertAt, b.spliced
 	for _, t := range b.texts {
-		parts = append(parts, b.body[at:t.at], t.json)
-		at = t.end
+		parts = append(parts, b.body[at:t.at], spliced[:t.size:t.size])
+		at, spliced = t.end, spliced[t.size:]
 	}
 	return io.NopCloser(&wireReader{parts: append(parts, b.body[at:])}), nil
 }
