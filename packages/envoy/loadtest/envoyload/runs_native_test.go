@@ -58,18 +58,20 @@ func TestTheNativeDriverSetsEverySettingFanoutprotoRequires(t *testing.T) {
 var writeNativeRuns = flag.Bool("write-native-runs", false, "write runs/native/ from nativeRunFiles")
 
 // The native benchmark's run files (README "The native run files"): the engineering seeds, each
-// layout, the partition counts and the kinds.
+// layout, the partition counts and the kinds, and the Batch every fanoutproto build of them sets,
+// the one the inputs version records, rather than fanoutproto's default.
 var (
 	nativeRunSeeds         = []int{20903, 20904, 20905}
 	nativeRunLayouts       = []string{NativeLayoutScan, NativeLayoutRouter}
 	nativeBracketCounts    = []int{1, 2, 4, 8, 16, 32}
 	nativeMostPartitions   = 32
 	nativeRunPhaseDuration = "15m"
+	nativeRunBatch         = 256
 )
 
 // nativeRunHead is the part every native run file opens with: its check, driver, seed and arm,
 // with stopped of its replicas stopped, marked deciding, since every file of the generator is a run
-// of the deciding benchmark, and its builds and program.
+// of the deciding benchmark, and its builds, fanoutproto's with its Batch, and program.
 func nativeRunHead(layout string, partitions, seed, stopped int) string {
 	return fmt.Sprintf(`checks: [fanout-v-bench-run]
 driver: native
@@ -83,11 +85,13 @@ native:
 builds:
   - program: fanoutproto
     commit: %s
+    settings:
+      %s: "%d"
   - program: nats-server
 programs:
   - program: fanoutproto
 phases:
-`, seed, layout, partitions, stopped, benchmarkCommitWord)
+`, seed, layout, partitions, stopped, benchmarkCommitWord, fanoutBatchSetting, nativeRunBatch)
 }
 
 // nativeRunPhase is one phase of a native run file at scale, with its events or fault, whose steady
@@ -215,10 +219,11 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // A committed native run file of each arm and kind renders, with its measured inputs, into the
 // deciding run the driver executes, each file being the generator's: its arm, partition count and
 // seed, its stopped replicas (one, but none in a file that kills or pauses a replica), the
-// benchmark commit's fanoutproto, and the phases, scales, events and fault the file names, the
-// read-once arm's kill of the router's owner among them. The first load file of seed 20903 at each
-// count holds, after its ten-times phase, the full-store phase: one-times load with no ramp for 11
-// minutes, its fill_mailboxes event at its start holding the store full for a minute with a drain
+// benchmark commit's fanoutproto with ENVOY_FANOUT_BATCH set to nativeRunBatch, and the phases,
+// scales, events and fault the file names, the read-once arm's kill of the router's owner among
+// them. The first load file of seed 20903 at each count holds, after its ten-times phase, the
+// full-store phase: one-times load with no ramp for 11 minutes, its fill_mailboxes event at its
+// start holding the store full for a minute with a drain
 // bound of 10, and no fault; so does each arm's short file, of seed 20903 at 2 partitions, after a
 // one-times phase of 5 minutes, its trace off; no other file holds one. The margin file of each
 // arm at each bracket count, of seed 20903 alone, holds one phase, margin, at ten times after a
@@ -269,9 +274,12 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 				t.Errorf("the rendered run is seed %d, native %+v; want seed %d, layout %s, %d partitions, %d replicas stopped, deciding", eff.Run.Seed, eff.Native, c.seed, c.layout, c.partitions, c.stopped)
 			}
 			for _, b := range eff.Builds {
-				if b.Program == programFanout && b.Commit != nativeTestBenchmarkCommit {
-					t.Errorf("fanoutproto builds from %q, want the benchmark commit", b.Commit)
+				if b.Program == programFanout && (b.Commit != nativeTestBenchmarkCommit || b.Settings[fanoutBatchSetting] != fmt.Sprint(nativeRunBatch)) {
+					t.Errorf("fanoutproto builds from %q with %s %q, want the benchmark commit with %d", b.Commit, fanoutBatchSetting, b.Settings[fanoutBatchSetting], nativeRunBatch)
 				}
+			}
+			if batch, err := fanoutBatch(eff.Builds); err != nil || batch != nativeRunBatch {
+				t.Errorf("the run's Batch is %d (%v), want %d", batch, err, nativeRunBatch)
 			}
 			w := clusterTestWorkload(t, t.TempDir(), eff.Native.RouteRTT)
 			w.native.run = eff.Native
@@ -469,7 +477,7 @@ func TestAPhasesDecisionTraceDefaultsOnAndTheFirstPhaseStartsEachReplica(t *test
 	}{
 		{"on the listener", "    duration: 10m\n", "    duration: 10m\n    decision_trace: on\n", "decision_trace is refused on a run on the listener", true},
 		{"neither on nor off", "decision_trace: off", "decision_trace: yes", `decision_trace "yes" is not on or off`, false},
-		{"a build setting", "    commit: benchmark\n", "    commit: benchmark\n    settings:\n      ENVOY_FANOUT_DECISION_TRACE: \"on\"\n",
+		{"a build setting", "    settings:\n", "    settings:\n      ENVOY_FANOUT_DECISION_TRACE: \"on\"\n",
 			"setting ENVOY_FANOUT_DECISION_TRACE", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

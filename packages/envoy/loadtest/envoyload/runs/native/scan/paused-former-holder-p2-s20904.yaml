@@ -10,6 +10,8 @@ native:
 builds:
   - program: fanoutproto
     commit: benchmark
+    settings:
+      ENVOY_FANOUT_BATCH: "256"
   - program: nats-server
 programs:
   - program: fanoutproto

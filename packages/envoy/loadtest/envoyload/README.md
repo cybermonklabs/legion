@@ -527,6 +527,8 @@ native:
 builds:
   - program: fanoutproto
     commit: benchmark
+    settings:
+      ENVOY_FANOUT_BATCH: "256"
   - program: nats-server
 programs:
   - program: fanoutproto
@@ -557,6 +559,7 @@ Each `kill-delivering-replica` and `kill-router-owner` file runs its kill phase 
 For each layout it also writes the short file `short-p2-s20903.yaml`, which one short Job of each arm runs before the deciding runs to rehearse the deciding mark, the launcher's refusals ("The attempts of a run") and the full-store phase: a deciding run at 2 partitions of seed 20903, a one-times phase of 5 minutes, its decision trace off, and then the full-store phase ("The full-store phase"), which turns the trace on at its start.
 The generator writes `decision_trace: off` on every phase but the full-store phase, which it writes `on`, because the load, stress profile and fault phases are compared across the two arms and the trace's cost falls unequally on them; a run file that leaves the field out, as a smoke run's own file does, traces every phase.
 It writes `native.deciding: true` in every file, each being a run of the deciding benchmark, and `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` holds every committed file to the generator's.
+It sets `ENVOY_FANOUT_BATCH: "256"` on the `fanoutproto` build of every file, the Batch the measured version records, rather than leaving the run to `scan.DefaultBatch`, so a change of that default changes no deciding run; the run's record keeps the build's settings, and the full-store phase takes its Batch from them (`fanoutBatch`).
 Run every file twice, as separate Jobs with the same seed, for one complete repeat of the paired matrix, but each margin file once: one margin run for each arm and passing count, of seed 20903 alone; and each short file once, before the deciding runs.
 Every load file, every short file, every stress profile file and every margin file stops one replica, so that with the measured two replicas one serves alone, owning every partition, and the run measures it against its container's limits ("A native run's limits").
 A file that kills or pauses a replica (`kill-delivering-replica`, `paused-former-holder` and `kill-router-owner`) stops none: with one of two stopped, the kill would leave no replica to deliver next and the pause none to take the paused one's partitions over, so the fault starts with both serving and the survivor serves alone after it.
