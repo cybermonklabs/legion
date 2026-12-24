@@ -1,0 +1,19 @@
+Control chunk-invalid-answer-warns of fanout-v-engine: a witnessed state chunk that decides nothing
+is read again with a warning and no alert unless its store failed a load, so an answer that is not
+short, a message the read did not ask for, goes unreported, against readStateAt's rule that only a
+short answer or a request that did not end is read again with a warning (chunkReadAgain).
+It must fail the short-answer takeover test:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -362,6 +362,9 @@
+ // cancel, nats.go's timeout, a send refused while the connection reconnects). A short answer that
+ // lasts still alerts, once the takeover's state read has decided nothing for StateReadAlertAfter.
+ func chunkReadAgain(err error) bool {
++	// Control chunk-invalid-answer-warns: every chunk that decides nothing but a failed load is read
++	// again with a warning.
++	return !errors.Is(err, bus.ErrDirectLoadFailed)
+ 	for _, again := range []error{bus.ErrDirectShortAnswer, errChunkLacksWitness, context.DeadlineExceeded, context.Canceled, nats.ErrTimeout, bus.ErrReconnecting} {
+ 		if errors.Is(err, again) {
+ 			return true

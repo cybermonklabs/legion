@@ -1052,7 +1052,10 @@ func (r *takeoverRig) awaitAlert(t *testing.T, b *replica, stream, key string) {
 // v2.15.4 stream.go, getDirectMulti), which B's chunk reads are answered here. Answered so once, B
 // logs no Error and takes the partition over. Answered so until released, B alerts once, with an
 // Error naming envoy_fanout's stream, only when its clock has passed store.StateReadAlertAfter
-// since the first, owns nothing meanwhile, and takes the partition over once the answers end.
+// since the first, owns nothing meanwhile, and takes the partition over once the answers end. An
+// answer that is not short, a message the read did not ask for, alerts at once: B logs one Error
+// that reads the chunk's keys as unavailable (store.ErrKeyUnavailable), and takes the partition
+// over once the answer is whole.
 func TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound(t *testing.T) {
 	shortAnswer := testnats.Answer{Header: []byte("NATS/1.0 404 No Results\r\n\r\n")}
 	chunkRead := `"multi_last":["` + fanouttest.StateSubject(store.CheckpointKey(0)) + `"`
@@ -1077,6 +1080,31 @@ func TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound
 			if record.Level == slog.LevelError {
 				t.Fatalf("B logged an Error, %q, over a state read a replica answered short of the witness once", record.Message)
 			}
+		}
+	})
+	t.Run("answered with a message it did not ask for", func(t *testing.T) {
+		r := startTakeoverRig(t)
+		r.a.crash(t)
+		unasked := fmt.Sprintf("NATS/1.0\r\nNats-Stream: %s\r\nNats-Subject: %s\r\nNats-Sequence: 1\r\nNats-Time-Stamp: %s\r\n\r\n",
+			fanouttest.StateStream, fanouttest.StateSubject(store.ContextPrefix(0)+"unasked"), time.Now().UTC().Format(time.RFC3339Nano))
+		invalid := r.bProxy.StaleAnswers(direct, chunkRead, 1, testnats.Answer{Header: []byte(unasked), Data: []byte("{}")})
+		b := r.startB(t)
+		testwait.Receive(t, "B's state read answered with a message it did not ask for", invalid.Replaced())
+		r.requireCopiedToBoth(t, b)
+		var alerts int
+		for _, record := range r.logs.Records() {
+			if record.Level != slog.LevelError {
+				continue
+			}
+			record.Attrs(func(attr slog.Attr) bool {
+				if err, ok := attr.Value.Any().(error); ok && attr.Key == "error" && errors.Is(err, store.ErrKeyUnavailable) {
+					alerts++
+				}
+				return true
+			})
+		}
+		if alerts != 1 {
+			t.Fatalf("B logged %d Errors that read a key unavailable over one chunk answer it did not ask for, want 1", alerts)
 		}
 	})
 	t.Run("answered short past the bound", func(t *testing.T) {

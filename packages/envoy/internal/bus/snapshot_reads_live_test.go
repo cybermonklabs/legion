@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -13,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A direct multi-last answers every subject asked and its end of batch, or no values: a subject
-// with no message ends with the end of batch, and a chunk with none up to up_to_seq with the
-// server's "404 No Results", neither of them a failed load; the server's "404 Message Not Found",
-// its answer where a message it resolved failed to load, which a proxy answers here, is
-// ErrDirectLoadFailed.
+// A direct multi-last answers every subject asked and its end of batch, or no values. A store that
+// holds less than was asked is a short answer (ErrDirectShortAnswer): a subject with no message
+// ends with the end of batch, and a chunk with none up to up_to_seq with the server's "404 No
+// Results". The server's "404 Message Not Found", its answer where a message it resolved failed to
+// load, is ErrDirectLoadFailed; an answer cut at its byte bound and a message the read did not ask
+// for are neither. A proxy answers the last two kinds here.
 func TestDirectMultiLastRequiresExactlyItsSubjectsAndTerminator(t *testing.T) {
 	t.Parallel()
 	client, js := subjectStream(t, "SNAPSHOT", "snapshot.>")
@@ -28,24 +30,35 @@ func TestDirectMultiLastRequiresExactlyItsSubjectsAndTerminator(t *testing.T) {
 	if err != nil || len(values) != 2 || string(values["snapshot.a"].Data) != "A" || values["snapshot.checkpoint"].Sequence != witness {
 		t.Fatalf("complete chunk = %+v, %v", values, err)
 	}
-	if values, err := client.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.a", "snapshot.missing", "snapshot.checkpoint"}, witness, 64<<20); err == nil || values != nil || errors.Is(err, ErrDirectLoadFailed) {
-		t.Fatalf("missing subject = %+v, %v; want no partial values, and no failed load", values, err)
+	marked := func(what string, values map[string]SubjectMessage, err, want error) {
+		t.Helper()
+		if err == nil || values != nil {
+			t.Fatalf("%s = %+v, %v; want no values and an error", what, values, err)
+		}
+		for _, mark := range []error{ErrDirectShortAnswer, ErrDirectLoadFailed} {
+			if errors.Is(err, mark) != (mark == want) {
+				t.Fatalf("%s answered %v, which is %t to errors.Is %v; want it marked %v alone", what, err, errors.Is(err, mark), mark, want)
+			}
+		}
 	}
-	if values, err := client.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.missing"}, witness, 64<<20); err == nil || values != nil || errors.Is(err, ErrDirectLoadFailed) {
-		t.Fatalf("no message up to the witness = %+v, %v; want no values, and no failed load", values, err)
-	}
+	values, err = client.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.a", "snapshot.missing", "snapshot.checkpoint"}, witness, 64<<20)
+	marked("missing subject", values, err, ErrDirectShortAnswer)
+	values, err = client.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.missing"}, witness, 64<<20)
+	marked("no message up to the witness", values, err, ErrDirectShortAnswer)
 	if _, err := client.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.*"}, witness, 64<<20); err == nil {
 		t.Fatal("wildcard accepted as an exact subject")
 	}
-	if values, err := client.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.a", "snapshot.checkpoint"}, witness, 1); err == nil || values != nil {
-		t.Fatalf("byte-cut chunk = %+v, %v", values, err)
-	}
+	values, err = client.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.a", "snapshot.checkpoint"}, witness, 1)
+	marked("byte-cut chunk", values, err, nil)
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	reader := &Client{Conn: testnats.Connect(t, proxy.URL())}
 	proxy.NoMessageAnswers(t, "$JS.API.DIRECT.GET.SNAPSHOT", "", 1)
-	if values, err := reader.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.a", "snapshot.checkpoint"}, witness, 64<<20); !errors.Is(err, ErrDirectLoadFailed) || values != nil {
-		t.Fatalf("failed load = %+v, %v; want no values and ErrDirectLoadFailed", values, err)
-	}
+	values, err = reader.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.a", "snapshot.checkpoint"}, witness, 64<<20)
+	marked("failed load", values, err, ErrDirectLoadFailed)
+	unasked := fmt.Sprintf("NATS/1.0\r\nNats-Stream: SNAPSHOT\r\nNats-Subject: snapshot.unasked\r\nNats-Sequence: 1\r\nNats-Time-Stamp: %s\r\n\r\n", time.Now().UTC().Format(time.RFC3339Nano))
+	proxy.StaleAnswers("$JS.API.DIRECT.GET.SNAPSHOT", "", 1, testnats.Answer{Header: []byte(unasked), Data: []byte("U")})
+	values, err = reader.DirectMultiLast(ctx, "SNAPSHOT", []string{"snapshot.a", "snapshot.checkpoint"}, witness, 64<<20)
+	marked("a message the read did not ask for", values, err, nil)
 }
 
 // The real server's 100,000-subject page size is not replaced with a test cap.
