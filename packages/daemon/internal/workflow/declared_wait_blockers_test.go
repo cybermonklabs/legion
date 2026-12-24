@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -36,7 +37,8 @@ func blockerMoves(t *testing.T, rig wakeRig, key, status string, seq int64) {
 	if status == "done" {
 		kind = "issue.closed"
 	}
-	applyBlockerFact(t, rig, key+"-"+status, intake.DispatchIssue{Key: key, Seq: seq, Type: kind, Status: status, Title: key, Rank: "V"})
+	applyBlockerFact(t, rig, fmt.Sprintf("%s-%s-%d", key, status, seq),
+		intake.DispatchIssue{Key: key, Seq: seq, Type: kind, Status: status, Title: key, Rank: "V"})
 }
 
 func declareBlockedWait(t *testing.T, rig wakeRig, blockedBy ...string) record.Run {
@@ -67,11 +69,16 @@ func TestADeclaredWaitEndsOnceWhenTheLastOfItsBlockersStopsBlocking(t *testing.T
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		last func(t *testing.T, rig wakeRig)
+		last func(t *testing.T, rig wakeRig, run record.Run)
 	}{
-		{"the second blocker closes", func(t *testing.T, rig wakeRig) { blockerMoves(t, rig, secondBlocker, "done", 2) }},
-		{"the second blocker is iced", func(t *testing.T, rig wakeRig) { blockerMoves(t, rig, secondBlocker, "icebox", 2) }},
-		{"the link to the second blocker is removed", func(t *testing.T, rig wakeRig) {
+		{"the second blocker closes", func(t *testing.T, rig wakeRig, _ record.Run) { blockerMoves(t, rig, secondBlocker, "done", 2) }},
+		{"the second blocker is iced, comes back and closes", func(t *testing.T, rig wakeRig, run record.Run) {
+			blockerMoves(t, rig, secondBlocker, "icebox", 2)
+			waitStands(t, rig, run)
+			blockerMoves(t, rig, secondBlocker, "todo", 3)
+			blockerMoves(t, rig, secondBlocker, "done", 4)
+		}},
+		{"the link to the second blocker is removed", func(t *testing.T, rig wakeRig, _ record.Run) {
 			applyBlockerFact(t, rig, "unlinked", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.updated",
 				Status: "in_progress", Title: "root", Rank: "U", Blockers: []string{firstBlocker}})
 		}},
@@ -83,7 +90,7 @@ func TestADeclaredWaitEndsOnceWhenTheLastOfItsBlockersStopsBlocking(t *testing.T
 			blockerMoves(t, rig, firstBlocker, "done", 2)
 			waitStands(t, rig, run)
 
-			tc.last(t, rig)
+			tc.last(t, rig, run)
 			start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeWaitTime,
 				firstBlocker, secondBlocker, run.Wait.ID, run.Wait.WaitingOn)
 			if start.WaitID != run.Wait.ID {
