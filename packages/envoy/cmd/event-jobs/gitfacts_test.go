@@ -488,6 +488,53 @@ func TestGitFactsCountsOnlyTheFixAfterARebaseOrAForcePush(t *testing.T) {
 	}
 }
 
+func TestGitFactsCountsEveryFixCommitOfAPullRequestThatLandedByFastForward(t *testing.T) {
+	t.Parallel()
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	r.push(c0)
+	reviewed := r.commitOn(c0, factsAt(0.5), "reviewed", map[string]string{"code.go": "package x\n"})
+	r.commit(factsAt(0.6), "fix one", map[string]string{"one.md": "one\n"})
+	fixed := r.commit(factsAt(0.7), "fix two", map[string]string{"two.md": "two\n"})
+	r.push(fixed)
+	r.pull(5, fixed)
+	x.github.addPull(5, factsAt(0.4), "merged")
+	x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", reviewed, reviewerLogin, factsAt(0.55))}
+	stamp := x.run(3)
+	if got, ok := x.store.fixRow(stamp, 51); !ok || got.NextSHA != fixed || got.Documents != 2 || got.Comments+got.Tests+got.Production != 0 {
+		t.Fatalf("the fix after review 51 = %+v, %v; want 2 document lines, one from each fix commit", got, ok)
+	}
+}
+
+func TestGitFactsCountsOnlyTheFixWhenNeitherBaseHoldsTheOther(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ reviewedOn, fixedOn int }{"A to B": {0, 1}, "B to A": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			r := x.remote
+			c0 := r.commit(factsAt(-20), "root", map[string]string{"base.txt": "base\n"})
+			bases := []string{
+				r.commitOn(c0, factsAt(0.1), "A (#10)", map[string]string{"base-a.md": "a\n"}),
+				r.commitOn(c0, factsAt(0.2), "B (#11)", map[string]string{"base-b.md": "b\n"}),
+			}
+			r.push(r.forwardMerge(factsAt(0.3), bases[0], bases[1]))
+			reviewed := r.commitOn(bases[row.reviewedOn], factsAt(0.5), "pr", map[string]string{"pr.md": "one\n"})
+			r.pull(5, reviewed)
+			x.github.addPull(5, factsAt(0.4), "open")
+			x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", reviewed, reviewerLogin, factsAt(0.55))}
+			x.run(1)
+			fixed := r.commitOn(bases[row.fixedOn], factsAt(1.5), "pr on the other base, with a fix", map[string]string{"pr.md": "one\ntwo\n"})
+			r.pull(5, fixed)
+			stamp := x.run(2)
+			if got, ok := x.store.fixRow(stamp, 51); !ok || got.NextSHA != fixed || got.Documents != 1 || got.Comments+got.Tests+got.Production != 0 {
+				t.Fatalf("the fix after review 51 = %+v, %v; want 1 document line, the fix's, and no line of either base", got, ok)
+			}
+		})
+	}
+}
+
 func TestGitFactsLineClassesFollowTheirRules(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

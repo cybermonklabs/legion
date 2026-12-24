@@ -1131,12 +1131,16 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 	return counts, true, nil
 }
 
-// fixEnds returns the two revisions whose diff is the fix from the reviewed commit to the later one. When the base
-// under the pull request moved between them, by a rebase or a forward merge, the one on the older base is first
-// merged onto the newer base with git merge-tree, so the base's own changes are on both sides and cancel out.
-// A read without a default-branch tip, or a commit with no merge base with it, compares the two commits as they are.
+// fixEnds returns the two revisions whose diff is the fix from the reviewed commit to the later one. Each commit's
+// base is its merge base with the default branch as it was before the later commit landed. When the two bases differ,
+// after a rebase, a force-push onto another base or a forward merge, the job merges the two bases into one commit and
+// replays each commit onto it with git merge-tree, so both bases' changes are on both sides and cancel out, whether
+// one base holds the other or neither does.
+// The two commits are compared as they are when the later one is on the default branch's first-parent line, landed
+// by a fast-forward, where git cannot tell the pull request's own commits from the default branch's; and when the
+// read has no default-branch tip or a commit has no merge base with it.
 func (j *gitFactsJob) fixEnds(ctx context.Context, read *repoRead, reviewed, later string) (string, string, error) {
-	if read.tip == "" {
+	if _, fastForward := read.index[later]; read.tip == "" || fastForward {
 		return reviewed, later, nil
 	}
 	target, err := j.landedBase(ctx, read, later)
@@ -1151,16 +1155,30 @@ func (j *gitFactsJob) fixEnds(ctx context.Context, read *repoRead, reviewed, lat
 	if err != nil || reviewedBase == "" || laterBase == "" || reviewedBase == laterBase {
 		return reviewed, later, err
 	}
-	backward, err := j.isAncestor(ctx, read.dir, laterBase, reviewedBase)
+	union, err := j.unionCommit(ctx, read.dir, reviewedBase, laterBase)
 	if err != nil {
 		return "", "", err
 	}
-	if backward {
-		tree, _, _, err := j.mergeTree(ctx, read.dir, reviewedBase, later)
-		return reviewed, tree, err
+	before, _, _, err := j.mergeTree(ctx, read.dir, union, reviewed)
+	if err != nil {
+		return "", "", err
 	}
-	tree, _, _, err := j.mergeTree(ctx, read.dir, laterBase, reviewed)
-	return tree, later, err
+	after, _, _, err := j.mergeTree(ctx, read.dir, union, later)
+	return before, after, err
+}
+
+// unionCommit writes a merge commit of the two bases, with both as parents, so that git merge-tree replays a commit
+// onto it from that commit's own base. Its fixed author, committer and dates give the same commit each time.
+func (j *gitFactsJob) unionCommit(ctx context.Context, dir, a, b string) (string, error) {
+	tree, _, _, err := j.mergeTree(ctx, dir, a, b)
+	if err != nil {
+		return "", err
+	}
+	cmd := j.gitCommand(ctx, dir, "commit-tree", tree, "-p", a, "-p", b, "-m", "git facts: the union of two bases")
+	cmd.Env = append(slices.Clip(cmd.Env), "GIT_AUTHOR_NAME=git facts", "GIT_AUTHOR_EMAIL=git-facts@invalid",
+		"GIT_AUTHOR_DATE=@0 +0000", "GIT_COMMITTER_NAME=git facts", "GIT_COMMITTER_EMAIL=git-facts@invalid", "GIT_COMMITTER_DATE=@0 +0000")
+	out, err := commandOutput(cmd, "commit-tree")
+	return strings.TrimSpace(string(out)), err
 }
 
 func countFixLines(reader *bufio.Reader) (lineCounts, error) {

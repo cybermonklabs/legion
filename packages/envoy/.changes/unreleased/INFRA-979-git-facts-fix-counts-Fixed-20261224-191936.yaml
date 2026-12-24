@@ -5,10 +5,13 @@ body: |-
   commit of `git log --first-parent --no-merges <reviewed>..<later>`, so after a rebase or a
   force-push it also counted the rebased copies of the reviewed commits and the default-branch
   commits between the old and the new base. When the two commits have different merge bases with
-  the default branch, the job now first merges the one on the older base onto the newer one with
-  `git merge-tree --write-tree` and diffs that tree, so the base's own changes count nothing. Where
-  the reviewed change and the base's change to the same lines conflict, the conflict's marker lines
-  and the lines of the dropped side still count as fix lines. The job also reads file names from
+  the default branch, the job now merges the two bases into one commit, replays each commit onto
+  it with `git merge-tree --write-tree` and diffs the two trees, so the changes of either base
+  count nothing, whether one base holds the other or neither does. A later commit that landed on
+  the default branch by a fast-forward is diffed with the reviewed commit as it is, so every commit
+  of the fix counts; default-branch commits that a rebase before the fast-forward took in count
+  too. Where the pull request and a base changed the same lines, the conflict's marker lines and
+  the lines of the dropped side still count as fix lines. The job also reads file names from
   git's NUL-separated output, so `events.git_base_commits` stores a name with a double quote, a
   backslash, a tab or a newline exactly, not in git's quoted form, and a fix's line in a file whose
   name has a space is classed by that file's name, not by the name with a tab git appends to it.
