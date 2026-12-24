@@ -982,8 +982,6 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
-var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
-
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {

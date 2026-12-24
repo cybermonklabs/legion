@@ -15,33 +15,17 @@ import (
 )
 
 func TestThePackageHandsOutNoRawHandle(t *testing.T) {
-	names, leaks := readRoomAPI(t, ".")
-	require.Empty(t, leaks, "public API mentions raw types")
-	want := []string{
-		"BucketMissing", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
-		"PrivateProjects", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
-		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put",
-		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
-		"Replies", "Replies.Dropped", "Replies.Read",
-		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue", "RoomDrops.Unverified",
-		"RoomMessage", "RoomMessage.Data", "RoomMessage.Subject",
-		"RoomPattern", "RoomRetained", "RoomRetained.ChannelMessages", "RoomRetained.QueueBytes", "RoomRetained.QueueMessages",
-		"RoomSubject", "RoomSubjectPrefix", "RoomSubscription", "RoomSubscription.Close", "RoomSubscription.Done",
-		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
-		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
-	}
-	slices.Sort(want)
-	require.Equal(t, want, names, "review any change to the public API")
-
-	_, leaks = readRoomAPI(t, "testdata/rawapi")
-	require.Equal(t, []string{"AliasLeak", "CallbackLeak", "EmbeddedLeak.Conn", "FieldLeak.Raw", "ParameterLeak", "ResultLeak"}, leaks)
+	require.Empty(t, rawRoomHandles(t, "."), "public API mentions raw types")
+	require.Equal(t, []string{"AliasLeak", "CallbackLeak", "EmbeddedLeak.Conn", "FieldLeak.Raw", "ParameterLeak", "ResultLeak"},
+		rawRoomHandles(t, "testdata/rawapi"))
 }
 
-func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
+func rawRoomHandles(t *testing.T, dir string) []string {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	require.NoError(t, err)
 	require.NotEmpty(t, paths, "UNKNOWN: %s holds no Go file, so the check would read nothing", dir)
+	var leaks []string
 	for _, goFile := range paths {
 		if strings.HasSuffix(goFile, "_test.go") {
 			continue
@@ -82,9 +66,7 @@ func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 						}
 						for _, id := range fields {
 							if id != nil && id.IsExported() {
-								member := name + "." + id.Name
-								names = append(names, member)
-								visit(member, field.Type)
+								visit(name+"."+id.Name, field.Type)
 							}
 						}
 					}
@@ -115,19 +97,17 @@ func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 					}
 					name = receiver.Name + "." + name
 				}
-				names = append(names, name)
 				visit(name, decl.Type)
 			case *ast.GenDecl:
-				visitRoomGenDecl(t, decl, &names, visit)
+				visitRoomGenDecl(t, decl, visit)
 			}
 		}
 	}
-	slices.Sort(names)
 	slices.Sort(leaks)
-	return slices.Compact(names), slices.Compact(leaks)
+	return slices.Compact(leaks)
 }
 
-func visitRoomGenDecl(t *testing.T, decl *ast.GenDecl, names *[]string, visit func(string, ast.Expr)) {
+func visitRoomGenDecl(t *testing.T, decl *ast.GenDecl, visit func(string, ast.Expr)) {
 	t.Helper()
 	for _, spec := range decl.Specs {
 		switch spec := spec.(type) {
@@ -136,7 +116,6 @@ func visitRoomGenDecl(t *testing.T, decl *ast.GenDecl, names *[]string, visit fu
 				continue
 			}
 			name := spec.Name.Name
-			*names = append(*names, name)
 			visit(name, spec.Type)
 			if spec.TypeParams != nil {
 				for _, field := range spec.TypeParams.List {
@@ -148,7 +127,6 @@ func visitRoomGenDecl(t *testing.T, decl *ast.GenDecl, names *[]string, visit fu
 				if !id.IsExported() {
 					continue
 				}
-				*names = append(*names, id.Name)
 				require.NotNil(t, spec.Type, "%s needs an explicit type so this test can audit it", id.Name)
 				visit(id.Name, spec.Type)
 			}

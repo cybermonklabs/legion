@@ -140,8 +140,8 @@ go_test(
         "worker_silence_test.go",
     ],
     data = [
+        "testdata/operator-route-pod.yml",  # keep
         "//:deploy/kubernetes/daemon/controller.yaml.example",  # keep
-        "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
     embed = [":config"],
@@ -177,4 +177,10 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+exports_files(
+    ["testdata/operator-route-pod.yml"],
+    visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],
 )

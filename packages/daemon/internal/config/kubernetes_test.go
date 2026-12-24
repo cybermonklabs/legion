@@ -1875,7 +1875,7 @@ const operatorRouteAccount = "operator-account"
 
 func operatorRoutePod(t *testing.T, audience, account string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "kubernetes", "operator-route", "pod.yml"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "operator-route-pod.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}

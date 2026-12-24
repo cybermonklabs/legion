@@ -10,7 +10,6 @@ go_library(
         "process.go",
         "process_linux.go",
         "process_other.go",
-        "sourcewalk.go",
         "targets.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest",

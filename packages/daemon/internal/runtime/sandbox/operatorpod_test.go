@@ -21,7 +21,7 @@ import (
 
 func operatorRouteFixture(t *testing.T) Pod {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "deploy", "kubernetes", "operator-route", "pod.yml"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "testdata", "operator-route-pod.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}

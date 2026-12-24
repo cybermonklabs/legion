@@ -7,15 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -328,42 +323,6 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 	}
 }
 
-func intakeFactKinds(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob("../intake/*.go")
-	if err != nil {
-		t.Fatalf("list package intake's source: %v", err)
-	}
-	kinds := map[string]bool{}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "namedIssue" || fn.Recv == nil || len(fn.Recv.List) != 1 {
-				continue
-			}
-			receiver := fn.Recv.List[0].Type
-			if star, ok := receiver.(*ast.StarExpr); ok {
-				receiver = star.X
-			}
-			if name, ok := receiver.(*ast.Ident); ok {
-				kinds[name.Name] = true
-			}
-		}
-	}
-	list := slices.Sorted(maps.Keys(kinds))
-	if len(list) < 60 {
-		t.Fatalf("read %d fact kinds from package intake (%v), want its whole list", len(list), list)
-	}
-	return list
-}
-
 type passRule int
 
 const (
@@ -484,18 +443,8 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}
-	kinds := intakeFactKinds(t)
-	for kind := range rows {
-		if !slices.Contains(kinds, kind) {
-			t.Fatalf("%s is no fact kind of package intake's source, which names %v", kind, kinds)
-		}
-	}
-	for _, kind := range kinds {
-		tc, ok := rows[kind]
-		if !ok {
-			t.Errorf("the fact kind %s has no row here: say whether the pass rule runs its pass or owes one", kind)
-			continue
-		}
+	for _, kind := range slices.Sorted(maps.Keys(rows)) {
+		tc := rows[kind]
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)

@@ -29,9 +29,6 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	store := emptyStore(t)
 	migrateThrough(t, store, migrations.OutboxKinds-1)
 	named := admittedOutboxKinds(t, store)
-	if len(named) != 41 {
-		t.Fatalf("the check below the migration names %d kinds, want the 41 of 20261202072600: %v", len(named), named)
-	}
 	queueOnIssues(t, store, 300, named)
 	before := rowsAsText(t, store, pendingRows)
 

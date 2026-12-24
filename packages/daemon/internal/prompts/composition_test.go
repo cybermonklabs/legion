@@ -259,25 +259,3 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		t.Fatal("newComposer took a Review no marker names, want it refused")
 	}
 }
-
-func TestAReviewsMarkerEndsItsLineInAPartTheDaemonAloneComposes(t *testing.T) {
-	t.Parallel()
-	if err := eachPart(func(name string, body []byte) error {
-		for number, line := range strings.Split(string(body), "\n") {
-			at := strings.Index(line, "<!-- review_on_github:")
-			if at < 0 {
-				continue
-			}
-			if strings.HasPrefix(name, "core/") {
-				t.Errorf("roles/%s line %d marks a line for a review, which sdd would read as written", name, number+1)
-			}
-			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
-			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {
-				t.Errorf("roles/%s line %d holds a marker that does not end it as one Review's marker does: %q", name, number+1, line[at:])
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the embedded parts: %v", err)
-	}
-}

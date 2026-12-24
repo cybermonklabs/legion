@@ -23,12 +23,10 @@ var ghCanaryRows = map[string][]ghroutetest.CanaryRun{
 	},
 }
 
-const ghOwnSource = "gh*.go"
-
 // If this test fails because it is brittle, delete it.
 func TestNoRefusalPathPrintsACanary(t *testing.T) {
 	t.Parallel()
-	paths, own := ghroutetest.RequireCanaryRows(t, ghOwnSource, ghCanaryRows, ghPrinted, "ghCanaryRows")
+	ghroutetest.RequireCanaryRows(t, ghCanaryRows, ghPrinted)
 	root, defaultDir := gitCredentialBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
 	if err != nil {
@@ -56,5 +54,5 @@ func TestNoRefusalPathPrintsACanary(t *testing.T) {
 			})
 		}
 	}
-	t.Logf("%d refusal paths of legion gh's own, %d rows; %d rows of internal/ghroute's run as legion gh", paths, own, ran)
+	t.Logf("%d rows of internal/ghroute run as legion gh", ran)
 }

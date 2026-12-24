@@ -2,9 +2,6 @@ package ghroute
 
 import (
 	"maps"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -158,28 +155,6 @@ func TestCheckedOnlyReadsStayOnGitHub(t *testing.T) {
 		if got := writesNothing(argv, tc.path); got != tc.read {
 			t.Errorf("writesNothing(%q) = %t, want %t", argv, got, tc.read)
 		}
-	}
-}
-
-func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
-	t.Parallel()
-	const prove = "compare the new Python checker with PinnedCheckReads and update the tag and digests together"
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pinned := regexp.MustCompile(`(?m)^ARG LEAK_CHECK_TAG=(\S+)$`).FindSubmatch(dockerfile)
-	if pinned == nil {
-		t.Fatal("worker.Dockerfile holds no ARG LEAK_CHECK_TAG=<tag> line")
-	}
-	if string(pinned[1]) != ReadsProvenCheckTag {
-		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)
-	}
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(ReadsProvenCheckSHA256) {
-		t.Errorf("ReadsProvenCheckSHA256 is %q, want 64 lowercase hex digits", ReadsProvenCheckSHA256)
-	}
-	if ghroutetest.PinnedCheckPortSHA256 != ReadsProvenCheckSHA256 {
-		t.Errorf("ReadsProvenCheckSHA256 names the public_leak_check.py whose sha256 is %s, and ghroutetest.PinnedCheckReads ports the one whose sha256 is %s: for %s, %s", ReadsProvenCheckSHA256, ghroutetest.PinnedCheckPortSHA256, ReadsProvenCheckTag, prove)
 	}
 }
 

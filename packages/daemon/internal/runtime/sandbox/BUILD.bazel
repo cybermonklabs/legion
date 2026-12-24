@@ -251,10 +251,10 @@ go_test(
     ],
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
-        "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
+        "//packages/daemon/internal/config:testdata/operator-route-pod.yml",  # keep
     ],
     embed = [":sandbox"],
     env = {

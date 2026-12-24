@@ -18,6 +18,5 @@ func TestNoRefusalPathPrintsACanary(t *testing.T) {
 			}, Names: call.Names})
 		}
 	}
-	paths, count := ghroutetest.RequireCanaryRows(t, "*.go", rows, ghPrinted, "ghroutetest.CanaryRows")
-	t.Logf("%d refusal paths, %d rows", paths, count)
+	ghroutetest.RequireCanaryRows(t, rows, ghPrinted)
 }

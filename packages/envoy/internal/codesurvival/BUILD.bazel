@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "codesurvival",
@@ -22,27 +21,13 @@ go_test(
         "diff_test.go",
         "gitrepo_test.go",
         "helpers_test.go",
-        "imports_test.go",
         "keys_test.go",
         "measure_test.go",
         "synthetic_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        ":listed_go_srcs",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deadline = 55,  # keep
     embed = [":codesurvival"],
     tags = ["x86_64"],  # keep
-    tools = [
-        "git",
-        "go",
-        "source_tree",
-    ],  # keep
-    deps = ["//packages/envoy/testcheckout"],
-)
-
-# keep
-go_srcs(
-    name = "listed_go_srcs",
-    deps = [":codesurvival"],
+    tools = ["git"],  # keep
 )

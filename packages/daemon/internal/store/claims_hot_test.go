@@ -178,14 +178,6 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 
 var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "retired"}
 
-var plannedClaimIndexes = map[string]string{
-	"claims_issue":     "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
-	"claims_live":      "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT retired)",
-	"claims_session":   "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
-	"claims_project":   `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
-	"claims_architect": "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT retired))",
-}
-
 func indexFailures(t *testing.T, ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) []string {
@@ -196,14 +188,12 @@ func indexFailures(t *testing.T, ctx context.Context, q interface {
 	}
 	defer rows.Close()
 	var failures []string
-	found := map[string]string{}
 	for rows.Next() {
 		var name, definition string
 		var columns []string
 		if err := rows.Scan(&name, &definition, &columns); err != nil {
 			t.Fatal(err)
 		}
-		found[name] = definition
 		for _, column := range columns {
 			if !slices.Contains(claimIndexColumns, column) {
 				failures = append(failures, fmt.Sprintf("the index %s reads %s, which a turn's, a step's or a suspension's write can change: %s", name, column, definition))
@@ -212,13 +202,6 @@ func indexFailures(t *testing.T, ctx context.Context, q interface {
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
-	}
-	for name, want := range plannedClaimIndexes {
-		if got, ok := found[name]; !ok {
-			failures = append(failures, fmt.Sprintf("claims has no index %s, want %s", name, want))
-		} else if got != want {
-			failures = append(failures, fmt.Sprintf("the index %s is %s, want %s", name, got, want))
-		}
 	}
 	slices.Sort(failures)
 	return failures

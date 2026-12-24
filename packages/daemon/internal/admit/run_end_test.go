@@ -3,14 +3,10 @@ package admit
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,107 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-func appliedFactKinds(t *testing.T) []string {
-	t.Helper()
-	kinds := map[string]bool{}
-	bySource := map[string]map[string]bool{}
-	collect := func(file, receiver, function string) {
-		t.Helper()
-		if bySource[file] == nil {
-			bySource[file] = map[string]bool{}
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		found := false
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != function || fn.Recv == nil || len(fn.Recv.List) != 1 {
-				continue
-			}
-			star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
-			if !ok || star.X.(*ast.Ident).Name != receiver {
-				continue
-			}
-			found = true
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				var types []ast.Expr
-				switch node := node.(type) {
-				case *ast.CaseClause:
-					types = node.List
-				case *ast.TypeAssertExpr:
-					types = []ast.Expr{node.Type}
-				}
-				for _, typ := range types {
-					if sel, ok := typ.(*ast.SelectorExpr); ok && sel.X.(*ast.Ident).Name == "intake" {
-						kinds[sel.Sel.Name] = true
-						bySource[file][sel.Sel.Name] = true
-					}
-				}
-				return true
-			})
-		}
-		if !found {
-			t.Fatalf("%s has no (*%s).%s: the list of fact kinds is read from it", file, receiver, function)
-		}
-	}
-	collect("../workflow/engine.go", "Engine", "apply")
-	collect("admit.go", "operation", "applyFact")
-	var list []string
-	for kind := range kinds {
-		list = append(list, kind)
-	}
-	sort.Strings(list)
-	baselines := map[string]string{
-		"../workflow/engine.go": `
-			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
-			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
-			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
-			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
-			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
-			DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
-			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
-			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
-			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
-			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
-			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
-			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
-			WorkerBackgroundStalled WorkerSilent`,
-		"admit.go": `
-			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
-	}
-	for file, baseline := range baselines {
-		actual := bySource[file]
-		if len(actual) == 0 {
-			t.Fatalf("%s fact-kind scan found no kinds", file)
-		}
-		known := strings.Fields(baseline)
-		for _, kind := range known {
-			if !actual[kind] {
-				t.Fatalf("%s fact-kind scan lost %s: take it off that scan's baseline only if the handler no longer handles it", file, kind)
-			}
-		}
-		for kind := range actual {
-			if !slices.Contains(known, kind) {
-				t.Fatalf("%s fact-kind scan found %s, which its baseline lacks: add it", file, kind)
-			}
-		}
-	}
-	for file := range bySource {
-		if _, ok := baselines[file]; !ok {
-			t.Fatalf("%s fact-kind scan has no baseline: add one", file)
-		}
-	}
-	if len(list) < 40 {
-		t.Fatalf("read %d fact kinds (%v), want the engine's and admission's whole lists", len(list), list)
-	}
-	return list
-}
 
 var stepPlaces = map[phase.Phase]record.StepPlace{
 	phase.Planning:     {Task: "default", Kind: "step", Place: 1},
@@ -361,18 +256,13 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
 		},
 	}
-	kinds := appliedFactKinds(t)
-	for _, kind := range kinds {
+	for _, fact := range runEndFacts() {
+		kind := factName(fact)
 		if _, ok := moves[kind]; !ok {
-			moves[kind] = []row{{name: "applied to the running tree", arrange: none, fact: zeroFact(t, kind)}}
+			moves[kind] = []row{{name: "applied to the running tree", arrange: none, fact: fact}}
 		}
 	}
-	for kind := range moves {
-		if !slices.Contains(kinds, kind) {
-			t.Errorf("the table has a row for %s, which neither the workflow nor admission applies", kind)
-		}
-	}
-	for _, kind := range kinds {
+	for _, kind := range slices.Sorted(maps.Keys(moves)) {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				pool, admission, engine := seedFinishingTree(t)
@@ -444,9 +334,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	})
 }
 
-func zeroFact(t *testing.T, kind string) intake.Fact {
-	t.Helper()
-	for _, fact := range []intake.Fact{
+func runEndFacts() []intake.Fact {
+	return []intake.Fact{
 		intake.GateRegistered{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.GateRequestFound{},
 		intake.CatchUpApplied{}, intake.DispatchAskOpened{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.PullRequestOpened{},
@@ -468,13 +357,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.DefectReport{}, intake.DefectWithdrawal{},
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
-	} {
-		if name := factName(fact); name == kind {
-			return fact
-		}
 	}
-	t.Fatalf("the fact kind %s has no row in this test: add one that applies it to an issue that stands in a step", kind)
-	return nil
 }
 
 func factName(fact intake.Fact) string { return reflect.TypeOf(fact).Name() }

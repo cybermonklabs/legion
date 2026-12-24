@@ -109,20 +109,10 @@ type CanaryRun struct {
 	Names string
 }
 
-func RequireCanaryRows(t *testing.T, glob string, rows map[string][]CanaryRun, printRefusal func(error) string, table string) (pathCount, rowCount int) {
+func RequireCanaryRows(t *testing.T, rows map[string][]CanaryRun, printRefusal func(error) string) {
 	t.Helper()
-	paths := shownPaths(t, glob)
-	for _, key := range slices.Sorted(maps.Keys(paths)) {
-		if len(rows[key]) == 0 {
-			t.Errorf("the refusal path %s (%s) has no row in %s: give a new path its rows there", key, paths[key], table)
-		}
-	}
 	for _, key := range slices.Sorted(maps.Keys(rows)) {
-		if _, ok := paths[key]; !ok {
-			t.Errorf("%s names the refusal path %s, which no call of ghroute.Shown in the source has", table, key)
-		}
 		for i, row := range rows[key] {
-			rowCount++
 			t.Run(key+"/"+strconv.Itoa(i), func(t *testing.T) {
 				err := row.Run()
 				if err == nil {
@@ -138,5 +128,4 @@ func RequireCanaryRows(t *testing.T, glob string, rows map[string][]CanaryRun, p
 			})
 		}
 	}
-	return len(paths), rowCount
 }

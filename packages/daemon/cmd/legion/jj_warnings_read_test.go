@@ -245,40 +245,32 @@ func TestTheFilterOfJJsOutputDropsOnlyTheWarningsJJPrintsOnEveryCommand(t *testi
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestThePodWrappersFilterOfJJsOutputIsLegionJJs(t *testing.T) {
 	t.Parallel()
-	read, err := os.ReadFile(filepath.Join("..", "..", "docker", "jj"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(string(read), "\n")
-	start := slices.Index(lines, "once_only() {")
-	if start < 0 {
-		t.Fatal("packages/daemon/docker/jj holds no `once_only() {`")
-	}
-	end := slices.Index(lines[start:], "}")
-	if end < 0 {
-		t.Fatal("packages/daemon/docker/jj holds no `}` that closes once_only")
-	}
-	program := strings.Join(slices.Concat([]string{"set -u"}, lines[start:start+end+1], []string{`once_only "$1"`}), "\n")
-	onceOnly := func(name, mode, text string) string {
-		cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", program, "once_only", mode)
-		cmd.Env = []string{"PATH=/usr/bin:/bin"}
-		cmd.Stdin = strings.NewReader(text)
+	root := t.TempDir()
+	f := &rolePushFixture{t: t, git: "/usr/bin/true", legion: "/usr/bin/true"}
+	f.next = f.script(root, "jj-stand-in", `#!/bin/sh
+case " $* " in
+  *" config list aliases.warning-fixture "*) printf '%s' "$JJ_FIXTURE_WARNINGS" >&2 ;;
+  *" config get git.executable-path "*) printf 'git\n'; printf '%s' "$JJ_FIXTURE_WARNINGS" >&2 ;;
+esac
+`)
+	dir := f.podDir(filepath.Join(root, "pod"))
+	onceOnly := func(name, text string, args ...string) string {
+		cmd := exec.CommandContext(testwait.Context(t), filepath.Join(dir, "jj"), args...)
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "JJ_FIXTURE_WARNINGS=" + text}
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("%s: once_only %q failed: %v\n%s", name, mode, err, stderr.String())
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%s: pod wrapper %q failed: %v\n%s", name, args, err, stderr.String())
 		}
-		return string(out)
+		return stderr.String()
 	}
 	for _, c := range jjOnceOnlyCases(t) {
-		if got, want := onceOnly(c.name, "", c.text), jjOnceOnly(c.text); got != want || got != c.want {
+		if got, want := onceOnly(c.name, c.text, "warning-fixture"), jjOnceOnly(c.text); got != want || got != c.want {
 			t.Errorf("%s: once_only prints\n%q\nwant what jjOnceOnly gives\n%q\nand the case wants\n%q", c.name, got, want, c.want)
 		}
-		if got := onceOnly(c.name, "error", c.text); got != c.wantError {
+		if got := onceOnly(c.name, c.text, "git", "push"); got != c.wantError {
 			t.Errorf("%s: once_only error prints\n%q\nwant\n%q", c.name, got, c.wantError)
 		}
 	}
