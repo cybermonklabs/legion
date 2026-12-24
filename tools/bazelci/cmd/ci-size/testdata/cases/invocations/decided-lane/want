@@ -1,3 +1,0 @@
-exit 0
-invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts --project=chromium '--grep=(^|\s)@pr(\s|$)'	2 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/lane.sh
-invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts --project=chromium --project=firefox	2 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/lane.sh
