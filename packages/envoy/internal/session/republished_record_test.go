@@ -413,8 +413,8 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	t.Parallel()
 	client := givenUpClient(t)
 	now := clocktest.New(time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC))
-	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
-	other := openBindingRegistry(t, client, WithSessionClock(now.Now))
+	r := openBindingRegistry(t, client, WithSessionClock(now.Now), WithSessionTTL(time.Minute))
+	other := openBindingRegistry(t, client, WithSessionClock(now.Now), WithSessionTTL(time.Minute))
 	ctx := testwait.Context(t)
 	const sessionID, mark = "ses_clear_gap_cached", "relay-mark"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 3}, nil); err != nil {
