@@ -1,4 +1,4 @@
-//go:build twobuild && redeliverylong
+//go:build redeliverylong
 
 package main
 

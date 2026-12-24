@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -52,22 +53,22 @@ type attemptGitHub struct {
 	jobReads atomic.Int32
 }
 
-func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
+func newAttemptGitHub(t *testing.T, attempt int, kind DeliveryRunKind) *attemptGitHub {
 	t.Helper()
 	fake := &attemptGitHub{fakeGitHub: newFakeGitHub(t)}
 	fake.attempt.Store(int32(attempt))
-	answerGitHub(t, fake.fakeGitHub, map[string]http.HandlerFunc{
-		deployRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
-			attempt := int(fake.attempt.Load())
-			run := attemptRun(attempt, true)
-			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{{
-				"id": attemptRunID, "run_attempt": attempt, "head_sha": run.HeadSHA, "html_url": run.URL,
-				"status": "completed", "conclusion": "success", "head_branch": "main", "event": "push",
-				"created_at": run.CreatedAt.Format(time.RFC3339), "run_started_at": run.StartedAt.Format(time.RFC3339),
-				"updated_at": run.CompletedAt.Format(time.RFC3339), "head_commit": map[string]any{"timestamp": run.HeadCommitAt.Format(time.RFC3339)},
-				"pull_requests": []any{},
-			}}})
-		},
+	completedRun := func() map[string]any {
+		attempt := int(fake.attempt.Load())
+		run := attemptRun(attempt, true)
+		return map[string]any{
+			"id": attemptRunID, "run_attempt": attempt, "head_sha": run.HeadSHA, "html_url": run.URL,
+			"status": "completed", "conclusion": "success", "head_branch": "main", "event": "push",
+			"created_at": run.CreatedAt.Format(time.RFC3339), "run_started_at": run.StartedAt.Format(time.RFC3339),
+			"updated_at": run.CompletedAt.Format(time.RFC3339), "head_commit": map[string]any{"timestamp": run.HeadCommitAt.Format(time.RFC3339)},
+			"pull_requests": []any{},
+		}
+	}
+	handlers := map[string]http.HandlerFunc{
 		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", attemptRunID): func(w http.ResponseWriter, _ *http.Request) {
 			fake.jobReads.Add(1)
 			listed := []map[string]any{}
@@ -79,7 +80,17 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 			}
 			mustEncode(t, w, map[string]any{"total_count": len(listed), "jobs": listed})
 		},
-	})
+	}
+	if kind == DeliveryRunKindDeploy {
+		handlers[fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", attemptRunID)] = func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, completedRun())
+		}
+	} else {
+		handlers[prChecksRunsRoute] = func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{completedRun()}})
+		}
+	}
+	answerGitHub(t, fake.fakeGitHub, handlers)
 	return fake
 }
 
@@ -163,7 +174,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	}
 	requireJobsProof(t, ctx, pool, nil, "after the re-run started attempt 2")
 
-	fake := newAttemptGitHub(t, 2)
+	fake := newAttemptGitHub(t, 2, DeliveryRunKindPRChecks)
 	if reads := fake.pass(ctx, pool); reads != 1 {
 		t.Fatalf("the pass after the re-run read the run's jobs %d times; want 1", reads)
 	}
@@ -207,7 +218,9 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 		t.Fatalf("attempt 1's late write left %d historical observations, %v; want both jobs", observed, err)
 	}
 
-	fake := newAttemptGitHub(t, 2)
+	oweEnvelope(t, ctx, pool, testID(t), contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "completed"),
+		fmt.Sprintf(`{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":"%d","run_attempt":"2"}`, attemptRunID), "")
+	fake := newAttemptGitHub(t, 2, DeliveryRunKindDeploy)
 	if reads := fake.pass(ctx, pool); reads != 1 {
 		t.Fatalf("the pass read the run's jobs %d times; want 1", reads)
 	}
@@ -215,6 +228,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 		t.Fatalf("the run's stored jobs are attempt %d's after the pass; want attempt 2's", got)
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
+	requireStoredFinalJobAttempt(t, ctx, pool, attemptRunID, 2)
 	if err := pool.QueryRow(ctx, `select count(*) from delivery_job_observations where repo = 'acme/widgets' and run_id = $1 and listing_attempt = 2`,
 		attemptRunID).Scan(&observed); err != nil || observed != len(attemptJobs(2)) {
 		t.Fatalf("attempt 2's read left %d observations, %v; want both jobs", observed, err)
@@ -284,7 +298,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after the older release's write")
 
-	fake := newAttemptGitHub(t, 2)
+	fake := newAttemptGitHub(t, 2, DeliveryRunKindPRChecks)
 	if reads := fake.pass(ctx, pool); reads != 1 {
 		t.Fatalf("the pass read the run's jobs %d times; want 1, attempt 2's from GitHub", reads)
 	}

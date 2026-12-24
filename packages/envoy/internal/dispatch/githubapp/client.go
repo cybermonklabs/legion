@@ -29,10 +29,10 @@ import (
 	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
@@ -178,6 +178,7 @@ type cachedToken struct {
 	token       string
 	expires     time.Time
 	permissions auth.AppPerms
+	granted     TokenGrants
 }
 
 type mintedToken struct {
@@ -946,14 +947,8 @@ var (
 const installationsPerPage = 100
 
 // ListInstallations lists every installation of this App (GET /app/installations,
-// JWT-authenticated, paginated): LEGION-567's merged-PR search must cover every installation the
-// App has, not only the one covering the configured deploy repository, since the population rule
-// (an author allowlist) names no installation or org boundary. Cached for installationsCacheTTL,
-// as RepositoryToken's owner/repo cache is: the install list changes only when a human
-// installs/uninstalls the App, far slower than any reconcile pass needs a fresh answer. Unlike
-// this cache's own pre-ttlCache form, a zero-installations answer is now cached too
-// (ttlCache.fresh tests presence, not a non-nil slice): an App installed nowhere re-fetches at
-// most once per TTL instead of on every call.
+// JWT-authenticated, paginated). It caches the answer, including an empty list, for
+// installationsCacheTTL: installation membership changes on human timescales.
 func (c *Client) ListInstallations(ctx context.Context) ([]Installation, error) {
 	if c == nil || c.key == nil {
 		return nil, ErrNoAppKey
@@ -1080,10 +1075,41 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 	if c == nil {
 		return "", false, ErrNoAppKey
 	}
+	token, minted, err := c.repositoryTokenGrants(ctx, owner, repo)
+	return token, minted.permissions.Statuses == "read", err
+}
+
+// TokenGrants is the permissions GitHub granted an installation token, by GitHub's name of each
+// (pull_requests, checks, actions, ...), as the mint answered them. It is shared: no caller
+// changes it.
+type TokenGrants map[string]string
+
+// Reads reports whether the token may read what permission guards.
+func (g TokenGrants) Reads(permission string) bool {
+	access := g[permission]
+	return access == "read" || access == "write"
+}
+
+// RepositoryTokenGrants is RepositoryToken with the permissions GitHub granted that token, for a
+// caller that answers a read from what Dispatch stores and must hold the grant GitHub's read would
+// need. A repository reader's token, whose grants this client never sees, holds none.
+func (c *Client) RepositoryTokenGrants(ctx context.Context, owner, repo string) (string, TokenGrants, error) {
+	if c != nil && c.repositoryTokens != nil {
+		token, err := c.RepositoryToken(ctx, owner, repo)
+		return token, nil, err
+	}
+	if c == nil {
+		return "", nil, ErrNoAppKey
+	}
+	token, minted, err := c.repositoryTokenGrants(ctx, owner, repo)
+	return token, minted.granted, err
+}
+
+func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) (string, cachedToken, error) {
 	name := owner + "/" + repo
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
-		return "", false, err
+		return "", cachedToken{}, err
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
@@ -1091,26 +1117,15 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		if !errors.As(err, &refused) {
 			c.repositories.forget(name)
 		}
-		return "", false, err
+		return "", cachedToken{}, err
 	}
-	return minted.token, minted.permissions.Statuses == "read", nil
+	return minted.token, minted, nil
 }
 
 const installationRepositoriesPerPage = 100
 
-// ListInstallationRepositoriesByID lists every repository ("owner/name") installation installs
-// -- GET /installation/repositories (an installation-token endpoint, paginated), under a token
-// minted directly by id (ListInstallations already resolved the id; there is no representative
-// owner/repo to mint one through RepositoryToken's own owner/repo-keyed cache). LEGION-567's
-// merged-PR search needs this to scope its query to exactly each installation's own repositories:
-// an unqualified GitHub search query is NOT scoped by the authenticating token for
-// public-repository content -- it searches all of public GitHub (confirmed live against a real
-// installation token) -- so the caller must supply an explicit repo: qualifier per repository
-// instead of relying on the token alone. Cached for installationsCacheTTL per installation id,
-// for the same reason ListInstallations caches its own answer: round 4's reconcile pass refetched
-// every installation's full repository list on every pass, multiplying the across-installation
-// search's own cost by the installation count for data that changes on human timescales, not
-// every five minutes.
+// ListInstallationRepositoriesByID lists the repositories of one installation. It uses the
+// installation ID to mint a token without a repository name and caches the list per installation.
 func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
 	if c == nil || c.key == nil {
 		return nil, ErrNoAppKey
@@ -1210,11 +1225,6 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // without hiding the failed transfer.
 // An incomplete answer that still establishes a limit also carries the rate error, without
 // turning the bytes into a usable answer or holding the installation's REST calls.
-//
-// Some GitHub Apps' installation tokens can read a repository's REST endpoints but are refused by
-// the REST `/search/issues` endpoint for a private repository ("cannot be searched... do not have
-// permission") -- GraphQL's `search` connection does not share that restriction, which is why
-// delivery/github_prs.go's merged-PR search uses this instead of REST search.
 //
 // The token's own scope holds queries only for limits that also hold REST, such as secondary
 // limits. Neither a REST primary hold on that scope nor a REST window's hold stops queries.
@@ -1507,7 +1517,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if past := pastReads(granted, asked); past != "" {
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
-	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
+	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions, granted: granted}
 	c.mu.Lock()
 	c.rememberTokenLocked(payload.Token, installationID, payload.ExpiresAt)
 	c.tokens[installationID] = fresh
@@ -1933,15 +1943,17 @@ func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string)
 	return commit.Tree, err
 }
 
-// GitCommit is a commit's root tree, its parents and its committer date, as GitHub's git data
-// names them; CommittedAt is zero where GitHub answered no date, or one that is no RFC 3339 time.
+// GitCommit is a commit's root tree, its parents, its committer date and its message, as GitHub's
+// git data names them; CommittedAt is zero where GitHub answered no date, or one that is no RFC 3339
+// time.
 type GitCommit struct {
 	Tree        string
 	Parents     []string
 	CommittedAt time.Time
+	Message     string
 }
 
-// GitCommit reads the root tree, the parents and the committer date of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
+// GitCommit reads the root tree, the parents, the committer date and the message of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
 func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) (GitCommit, error) {
 	if c == nil {
 		return GitCommit{}, ErrNoAppKey
@@ -1961,6 +1973,7 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 		Committer struct {
 			Date string `json:"date"`
 		} `json:"committer"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(body, &commit); err != nil {
 		return GitCommit{}, fmt.Errorf("decode commit tree: %w", err)
@@ -1969,7 +1982,7 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
 	committed, _ := time.Parse(time.RFC3339, commit.Committer.Date)
-	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents)), CommittedAt: committed.UTC()}
+	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents)), CommittedAt: committed.UTC(), Message: commit.Message}
 	for i, p := range commit.Parents {
 		if !commitid.Valid(p.SHA) {
 			return GitCommit{}, fmt.Errorf("commit %s: GitHub answered a parent that is no whole commit", sha)

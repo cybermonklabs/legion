@@ -33,8 +33,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -1223,7 +1223,7 @@ func commitKey(owner, repo, sha string) string {
 	return strings.ToLower(owner) + "/" + strings.ToLower(repo) + "@" + sha
 }
 
-func (s *Store) storedLocked(key string, row cachedRecord) {
+func (s *Store) storedLocked(key string, row, _ cachedRecord, _ bool) {
 	if row.Number == "" {
 		return
 	}

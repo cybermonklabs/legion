@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -85,6 +86,9 @@ func TestWebhookRedeliveryOnTakesItsDefaults(t *testing.T) {
 	}
 	if listenerWebhookRedeliveryInterval != redeliver.Interval {
 		t.Errorf("a build that sets no interval sweeps every %s, want redeliver.Interval (%s)", listenerWebhookRedeliveryInterval, redeliver.Interval)
+	}
+	if listenerWebhookRedeliveryHoldBackoff != redeliver.HoldBackoff || redeliver.HoldBackoff != time.Minute {
+		t.Errorf("a build that sets no hold backoff holds a first refusal at least %s, want redeliver.HoldBackoff (%s), one minute", listenerWebhookRedeliveryHoldBackoff, redeliver.HoldBackoff)
 	}
 }
 

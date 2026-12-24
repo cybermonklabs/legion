@@ -300,7 +300,7 @@ func newTwoImages(t *testing.T) *twoImages {
 		t: t, earlier: earlier, database: database, dbURL: database.Pool.Config().ConnString(), natsURL: natsURL,
 		github: newStandIn(t), clientID: "Iv1.two-images", keyB64: base64.StdEncoding.EncodeToString([]byte(pemText)),
 		listener: cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener",
-			Flags: []string{"-ldflags", "-X main.webhookRedeliveryIntervalBuild=1s"}}),
+			Flags: []string{"-ldflags", "-X main.webhookRedeliveryIntervalBuild=1s -X main.webhookRedeliveryHoldBackoffBuild=10s"}}),
 		current: current,
 	}
 	w.state = startStateLog(t, w)
@@ -575,10 +575,13 @@ func stamp(at time.Time) string {
 }
 
 // The rollback, at a SIGTERM: the earlier image swept before the release and sends nothing beside
-// this release's Dispatch and listener, the listener meets GitHub's 429 with a reset 90 s on, and this
+// this release's Dispatch and listener, the listener meets GitHub's 429 with a reset 34 s on, and this
 // release's Dispatch is stopped right after it. Its hand-back closes the gate, carries the
 // listener's hold and lowers the fence: no sweep sends anything before the reset, the listener
-// sends nothing once the gate closed, and the earlier image resumes after the reset.
+// sends nothing once the gate closed, and the earlier image resumes after the reset. The hand-back
+// ends within the gate's drain, at most about 28 s after the 429, so the 34 s reset falls after it. The
+// listener is built with a 10 s hold backoff (webhookRedeliveryHoldBackoffBuild), so its hold
+// ends at GitHub's reset rather than at the one-minute production floor.
 func TestTwoImagesRollbackAtASIGTERMTheEarlierImageWaitsOutTheListenersLimit(t *testing.T) {
 	t.Parallel()
 	w := newTwoImages(t)
@@ -588,9 +591,13 @@ func TestTwoImagesRollbackAtASIGTERMTheEarlierImageWaitsOutTheListenersLimit(t *
 	if swept := w.github.within("earlier", listening, time.Now()); len(swept) > 0 {
 		t.Errorf("the earlier image swept beside this release's Dispatch:\n%v", swept)
 	}
-	limit := w.github.arm("listener", false, 90)
+	limit := w.github.arm("listener", false, 34)
 	waitFor(t, limit.answered, time.Minute, "the listener's 429")
 	stopped := current.Terminate(t)
+	current.WaitForOutput(t, "dispatch: webhook redelivery gate: handed the earlier sweep back its lease")
+	if handedBack := time.Now(); !handedBack.Before(limit.reset) {
+		t.Fatalf("this release's Dispatch handed the lease back at %s, not before the 429's reset %s: this run cannot show the earlier image waits out the listener's limit", stamp(handedBack), stamp(limit.reset))
+	}
 	w.requireQuiet(t, limit.at, limit.reset, "the listener's 429")
 	w.requireResumed(t, "earlier", limit.reset, 10*time.Second)
 	if after := w.github.within("listener", stopped.Add(time.Second), time.Now()); len(after) > 0 {
@@ -612,10 +619,10 @@ func TestTwoImagesWithNoDispatchTheListenerStopsAndResumesWhenOneTakesTheLease(t
 	w.waitForRenewedGate(t, current)
 	killed, gate := w.killDispatch(t, current)
 	bound := gate.Until.Add(-(githubapp.RequestTimeout + 5*time.Second))
-	if swept := w.github.waitForSweeps(t, "listener", bound, gate.Until.Add(40*time.Second), 1); len(swept) > 0 {
+	if swept := w.github.waitForSweeps(t, "listener", bound, gate.Until.Add(5*time.Second), 1); len(swept) > 0 {
 		t.Errorf("the listener swept with no Dispatch at or after the gate's bound %s:\n%v", stamp(bound), swept)
 	}
-	before := w.github.within("listener", killed, gate.Until.Add(30*time.Second))
+	before := w.github.within("listener", killed, gate.Until.Add(5*time.Second))
 	if len(before) == 0 {
 		t.Fatalf("the listener sent nothing after the kill at %s, want it to sweep until the gate's bound %s", stamp(killed), stamp(bound))
 	}

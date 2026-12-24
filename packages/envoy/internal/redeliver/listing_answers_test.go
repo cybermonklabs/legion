@@ -1082,15 +1082,10 @@ func (g *slowFirstRequest) Redeliver(ctx context.Context, deliveryID int64) erro
 	return err
 }
 
-// The read after a request reads only the OK attempts GitHub logged since the last read began, less
-// listingLookback, and not back to the request: the last read went back past it. Here two
-// deliveries are asked for and GitHub logs no answer to either request but the first delivery's
-// first, which fails; the sweep two minutes on asks for the first delivery again in its listing of
-// failed attempts, where it finds that answer, and GitHub takes 40 seconds over that request, so
-// the sweep's read of the OK attempts, for the second delivery, begins 40 seconds after it. With
-// 25 OK attempts a second, the sweep two minutes after the slow one reads the OK attempts down to
-// 10 seconds after the slow request, 38 pages (checkpoint since-last-read), where a read back to
-// that request less listingLookback sends 48.
+// A slow request does not move the start of the answer list: the sweep lists answers before
+// making any requests, and the next listing goes back to that read's start less listingLookback.
+// With 25 OK attempts per second, this fixture needs 48 pages from 160 seconds after the read
+// back to 30 seconds before it. Using the request's completion as the read start takes 38.
 func TestTheReadAfterARequestReadsOnlySinceTheLastRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1134,8 +1129,8 @@ func TestTheReadAfterARequestReadsOnlySinceTheLastRead(t *testing.T) {
 	h.deliverEvenly(4000, "workflow_job", slowAt, h.clock.Now())
 	reads := &okReads{GitHub: h.client}
 	h.sweepWith(reads)
-	if reads.pages != 38 {
-		t.Fatalf("checkpoint since-last-read: the sweep after the slow one read %d pages of OK attempts, down to %s, want 38, down to the slow sweep's read less listingLookback",
+	if reads.pages != 48 {
+		t.Fatalf("checkpoint since-last-read: the sweep after the slow one read %d pages of OK attempts, down to %s, want 48, down to the start of the previous read less listingLookback",
 			reads.pages, reads.oldest.Format(time.RFC3339))
 	}
 	for _, guid := range []string{headGUID, readForGUID} {

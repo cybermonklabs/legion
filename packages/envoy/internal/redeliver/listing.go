@@ -15,9 +15,10 @@ import (
 const progressKey = "listing"
 
 type listingProgress struct {
-	At     time.Time `json:"at"`
-	Judged int64     `json:"judged,omitempty"`
-	Owed   []stretch `json:"owed,omitempty"`
+	At         time.Time `json:"at"`
+	Judged     int64     `json:"judged,omitempty"`
+	Owed       []stretch `json:"owed,omitempty"`
+	OlderFirst bool      `json:"older_first,omitempty"`
 }
 
 type stretch struct {
@@ -29,9 +30,10 @@ type stretch struct {
 func (p listingProgress) held() bool { return !p.At.IsZero() }
 
 func (p listingProgress) same(q listingProgress) bool {
-	return p.At.Equal(q.At) && p.Judged == q.Judged && slices.EqualFunc(p.Owed, q.Owed, func(a, b stretch) bool {
-		return a.Next == b.Next && a.Bound.Equal(b.Bound) && a.Judged == b.Judged
-	})
+	return p.At.Equal(q.At) && p.Judged == q.Judged && p.OlderFirst == q.OlderFirst &&
+		slices.EqualFunc(p.Owed, q.Owed, func(a, b stretch) bool {
+			return a.Next == b.Next && a.Bound.Equal(b.Bound) && a.Judged == b.Judged
+		})
 }
 
 const maxOwed = 4
@@ -46,8 +48,9 @@ func keepOwed(owed []stretch) []stretch {
 		kept = append(kept, next)
 	}
 	for len(kept) > maxOwed {
-		n := len(kept)
-		kept = append(kept[:n-2], merge(kept[n-2], kept[n-1]))
+		i := len(kept) - 3
+		kept[i] = merge(kept[i], kept[i+1])
+		kept = slices.Delete(kept, i+1, i+2)
 	}
 	return kept
 }
@@ -102,17 +105,74 @@ const defaultListingPages = 600
 
 const appBudgetReserve = 5
 
+type candidateOrder uint8
+
+const (
+	fromHead candidateOrder = iota
+	fromRetry
+	fromBacklog
+	fromIndexedBacklog
+)
+
+type deliveryCandidate struct {
+	attempt githubapp.Delivery
+	first   time.Time
+	below   *lateAttempt
+	order   candidateOrder
+	ready   bool
+}
+
+func recoveryPriority(event string) bool {
+	return event == "pull_request" || event == "workflow_run"
+}
+
+func compareCandidates(a, b deliveryCandidate) int {
+	if pa, pb := recoveryPriority(a.attempt.Event), recoveryPriority(b.attempt.Event); pa != pb {
+		if pa {
+			return -1
+		}
+		return 1
+	} else if pa {
+		if order := a.first.Compare(b.first); order != 0 {
+			return order
+		}
+	}
+	if a.order != b.order {
+		return int(a.order) - int(b.order)
+	}
+	if a.order == fromBacklog {
+		// The listing visited the oldest saved stretch first. Preserve that order
+		// for bulk work, including when a newer stretch contains a late arrival.
+		return 0
+	}
+	if order := b.attempt.DeliveredAt.Compare(a.attempt.DeliveredAt); order != 0 {
+		return order
+	}
+	if a.attempt.ID > b.attempt.ID {
+		return -1
+	}
+	if a.attempt.ID < b.attempt.ID {
+		return 1
+	}
+	return 0
+}
+
 type sweepRun struct {
 	s               *Sweeper
 	ctx             context.Context
 	now             time.Time
 	report          Report
 	requests        int
+	queue           []deliveryCandidate
+	queued          map[string]int
+	due             map[string]bool
+	ready           int
 	decided         map[string]bool
 	delivered       map[string]bool
 	progress, saved listingProgress
 	unfinished      bool
 	owed            []stretch
+	oldestStarted   bool
 	headLast        string
 	budgetUnknown   bool
 	judged          *judgedAttempt
@@ -126,8 +186,10 @@ type sweepRun struct {
 func (s *Sweeper) newRun(ctx context.Context) *sweepRun {
 	run := &sweepRun{
 		s: s, now: s.now(),
-		report:  Report{Complete: true},
-		decided: map[string]bool{}, delivered: map[string]bool{},
+		report:    Report{Complete: true},
+		decided:   map[string]bool{},
+		delivered: map[string]bool{},
+		queued:    map[string]int{},
 	}
 	run.ctx = githubapp.WithRequestObserver(ctx, run.observe)
 	return run
@@ -178,10 +240,7 @@ func (r *sweepRun) maxListingPages() int {
 	return defaultListingPages
 }
 
-func (r *sweepRun) halted() bool {
-	if r.requests >= r.maxRequests() {
-		return true
-	}
+func (r *sweepRun) budgetHalted() bool {
 	rate := r.report.AppRate
 	if !rate.HasRemaining || rate.Remaining >= rate.Limit/appBudgetReserve {
 		return false
@@ -217,8 +276,10 @@ func (s *Sweeper) holdForBudget(_ context.Context, until time.Time) {
 	}
 }
 
-func (r *sweepRun) atDecisionCap() bool {
-	return len(r.decided) >= r.maxDecisions()
+func (r *sweepRun) discoveryCapped() bool {
+	rate := r.report.AppRate
+	return len(r.queue)+len(r.decided) >= r.maxDecisions() ||
+		rate.HasRemaining && rate.Remaining-rate.Limit/appBudgetReserve+1 <= int64(min(r.ready+len(r.due), r.maxRequests()))
 }
 
 func (r *sweepRun) atPageCap() bool {
@@ -236,9 +297,6 @@ func (r *sweepRun) resume(held listingProgress) {
 	}
 	r.report.Resumed = true
 	r.owed = keepOwed(held.Owed)
-	for i := range r.owed {
-		r.owed[i].Bound = later(r.owed[i].Bound, r.now.Add(-retention))
-	}
 }
 
 func later(a, b time.Time) time.Time {
@@ -248,6 +306,37 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
+func (r *sweepRun) readListing(head segment, due []openRecord, heldAnswers answersProgress) (bool, error) {
+	var listErr error
+	if r.progress.OlderFirst && len(r.owed) > 0 {
+		limited, err := r.readOldest()
+		if limited {
+			return true, err
+		}
+		listErr = err
+	}
+	if listErr == nil {
+		limited, err := r.read(head)
+		if limited {
+			return true, err
+		}
+		if err != nil && !r.oldestStarted && len(r.owed) > 0 {
+			r.progress.OlderFirst = true
+		}
+		listErr = err
+	}
+	awaiting := r.awaited(due)
+	if len(awaiting) > 0 || heldAnswers.held() {
+		if limited, err := r.readAnswers(awaiting, heldAnswers); limited || err != nil {
+			return limited, errors.Join(listErr, err)
+		}
+	}
+	if listErr != nil {
+		return false, listErr
+	}
+	return r.readOwed()
+}
+
 func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	link := seg.from
 	if seg.answers {
@@ -255,8 +344,15 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	}
 	unfinished := false
 	for {
-		if r.halted() || r.atDecisionCap() || r.atPageCap() || r.atBacklogShare(seg) {
+		discoveryCapped := !seg.answers && r.discoveryCapped()
+		if r.budgetHalted() || r.atPageCap() || discoveryCapped || r.atBacklogShare(seg) {
 			r.report.Complete = false
+			// A capped head can add its own continuation to r.owed before
+			// readOwed runs. Only give older work the next turn if this sweep
+			// started with a saved continuation and never reached it.
+			if discoveryCapped && r.report.Resumed && len(r.owed) > 0 && !r.oldestStarted {
+				r.progress.OlderFirst = true
+			}
 			if seg.head && link != "" {
 				r.owed = keepOwed(append([]stretch{seg.owedFrom(link)}, r.owed...))
 			}
@@ -272,6 +368,10 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 				return true, nil
 			}
 			return false, r.listingFailed(seg, err)
+		}
+		if !seg.head && !seg.answers {
+			r.oldestStarted = true
+			r.progress.OlderFirst = false
 		}
 		r.report.ListingRequests++
 		if seg.answers {
@@ -300,10 +400,6 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		if limited || err != nil {
 			return limited, err
 		}
-		if !finished && r.halted() {
-			r.report.Complete = false
-			return false, nil
-		}
 		ended := reached || page.Next == ""
 		if seg.answers {
 			unfinished = unfinished || !finished
@@ -331,11 +427,13 @@ func (r *sweepRun) listingFailed(seg segment, err error) error {
 }
 
 func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reached, finished, limited bool, err error) {
-	failed := map[string][]githubapp.Delivery{}
-	var order []string
-	okHere := map[string]bool{}
-	below := map[string]*lateAttempt{}
+	failed := map[string]int{}
+	var failures []deliveryCandidate
 	var redelivered []string
+	order := fromBacklog
+	if seg.head {
+		order = fromHead
+	}
 	for _, attempt := range attempts {
 		if seg.ends(attempt) {
 			reached = true
@@ -345,7 +443,6 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		r.report.DeliveriesInWindow++
 		guid := attempt.GUID
 		if attempt.Status == "OK" {
-			okHere[guid] = true
 			_, awaited := r.awaiting[guid]
 			if (attempt.Redelivery || awaited) && !r.delivered[guid] {
 				r.delivered[guid] = true
@@ -354,32 +451,38 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 			continue
 		}
 		r.report.Listed++
-		if _, seen := failed[guid]; !seen {
-			order = append(order, guid)
-			below[guid] = seg.late.below(attempt)
+		if i, seen := failed[guid]; seen {
+			failures[i].first = earliest(failures[i].first, attempt.DeliveredAt)
+		} else {
+			failed[guid] = len(failures)
+			failures = append(failures, deliveryCandidate{
+				attempt: attempt, first: attempt.DeliveredAt, below: seg.late.below(attempt), order: order,
+			})
 		}
-		failed[guid] = append(failed[guid], attempt)
 	}
 	finished = true
-	for _, guid := range order {
+	for _, candidate := range failures {
+		guid := candidate.attempt.GUID
 		if r.decided[guid] {
 			continue
 		}
-		if r.halted() {
-			return reached, false, false, nil
+		if r.delivered[guid] {
+			left, limited, err := r.act(candidate, true)
+			if limited || err != nil {
+				return reached, false, limited, err
+			}
+			finished = finished && !left
+			continue
 		}
-		left, limited, err := r.act(guid, failed[guid], okHere[guid] || r.delivered[guid], below[guid])
-		if limited || err != nil {
-			return reached, false, limited, err
+		left, err := r.discover(candidate)
+		if err != nil {
+			return reached, false, false, err
 		}
 		finished = finished && !left
 	}
 	for _, guid := range redelivered {
 		if _, listedFailed := failed[guid]; listedFailed || r.decided[guid] {
 			continue
-		}
-		if r.halted() {
-			return reached, false, false, nil
 		}
 		delivery, found, err := r.s.openRedelivered(guid, r.now)
 		if err != nil {
@@ -388,7 +491,11 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		if !found {
 			continue
 		}
-		left, limited, err := r.act(guid, []githubapp.Delivery{delivery}, true, nil)
+		candidate := deliveryCandidate{attempt: delivery, first: delivery.DeliveredAt}
+		if i, queued := r.queued[guid]; queued {
+			candidate = r.queue[i]
+		}
+		left, limited, err := r.act(candidate, true)
 		if limited || err != nil {
 			return reached, false, limited, err
 		}
@@ -397,18 +504,140 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 	return reached, finished, false, nil
 }
 
-func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered bool, below *lateAttempt) (left, limited bool, err error) {
+// Discover queues the failure before advancing past its page. The retry index can bring it
+// back even if this sweep dies or spends its request budget on earlier-expiring deliveries.
+func (r *sweepRun) discover(candidate deliveryCandidate) (left bool, err error) {
+	guid := candidate.attempt.GUID
+	if !r.canKey(guid) {
+		return false, nil
+	}
+	current, revision, err := r.s.readRecord(guid)
+	if err != nil {
+		return true, err
+	}
+	first := firstDeliveredAt(current, time.Time{})
+	candidate.first = earliest(first, candidate.first)
+	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
+	// Until the first claim, the record itself must also name the newest discovery.
+	newestUnclaimed := candidate.attempt.ID > current.Delivery.ID &&
+		!current.InFlight && current.LastAttemptAt.IsZero() && current.Attempts+current.Refusals == 0 && current.Seen == 0
+	if !current.closed() && (!current.open() || candidate.first.Before(first) || newestUnclaimed) {
+		if live {
+			r.report.Complete, left = false, true
+		} else {
+			if !current.open() || newestUnclaimed {
+				current.Delivery = candidate.attempt
+			}
+			current.FirstDeliveredAt = candidate.first
+			if _, written, err := r.s.writeRecord(guid, &current, revision, r.now); !written {
+				if err != nil && !errors.Is(err, errNotWritten) {
+					return true, err
+				}
+				r.report.Complete = false
+				r.decided[guid] = true
+				return true, nil
+			}
+		}
+	}
+	candidate.ready = !current.closed() && !live && !r.now.Before(current.NextAttemptAt) &&
+		r.now.Before(candidate.first.Add(retention))
+	r.enqueue(candidate)
+	return left, nil
+}
+
+func (r *sweepRun) canKey(guid string) bool {
 	if refused := r.s.keyRefusal(guid, r.now); refused != nil {
 		r.s.Logger.Warn("webhook redelivery left out a delivery whose GUID the bucket cannot key",
 			"guid", githubapp.ShownBody(guid), "error", refused)
-		return false, false, nil
+		return false
 	}
+	return true
+}
+
+func (r *sweepRun) enqueue(candidate deliveryCandidate) {
+	guid := candidate.attempt.GUID
+	if i, ok := r.queued[guid]; ok {
+		queued := &r.queue[i]
+		queued.first = earliest(queued.first, candidate.first)
+		if candidate.attempt.DeliveredAt.After(queued.attempt.DeliveredAt) ||
+			(candidate.attempt.DeliveredAt.Equal(queued.attempt.DeliveredAt) && candidate.attempt.ID > queued.attempt.ID) {
+			queued.attempt, queued.below = candidate.attempt, candidate.below
+		}
+		queued.order = min(queued.order, candidate.order)
+		if candidate.ready && !queued.ready && !r.due[guid] {
+			r.ready++
+		}
+		queued.ready = queued.ready || candidate.ready
+		return
+	}
+	if candidate.ready && !r.due[guid] {
+		r.ready++
+	}
+	r.queued[guid] = len(r.queue)
+	r.queue = append(r.queue, candidate)
+}
+
+func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
+	for _, open := range unlisted {
+		if r.decided[open.guid] {
+			continue
+		}
+		if _, queued := r.queued[open.guid]; !queued && !r.canKey(open.guid) {
+			continue
+		}
+		order := fromIndexedBacklog
+		if open.record.Attempts+open.record.Refusals > 0 || open.record.InFlight {
+			order = fromRetry
+		}
+		r.enqueue(deliveryCandidate{
+			attempt: open.record.Delivery,
+			first:   firstDeliveredAt(open.record, time.Time{}),
+			order:   order,
+		})
+	}
+	now := r.s.now()
+	expired := func(candidate deliveryCandidate) bool { return !now.Before(candidate.first.Add(retention)) }
+	slices.SortStableFunc(r.queue, func(a, b deliveryCandidate) int {
+		if ea, eb := expired(a), expired(b); ea != eb {
+			if ea {
+				return 1
+			}
+			return -1
+		}
+		return compareCandidates(a, b)
+	})
+	for _, candidate := range r.queue {
+		guid := candidate.attempt.GUID
+		if r.decided[guid] {
+			continue
+		}
+		if (r.requests >= r.maxRequests() || r.budgetHalted()) && !r.delivered[guid] && !expired(candidate) {
+			r.report.Complete = false
+			continue
+		}
+		if _, limited, err := r.act(candidate, r.delivered[guid]); limited || err != nil {
+			return limited, err
+		}
+	}
+	for _, open := range unlisted {
+		if !r.decided[open.guid] && open.at.Before(minute(r.now.Add(-cursorOverlap))) {
+			r.report.Complete = false
+		}
+	}
+	if r.budgetHalted() {
+		r.report.Complete = false
+	}
+	return false, nil
+}
+
+func (r *sweepRun) act(candidate deliveryCandidate, delivered bool) (left, limited bool, err error) {
+	guid, below := candidate.attempt.GUID, candidate.below
 	r.decided[guid] = true
 	var late func(context.Context) context.Context
 	if below != nil && below.past {
 		late = r.lateContext
 	}
-	decision, requested, err := r.s.decide(r.ctx, guid, attempts, delivered, r.now, late, r.answers)
+	decision, requested, err := r.s.decide(r.ctx, candidate, delivered, r.now, late, r.answers)
 	if decision.held {
 		delete(r.decided, guid)
 		return false, false, nil
@@ -509,13 +738,17 @@ func (r *sweepRun) giveUp() {
 func (r *sweepRun) readOwed() (limited bool, err error) {
 	for len(r.owed) > 0 {
 		n := len(r.owed)
-		owed := r.owed[r.reading()]
-		limited, err := r.read(segment{from: owed.Next, bound: owed.Bound, stored: true, judged: owed.Judged})
+		limited, err := r.readOldest()
 		if limited || err != nil || len(r.owed) == n {
 			return limited, err
 		}
 	}
 	return false, nil
+}
+
+func (r *sweepRun) readOldest() (bool, error) {
+	owed := r.owed[r.reading()]
+	return r.read(segment{from: owed.Next, bound: later(owed.Bound, r.now.Add(-retention)), stored: true, judged: owed.Judged})
 }
 
 func (r *sweepRun) reading() int { return len(r.owed) - 1 }

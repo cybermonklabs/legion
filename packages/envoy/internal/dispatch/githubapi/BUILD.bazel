@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "cache.go",
         "doc.go",
+        "facts.go",
         "proxy.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapi",
@@ -25,12 +26,14 @@ go_test(
         "cache_test.go",
         "contract_test.go",
         "misnamed_absent_test.go",
+        "proxy_facts_test.go",
         "proxy_names_test.go",
         "proxy_no_answer_test.go",
         "proxy_test.go",
         "proxy_upstream_test.go",
         "sha256_commits_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapi/githubapi_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep
@@ -38,8 +41,8 @@ go_test(
     embed = [":githubapi"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",

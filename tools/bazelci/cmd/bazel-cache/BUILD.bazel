@@ -16,6 +16,7 @@ go_test(
         "verdict_status_test.go",
         "verdict_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/bazel-cache/bazel-cache_test.tsv",
     data = [
         "//tools:bazelci_testdata",  # keep
     ],

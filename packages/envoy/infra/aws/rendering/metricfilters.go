@@ -183,3 +183,37 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	}
 	return filters
 }
+
+// The stream warning is from Dispatch binaries that owned the stream; the pool
+// error is from Dispatch's text log. The broker caller writes an unstructured line.
+var dispatchMetricFilters = []struct {
+	name, pattern, metric string
+	broker                bool
+}{
+	{
+		name:    "stream-subject-dropped-filter",
+		pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
+		metric:  "StreamSubjectsDropped",
+	},
+	{
+		name:    "nested-pool-acquire-filter",
+		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
+		metric:  "NestedPoolAcquire",
+	},
+	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
+}
+
+// DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
+// metricNamespace is namespace, registers, in the order it registers them:
+// <name>-stream-subject-dropped-filter, <name>-nested-pool-acquire-filter and, when broker (the
+// component's broker input is set), <name>-broker-caller-token-written-filter.
+func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
+	var filters []MetricFilter
+	for _, f := range dispatchMetricFilters {
+		if f.broker && !broker {
+			continue
+		}
+		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
+	}
+	return filters
+}

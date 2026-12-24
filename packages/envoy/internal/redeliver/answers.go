@@ -51,6 +51,12 @@ func (r *sweepRun) awaited(due []openRecord) map[string]awaitedRequest {
 		if since.IsZero() || r.decided[open.guid] {
 			continue
 		}
+		if i, queued := r.queued[open.guid]; queued {
+			id := r.queue[i].attempt.ID
+			if id > open.record.Delivery.ID && !open.record.decidedFrom(id) {
+				continue
+			}
+		}
 		request := awaitedRequest{since: since, due: !r.now.Before(open.record.NextAttemptAt)}
 		if !request.due && open.record.unanswered() {
 			continue

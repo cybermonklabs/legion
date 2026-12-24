@@ -1,13 +1,15 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
     data = [
         "//:bazel_pins",  # keep
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
+    shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
@@ -20,6 +22,11 @@ filegroup(
     testonly = True,
     srcs = ["BUILD.bazel"],
     visibility = ["//tests/models:__pkg__"],
+)
+
+_REPLAY = model_go_case_cap(
+    "formal_model_delivery_promise",
+    "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/formal_model_delivery_promise.tsv",
 )
 
 # keep
@@ -40,14 +47,17 @@ filegroup(
             "//tools/models/cmd/models",
         ] + ([
             ":deliverypromise_test_inner",
+            ":test_files",
+            "//:bazel_pins",
             "//bazel/go:test2json",
-        ] if model == "delivery-promise" else []),
+            "//tests/models:delivery-promise/delivery_promise.qnt",
+        ] + _REPLAY.data if model == "delivery-promise" else []),
         deadline = 300,
         env = {
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
             "MODELS_JOB_LIMIT": "16",
-        } | ({
+        } | (_REPLAY.env | {
             "MODELS_GO_TEST_BINARY": json.encode({
                 "binary": "$(rlocationpath :deliverypromise_test_inner)",
                 "import_path": "github.com/sjawhar/envoy/modelreplay/deliverypromise",
@@ -61,7 +71,7 @@ filegroup(
             "block-network",
             "cpu:16",
             "exclusive-if-local",
-        ],
+        ] + (["go-case-cap"] if model == "delivery-promise" else []),
         test = "//bazel/sh:checkout.sh",
         tools = [
             "git",

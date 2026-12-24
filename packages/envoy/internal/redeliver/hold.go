@@ -20,6 +20,8 @@ const holdKey = "hold"
 
 const strikeReset = time.Hour
 
+const HoldBackoff = time.Minute
+
 type hold struct {
 	Until    time.Time            `json:"until"`
 	Strikes  int                  `json:"strikes"`
@@ -27,12 +29,12 @@ type hold struct {
 	Owed     map[string]time.Time `json:"owed,omitempty"`
 }
 
-func (h hold) struck(now time.Time, wait time.Duration) hold {
+func (h hold) struck(now time.Time, wait, backoff time.Duration) hold {
 	strikes := h.Strikes
 	if h.StruckAt.IsZero() || now.Sub(h.Until) > strikeReset {
 		strikes = 0
 	}
-	next := hold{Until: now.Add(max(wait, time.Minute<<min(strikes, 6))), Strikes: strikes + 1, StruckAt: now, Owed: h.Owed}
+	next := hold{Until: now.Add(max(wait, backoff<<min(strikes, 6))), Strikes: strikes + 1, StruckAt: now, Owed: h.Owed}
 	if h.Until.After(next.Until) {
 		next.Until = h.Until
 	}
@@ -207,6 +209,13 @@ func WriteGate(kv bus.KeyValue, hook string, gate GateState, revision uint64) (u
 	return written, nil
 }
 
+func (s *Sweeper) holdBackoff() time.Duration {
+	if s.HoldBackoff > 0 {
+		return s.HoldBackoff
+	}
+	return HoldBackoff
+}
+
 func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *githubapp.RateLimitError) {
 	s.reportStruck(report, limited, s.strike(ctx, limited, ""))
 }
@@ -220,9 +229,9 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 	now := s.now()
 	strikeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
-	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) { return current.struck(now, limited.Wait).paying(guid), true })
+	next, err := s.strikeHold(strikeCtx, func(current hold) (hold, bool) { return current.struck(now, limited.Wait, s.holdBackoff()).paying(guid), true })
 	if err != nil {
-		next = hold{}.struck(now, limited.Wait)
+		next = hold{}.struck(now, limited.Wait, s.holdBackoff())
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
 			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
 	} else {

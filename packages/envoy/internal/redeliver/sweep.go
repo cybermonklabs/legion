@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -171,6 +171,7 @@ type Sweeper struct {
 	Clock           clock.Clock
 	Pace            time.Duration
 	ListingPace     time.Duration
+	HoldBackoff     time.Duration
 	MaxRequests     int
 	MaxDecisions    int
 	MaxListingPages int
@@ -278,9 +279,8 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	s.Logger.Log(ctx, level, "webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
 }
 
-// Sweep lists the hook's newest attempts page by page and decides each page's deliveries before it
-// reads the next; then the open deliveries its listing did not name that the index says are due;
-// and then the older stretch an earlier sweep left unfinished.
+// Sweep discovers and indexes failures and reads back answers before spending the request
+// budget. Of the live deliveries, pull requests and workflow runs closest to expiry go first.
 func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
@@ -329,8 +329,8 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	}
 	run.report.Since = head.bound
 	for _, owed := range run.owed {
-		if owed.Bound.Before(run.report.Since) {
-			run.report.Since = owed.Bound
+		if bound := later(owed.Bound, now.Add(-retention)); bound.Before(run.report.Since) {
+			run.report.Since = bound
 		}
 	}
 	startHold, holdRevision, err := s.readHold()
@@ -354,36 +354,25 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		run.keepProgress()
 		return run.report, err
 	}
-	if limited, err := run.read(head); limited || err != nil {
-		run.stopShort(cursor, cursorRevision)
-		return run.report, err
-	}
-	awaiting := run.awaited(unlisted)
-	if len(awaiting) > 0 || heldAnswers.held() {
-		if limited, err := run.readAnswers(awaiting, heldAnswers); limited || err != nil {
-			run.stopShort(cursor, cursorRevision)
-			return run.report, err
-		}
-	}
+	run.due = make(map[string]bool, len(unlisted))
 	for _, open := range unlisted {
-		if run.decided[open.guid] {
-			continue
-		}
-		if run.halted() || run.atDecisionCap() {
-			run.report.Complete = false
-			break
-		}
-		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid], nil); limited || err != nil {
-			run.stopShort(cursor, cursorRevision)
-			return run.report, err
-		}
-		if !run.decided[open.guid] && open.at.Before(minute(now.Add(-cursorOverlap))) {
-			run.report.Complete = false
-		}
+		run.due[open.guid] = true
 	}
-	if limited, err := run.readOwed(); limited || err != nil {
+	limited, listErr := run.readListing(head, unlisted, heldAnswers)
+	if limited {
 		run.stopShort(cursor, cursorRevision)
-		return run.report, err
+		return run.report, listErr
+	}
+	if ctx.Err() != nil {
+		run.stopShort(cursor, cursorRevision)
+		return run.report, errors.Join(listErr, ctx.Err())
+	}
+	if listErr != nil {
+		run.report.Complete = false
+	}
+	if limited, err := run.requestDue(unlisted); limited || err != nil || listErr != nil {
+		run.stopShort(cursor, cursorRevision)
+		return run.report, errors.Join(listErr, err)
 	}
 	if holdRevision != 0 {
 		s.clearHold(ctx, startHold)
@@ -418,8 +407,9 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 	return true
 }
 
-func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.Delivery, delivered bool, now time.Time, late func(context.Context) context.Context, answers answerWindow) (Decision, bool, error) {
-	newest := attempts[0]
+func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, delivered bool, now time.Time, late func(context.Context) context.Context, answers answerWindow) (Decision, bool, error) {
+	newest := candidate.attempt
+	guid := newest.GUID
 	decision := Decision{
 		GUID:         guid,
 		DeliveryID:   newest.ID,
@@ -460,7 +450,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		}
 	}
 	requests := current.Attempts + current.Refusals
-	first := firstDeliveredAt(current, attempts)
+	first := firstDeliveredAt(current, candidate.first)
 	if delivered {
 		decision.Outcome = Delivered
 		if revision != 0 {
@@ -477,7 +467,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		}
 		return decision, false, nil
 	}
-	if !now.Before(first.Add(retention)) {
+	if !s.now().Before(first.Add(retention)) {
 		decision.Outcome = Expired
 		next := current
 		next.FirstDeliveredAt = first
@@ -566,6 +556,14 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	}
 	next := backoff(requests + 1)
 	answered.NextAttemptAt = claim.ClaimedAt.Add(next - next/10)
+	if recoveryPriority(newest.Event) {
+		// Leave at least one interval for this retry, or make it due now if it is
+		// already inside the last interval that GitHub keeps the delivery.
+		deadline := first.Add(retention - Interval)
+		if deadline.Before(answered.NextAttemptAt) {
+			answered.NextAttemptAt = later(deadline, s.now())
+		}
+	}
 	answered.FirstDeliveredAt = first
 	answered.Delivery = newest
 	answered.Pending = claim.Pending
@@ -607,17 +605,12 @@ func (s *Sweeper) expire(guid string, next record, claimedAt time.Time, revision
 	return err
 }
 
-func firstDeliveredAt(current record, attempts []githubapp.Delivery) time.Time {
+func firstDeliveredAt(current record, listed time.Time) time.Time {
 	first := current.FirstDeliveredAt
 	if first.IsZero() {
 		first = current.Delivery.DeliveredAt
 	}
-	for _, attempt := range attempts {
-		if first.IsZero() || attempt.DeliveredAt.Before(first) {
-			first = attempt.DeliveredAt
-		}
-	}
-	return first
+	return earliest(first, listed)
 }
 
 func (s *Sweeper) recordOutcome(guid string, answered record, claimedAt time.Time, claimRevision uint64, now time.Time, decision Decision) error {

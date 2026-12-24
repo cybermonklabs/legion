@@ -246,7 +246,7 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     ).toEqual([]);
     expect(
       await sql("select (completed_through is null)::text from delivery_deploy_cutover"),
-      "the reset restored the deploy cutoff row with no completion time",
+      "the reset restored the deploy cutoff row with no completion time"
     ).toBe("true");
     await sql("begin", ...pairsStatements.slice(0, 2), ...taskCountStatements(2, 3), "commit");
     await expect

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
@@ -48,6 +48,10 @@ const webhookRedeliveryListingPace = 200 * time.Millisecond
 var webhookRedeliveryIntervalBuild string
 
 var listenerWebhookRedeliveryInterval = listenerBuildDuration("webhookRedeliveryIntervalBuild", webhookRedeliveryIntervalBuild, redeliver.Interval)
+
+var webhookRedeliveryHoldBackoffBuild string
+
+var listenerWebhookRedeliveryHoldBackoff = listenerBuildDuration("webhookRedeliveryHoldBackoffBuild", webhookRedeliveryHoldBackoffBuild, redeliver.HoldBackoff)
 
 type webhookRedelivery struct {
 	clientID  string
@@ -206,6 +210,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 		Clock:       clock.Real(),
 		Pace:        webhookRedeliveryPace,
 		ListingPace: webhookRedeliveryListingPace,
+		HoldBackoff: listenerWebhookRedeliveryHoldBackoff,
 	}
 }
 

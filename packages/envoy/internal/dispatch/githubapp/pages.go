@@ -246,6 +246,31 @@ func (c *Client) linkedPage(header http.Header, relation string, page int) (int,
 // and GitHub's total_count.
 type ActionsPageDecode func([]byte) (count, total int, err error)
 
+// WorkflowPath resolves a workflow file name or path to the path GitHub sends in workflow_run.
+func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	target := c.base + RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token)})
+	if err != nil {
+		return "", err
+	}
+	if err := checkStatus(status, body); err != nil {
+		return "", fmt.Errorf("GET %s: %w", ShownBody(target), err)
+	}
+	var answer struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return "", fmt.Errorf("decode workflow from %s: %w", ShownBody(target), ShownErr(err))
+	}
+	if answer.Path == "" {
+		return "", fmt.Errorf("workflow from %s has no path", ShownBody(target))
+	}
+	return answer.Path, nil
+}
+
 const workflowRunsPageSize = 10
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not

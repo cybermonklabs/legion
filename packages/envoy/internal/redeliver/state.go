@@ -107,12 +107,6 @@ type openRecord struct {
 	at       time.Time
 }
 
-func sortOpenRecords(open []openRecord) {
-	slices.SortFunc(open, func(a, b openRecord) int {
-		return b.record.Delivery.DeliveredAt.Compare(a.record.Delivery.DeliveredAt)
-	})
-}
-
 func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	var open []openRecord
 	var stops kvwatch.ScanStops
@@ -136,7 +130,6 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list the redelivery records: %w", err)
 	}
-	sortOpenRecords(open)
 	return open, nil
 }
 

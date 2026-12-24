@@ -360,15 +360,6 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 		rerun:         finished.Truncate(time.Minute).Add(-time.Hour),
 		starts:        map[int]time.Time{},
 	}
-	for _, backfill := range []struct{ step, path string }{
-		{backfillStep(DeliveryRunKindDeploy), ".github/workflows/deploy.yml"},
-		{backfillStep(DeliveryRunKindPRChecks), ".github/workflows/pr-checks.yml"},
-		{createdAtBackfillStep, ".github/workflows/deploy.yml"},
-	} {
-		if err := StartBackfillProgress(ctx, pool, backfill.step, runsProgressScope("acme/widgets", backfill.path), finished, finished); err != nil {
-			t.Fatalf("finish the %s backfill: %v", backfill.step, err)
-		}
-	}
 	rig.production = rig.settings.ProductionJobNames[0]
 	rig.answer(100, 1, "completed", rig.at(1), rig.done(10))
 	rig.attempt1 = githubJob{id: 1001, name: rig.production, started: rig.at(2), done: rig.done(5), conclusion: "success"}
@@ -377,10 +368,7 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 		t.Fatalf("this release recorded %d deploys, want run 100's", written)
 	}
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	noRuns(t, fake)
+	answerGitHub(t, fake, nil)
 	fake.handle("GET /repos/acme/widgets/actions/runs/100/", func(w http.ResponseWriter, request *http.Request) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
