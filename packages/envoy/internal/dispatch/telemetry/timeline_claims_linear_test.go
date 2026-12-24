@@ -1,0 +1,205 @@
+package telemetry_test
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
+
+const claimsLinearFormer = "20261224013000_issue_lives_starting_state.up.sql"
+
+var claimsLinearColumns = map[string]string{
+	"stage_visits": "* EXCEPT (age_minutes, working_minutes, idle_minutes, starting_minutes), " +
+		"if(open OR ended_at > now64(3, 'UTC'), NULL, working_minutes), if(open OR ended_at > now64(3, 'UTC'), NULL, idle_minutes), " +
+		"if(open OR ended_at > now64(3, 'UTC'), NULL, starting_minutes)",
+	"issue_intervals": "project, issue_key, issue_type, position, from_at, if(open, NULL, to_at), if(open, NULL, minutes), " +
+		"kind, segment, state, person, detail, ref, open",
+}
+
+func TestTheLinearClaimViewsGiveTheFormerViewsRows(t *testing.T) {
+	store := fixtureStore(t)
+	admin := store.Client(telemetrytest.Admin)
+	fill := append(append(append([]string{}, mixFill...), wideFill("WIDE", 3, 3000, 40, 12, 9100000)...), edgeFill...)
+	for _, statement := range fill {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+	}
+	differ := func(t *testing.T, view, project string) (rows, missing, extra int) {
+		t.Helper()
+		issues := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.issue_facts WHERE project = '"+project+"' ORDER BY issue_key"))
+		if len(issues) == 0 {
+			t.Fatalf("project %s has no issue", project)
+		}
+		for _, issue := range issues {
+			read := func(name string) string {
+				return "SELECT " + claimsLinearColumns[view] + " FROM events." + name + " WHERE project = '" + project + "' AND issue_key = '" + issue + "'"
+			}
+			linear, former := read(view), read(view+"_former")
+			rows += count(t, store, "SELECT count() FROM ("+linear+")")
+			missing += count(t, store, "SELECT count() FROM ("+former+" EXCEPT ALL "+linear+")")
+			extra += count(t, store, "SELECT count() FROM ("+linear+" EXCEPT ALL "+former+")")
+		}
+		return rows, missing, extra
+	}
+	if got := count(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'EDGE' AND issue_key = 'EDGE-1'"); got != 6 {
+		t.Fatalf("EDGE-1 has %d stage visits, want 6: its four step runs, its launch and its check run", got)
+	}
+	for _, view := range []string{"stage_visits", "issue_intervals"} {
+		viewBeside(t, store, view, claimsLinearFormer, "_former")
+		for _, project := range []string{"TL", "MIX", "WIDE", "EDGE"} {
+			rows, missing, extra := differ(t, view, project)
+			t.Logf("events.%s of %s: %d rows; %d of the former view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
+			if rows == 0 {
+				t.Errorf("events.%s of %s gives no row to compare", view, project)
+			}
+			if missing != 0 || extra != 0 {
+				t.Errorf("events.%s of %s: %d of the former view's rows missing and %d rows it lacks, want none", view, project, missing, extra)
+			}
+		}
+	}
+	for _, control := range []struct {
+		view, project, what string
+		replacements        []string
+	}{
+		{"stage_visits", "WIDE", "counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
+		{"stage_visits", "EDGE", "reads no claim state that ends before it starts", []string{
+			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}},
+		{"stage_visits", "EDGE", "reads a visit that ends before it starts against no state but those", []string{
+			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}},
+		{"issue_intervals", "WIDE", "labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
+		{"issue_intervals", "WIDE", "labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
+	} {
+		restore := changedView(t, store, control.view, control.replacements...)
+		_, missing, extra := differ(t, control.view, control.project)
+		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", control.view, control.what, missing, extra)
+		if missing == 0 && extra == 0 {
+			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", control.view, control.what, control.project)
+		}
+		restore()
+	}
+}
+
+func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnderHalfAGibibyte(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.ClickHouseMemory = linearViewsClickHouseMemory
+	store := telemetrytest.Start(t, options)
+	store.MigrateSchema(t)
+	holdTimelineRefreshes(t, store)
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range wideFill("WIDE", 6, 10_000, 300, 2, 9200000) {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("fill WIDE: %v", err)
+		}
+	}
+	if got := count(t, store, "SELECT count() FROM events.issue_state_spans WHERE project = 'WIDE' AND issue_key = 'WIDE-1' AND field = 'claim'"); got < 9_000 {
+		t.Fatalf("WIDE-1 holds %d claim spans, want at least 9,000", got)
+	}
+	const limit = 512 << 20
+	refresh := refreshSelect(t)
+	restores := []func(){}
+	for _, view := range []string{"stage_visits", "issue_intervals"} {
+		restores = append(restores, viewInPlace(t, store, view, claimsLinearFormer))
+	}
+	memory, err := readUnder(t, store, telemetrytest.Schema, refresh, limit)
+	t.Logf("control: the refresh's SELECT of the 6 issues with the former views: %d bytes at its peak, %v", memory, err)
+	if !telemetry.IsCode(err, 241) {
+		t.Errorf("control: the refresh's SELECT with the former views under max_memory_usage %d answered %v, want its memory limit (code 241)", limit, err)
+	}
+	for i := len(restores) - 1; i >= 0; i-- {
+		restores[i]()
+	}
+	memory, err = readUnder(t, store, telemetrytest.Schema, refresh, limit)
+	if err != nil {
+		t.Fatalf("the refresh's SELECT of the 6 issues under max_memory_usage %d: %v", limit, err)
+	}
+	t.Logf("the refresh's SELECT of the 6 issues: %d bytes at its peak", memory)
+
+	if err := admin.Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(limit)); err != nil {
+		t.Fatal(err)
+	}
+	const computedAfterMark = "SELECT count() FROM (SELECT project, issue_key, max(changed_at) AS marked FROM events.timeline_changes WHERE project = 'WIDE' GROUP BY project, issue_key) AS c " +
+		"INNER JOIN (SELECT project, issue_key, computed_at FROM events.issue_timeline_rows FINAL WHERE project = 'WIDE' AND notEmpty(segments)) AS s " +
+		"ON s.project = c.project AND s.issue_key = c.issue_key WHERE s.computed_at > c.marked"
+	for round := 1; round <= 3; round++ {
+		if round > 1 {
+			if err := admin.Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts WHERE project = 'WIDE'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		refreshReads(t, store)
+		refreshTimeline(t, store)
+		peak := refreshPeak(t, store)
+		t.Logf("refresh %d of the 6 issues, its definer held to %d bytes: %d bytes at its peak", round, limit, peak)
+		if got := count(t, store, computedAfterMark); got != 6 {
+			t.Errorf("after refresh %d, %d of the 6 issues have a stored row computed after their newest mark, want 6", round, got)
+		}
+	}
+	settleTimeline(t, store)
+	t.Logf("the refreshes past the 10-second margin, their definer held to %d bytes: %d bytes at their peak", limit, refreshPeak(t, store))
+}
+
+func wideFill(project string, issues, claimChanges, waits, visits, firstEvent int) []string {
+	keys := make([]string, issues)
+	for i := range keys {
+		keys[i] = project + "-" + strconv.Itoa(i+1)
+	}
+	span := claimChanges * 25
+	return []string{
+		issuesCreated(project, firstEvent, keys),
+		fmt.Sprintf(`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
+SELECT 'wide', '%[1]s', concat(key, '-store'), 'wide-run', i, i, i,
+    toDateTime64('2026-12-01 00:00:00', 3, 'UTC') + toIntervalSecond(i * 25), 0, 'change', key,
+    concat('{"seq":', toString(i), ',"kind":"change","changes":[', multiIf(i = 0, '{"field":"slot","old":null,"new":0}',
+        concat('{"field":"claim","role":"', ['architect', 'planner', 'implementer', 'tester'][i %% 4 + 1], '","old":null,"new":', if(i %% 97 = 0, 'null', concat('"', ['working', 'idle'][intDiv(i, 4) %% 2 + 1], '"')), '}')), ']}'),
+    '%[1]s', now64(3)
+FROM (SELECT concat('%[1]s-', toString(intDiv(number, %[2]d) + 1)) AS key, number %% %[2]d AS i FROM numbers(%[3]d))
+SETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1`, project, claimChanges, issues*claimChanges),
+		fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT %[5]d + number, if(n %% 2 = 0, 'ask.opened', 'ask.answered'), '%[1]s', concat('%[1]s-', toString(intDiv(number, %[3]d) + 1)), '', 'session', 'ses_wide',
+    toDateTime64('2026-12-01 00:00:00', 3, 'UTC') + toIntervalSecond(intDiv(n, 2) * %[4]d + (n %% 2) * 600),
+    concat('{"id":"a', toString(intDiv(n, 2)), '","kind":"question","state":"', if(n %% 2 = 0, 'open', 'answered'), '","asked_of":"bob@example.com"}'),
+    '', '%[1]s', '', [], now64(3)
+FROM (SELECT number, number %% %[3]d AS n FROM numbers(%[2]d))`, project, issues*2*waits, 2*waits, span/waits, firstEvent+100),
+		fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT %[5]d + number, 'comment.created', '%[1]s', key, '', 'user', 'farm@example.com',
+    toDateTime64('2026-12-01 00:00:00', 3, 'UTC') + toIntervalSecond(intDiv(n, 2) * %[4]d + (n %% 2) * 900),
+    if(n %% 2 = 0, concat('{"id":"', toString(number), '","body":"Stage started: implementer ', lower(key), '-impl-', toString(intDiv(n, 2)), '\\nSession: ses_', toString(intDiv(n, 2)), '\\nModel: m"}'),
+        concat('{"id":"', toString(number), '","body":"Stage ended: ', lower(key), '-impl-', toString(intDiv(n, 2)), ', exit 0"}')),
+    '', '%[1]s', '', [], now64(3)
+FROM (SELECT number, number %% %[3]d AS n, concat('%[1]s-', toString(intDiv(number, %[3]d) + 1)) AS key FROM numbers(%[2]d))`, project, issues*2*visits, 2*visits, span/visits, firstEvent+200000),
+	}
+}
+
+var edgeFill = []string{
+	issuesCreated("EDGE", 9300000, []string{"EDGE-1"}),
+	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
+SELECT 'edge', 'EDGE', 'edge-store', 'edge-run', n, n, n, toDateTime64(e.1, 3, 'UTC'), 0, 'change', 'EDGE-1',
+    concat('{"seq":', toString(n), ',"kind":"change","changes":', e.2, '}'), 'EDGE', now64(3)
+FROM (SELECT arrayJoin(arrayZip(range(1, length(edges) + 1), edges)) AS z, z.1 AS n, z.2 AS e FROM (SELECT [
+    ('2026-12-01 01:00:00', '[{"field":"claim","role":"implementer","old":null,"new":"working"}]'),
+    ('2026-12-01 02:00:00', '[{"field":"claim","role":"implementer","old":"working","new":"idle"}]'),
+    ('2026-12-01 02:00:00', '[{"field":"claim","role":"implementer","old":"idle","new":"working"}]'),
+    ('2026-12-01 03:15:00', '[{"field":"claim","role":"implementer","old":"working","new":"queued"}]'),
+    ('2026-12-01 04:30:00', '[{"field":"claim","role":"tester","old":null,"new":"ready"}]'),
+    ('2026-12-01 05:00:00', '[{"field":"claim","role":"tester","old":"ready","new":"working"}]'),
+    ('2026-12-01 06:30:00', '[{"field":"claim","role":"implementer","old":"queued","new":"launching"}]'),
+    ('2030-01-01 00:00:00', '[{"field":"claim","role":"reviewer","old":null,"new":"working"}]')] AS edges))`,
+	`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
+SELECT 9300100 + n, 'step.recorded', 'EDGE', 'EDGE-1', 'session', 'legion-daemon:EDGE', toDateTime64(e.1, 3, 'UTC'), e.2, now64(3)
+FROM (SELECT arrayJoin(arrayZip(range(1, length(records) + 1), records)) AS z, z.1 AS n, z.2 AS e FROM (SELECT [
+    ('2026-12-01 02:30:00', '{"id":"s1","kind":"step","role":"implementer","started_at":"2026-12-01T01:30:00Z","ended_at":"2026-12-01T02:30:00Z","session":"ses_e1","result":"passed"}'),
+    ('2026-12-01 04:00:00', '{"id":"s2","kind":"step","role":"implementer","started_at":"2026-12-01T04:00:00Z","ended_at":"2026-12-01T03:30:00Z","session":"ses_e2","result":"passed"}'),
+    ('2026-12-01 05:00:00', '{"id":"s3","kind":"step","role":"tester","started_at":"2026-12-01T05:00:00Z","ended_at":"2026-12-01T05:00:00Z","session":"ses_e3","result":"passed"}'),
+    ('2026-12-01 09:00:00', '{"id":"s4","kind":"step","role":"reviewer","started_at":"2026-12-01T09:00:00Z","ended_at":"2031-01-01T00:00:00Z","session":"ses_e5","result":"passed"}')] AS records))`,
+	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+SELECT 9300200 + n, e.2, 'EDGE', 'EDGE-1', '', e.3, e.4, toDateTime64(e.1, 3, 'UTC'), e.5, '', 'EDGE', '', [], now64(3)
+FROM (SELECT arrayJoin(arrayZip(range(1, length(events) + 1), events)) AS z, z.1 AS n, z.2 AS e FROM (SELECT [
+    ('2026-12-01 06:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c1","body":"Stage started: implementer edge-1-impl-1\\nSession: ses_e4\\nModel: m"}'),
+    ('2026-12-01 07:00:00', 'comment.created', 'user', 'farm@example.com', '{"id":"c2","body":"Stage ended: edge-1-impl-1, exit 0"}'),
+    ('2026-12-01 08:00:00', 'result.recorded', 'session', 'ses_e9', '{"result_id":"r1","issue":"EDGE-1","check_block_id":"c1","check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"abc"}')] AS events))`,
+}

@@ -131,6 +131,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_linear_views_claims_test": [
         "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
     ],
+    "telemetry_containers_linear_claim_views_test": [
+        "TestTheLinearClaimViewsGiveTheFormerViewsRows",
+    ],
+    "telemetry_containers_linear_claim_views_memory_test": [
+        "TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnderHalfAGibibyte",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
@@ -255,6 +261,7 @@ _PART_BUDGETS = {
     "telemetry_containers_50_test": ("medium", 150),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
     "telemetry_containers_issue_prs_test": ("medium", 120),
+    "telemetry_containers_linear_claim_views_memory_test": ("medium", 180),
     "telemetry_containers_linear_views_claims_test": ("medium", 120),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_project_deploys_test": ("medium", 120),
@@ -286,6 +293,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_github_rate_contract_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_use_volume_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_linear_claim_views_memory_test": ("clickhouse_claims", 3000),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
@@ -354,6 +362,7 @@ go_test(
         "store_test.go",
         "telemetry_test.go",
         "timeline_checks_test.go",
+        "timeline_claims_linear_test.go",
         "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
         "timeline_pull_requests_test.go",
