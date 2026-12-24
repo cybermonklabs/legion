@@ -231,6 +231,8 @@ const InitExitUsage = 2
 
 const InitExitOutsideVolume = 3
 
+const InitExitCheckoutMismatch = 4
+
 var ErrOutsideVolume = errors.New("the cause is outside the issue's volume")
 
 func OutsideVolume(err error) error {

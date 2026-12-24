@@ -1443,11 +1443,13 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 		o.Environ = []string{
 			"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
 			"ERRANDS_HOME=" + current, "ERRANDS_LEDGER=" + ledger,
+			"LEGION_REVIEW_ROUND_ID=forged-by-daemon-env",
 		}
 	})
 	forked := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
+		"LEGION_REVIEW_ROUND_ID=forged-by-server-env",
 	}
 	session := rt.Socket()
 	fork := exec.Command(r.tmuxPath, "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
@@ -1462,7 +1464,7 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 		t.Fatalf("ScrubServerEnvironment: %v", err)
 	}
 
-	for _, name := range []string{"ERRANDS_SCRATCH", "ERRANDS_TOKEN"} {
+	for _, name := range []string{"ERRANDS_SCRATCH", "ERRANDS_TOKEN", "LEGION_REVIEW_ROUND_ID"} {
 		if !slices.Contains(removed, name) {
 			t.Errorf("the scrub did not remove %s (removed %q)", name, removed)
 		}
@@ -1473,7 +1475,7 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 			t.Errorf("the global table holds %s = %q after the scrub, want the daemon's own %q", name, got, want)
 		}
 	}
-	for _, name := range []string{"ERRANDS_SCRATCH", "ERRANDS_TOKEN"} {
+	for _, name := range []string{"ERRANDS_SCRATCH", "ERRANDS_TOKEN", "LEGION_REVIEW_ROUND_ID"} {
 		if value, there := globals[name]; there {
 			t.Errorf("the global table still holds %s = %q", name, value)
 		}

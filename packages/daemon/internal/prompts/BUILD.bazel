@@ -33,6 +33,8 @@ go_library(
         "roles/retro-a2.md",
         "roles/sub-owner.md",
         "roles/worker-a2.md",
+        "roles/reviewer-a2.md",
+        "roles/tester-a2.md",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
     visibility = ["//packages/daemon:__subpackages__"],

@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`legion review-read`, review preparation and a pinned A2 checkout now work in a workspace whose clone uses SHA-256 object IDs: the review store follows the clone''s object format, and a full commit ID is 64 hex digits there. A SHA-1 workspace reads and refuses IDs as before.'
+time: 2026-12-24T02:07:46Z
+custom:
+    Issue: INFRA-3570

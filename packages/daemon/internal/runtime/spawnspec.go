@@ -85,11 +85,15 @@ type SessionStart struct {
 	Mode                                         string
 	ModeEpoch                                    int64
 	RuntimeHandle                                string
+	ReviewRoundID                                string
 	Architect                                    bool
 	AgentKey                                     string
 }
 
-var ErrStaleHandle = errors.New("stale_handle")
+var (
+	ErrStaleHandle      = errors.New("stale_handle")
+	ErrCheckoutMismatch = errors.New("checkout_mismatch")
+)
 
 func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	if spec.Claim == "" {

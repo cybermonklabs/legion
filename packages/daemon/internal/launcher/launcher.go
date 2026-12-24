@@ -742,7 +742,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
 	m.mu.Unlock()
-	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
+	inherited := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, shimwire.ReviewRoundVariable+"=")
+	})
+	env, err := workspace.RoleGitEnvironment(inherited, command.Env)
 	if err != nil {
 		return refuse(err)
 	}
@@ -1002,6 +1005,8 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	switch {
 	case reported != nil:
 		exit = exitOfStatus(*reported, active.generation)
+	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitCheckoutMismatchExit:
+		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitCheckoutMismatch}
 	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitSetupFailedExit:
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitSetupFailed}
 		m.logf("launcher: generation %d of role %s: role-init failed before it started the shim; its own lines above say why",

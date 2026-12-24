@@ -1,0 +1,5 @@
+kind: Added
+body: Pin the revisions requested for review and testing without changing a shared working copy. A session can request a separate copy or, where Sandbox placement permits it, a separate pod.
+time: 2026-12-23T15:57:37Z
+custom:
+    Issue: INFRA-3570

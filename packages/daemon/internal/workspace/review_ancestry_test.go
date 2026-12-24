@@ -1156,7 +1156,7 @@ func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 		{"a parent header after the committer", "tree " + tree + "\nparent " + one + "\n" + identity + "parent " + two + "\n\nhead\n", []string{one}},
 		{"a parent in capitals", "tree " + tree + "\nparent " + strings.ToUpper(two) + "\n" + identity, []string{two}},
 	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err != nil || !slices.Equal(got, tc.want) {
+		if got, err := reviewCommitParents(tc.name, []byte(tc.body), 20); err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("parents of %s = %v, %v; want %v", tc.name, got, err, tc.want)
 		}
 	}
@@ -1166,7 +1166,7 @@ func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 		{"a parent of no full ID", "tree " + tree + "\nparent " + one[:39] + "\n" + identity},
 		{"a parent line that ends the commit", "tree " + tree + "\nparent " + one + "\n"},
 	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err == nil {
+		if got, err := reviewCommitParents(tc.name, []byte(tc.body), 20); err == nil {
 			t.Errorf("parents of %s = %v, want a refusal", tc.name, got)
 		}
 	}

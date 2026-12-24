@@ -1625,9 +1625,10 @@ func (g *rig) launcher(token claim.Token) {
 }
 
 func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
-	g.r.launchers.mu.Lock()
-	defer g.r.launchers.mu.Unlock()
-	return g.r.launchers.sessions[token]
+	if pod := g.pod(SandboxName(token)); pod != nil {
+		return g.r.launchers.lookup(token, string(pod.UID))
+	}
+	return nil
 }
 
 func launcherFirstState(running uint64) shimwire.LauncherState {

@@ -403,6 +403,10 @@ func TaskLocation(issue Workspace, branch string) (Workspace, error) {
 }
 
 func TaskCopies(issue Workspace) ([]Workspace, error) {
+	return issueCopies(issue, false)
+}
+
+func issueCopies(issue Workspace, includeSessions bool) ([]Workspace, error) {
 	if !located(issue) {
 		return nil, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
 	}
@@ -425,7 +429,14 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 		if !ok || !entry.IsDir() {
 			continue
 		}
-		task, err := taskLocation(issue, issue.Bookmark+"."+part)
+		var task Workspace
+		var err error
+		if includeSessions && isSessionCopyPart(part) {
+			task = issue
+			task.Dir = filepath.Join(beside, name)
+		} else {
+			task, err = taskLocation(issue, issue.Bookmark+"."+part)
+		}
 		if err != nil || task.Dir != filepath.Join(beside, name) || slices.ContainsFunc(copies, func(w Workspace) bool { return w.Dir == task.Dir }) {
 			continue
 		}

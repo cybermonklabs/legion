@@ -548,7 +548,11 @@ func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey
 	holders := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
 		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			holders[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
+			name := SandboxName(c.Token)
+			if c.Locator != nil && c.Locator.Sandbox != nil && r.checkLocator(*c.Locator) == nil {
+				name = c.Locator.Sandbox.Name
+			}
+			holders[slotKey{sandbox: name, slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
 		}
 	}
 	return holders, nil

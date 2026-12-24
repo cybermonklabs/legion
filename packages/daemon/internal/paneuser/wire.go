@@ -75,6 +75,20 @@ type WorkspaceRequest struct {
 	OriginURL        string            `json:"origin_url,omitempty"`
 	GitBase          string            `json:"git_base,omitempty"`
 	GitCA            string            `json:"git_ca,omitempty"`
+	Checkout         *SessionCheckout  `json:"checkout,omitempty"`
+}
+
+type SessionCheckout struct {
+	Ref       string `json:"ref"`
+	Commit    string `json:"commit,omitempty"`
+	Base      string `json:"base,omitempty"`
+	CopyKey   string `json:"copy_key,omitempty"`
+	RequestID string `json:"request_id"`
+}
+
+type CheckoutResult struct {
+	Head string `json:"head"`
+	Base string `json:"base,omitempty"`
 }
 
 type WorkspaceAt struct {
@@ -147,12 +161,14 @@ const (
 )
 
 type ActLine struct {
-	Kind      string      `json:"kind"`
-	Text      string      `json:"text,omitempty"`
-	Workspace WorkspaceAt `json:"workspace,omitempty"`
-	Reason    string      `json:"reason,omitempty"`
-	Path      string      `json:"path,omitempty"`
-	Error     string      `json:"error,omitempty"`
+	Kind             string          `json:"kind"`
+	Text             string          `json:"text,omitempty"`
+	Workspace        WorkspaceAt     `json:"workspace,omitempty"`
+	Reason           string          `json:"reason,omitempty"`
+	Path             string          `json:"path,omitempty"`
+	Error            string          `json:"error,omitempty"`
+	Checkout         *CheckoutResult `json:"checkout,omitempty"`
+	CheckoutMismatch bool            `json:"checkout_mismatch,omitempty"`
 }
 
 type ActReply struct {

@@ -1,6 +1,10 @@
 package runtime
 
-import "strconv"
+import (
+	"strconv"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
 
 const (
 	IssueModeVariable      = "LEGION_ISSUE_MODE"
@@ -23,5 +27,8 @@ func SessionVariables(start SessionStart, set func(string, string)) {
 	}
 	if start.RequestID != "" {
 		set(SessionRequestVariable, start.RequestID)
+	}
+	if start.Mode == "a2" && start.ReviewRoundID != "" {
+		set(shimwire.ReviewRoundVariable, start.ReviewRoundID)
 	}
 }

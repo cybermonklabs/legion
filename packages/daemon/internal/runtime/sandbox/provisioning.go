@@ -29,6 +29,9 @@ func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {
 	if ended := initEnd(status); ended != nil && ended.Reason == "ContainerStatusUnknown" {
 		return false
 	}
+	if ended := initEnd(status); ended != nil && ended.ExitCode == workspace.InitExitCheckoutMismatch {
+		return false
+	}
 	return phaseOf(pod) == corev1.PodPending && status.Name == initContainer && status.RestartCount <= initRestartGrace
 }
 
@@ -50,6 +53,7 @@ func localInitFailure(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated
 	case ended == nil, pod.DeletionTimestamp != nil, endedByKubelet(pod):
 		return "", nil
 	case ended.ExitCode == workspace.InitExitUsage, ended.ExitCode == workspace.InitExitOutsideVolume,
+		ended.ExitCode == workspace.InitExitCheckoutMismatch,
 		ended.Reason == "OOMKilled", ended.Reason == "ContainerStatusUnknown":
 		return "", nil
 	}

@@ -234,6 +234,30 @@ func SandboxName(t claim.Token) string {
 	return dnsName(pod, maxNameLength)
 }
 
+const keyedPodHashLength = 24
+
+func keyedPodPrefix(t claim.Token) string {
+	return dnsName(SandboxName(t), maxNameLength-len("-pod-")-keyedPodHashLength) + "-pod-"
+}
+
+func keyedPodName(t claim.Token, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return keyedPodPrefix(t) + hex.EncodeToString(sum[:keyedPodHashLength/2])
+}
+
+func sandboxNameForClaim(t claim.Token, name string) bool {
+	if name == SandboxName(t) {
+		return true
+	}
+	if _, _, issue := t.Cut(); !issue {
+		return false
+	}
+	suffix, ok := strings.CutPrefix(name, keyedPodPrefix(t))
+	return ok && len(suffix) == keyedPodHashLength && strings.IndexFunc(suffix, func(c rune) bool {
+		return (c < '0' || c > '9') && (c < 'a' || c > 'f')
+	}) < 0
+}
+
 func (r *Runtime) launcherRoles() []claim.Role {
 	return append(slices.Clone(r.issueRoles), claim.RoleController)
 }

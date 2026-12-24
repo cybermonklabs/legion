@@ -71,6 +71,9 @@ const podUser = 1000
 
 var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
+		workspace.CheckoutLaunchEnv:    true,
+		runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true, shimwire.ReviewRoundVariable: true,
+		runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
 		runtime.ArchitectKindVariable: true,
 		"LEGION_GENERATION":           true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
@@ -215,6 +218,8 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 
 type launch struct {
 	spec             runtime.SpawnSpec
+	checkout         workspace.Checkout
+	podKey           string
 	name             string
 	kind             podKind
 	microVM          *MicroVM
@@ -404,11 +409,21 @@ type ompInputs struct {
 	resume  bool
 }
 
+func reservedFreshSession(spec runtime.SpawnSpec) string {
+	if spec.ResumeSession != "" || spec.ResumeSessionFile != "" {
+		return ""
+	}
+	return spec.Session.SessionID
+}
+
 func ompSessionOf(spec runtime.SpawnSpec) (ompInputs, error) {
 	if spec.ResumeSession != "" {
 		return ompInputs{session: spec.ResumeSession}, nil
 	}
 	if spec.ResumeSessionFile == "" {
+		if reserved := reservedFreshSession(spec); reserved != "" {
+			return ompInputs{session: reserved}, nil
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return ompInputs{}, fmt.Errorf("choose its Oh My Pi session id: %w", err)
@@ -465,6 +480,10 @@ func (l launch) slot() claim.Agent {
 }
 
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
+	return r.prepareCheckout(spec, workspace.Checkout{}, "")
+}
+
+func (r *Runtime) prepareCheckout(spec runtime.SpawnSpec, checkout workspace.Checkout, podKey string) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
@@ -474,15 +493,19 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
-	if !spec.PhaseCommits.Known {
+	if spec.Session.Mode != "a2" && !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, checkout: checkout, podKey: podKey, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
-		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+		keptDisk := where == SandboxMicroVM && r.sandboxConfig.MicroVM != nil && r.sandboxConfig.MicroVM.KeepVolume
+		if podKey != "" && !keptDisk && !r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+			l.name = keyedPodName(spec.Claim, podKey)
+		}
+		if checkout.Ref == "" && r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
@@ -513,7 +536,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = session, true
 		}
 	}
-	if !l.runsClaude() && l.trades(r) {
+	if !l.runsClaude() && (l.trades(r) || reservedFreshSession(spec) != "") {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
@@ -1116,6 +1139,11 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	slot := l.slot()
 	env := l.kind.agentEnv(l)
 	add := func(name, value string) { env = append(env, corev1.EnvVar{Name: name, Value: value}) }
+	runtime.SessionVariables(spec.Session, add)
+	if l.checkout.Ref != "" {
+		wire, _ := json.Marshal(l.checkout)
+		add(workspace.CheckoutLaunchEnv, string(wire))
+	}
 	add("LEGION_ROLE", string(spec.Role))
 	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
 	add("LEGION_PROJECT", spec.Project)

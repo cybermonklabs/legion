@@ -263,6 +263,8 @@ type LauncherExit struct {
 
 const LauncherExitSetupFailed = -2
 
+const LauncherExitCheckoutMismatch = -3
+
 type LauncherState struct {
 	Child    *LauncherChild `json:"child,omitempty"`
 	LastExit *LauncherExit  `json:"lastExit,omitempty"`

@@ -1132,9 +1132,7 @@ func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *tes
 	name := SandboxName(workerToken)
 	killed := g.spawn(workerSpec(t))
 
-	g.r.launchers.mu.Lock()
-	session := g.r.launchers.sessions[workerToken]
-	g.r.launchers.mu.Unlock()
+	session := g.r.launchers.lookup(workerToken, killed.Sandbox.PodUID)
 	session.close()
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		for i := range p.Status.ContainerStatuses {
@@ -1986,10 +1984,7 @@ func (g *rig) scriptedStartLauncherOver(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult, wrap func(net.Conn) net.Conn,
 ) *scriptedStartLauncher {
 	g.t.Helper()
-	g.r.launchers.mu.Lock()
-	old := g.r.launchers.sessions[token]
-	g.r.launchers.mu.Unlock()
-	if old != nil {
+	if old := launcherSessionOf(g, token); old != nil {
 		old.close()
 	}
 	server, client := net.Pipe()

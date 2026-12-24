@@ -433,6 +433,7 @@ export function createWorkReporter() {
     const {
       LEGION_SESSION_REQUEST_ID: request,
       LEGION_SESSION_ATTEMPT: attempt,
+      LEGION_REVIEW_ROUND_ID: round,
       LEGION_RUN_EPOCH: run,
       LEGION_MODE_EPOCH: mode,
     } = env;
@@ -464,7 +465,7 @@ export function createWorkReporter() {
           session_attempt: attempt,
           outcome: report.outcome,
           work_round: 1,
-          round_id: null,
+          round_id: round ?? null,
           summary: report.summary,
           evidence: {
             start_commit: report.evidence.start_commit ?? null,

@@ -13,10 +13,11 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|architect-a2-e3|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
+    '  architect-a2-e3: two A2 deliveries, exact checkouts, and a real failing gate and fix' \
     '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect'
   printf '%s\n' '  architect-a2-e4: prove keyed attempts, cancellation, waits, sub-owners and handover; takes no --expect'
   printf '%s\n' '  E7 fixture rows: use engine-cases.sh CASE --help'
@@ -38,7 +39,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | architect-a2-e4: | engine-events:) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | architect-a2-e3: | architect-a2-e4: | engine-events:) ;;
   v-start-once:retired-routes | v-start-once:legacy-status-control | v-tree-stop:local-tree | v-engine-admission-grant:one-slot | v-engine-admission-grant:grant-boundary | v-engine-admission-grant:status-only | v-engine-admission-grant:stop-at-receipt | v-engine-admission-grant:boot-repair | v-engine-issue-slots:committed-rank | v-engine-issue-slots:wait-retains-slot | v-engine-legacy-replacements:blocker-gap | v-engine-legacy-replacements:rank-gap | v-engine-capacity-notice:overdue-deadline | v-unplanned-takeover:adopted-admission) ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -127,6 +128,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/architect-a2.sh
 . "$root/scripts/e2e/lib/architect-a2.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/architect-a2-e3.sh
+. "$root/scripts/e2e/lib/architect-a2-e3.sh"
 # shellcheck source-path=SCRIPTDIR source=engine-cases/architect-a2-e4.sh
 . "$root/scripts/e2e/engine-cases/architect-a2-e4.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
@@ -348,6 +351,8 @@ teardown() {
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
+  stop_pid "${e3_webhooks_pid:-}"
+  stop_pid "${e3_merge_window_pid:-}"
   stop_pid "${dispatch_github_pid:-}"
   stop_pid "$daemon_keeper_pid"
 
@@ -522,7 +527,7 @@ write_role_apps() {
 
 write_legion_config() {
   local out=${1:-"$work/legion.yaml"} runtime_token_file=${2:-}
-  if [ -z "$runtime_token_file" ] && { [ "$scenario" = architect-a2 ] || [ "$scenario" = architect-a2-e4 ]; }; then
+  if [[ -z $runtime_token_file && ( ${scenario:-} == architect-a2 || ${scenario:-} == architect-a2-e3 || ${scenario:-} == architect-a2-e4 ) ]]; then
     runtime_token_file=$work/architect-a2-runtime-credential
   fi
   # Resolve toolchain defaults before the daemon and its panes switch to their scratch HOME.
@@ -535,6 +540,9 @@ write_legion_config() {
       scratch_legion_config "$runtime_token_file"
     fi
     cat "$work/github-apps.yaml"
+    if [ "${scenario:-}" = architect-a2-e3 ]; then
+      printf 'omp_launch_prefix: [%s, "launch"]\n' "$(jq -cn --arg path "$work/e3-observe" '$path')"
+    fi
     scratch_pane_env "${pane_env[@]}"
   } >"$out"
 }
@@ -858,8 +866,7 @@ start_docker_postgres
 note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
 dispatch_identity_start
 case "$scenario" in
-  architect-a2) dispatch_broker_start "$project" ;;
-  architect-a2-e4) dispatch_broker_start "$project" ;;
+  architect-a2 | architect-a2-e3 | architect-a2-e4) dispatch_broker_start "$project" ;;
   *) dispatch_broker_start ;;
 esac
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
@@ -868,6 +875,10 @@ start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 case "$scenario" in
   architect-a2) architect_a2_start_dispatch ;;
+  architect-a2-e3)
+    architect_a2_e3_start_classifier
+    DISPATCH_MERGE_WINDOW_WORKER_URL="$e3_classifier_url" architect_a2_start_dispatch
+    ;;
   architect-a2-e4) architect_a2_start_dispatch ;;
   *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
 esac
@@ -911,6 +922,7 @@ EOF
   architect-a2:) architect_a2_setup; architect_a2_instructions ;;
   architect-a2-e4:) architect_a2_setup; e4_instructions ;;
   counter-control:*|v-*:*) instructions_for_control ;;
+  architect-a2-e3:) architect_a2_setup; architect_a2_e3_instructions ;;
   *) instructions_for_work ;;
 esac
 if [ "$expect" = grant-boundary ] || [ "$expect" = overdue-deadline ]; then
@@ -930,8 +942,9 @@ if [ "$expect" = overdue-deadline ]; then
 fi
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
+if [ "$scenario" = architect-a2-e3 ]; then architect_a2_e3_start_webhooks; fi
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-  --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+  --listener "${e3_webhook_url:-http://$listener_host:$port_listener}" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
 note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
 pass
 
@@ -1056,6 +1069,7 @@ case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   architect-a2) begin architect-a2; run_architect_a2; pass ;;
+  architect-a2-e3) begin architect-a2-e3; run_architect_a2_e3; pass ;;
   architect-a2-e4) run_architect_a2_e4 ;;
   engine-events) begin engine-events; run_engine_events; pass ;;
   v-*)

@@ -913,6 +913,19 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 		})
 
+		t.Run("the pane-user helper pins a session checkout", func(t *testing.T) {
+			const requestID = "431ddeff-48f0-4fab-9095-fb7c99bae5d4"
+			target := &paneuser.SessionCheckout{Ref: "refs/heads/main", RequestID: requestID}
+			line, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}, target)
+			if err != nil || line.Checkout == nil || line.Checkout.Head == "" {
+				t.Fatalf("the workspace helper did not return its pinned checkout: %+v, %v", line, err)
+			}
+			got, err := os.ReadFile(filepath.Join(rig.located.Clone, ".git", "refs", "legion", "target", requestID))
+			if err != nil || strings.TrimSpace(string(got)) != line.Checkout.Head {
+				t.Fatalf("target ref = %q, %v; helper returned %q", got, err, line.Checkout.Head)
+			}
+		})
+
 		t.Run("the state read", func(t *testing.T) {
 			state, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
 				paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: rig.tools, Workspace: rig.at()},
@@ -1590,7 +1603,7 @@ func certificateEveryUserReads(t *testing.T, env []string, dir string) []string 
 	return copied
 }
 
-func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (paneuser.ActLine, error) {
+func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers, checkout ...*paneuser.SessionCheckout) (paneuser.ActLine, error) {
 	t.Helper()
 	answers.Log = paneuser.Lines{Log: slog.New(&r.kept)}
 	answers.Step = func(name string) {
@@ -1599,12 +1612,17 @@ func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (
 		r.begun = append(r.begun, name)
 	}
 	answers.Located = r.at()
+	var target *paneuser.SessionCheckout
+	if len(checkout) > 0 {
+		target = checkout[0]
+	}
 	return daemon.PaneAct(t.Context(), r.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
 		Act: paneuser.ActProvision, Tools: r.tools, StateDir: r.stateDir,
 		Repo: r.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",
 		CredentialHelper: workspace.GitHubCredentialHelper,
 		CredentialDir:    paneuser.CredentialsDir(r.stateDir),
 		GitBase:          r.origin.Base, GitCA: r.ca,
+		Checkout: target,
 	}, answers)
 }
 
