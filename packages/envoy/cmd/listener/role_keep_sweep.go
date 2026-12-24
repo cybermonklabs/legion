@@ -220,10 +220,11 @@ func seedKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, end 
 		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		head, err := readKeptLaneHead(headCtx, cfg.client, lane)
 		cancelHead()
-		if err != nil {
-			// No read tells how far the lane's cursor passed, so the pass names the lane's copies from
-			// its first: a read by subject from the stream's start goes straight to the subject's first
-			// block.
+		if err != nil || head.last == 0 {
+			// The lane is listed, yet no read told its last copy or how far its cursor passed (the
+			// server answers no message for a block it cannot read): the pass names the lane's copies
+			// from its first, as a read by subject from the stream's start goes straight to the
+			// subject's first block, and what it cannot name stays open.
 			head = keptLaneHead{last: end, left: true}
 		}
 		stop := min(end, head.last)
@@ -237,9 +238,13 @@ func seedKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, end 
 			if next > stop {
 				break
 			}
-			stored, err := nextStoredThrough(ctx, cfg.client, subject, next, stop)
-			if errors.Is(err, nats.ErrMsgNotFound) {
+			stored, err := cfg.client.NextStoredMessage(ctx, subject, next)
+			if err == nil && stored.Sequence > stop {
 				next = stop + 1
+				break
+			}
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				// An answer of no message below a copy the lane was read to hold proves nothing.
 				break
 			}
 			if err != nil {

@@ -146,23 +146,41 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		}
 		index = state.held.view(lane, stream, state.through, state.throughAt)
 	}
-	if index.open.from != 0 && after < index.open.through {
-		return cfg.client.NextStoredMessage(ctx, subject, max(after+1, index.open.from))
-	}
+	var named []uint64
 	for _, seq := range index.copies {
-		if seq <= after || seq < first {
-			continue
+		if seq > after && seq >= first {
+			named = append(named, seq)
 		}
+	}
+	if index.open.from != 0 && after < index.open.through {
+		// A read by subject finds the lane's first copy from where it starts, a named one included,
+		// so it may start in the open stretch only when no named copy comes before that start.
+		if start := max(after+1, index.open.from); len(named) == 0 || start < named[0] {
+			return heldLaneRead(ctx, cfg, lane, start, named)
+		}
+	}
+	for i, seq := range named {
 		stored, err := cfg.client.StoredMessageAt(ctx, seq)
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 			// The stream removed the copy from inside its range, or cannot read the block that holds
 			// it: a read by subject from there finds the lane's next copy, and fails on such a block.
-			return cfg.client.NextStoredMessage(ctx, subject, seq)
+			return heldLaneRead(ctx, cfg, lane, seq, named[i+1:])
 		case err == nil && stored.Subject != subject:
 			return bus.StoredMessage{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, seq, stored.Subject)
 		}
 		return stored, err
 	}
 	return cfg.client.NextStoredMessage(ctx, subject, max(after, index.through)+1)
+}
+
+// heldLaneRead reads lane by subject from start. An answer of no message while the sweep holds a
+// later copy of the lane (later) is no proof the lane is drained, so it fails rather than reading
+// as drained.
+func heldLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, later []uint64) (bus.StoredMessage, error) {
+	stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), start)
+	if errors.Is(err, nats.ErrMsgNotFound) && len(later) != 0 {
+		return bus.StoredMessage{}, fmt.Errorf("read role %s's kept lane from %d: the stream answers no message, though the sweep holds the lane's copy at %d (%v)", lane.role, start, later[0], err)
+	}
+	return stored, err
 }

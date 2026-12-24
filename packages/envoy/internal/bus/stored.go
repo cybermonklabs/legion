@@ -63,6 +63,7 @@ const KeptSweepSubject = KeptTopicPrefix + "sweep"
 // Through, which a reader reads back to tell that the stream still holds what the pass read, since
 // a stream restored under the same identity can hold other messages at that sequence.
 type KeptSweepStart struct {
+	Version   int             `json:"version"`
 	Stream    string          `json:"stream"`
 	Through   uint64          `json:"through"`
 	ThroughAt time.Time       `json:"through_at"`
@@ -85,15 +86,38 @@ type KeptSweepCopy struct {
 }
 
 // KeptLaneSubjects lists the subject of every kept role lane the stream holds, from the
-// stream's per-subject index alone (filtered STREAM.INFO), so the list loads no message block.
+// stream's per-subject index alone (filtered STREAM.INFO), so the list loads no message block. Each
+// filter's list must come in one page: the server builds each page from the subjects it holds
+// when that page is asked for, so a subject that leaves between pages moves a later one past the
+// next page's offset, and a list read in pages can leave a lane out.
 func (c *Client) KeptLaneSubjects(ctx context.Context) ([]string, error) {
 	var subjects []string
 	for _, filter := range [...]string{KeptRoleSubject(">"), KeptRoleForSubjects(">")} {
-		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
-			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
-		})
+		data, err := json.Marshal(struct {
+			Filter string `json:"subjects_filter"`
+		}{Filter: filter})
+		if err != nil {
+			return nil, err
+		}
+		reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
 		if err != nil {
 			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
+		}
+		var info struct {
+			Total int            `json:"total"`
+			Error *nats.APIError `json:"error"`
+			State struct {
+				Subjects map[string]uint64 `json:"subjects"`
+			} `json:"state"`
+		}
+		if err := json.Unmarshal(reply.Data, &info); err != nil {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, err)
+		}
+		if info.Error != nil {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: %w", filter, info.Error)
+		}
+		if len(info.State.Subjects) != info.Total {
+			return nil, fmt.Errorf("bus: list the kept lanes under %s: the stream holds %d subjects there and its first page lists %d", filter, info.Total, len(info.State.Subjects))
 		}
 		for subject := range info.State.Subjects {
 			subjects = append(subjects, subject)
@@ -103,8 +127,12 @@ func (c *Client) KeptLaneSubjects(ctx context.Context) ([]string, error) {
 	return subjects, nil
 }
 
-// PublishKeptSweepStart stores start on KeptSweepSubject.
+// KeptSweepVersion is the form of KeptSweepStart this build writes and reads.
+const KeptSweepVersion = 2
+
+// PublishKeptSweepStart stores start on KeptSweepSubject, in form KeptSweepVersion.
 func (c *Client) PublishKeptSweepStart(ctx context.Context, start KeptSweepStart) error {
+	start.Version = KeptSweepVersion
 	data, err := json.Marshal(start)
 	if err != nil {
 		return err
@@ -113,7 +141,8 @@ func (c *Client) PublishKeptSweepStart(ctx context.Context, start KeptSweepStart
 	return err
 }
 
-// ReadKeptSweepStart is the last KeptSweepStart the stream holds, and false when it holds none.
+// ReadKeptSweepStart is the last KeptSweepStart the stream holds, and false when it holds none or
+// holds one of another form than KeptSweepVersion.
 func (c *Client) ReadKeptSweepStart(ctx context.Context) (KeptSweepStart, bool, error) {
 	stored, err := c.LastStoredMessage(ctx, KeptSweepSubject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
@@ -125,6 +154,9 @@ func (c *Client) ReadKeptSweepStart(ctx context.Context) (KeptSweepStart, bool, 
 	var start KeptSweepStart
 	if err := json.Unmarshal(stored.Data, &start); err != nil {
 		return KeptSweepStart{}, false, fmt.Errorf("bus: decode the kept-role sweep's start at %d: %w", stored.Sequence, err)
+	}
+	if start.Version != KeptSweepVersion {
+		return KeptSweepStart{}, false, nil
 	}
 	return start, true, nil
 }
