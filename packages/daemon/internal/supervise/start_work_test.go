@@ -456,21 +456,6 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 	}
 }
 
-// A request whose revive met the window after a refused claim write is answered with no error, so
-// its launch is the machine's to make at the window's end (reviveAfterWindow), and nothing else
-// makes it: the request is done. So the revive at the window's end settles the claim as the
-// request found it, as the head of the request's own decision did, and where the store does not
-// answer a call of that settle or of the revive — a claim write the rule owes, or a read that
-// failed (storeUnanswered) — the revive is made again at the probe interval, for a workflow start
-// and for a person's retry alike: the claim waits launching with no process, and starts once the
-// store answers. A refusal at the window's end decides the revive: the tree's lifecycle closed
-// leaves the claim as the request found it, and nothing makes the revive again.
-//
-// The negative controls are the revive at the window's end arming nothing where the store did not
-// answer, which leaves the claim as the request found it in the first three rows, and the code
-// before the window's end settled the claim, under which the look's row launches without the read;
-// and the check reading no answer (launchUnmade taking every claim with no process in the state
-// the request found as unmade), which retries the tree's refusal of the control row.
 func TestARequestRevivedAtItsWindowsEndIsMadeAgainWhereTheStoreDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	failed := func() Claim {

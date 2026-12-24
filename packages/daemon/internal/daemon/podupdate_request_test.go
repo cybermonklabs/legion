@@ -311,7 +311,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
-// A request for an issue whose claims record no pod is refused NO_POD with the whole sentence.
 func TestPodUpdateWithoutARecordedPodNamesTheMissingProcess(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, podUpdateRole{

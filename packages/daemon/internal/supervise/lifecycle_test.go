@@ -580,46 +580,6 @@ func (s *refusingAdmit) AdmitClaim(context.Context, Claim) (Claim, error) {
 
 const reopenedRun, closedRun = 2, 1
 
-// A retirement's relaunch whose check the store did not answer waits with no process, bound to the
-// tree's epoch 1, holding the task of the run it worked, and the tree closes and reopens at epoch 2
-// meanwhile, so the relaunch's next check finds its epoch stale. Where a start of the reopened run
-// then reached the waiting claim and left it that run's task (deliverLater), the claim is
-// admitted at the open epoch for that task and launched once, for the task's own agent, the task
-// kept for that agent: the start that left it is spent, and nothing else would bring the claim
-// back. The task may be of a phase of the reopened run or of no phase: a retro after the close,
-// whose start reopened the lifecycle, a retro's wake, a production check look, or a root
-// architect's task of the tree's run, the run its architect runs on, while the root has an
-// architect to hear it (Deps.RootRunHears, which internal/daemon's
-// TestRootRunHearsReadsTheTreesRootOnce holds to one read of the record across a root's next
-// change and a re-admission between two reads). Where the task is another agent's than the one
-// whose session the claim holds, the launch leaves that session and starts the task's agent in a
-// session of its own, as the reopened run's own start would have; and where that leave waits
-// for the Envoy listener to free the claim's role, the relaunch waits for it at the probe interval
-// and launches once it is freed. The run before is over for the claim, so the admission starts its
-// budgets afresh, as the retry a start of a queued claim makes does: the prompt retirement that
-// failed its launch counts against nothing, and the next one does not fail the claim. The
-// admission's write ends the row's message mark, and memory takes the row's.
-//
-// A claim holding no task, one of the closed run's work, which the issue's record no longer holds,
-// a retro that has ended, a root architect's task of the run before, or an operator's own task,
-// which no fence of a run judges, has its session ended and is left queued with no launch, no
-// retry and no admission asked; a task of no phase is kept for the next start. So does one whose
-// admission at the open epoch an answer refuses — the tree closed again, also where a refused
-// claim write opened the window after it while the launch waited, since the waiting relaunch runs
-// at the window's end, outside it; or its cleanup reserved between the stale check and the
-// admission, which is a wait to an ordinary start but here the tree's refusal, whose close retires
-// the claim. Each ended claim's message mark ends with its session in memory and in the store
-// alike.
-//
-// The negative controls are the stale epoch ended as every other tree refusal is (relaunchRefused
-// asking no task of the open epoch), which leaves every launching row queued; openRunTask asking
-// the record nothing (its pendingWorkHolds check), which admits the claim holding the closed run's
-// task, whose start's judge then refuses it, so the count of admissions tells the two apart; the
-// task's agent dropped from the work of a task of no phase, which resumes the other agent's
-// session; the waiting relaunch the rebuild arms moved inside the window, under which the
-// refused admission of the window row leaves the mark in memory that the row's write ended; and a
-// reserved cleanup taken for a wait (admitForOpenRun reading wait.ErrWaiting), under which the
-// reserved row waits launching with its retry armed.
 func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *testing.T) {
 	t.Parallel()
 	worked := RequestDeliver{ID: "outbox:41", Row: 41, Task: "implement before the close", Phase: phase.Implementing, Generation: closedRun}
@@ -855,15 +815,6 @@ func (s *queuedAnswersLost) ReleaseHolds(ctx context.Context, c Claim, holds []H
 	return nil, false, fmt.Errorf("release the holds of claim %s: %w", c.Token, context.DeadlineExceeded)
 }
 
-// An end of the claim's session whose queued write committed, and whose answer was lost, leaves
-// memory not knowing the row is queued; every repair of that write at a decision's head loses its
-// answer too. A wake then marks the queued row, and the daemon posts the mark. A start's spawn then
-// admits the claim again over the row, still queued, which keeps the wake's mark (store.PutClaim).
-// Memory takes the mark the admission answers, the one its row holds, so memory and the row agree
-// on it after the admission and the launch after it.
-//
-// The negative control is revive guessing what the row held from the last claim write it saw
-// answered (Machine.rowState, idle here), which ends memory's mark while the row keeps it.
 func TestAnAdmissionAfterAnEndWhoseAnswerWasLostTakesTheMarkItsRowHolds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

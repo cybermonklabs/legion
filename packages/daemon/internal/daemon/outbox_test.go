@@ -3629,21 +3629,6 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 	}
 }
 
-// The answer supervise asks before it launches a claim that waited across its tree's close and
-// reopen for a root architect's task of a run: whether the task is of the run the root's architect
-// runs on, the tree's run (record.Issue.ArchitectGeneration), which a root architect's task is
-// stamped with, and the root has an architect to hear it (workflow.ArchitectHears), both from one
-// read of the root issue's record. A claim of a child issue is answered from its tree root. A
-// root's next change raises the root's own generation and leaves the tree's run, so a root after a
-// next change still holds a task of the run it stood in before it. A task of the run before, a
-// root that lingers, and a tree no issue backs hold none.
-//
-// A re-admission that commits between two reads of the root raises the tree's run and ends its
-// linger: the case where the root's first read answers it lingering in the task's run and every
-// later read answers it hearing in the next run holds the task to the first read, which does not
-// launch it, and reads the root once. Each row reads the root exactly once. The negative control
-// is the answer split back into the run's read and then rootHears's own (the planted patch of
-// INFRA-3570's A2 review), which answers that case true and reads the root twice.
 func TestRootRunHearsReadsTheTreesRootOnce(t *testing.T) {
 	t.Parallel()
 	root := retroRunningTree()

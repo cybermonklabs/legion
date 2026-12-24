@@ -27,32 +27,6 @@ func (r *bootRelaunchRig) admissions() int {
 
 var spawnUnfinished = RequestSpawn{Claim: testToken, Unfinished: true}
 
-// The boot launches again a launch the previous daemon left, which it released to queued, and
-// nothing else makes that relaunch before the next restart: the supervisor drops a failed
-// decision's event, and the boot's start of the queued owners passed the claim over for the
-// relaunch (BootRelaunchOwed). So where a store that did not answer leaves the relaunch unmade — a
-// claim write the rule owes, or a read that failed — the machine makes it again at the probe
-// interval, whichever step of the decision met the store: the admission, the take-back written
-// before it, the lifecycle check after it, the read of the session a forget asks, the read of the
-// production check look of the task the claim holds and the retirement of a task whose look
-// ended (settle, before the row), and, for a relaunch the window after a refused claim write held
-// back to its end (reviveAfterWindow), the admission there and the lifecycle check after an
-// admission that landed there, whose retry stays the boot's relaunch's and one admission does. The
-// claim waits launching with no process; each retry settles the claim again as the boot released
-// it, so a store that stays silent across probe intervals is asked again at each, and the process
-// starts once, when the store answers. A relaunch an answer decides leaves the claim queued and is
-// made by nothing here: a claim write the store refused, the tree's refusal, a start whose work
-// its issue left, and a decision the daemon's stop ended, whose claim the next boot takes up.
-//
-// The negative controls are the retry left unarmed where the decision ends (endBootRelaunch arming
-// nothing), which fails every row the store did not answer but the two at the window's end, which
-// the window's own retry makes again (reviveAfterWindow); the check reading no answer
-// (launchUnmade taking every claim with no process in the state the launch found as unmade), which
-// fails the tree's refusal, the start left and the stop; the retry of the launch admitted at the
-// window's end left unmarked as the boot's, which fails that row at its wait; and a second
-// admission planted in that retry, which fails that row's count of admissions after the retry. A
-// claim write the store refused passes under all four: the rebuild over the row drops whatever the
-// refused decision armed.
 func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	unanswered := func(what string) error {
@@ -317,16 +291,6 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 	}
 }
 
-// The boot's relaunch of a start whose work its issue left starts no process: the start left ends
-// the claim's session (startLeft), and the settle after the row retires the task the end leaves.
-// Where the store does not answer that retirement, the answer still holds the start left, which
-// decides the relaunch: it is not made again (relaunchUnmade), so no process starts for the work
-// the issue left once the retirement lands. The control is the same relaunch whose retirement
-// lands, which is retried by nothing either.
-//
-// The negative control is launchUnmade reading the retirement the store did not answer alone,
-// beside the start left: the relaunch is then retried at the probe interval, over a claim whose
-// start the end cleared.
 func TestABootRelaunchRefusedForItsWorkDoesNotRetryAFailedRetirement(t *testing.T) {
 	t.Parallel()
 	for _, retirementFails := range []bool{false, true} {
@@ -363,14 +327,6 @@ func TestABootRelaunchRefusedForItsWorkDoesNotRetryAFailedRetirement(t *testing.
 	}
 }
 
-// The boot's relaunch that a refusal decides — the tree's lifecycle closed, or a session the claim
-// records and another claim holds (resumeRefusal) — leaves the claim queued, and the settle after
-// the row reads the production check look of the task the claim holds again. Where that read
-// fails, the answer still holds the refusal, which decides the relaunch: it is not made again
-// (relaunchUnmade).
-//
-// The negative control is launchUnmade reading the failed read alone, beside the refusal: the
-// relaunch is then retried at the probe interval, and the claim waits launching for it.
 func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []string{"tree lifecycle", "session hold"} {
@@ -425,17 +381,6 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 	}
 }
 
-// A retry the machine armed for another decision is no retry of the boot's relaunch: a workflow
-// start's spawn that met the window after a refused claim write leaves its revive waiting for the
-// window's end (reviveAfterWindow), and the boot's relaunch that comes meanwhile finds the claim
-// launching and is refused (the claim is already launched). The waiting revive stays the start's
-// (waitingRelaunch.boot, set where relaunchLater arms it), so its decision at the window's end is
-// no decision of the boot's relaunch: where the store does not answer its admission, the revive
-// is made again at the probe interval as the start's own (the window's end's retry), never as the
-// boot's relaunch, and the start's launch is made once the store answers.
-//
-// The negative control is the boot's decision marking whatever retry waits as its own: the
-// start's waiting revive, and the retry it arms at the window's end, are then the boot's.
 func TestABootRelaunchRefusedBesideAnotherRequestsRetryLeavesThatRetryTheRequests(t *testing.T) {
 	t.Parallel()
 	released := queuedClaim()
