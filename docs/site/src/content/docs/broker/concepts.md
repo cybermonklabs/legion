@@ -2695,21 +2695,14 @@ plain-HTTP request, is refused 403 before anything is dialled, so the actor's eg
 its only allowlist. The code is `HOST_NOT_BOUND`, except that a minted capability's request, tunnel
 or plain, to any host and port other than the host and port its grant binds is refused
 `403 MINTED_GRANT_HOST_ONLY` first, as on the ordinary port: a plain request to the grant's own host
-on port 80 gets that code, and on port 443 gets `HOST_NOT_BOUND`. A client that cannot use a TLS
-proxy, such as Python's `urllib`, uses a loopback relay (`packages/envoy/airlockrelay`) that the
-actor's first process starts: a plain HTTP proxy on `127.0.0.1` that opens every connection to the
-airlock's TLS port alone, verifying its certificate, whatever host the request names. With
-`CIPHER_AIRLOCK_RELAY_URL` set to the relay's origin, `agent-secrets` points `HTTP_PROXY` and
-`HTTPS_PROXY` of a command it runs with released secrets at the relay instead of the proxy URL the
-release carries. So, through its proxy variables, that command reaches only grant-bound hosts, and
-only over HTTPS: any other host is refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a
-minted capability's request outside its grant's host and port), such as `pip install` from a package index, `git clone` from a host no grant
-binds, and every `http://` URL. Through the ordinary port
-the same command tunnels to any public host, so a command moved to an actor loses that reach. The
-command's `NO_PROXY` entries skip the relay and go straight to the actor's egress gateway, under
-its policy: the inherited `no_proxy` (or `NO_PROXY`) entries, the fixed loopback, cluster,
-metadata-server and private-range entries the client adds, the host of `AGENT_SECRETS_URL`, and the
-Kubernetes API server's address, each dropped when it would cover a bound host.
+on port 80 gets that code, and on port 443 gets `HOST_NOT_BOUND`. A client reaches that port
+directly, as a proxy it speaks TLS to. Through it, a command reaches only grant-bound hosts, and only
+over HTTPS: any other host is refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a
+minted capability's request outside its grant's host and port), such as `pip install` from a
+package index, `git clone` from a host no grant binds, and every `http://` URL. Through the ordinary
+port the same command tunnels to any public host, so a command moved to an actor loses that reach.
+A client that cannot use a TLS proxy, such as Python's `urllib`, cannot reach the airlock from an
+actor.
 
 The proxy reads the grant behind the password on every connection, and the name's kind and
 profile decide each request (`packages/envoy/internal/cipher/proxy`). A command can hold

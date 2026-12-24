@@ -2907,7 +2907,7 @@ takes proxy requests inside TLS (TLS 1.2 or later, HTTP/1.1 only), beside the cl
 | Setting | What it is |
 | --- | --- |
 | `BROKER_AIRLOCK_TLS_LISTEN_ADDR` | The TLS port's `host:port`. It may not share a port with the edge ([The edge](#the-edge-device-login-from-outside-the-private-network)). |
-| `BROKER_AIRLOCK_TLS_CERT_FILE` | The PEM certificate chain the port presents, for the name the actors' relay dials and verifies. |
+| `BROKER_AIRLOCK_TLS_CERT_FILE` | The PEM certificate chain the port presents, for the name the actors' clients dial and verify. |
 | `BROKER_AIRLOCK_TLS_KEY_FILE` | The PEM private key of that certificate. |
 
 The three are set together or not at all, and only on a broker whose profiles file gives the
@@ -2919,8 +2919,9 @@ The port serves the same grants as the cleartext port but carries only bound hos
 tunnels: a `CONNECT` to a host no grant of the enrollment binds, and every plain-HTTP request, is
 refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host
 and port other than the ones its grant binds), before anything is dialled. So the actor's egress policy
-stays its only allowlist, and a command an actor runs with released secrets reaches through its
-proxy variables only grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)).
+stays its only allowlist, and a client that proxies through this port reaches through it only
+grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)). A client that cannot use a TLS
+proxy, such as Python's `urllib`, cannot use the port.
 
 ## The edge: device login from outside the private network
 

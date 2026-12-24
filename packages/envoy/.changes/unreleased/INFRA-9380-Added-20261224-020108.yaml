@@ -1,9 +1,7 @@
 kind: Added
 body: |-
-  The Cipher airlock can listen over TLS on a second port (`BROKER_AIRLOCK_TLS_LISTEN_ADDR`), and a
-  loopback relay lets clients without TLS proxy support use it. That port carries only hosts a grant
-  binds, and only as tunnels: a command run through the relay reaches no other host through its
-  proxy variables.
+  The Cipher airlock can listen over TLS on a second port (`BROKER_AIRLOCK_TLS_LISTEN_ADDR`). That
+  port carries only hosts a grant binds, and only as tunnels.
 time: 2026-12-24T02:01:08Z
 custom:
   Issue: INFRA-9380
