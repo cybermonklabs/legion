@@ -537,7 +537,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select to_jsonb(o)::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select (to_jsonb(o) - 'write_mark')::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot
