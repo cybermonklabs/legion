@@ -485,10 +485,11 @@ From the repository root, run the multiprocess suite with:
 bazel test //packages/dispatch:e2e_multiprocess
 ```
 
-The suite contains twelve same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
-`e2e_multiprocess_dashboard_12`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
-three previous-release web app shards (`e2e_multiprocess_two_builds_1` through
-`e2e_multiprocess_two_builds_3`). Each target uses the declared Chromium and starts its own PostgreSQL
+The suite contains twenty-four same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
+`e2e_multiprocess_dashboard_24`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
+six previous-release web app parts (`e2e_multiprocess_two_builds_1` through
+`e2e_multiprocess_two_builds_6`), one for each direction of the route walk, focus check, and roll.
+Each target uses the declared Chromium and starts its own PostgreSQL
 from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
@@ -558,8 +559,8 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+`//packages/dispatch:e2e_cross_build_previous` and its seven numbered siblings take the earlier server and web app from
+`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 To supply B yourself outside Bazel:

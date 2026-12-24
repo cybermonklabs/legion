@@ -62,7 +62,6 @@
       },
       "ordinary-edits-checked.multiprocess.e2e.ts": {
         "a stored document outside the schema loads on the other process, and the page's deletion of its invalid block applies and is stored": 1.935,
-        "each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes": 33.507,
         "proof metadata through setMarkdown: a flag whose id nests 100 deep never reaches Yjs, one whose id nests 99 deep is stored, and the page's setMarkdown and deletion, sent on its reconnect, are stored with no refusal and no close": 1.45,
         "reconnect after an unstored relay of a paragraph added and then deleted: B applies the receiving page's SyncStep2, which carries that paragraph as collected content, and its own edit": 6.916,
         "reconnect after an unstored relay: a page that holds a relayed edit A never stored, and its own dependent edit, reconnects to B when A dies, and both edits are stored": 6.38,

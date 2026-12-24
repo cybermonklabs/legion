@@ -564,6 +564,13 @@ for (const pageProcess of dispatchProcesses) {
       });
       expect(missing.status, builds[peer]).toBe(404);
       expect(missing.contentType, builds[peer]).toMatch(/^application\/json\b/);
+      expect(
+        (await proxiedRequests())
+          .slice(previousRequests.length)
+          .filter(({ path }) => path === "/assets/unpublished-cross-build.js")
+          .map(({ upstream }) => upstream),
+        "the pinned peer answered the missing asset"
+      ).toEqual([peer]);
       const body: unknown = JSON.parse(missing.text);
       if (peer === "a" || binaryB === undefined) {
         expect(body).toEqual({ code: "STATIC_NOT_FOUND", error: "not found" });
