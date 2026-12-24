@@ -36,6 +36,7 @@ type standIns struct {
 	absentBody  []byte
 	ownerServes string
 	unlabelled  bool
+	foreignCA   bool
 }
 
 type checkReadVector struct {
@@ -123,8 +124,10 @@ func (s standIns) start(t *testing.T) (string, *atomic.Int64) {
 
 	cluster := decodeObject(t, readCaptured(t, "cluster.json"))
 	cluster["endpoint"] = kube.Listener.Addr().String()
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: kube.Certificate().Raw})
-	cluster["masterAuth"].(map[string]any)["clusterCaCertificate"] = base64.StdEncoding.EncodeToString(ca)
+	if !s.foreignCA {
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: kube.Certificate().Raw})
+		cluster["masterAuth"].(map[string]any)["clusterCaCertificate"] = base64.StdEncoding.EncodeToString(ca)
+	}
 	switch s.lacks {
 	case "endpoint":
 		delete(cluster, "endpoint")
@@ -317,6 +320,28 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a Kubernetes endpoint whose certificate the cluster's CA did not sign", func(t *testing.T) {
+		gke, requests := standIns{cluster: http.StatusOK, deployment: http.StatusOK, absent: http.StatusForbidden, foreignCA: true}.start(t)
+		code, stdout := runCheckRead(t, []string{standInTarget}, checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+		report := decodeReport(t, stdout)
+		if code != 1 || report.OK || report.Error != nil || len(report.Steps) != 4 {
+			t.Fatalf("exit %d, report %s; want exit 1 with four steps", code, stdout)
+		}
+		for _, i := range []int{1, 3} {
+			if text, _ := report.Steps[i]["error"].(string); text == "" {
+				t.Errorf("%v has no error text", report.Steps[i])
+			}
+			delete(report.Steps[i], "error")
+		}
+		want := []map[string]any{passedStep("get_cluster", 200), {"name": "get_deployment", "ok": false}, skippedStep("label"), {"name": "other_refused", "ok": false}}
+		if !reflect.DeepEqual(report.Steps, want) {
+			t.Errorf("steps %v, want %v beside the two errors", report.Steps, want)
+		}
+		if requests.Load() != 1 {
+			t.Errorf("the stand-ins took %d requests, want get_cluster's alone", requests.Load())
+		}
+	})
 
 	for _, c := range []struct {
 		name  string
