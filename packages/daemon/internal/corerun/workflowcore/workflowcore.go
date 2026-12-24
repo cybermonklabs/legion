@@ -31,12 +31,11 @@ type Engine interface {
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
 	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error)
-	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
@@ -66,10 +65,7 @@ type Engine interface {
 		obligationGeneration uint64, fresh bool) error
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
-	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
-		agentWaitSince time.Time) error
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
-	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	OpenFact(ctx context.Context) context.Context
 	SettleFact(ctx context.Context, tx pgx.Tx) error
@@ -125,7 +121,7 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
-	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
 		return false
 	case workflow.EventReport:
 	default:

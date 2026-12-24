@@ -390,7 +390,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 		}
 	}
 	theChildDone := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { pnChildDone(t, pool, admission) }
-	silent := fixedNow.Add(-2 * time.Hour)
 	const root, member, memberChild = "LEGION-208", "LEGION-209", "LEGION-210"
 	return []pnTestingPath{
 		{name: "the transition after the implementer's completion", key: spParent, child: spChild,
@@ -410,26 +409,13 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				pwApplied(t, pool, admission, "api", "back", pwRouted(t, pool, intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect,
 					To: phase.Testing, Reason: "the checks must run again"}))
 			}},
-		{name: "the architect's retry of a held testing", key: spParent, child: spChild, seed: pwHeldFromTesting,
+		{name: "the operator's fresh restart of the tester", key: spParent, child: spChild, seed: pwFailedTestingEntry,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
-					Reason: "the runner is back"})
+				pwApplied(t, pool, admission, "api", "fresh-restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester, FreshSession: true})
 			}},
-		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTester,
+		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTestingEntry,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "api", "restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester})
-			}},
-		{name: "a todo on a root held from testing", key: spParent, child: spChild,
-			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-				spSeedParent(t, pool, spParent, phase.Held, true, func(held *record.Issue) {
-					held.Hold, held.Status, held.DispatchStatus, held.LastDispatchSeq = &record.Hold{From: phase.Testing}, "testing", "testing", 4
-				})
-				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-				return pwAdmission(t, 2)
-			},
-			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "dispatch", "todo", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 5,
-					Type: "issue.updated", Status: "todo", Title: spParent, Rank: spParent, HandedOver: true})
 			}},
 		{name: "the return of a held testing with its pull request open", key: spParent, returns: true, seed: returned(false), move: theChildDone},
 		{name: "the return of a held testing whose pull request merged during the wait", key: spParent, returns: true, seed: returned(true),
@@ -442,16 +428,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleTester, Launch: 1})
-			}},
-		{name: "the silence repair of the tester", key: spParent, child: spChild, resume: true,
-			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-				slotted(t, pool, phase.Testing)
-				steppedAt(t, pool, testerOnItsEntry(t, pool, supervise.StateReady, ""), silent)
-				return pwAdmission(t, 2)
-			},
-			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "supervise", "silent", intake.WorkerSilent{Issue: spParent, Role: claim.RoleTester, Generation: 1,
-					LastStep: silent, Bound: silenceBound})
 			}},
 		{name: "the boot's resume of the tester the daemon suspended", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
@@ -820,8 +796,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("every testing task of a parent asks for the base-merge run", func(t *testing.T) {
 		t.Parallel()
 		paths, kinds, rows := pnTestingPaths(t), pnParentKinds(), 0
-		if len(paths) != 12 {
-			t.Fatalf("the paths that write a testing task = %d, want the 12 there are", len(paths))
+		if len(paths) != 10 {
+			t.Fatalf("the paths that write a testing task = %d, want 10", len(paths))
 		}
 		for _, path := range paths {
 			for i, kind := range kinds {
@@ -835,8 +811,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				})
 			}
 		}
-		if rows != 32 {
-			t.Fatalf("the rows of the inventory = %d, want 32", rows)
+		if rows != 26 {
+			t.Fatalf("the rows of the inventory = %d, want 26", rows)
 		}
 	})
 

@@ -11,28 +11,11 @@ and Claude Code's pin, which must name one exact version and lock that release a
 The lane reads the pin and fetches nothing:
 installing from it would make the publish depend on the npm registry and could not promise a pod's later fetch anyway, so the image proves it is self-consistent and the fetch is proved where it happens, by each Claude launch's start script (`verifyClaude`, `packages/daemon/internal/daemon/bootgate.go`).
 Each of the lane's refusals names a build of the image from this daemon's commit.
-The two probes the daemon shares hold the Legion plugin to the daemon's own contract number ([Contract discipline](contract-discipline.md#contract-discipline)), the Envoy plugin's interface to the one the Legion plugin speaks, and resolve every task agent and skill Legion's prompts name (`task(agent="…")`, `skill://…`) by name through the same launch (the agents and skills each plugin ships are listed below), so a build whose OMP or plugins are broken fails instead of publishing.
+The two probes the daemon shares hold the Legion plugin to the daemon's own contract number ([Contract discipline](contract-discipline.md#contract-discipline)) and the Envoy plugin's interface to the one the Legion plugin speaks.
+They resolve every task agent and skill Legion's prompts name (`task(agent="…")`, `skill://…`) through the same launch, so an image with a broken Oh My Pi or plugin fails instead of publishing.
 
-The Legion plugin ships these in `agents/`:
-
-- `deep-worker`
-
-- `thermonuclear-deep-review`
-
-- `thermonuclear-code-quality`
-
-- the architect's `design-outsider`
-
-- the planner's `plan-reviewer`
-
-- the architect's `goal-red-team`
-
-- the architect's `spec-reviewer`
-
-- `fresh-reader`, a fresh reader for a cross-check
-
-All task agents ship in the canonical `agents/` directory.
-It ships the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name in its `dist/skills`: `legion-fast-feedback`, `legion-plan-review`, `legion-retro` and `legion-stalled-work`.
+The Legion plugin ships the task agents from `packages/pi-legion/agents/` in its `agents/` directory.
+It stages the Legion skills named in `packages/pi-shared/src/role-skills.json` at `dist/skills`, including `sdd` and its worker brief script.
 It bundles the community skill packages `superpowers` and `compound-engineering`, each at the release its manifest pins.
 Each role gets the skills of its row of the role skill table, so only the architect sees `brainstorming`.
 The launch probes resolve every skill some row names.
@@ -115,7 +98,8 @@ the CLI on PATH and the plugin enabled in the profile's lock, which a pod's laun
 A live row prints `reported` (``a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: <summary>``:
 the probe proves nothing of it; [The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report) says what each session measures), a deployment row `reported` too, naming what the daemon measures that row from (`the daemon reports it from <source>: <summary>`, where `<source>` is the row's own, such as `the deployment's configuration` for `resource-limits` and `each repository cache's last health read` for `repository-cache-room`), a withheld row `withheld` with its decision, and an image row the image lacks `missing` with why.
 A build whose image lacks a capability fails, the probe naming every missing one.
-The daemon's Agent Sandbox runtime runs the same command in a probe Sandbox, `legion-probe-<project>-<digest12>`, with its own contract and the operator's pod configuration, at boot or in a [deployment preflight](probing-a-configuration-before-the-daemon-boots-on-it.md#reuse-the-probe-verdict-during-a-rollout). It requires `agent-models=resolved`:
+The daemon's Agent Sandbox runtime runs the same command in a probe Sandbox, `legion-probe-<project>-<digest12>`, with its own contract and the operator's pod configuration, at boot or in a [deployment preflight](probing-a-configuration-before-the-daemon-boots-on-it.md#reuse-the-probe-verdict-during-a-rollout).
+It requires `agent-models=resolved`:
 each agent's model resolves, with a working key, as the task tool resolves a subagent's (`packages/daemon/internal/runtime/sandbox/probe.go`).
 The probe Sandbox's container carries `LEGION_IMAGE_PROBE_RUN=boot`, last in its env, which tells the image's `legion probe-image` that it is the daemon's boot run (`bootprobe.ImageProbeRunVariable`).
 Of the launch probes, the boot run makes only the contract probe and the plugin load probe, with the task agents and skills Legion's prompts name and the agents' models.

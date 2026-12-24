@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -743,20 +742,37 @@ const twoProjectsWithDeploys = "projects:\n" +
 //nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 	legions := legionState(t)
-	config := projectsConfig(t, twoProjectsWithDeploys)
 	claim(t, legions, registry.Entry{
 		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
 
-	var errb bytes.Buffer
-	if code := start(context.Background(), config, &errb); code != 1 {
-		t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
-	}
-	for _, key := range []string{"DEMO", "OTHER"} {
-		line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
-		if count := strings.Count(errb.String(), line); count != 1 {
-			t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+	for _, retired := range []string{"", "role_prompt_files: {planner: ./planner.md}\n"} {
+		var errb bytes.Buffer
+		if code := start(context.Background(), projectsConfig(t, twoProjectsWithDeploys+retired), &errb); code != 1 {
+			t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
+		}
+		for _, key := range []string{"DEMO", "OTHER"} {
+			line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
+			if count := strings.Count(errb.String(), line); count != 1 {
+				t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+			}
+		}
+		var notices []string
+		for line := range strings.Lines(errb.String()) {
+			var record struct{ Level, Msg string }
+			if json.Unmarshal([]byte(line), &record) == nil && record.Level == "WARN" && strings.Contains(record.Msg, "role_prompt_files") {
+				notices = append(notices, record.Msg)
+			}
+		}
+		if retired == "" {
+			if len(notices) != 0 {
+				t.Errorf("the boot of a file without role_prompt_files warned %q, want no warning naming it", notices)
+			}
+			continue
+		}
+		if len(notices) != 1 {
+			t.Fatalf("the boot log carries %d warnings naming role_prompt_files, want one: %s", len(notices), errb.String())
 		}
 	}
 }
@@ -939,6 +955,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	for _, key := range []struct{ name, line string }{
 		{"max_fix_attempts", "max_fix_attempts: 3\n"},
 		{"controller_only_exchange", "controller_only_exchange: true\n"},
+		{"role_prompt_files", "role_prompt_files: {planner: ./planner.md}\n"},
 	} {
 		config, marker := workflowConfig(t, 13370, key.line)
 
@@ -1552,59 +1569,6 @@ func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "stop", "--config", config}, &out, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "no legion is registered for DEMO") {
 		t.Fatalf("legion stop = %d, stderr %q, want 1 naming the unregistered team", code, errb.String())
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (legionState and workflowConfig).
-func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
-	legions := legionState(t)
-	const served = `{"daemon":{"project":"DEMO"},"issues":{}}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, served)
-	}))
-	defer server.Close()
-	host, portText, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path, marker := workflowConfig(t, port, "bind: "+host+"\nrole_prompt_files: {planner: planner.md}\n")
-	source := filepath.Join(filepath.Dir(path), "planner.md")
-	if err := os.WriteFile(source, []byte("Plan the next step.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, stderr := legionRun(t, "config", "check", "--config", path); code != 0 {
-		t.Fatalf("config check with the source: exit %d, stderr %q", code, stderr)
-	}
-	if err := os.Remove(source); err != nil {
-		t.Fatal(err)
-	}
-	if code, stdout, stderr := legionRun(t, "state", "--config", path, "--json"); code != 0 || stdout != served {
-		t.Fatalf("state without the source: exit %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-	claim(t, legions, registry.Entry{Team: "DEMO", ConfigPath: path, PID: reapedPID(t), Port: port, Bind: host, StartedAt: time.Now().UTC()})
-	if code, stdout, stderr := legionRun(t, "stop", "--config", path); code != 0 || !strings.Contains(stdout, "not running") {
-		t.Fatalf("stop without the source: exit %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-	if _, found, err := registry.Find(legions, "DEMO"); err != nil || found {
-		t.Fatalf("registry after stop without the source: found %t, error %v, want the stale entry removed", found, err)
-	}
-	for _, args := range [][]string{{"config", "check"}, {"probe-boot"}} {
-		code, stdout, stderr := legionRun(t, append(args, "--config", path)...)
-		if code != 1 || stdout != "" || !strings.Contains(stderr, "role_prompt_files.planner") || !strings.Contains(stderr, "could not be read") {
-			t.Errorf("%v without the source: exit %d, stdout %q, stderr %q", args, code, stdout, stderr)
-		}
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
@@ -2482,7 +2446,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 	released := `[{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
 		`{"issue":"LEGION-209","role":"tester","state":"suspended"},` +
 		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
-	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
+	const workflowStart = "failed or retired, needs a workflow start: legion claims retry for the current worker, a transition into the phase, or a tree close and re-admission"
 	for _, tc := range []struct {
 		name, stranded, want string
 		claims               []recorded
@@ -3015,15 +2979,13 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			name:   "the two holds of a plan, in the ladder's order",
-			active: `["LEGION-217"]`,
-			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
+			name:   "the hold of a plan, in the ladder's order",
+			active: `[]`,
+			trees:  `["LEGION-214","LEGION-215"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
-			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
-			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
+				`{"issue":"LEGION-215","reason":"task_stopped"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215")),
+			want:   "admission.held: 2 issues — task_stopped 1, unclassified 1\n",
 		},
 		{
 			name:   "other reasons follow the current ladder in lexical order",

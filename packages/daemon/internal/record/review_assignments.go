@@ -58,6 +58,20 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	return nil
 }
 
+// CompleteReviewAssignment removes exactly the assignment that the confirmed review fulfilled.
+// A replacement recorded while GitHub answered the review is left in place.
+func (s *Postgres) CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error {
+	_, err := tx.Exec(ctx, `delete from review_assignments
+		where issue = $1 and generation = $2 and tree_generation = $3 and own_pull_request = $4
+		  and repo = $5 and number = $6 and head = $7 and assigned_by = $8 and assigned_at = $9`,
+		assigned.Issue, int64(assigned.Generation), int64(assigned.TreeGeneration), assigned.OwnPullRequest,
+		assigned.Repo, assigned.Number, assigned.Head, assigned.AssignedBy, assigned.AssignedAt)
+	if err != nil {
+		return fmt.Errorf("complete the review assignment of %s: %w", assigned.Issue, err)
+	}
+	return nil
+}
+
 func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
 	assigned := ReviewAssignment{Issue: issue}
 	var generation, treeGeneration int64
@@ -65,9 +79,7 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 		from review_assignments a
 		join issues i on i.key = a.issue and i.generation = a.generation
 		join issues r on r.key = i.tree and r.tree_generation = a.tree_generation
-		where a.issue = $1
-			and not exists (select 1 from pull_requests p where lower(p.repo) = lower(a.repo) and p.number = a.number)
-			and not exists (select 1 from pull_request_links l where lower(l.repo) = lower(a.repo) and l.number = a.number)`, issue).
+		where a.issue = $1`, issue).
 		Scan(&generation, &treeGeneration, &assigned.OwnPullRequest, &assigned.Repo, &assigned.Number, &assigned.Head, &assigned.AssignedBy, &assigned.AssignedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -77,4 +89,25 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 	}
 	assigned.Generation, assigned.TreeGeneration, assigned.AssignedAt = uint64(generation), uint64(treeGeneration), assigned.AssignedAt.UTC()
 	return &assigned, nil
+}
+
+// ActiveReviewAssignment reads the assignment that can supply the built-in reviewer's head.
+// An assignment beside an earlier issue pull request must not take precedence in a later round.
+func ActiveReviewAssignment(ctx context.Context, records Store, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
+	own, err := records.MergePullRequestRow(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	assigned, err := records.ReviewAssignmentOf(ctx, tx, issue)
+	if err != nil || assigned == nil {
+		return nil, err
+	}
+	ownNumber := 0
+	if own != nil {
+		ownNumber = own.Number
+	}
+	if assigned.OwnPullRequest != ownNumber {
+		return nil, nil
+	}
+	return assigned, nil
 }

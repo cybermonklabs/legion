@@ -262,6 +262,17 @@ func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, nu
 	return ledger.PendingVersionMarkdown(artifactID, number)
 }
 
+// QueuedVersionAuthors returns the authors of a version that the carry gate can judge
+// before the transaction's write phase inserts it. The caller must not modify the slice.
+func QueuedVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, number int) ([]model.Actor, bool) {
+	if ledger := queueFor(ctx, tx); ledger != nil && !ledger.sealed {
+		if pending, ok := ledger.latest[artifactID]; ok && pending.Number == number {
+			return pending.Authors, true
+		}
+	}
+	return nil, false
+}
+
 func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	if l.latest == nil {
 		l.latest = make(map[string]latestVersionRow)
@@ -821,7 +832,7 @@ func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
+		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
 			taken[flush] = true
 			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
 		} else {

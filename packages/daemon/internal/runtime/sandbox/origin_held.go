@@ -12,7 +12,7 @@ import (
 )
 
 func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
-	if r.originTips == nil || len(work.Commits) == 0 {
+	if r.originTips == nil || (len(work.Commits) == 0 && !work.Changed) {
 		return work
 	}
 	repo, named := r.podRepository(issue, work.PodUID)
@@ -38,6 +38,10 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 				found = append(found, commit)
 			}
 		}
+		if work.Changed && tips[work.Head] && len(heads)+len(found) < shimwire.MaxWorkspaceWorkMergedHeads &&
+			!slices.Contains(heads, work.Head) && !slices.Contains(found, work.Head) {
+			found = append(found, work.Head)
+		}
 		if len(found) == 0 {
 			break
 		}
@@ -54,7 +58,9 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		held = append(held, found...)
 		work = again
 	}
-	held = slices.DeleteFunc(held, func(commit string) bool { return slices.Contains(work.Commits, commit) })
+	held = slices.DeleteFunc(held, func(commit string) bool {
+		return slices.Contains(work.Commits, commit) || (work.Changed && work.Head == commit)
+	})
 	if len(held) == 0 {
 		return work
 	}

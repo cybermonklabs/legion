@@ -155,7 +155,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
   try {
     await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
     await holdReadMarks(page);
-    await page.goto("/?type=reply");
+    await page.goto("/?type=reply&project=CORE");
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows: both });
     await page.route(inboxRead, async (route) => {
       inboxReads += 1;

@@ -11,9 +11,8 @@ import { useCallback, useContext, useSyncExternalStore } from "react";
 import { UNSAFE_LocationContext } from "react-router-dom";
 
 import {
+  hasActiveInboxList,
   inboxKey,
-  inboxQuery,
-  inboxThreadsQuery,
   myInboxCountQuery,
   sessionAskCountsQuery,
   whoAmIQuery,
@@ -26,7 +25,6 @@ import {
   credentialRequestsOf,
 } from "../credentials/pending";
 import { routeIsInbox } from "../refs/page-routes";
-import { INBOX_WAITING_ON_ANYONE } from "./one-read";
 
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
@@ -54,15 +52,10 @@ function useInboxListDrawn(): boolean {
   const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
   const subscribe = useCallback(
     (onChange: () => void) => {
-      const watched = new Set([
-        hashKey(inboxThreadsQuery().queryKey),
-        hashKey(inboxQuery().queryKey),
-        hashKey(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey),
-        hashKey(myInboxCountQuery().queryKey),
-      ]);
+      const count = hashKey(myInboxCountQuery().queryKey);
       return client.getQueryCache().subscribe((event) => {
         if (
-          watched.has(event.query.queryHash) &&
+          (event.query.meta?.inboxListHalf === true || event.query.queryHash === count) &&
           (event.type === "observerAdded" ||
             event.type === "observerRemoved" ||
             event.type === "observerOptionsUpdated" ||
@@ -77,15 +70,7 @@ function useInboxListDrawn(): boolean {
     [client]
   );
   return useSyncExternalStore(subscribe, () => {
-    const cache = client.getQueryCache();
-    const fetching = (queryKey: readonly unknown[]) =>
-      cache.find({ exact: true, queryKey })?.isActive() === true;
-    if (
-      fetching(inboxThreadsQuery().queryKey) &&
-      (fetching(inboxQuery().queryKey) || fetching(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey))
-    ) {
-      return true;
-    }
+    if (hasActiveInboxList(client)) return true;
     return (
       pathname !== undefined &&
       routeIsInbox(pathname) &&
@@ -95,10 +80,11 @@ function useInboxListDrawn(): boolean {
 }
 
 function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
+  const client = useQueryClient();
   const viewer = useQuery({ ...whoAmIQuery(), ...reader });
   const human = isHuman(viewer.data);
   const listDrawn = useInboxListDrawn();
-  const counts = useQuery({ ...myInboxCountQuery(), enabled: human && !listDrawn, ...reader });
+  const counts = useQuery({ ...myInboxCountQuery(client), enabled: human && !listDrawn, ...reader });
   const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
   return { counts, credentials, viewer };
 }

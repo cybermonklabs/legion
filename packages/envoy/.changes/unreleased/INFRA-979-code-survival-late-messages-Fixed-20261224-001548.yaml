@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The code-survival job measures a pull request whose merge commit both reads of GitHub's list
+  missed once `events.github_pull_messages` holds a merged message naming that commit. Before, the
+  answer the job saved in `events.code_commit_pulls` that the commit merged no pull request kept the
+  commit out of every later run, so `events.code_line_versions` and `events.code_removals` never
+  held the pull request. The job now reads the stored merged messages before it picks the commits
+  to measure, and a message naming a commit replaces such an answer. The run that measures that
+  pull request also measures again each earlier measured pull request whose 30-day mark is at or
+  after the commit's committer time, with the run's own stamp, so `events.code_removals`
+  attributes the lines the commit removed from them to its pull request.
+time: 2026-12-24T00:15:48Z
+custom:
+  Issue: INFRA-979

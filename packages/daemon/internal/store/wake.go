@@ -346,6 +346,9 @@ func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string
 	})
 }
 
+// The wake tick (fireDueBackstops) reads this once for its due rows. It passes over a
+// backstop of a waiting issue within workflow.WaitSilenceBound. The handler reads the
+// mark again in its fact's transaction (backstopWaits).
 func (s *Store) IssuesReleasedForWait(ctx context.Context, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -479,7 +482,7 @@ func FinishRejectedWakeResume(ctx context.Context, pool *Pool, project, issue st
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read the unfinished resume of rejected checker wake row %d: %w", rowID, err)
+			return fmt.Errorf("read the unfinished resume of rejected wake row %d: %w", rowID, err)
 		}
 		if kept {
 			return nil

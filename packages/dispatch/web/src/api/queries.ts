@@ -24,6 +24,7 @@ import type { AdvancesListing, IssueListing } from "../features/project/issues-t
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
+  ApiError,
   api,
   apiErrorCodeIn,
   isFinalGitHubProxyError,
@@ -34,7 +35,7 @@ import {
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
-import { APP_QUERY_DEFAULTS } from "./query-client";
+import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
@@ -54,14 +55,64 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
+const inboxRowTimes = new WeakMap<InboxRow, number>();
+
+export function inboxRowSnapshotAt(row: InboxRow): number | undefined {
+  return inboxRowTimes.get(row);
+}
+
+function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
+  const answeredAt = inboxAnswerTimes.get(incoming);
+  if (previous === undefined) {
+    if (answeredAt !== undefined) {
+      for (const row of incoming) {
+        if (!inboxRowTimes.has(row)) inboxRowTimes.set(row, answeredAt);
+      }
+    }
+    return incoming;
+  }
+  if (previous === incoming) return incoming;
+  let byId: Map<string, InboxRow> | undefined;
+  let unchanged = previous.length === incoming.length;
+  const rows = incoming.map((row, index) => {
+    const atIndex = previous[index];
+    let before: InboxRow | undefined = atIndex;
+    if (atIndex?.id !== row.id) {
+      byId ??= new Map(previous.map((item) => [item.id, item]));
+      before = byId.get(row.id);
+    }
+    const shared = replaceEqualDeep(before, row);
+    if (shared !== before) {
+      const time = answeredAt ?? (before === undefined ? undefined : inboxRowTimes.get(before));
+      if (time !== undefined) inboxRowTimes.set(shared, time);
+    }
+    unchanged &&= shared === atIndex;
+    return shared;
+  });
+  return unchanged ? previous : rows;
+}
+
 export const myInboxKey = ["me-inbox"] as const;
 
-export const myInboxCountQuery = () =>
+export function hasActiveInboxList(client: QueryClient): boolean {
+  return (
+    client.getQueryCache().find({
+      type: "active",
+      predicate: (query) => query.meta?.inboxListHalf === true,
+    }) !== undefined
+  );
+}
+
+export const myInboxCountQuery = (client?: QueryClient) =>
   queryOptions({
     queryKey: [...myInboxKey, "count"],
     queryFn: async () => (await api.getMyInbox({ shape: "counts" })).answer.counts,
     refetchOnWindowFocus: (query) =>
-      query.isStaleByTime(APP_QUERY_DEFAULTS.staleTime) ? "always" : false,
+      (client === undefined || !hasActiveInboxList(client)) &&
+      query.isStaleByTime(APP_QUERY_DEFAULTS.staleTime)
+        ? "always"
+        : false,
     staleTime: Number.POSITIVE_INFINITY,
   });
 
@@ -129,13 +180,16 @@ export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
       let asks: InboxRow[] | undefined;
       try {
         asks = inboxAsksOf((await readMyInbox(client, waitingOn)).answer);
+        inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
       }
     },
     refetchOnWindowFocus: false,
-    meta: { inboxListHalf: true },
+    meta: { inboxListHalf: true, refreshAfterSettle: true },
+    structuralSharing: (previous, incoming) =>
+      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
 
 export function inboxAsksKeys(client: QueryClient): QueryKey[] {
@@ -167,15 +221,24 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
-export const issueQuery = (key: string | undefined) =>
+export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
-    queryKey: ["issue", key],
+    queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key);
+      return api.getIssue(key, full ? undefined : { artifacts: "documents", versions: "latest" });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+  });
+
+export const issueArtifactsQuery = (key: string | undefined) =>
+  queryOptions({
+    queryKey: ["artifacts", key],
+    queryFn: () => {
+      if (key === undefined) throw new Error("An artifact list needs the issue's key.");
+      return api.listArtifacts(key, { versions: "latest" });
+    },
   });
 
 export const issueCoverageQuery = (key: string) =>
@@ -210,6 +273,11 @@ export const issueAsksQuery = (key: string) =>
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
   });
+
+export const issueDocumentAsksQuery = (key: string, document: string) => ({
+  queryKey: ["asks", key, "document", document, "include-open"],
+  queryFn: () => api.listIssueAsks(key, "all", document, true),
+});
 
 export const handoffsQuery = (key: string) =>
   queryOptions({
@@ -340,6 +408,26 @@ export const projectsQuery = () =>
     queryFn: () => api.listProjects(),
   });
 
+export const projectAccessQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-access", project],
+    queryFn: () => api.getProjectAccess(project),
+  });
+
+export const membersQuery = (limit: number, offset = 0) =>
+  queryOptions({
+    queryKey: ["members", limit, offset],
+    queryFn: () => api.listMembers({ limit, offset }),
+    retry: (count, error) =>
+      !(error instanceof ApiError && error.status === 403) && queryRetry(count, error),
+  });
+
+export const meQuery = () =>
+  queryOptions({
+    queryKey: ["me"],
+    queryFn: () => api.getMe(),
+  });
+
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],
@@ -396,6 +484,12 @@ export const projectDefaultAssigneesQuery = () =>
     queryFn: () => api.listProjectDefaultAssignees(),
   });
 
+export const projectLabelsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-labels", project] as const,
+    queryFn: async () => (await api.getProjectLabels(project)).labels,
+  });
+
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   "board-move",
   project,
@@ -423,7 +517,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
     },
   });
 
-function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
+export function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
   if (!anyPendingMutation(client, filters)) {

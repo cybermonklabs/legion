@@ -110,6 +110,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	workflow.EffectRecordDefect: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.RecordDefect(ctx, tx, issue, claim.Role(f.Defect.Role), f.Defect.Head, f.Defect.Why)
+	}},
 }
 
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
@@ -194,7 +201,7 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	if err != nil {
 		return err
 	}
-	s, err := c.owedStart(ctx, tx, subject, f, on, identity, claimMove(ctx, o.Task, o.Place), claimRelease(ctx, o.Task, o.Place))
+	s, err := c.owedStart(ctx, tx, subject, f, on, identity, claimMove(ctx, o.Task, o.Place))
 	if err != nil {
 		return err
 	}
@@ -205,10 +212,10 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	return c.start(ctx, tx, s)
 }
 
-func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, on owed, identity owedIdentity, enters, release bool) (start, error) {
+func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, on owed, identity owedIdentity, enters bool) (start, error) {
 	o := f.Owe
-	s := start{subject: subject, owe: f, on: on, identity: identity, enters: enters, release: release, waited: o.FromAgentWait}
-	if s.waited || s.release {
+	s := start{subject: subject, owe: f, on: on, identity: identity, enters: enters, waited: o.FromAgentWait}
+	if s.waited {
 		return s, nil
 	}
 	reported := on
@@ -260,7 +267,7 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 	if unreported(o) {
 		return record.PhaseRow{Issue: on.issue.Key}, "", nil
 	}
-	return c.handoffOf(ctx, tx, on, o.Report)
+	return c.handoffOf(ctx, tx, on, o.Report, o.Accepted)
 }
 
 func unreported(o workflow.Owe) bool {
@@ -300,7 +307,6 @@ type start struct {
 	reason   string
 	identity owedIdentity
 	enters   bool
-	release  bool
 	waited   bool
 }
 
@@ -318,8 +324,6 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	switch {
 	case s.enters:
 		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
-	case s.release:
-		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation, since)
 	case s.waited:
 		if _, handed := handedOff(ctx, s.subject, o); handed {
 			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
@@ -348,7 +352,7 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 	if err != nil {
 		return err
 	}
-	s := start{subject: subject, owe: f, on: on, enters: claimMove(ctx, f.Step.Task, f.Step.Place), release: claimRelease(ctx, f.Step.Task, f.Step.Place)}
+	s := start{subject: subject, owe: f, on: on, enters: claimMove(ctx, f.Step.Task, f.Step.Place)}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
 		q.queued = append(q.queued, queued{subject: subject, start: &s})
 		return nil
@@ -357,9 +361,6 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 }
 
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
-	if s.release {
-		return c.flow.ReleaseHeldStep(ctx, tx, issue, s.owe.Step.Task, record.ObligationRef{}, 0, time.Time{})
-	}
 	if !s.enters {
 		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
@@ -399,9 +400,12 @@ func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o work
 	return kept, true, nil
 }
 
-func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
+func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff, accepted int64) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
+	}
+	if row, ok := acceptedRowOf(ctx, on.line.task.Task); accepted != 0 && ok && carries(row, h) {
+		return row, on.line.phases[accepted-1], nil
 	}
 	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
 	if err != nil {
@@ -412,9 +416,7 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	for _, row := range rows {
 		stands := row.Completed() || !row.CompletedAt.IsZero() || ownApproval(row)
 		noStep := row.StepTask == "" && row.StepPlace == 0
-		if string(row.Role) != h.Role || row.StepTask != on.line.task.Task && !noStep || !stands || row.HandoffVersion != int(h.Version) ||
-			row.HandoffSession != h.Session || row.HandoffReport != h.Body || row.HandoffCommit != h.Head || row.Verdict != h.Verdict ||
-			row.Summary != h.Summary {
+		if !carries(row, h) || row.StepTask != on.line.task.Task && !noStep || !stands {
 			continue
 		}
 		at := on.line.rowPlace(row)
@@ -437,8 +439,22 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 }
 
 func acceptanceHandoff(h workflow.Handoff) bool {
-	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" &&
-		h.Verdict == "" && h.Summary == ""
+	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" &&
+		h.Head == "" && h.Verdict == "" && h.Summary == ""
+}
+
+func carries(row record.PhaseRow, h workflow.Handoff) bool {
+	return string(row.Role) == h.Role && row.HandoffVersion == int(h.Version) && row.HandoffSession == h.Session &&
+		row.HandoffReport == h.Body && row.HandoffCommit == h.Head && row.Verdict == h.Verdict && row.Summary == h.Summary
+}
+
+func acceptedRowOf(ctx context.Context, task string) (record.PhaseRow, bool) {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return record.PhaseRow{}, false
+	}
+	row, ok := q.accepted[task]
+	return row, ok
 }
 
 func ownApproval(row record.PhaseRow) bool {
@@ -564,7 +580,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		if r.on.issue, err = e.core.issue(ctx, tx, issue); err != nil {
 			return err
 		}
-		s, err := e.core.owedStart(ctx, tx, issue, r.owe, r.on, r.identity, false, false)
+		s, err := e.core.owedStart(ctx, tx, issue, r.owe, r.on, r.identity, false)
 		if err != nil {
 			return err
 		}
@@ -787,6 +803,7 @@ type starts struct {
 	moves           map[string]deferred
 	ready           []passed
 	report          *applied
+	accepted        map[string]record.PhaseRow
 	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
@@ -858,7 +875,6 @@ type deferred struct {
 	from    int64
 	at      int64
 	state   workflow.TaskState
-	release bool
 }
 
 func withStarts(ctx context.Context, owns bool) context.Context {
@@ -866,14 +882,6 @@ func withStarts(ctx context.Context, owns bool) context.Context {
 }
 
 func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state})
-}
-
-func deferRelease(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: state, release: true})
-}
-
-func deferTask(ctx context.Context, d deferred) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
@@ -881,25 +889,17 @@ func deferTask(ctx context.Context, d deferred) bool {
 	if q.moves == nil {
 		q.moves = map[string]deferred{}
 	}
-	q.moves[d.line.task.Task] = d
+	q.moves[l.task.Task] = deferred{subject: subject, line: l, from: from, at: at, state: state}
 	return true
 }
 
 func claimMove(ctx context.Context, task string, place int64) bool {
-	return claimDeferred(ctx, task, place, false)
-}
-
-func claimRelease(ctx context.Context, task string, place int64) bool {
-	return claimDeferred(ctx, task, place, true)
-}
-
-func claimDeferred(ctx context.Context, task string, place int64, release bool) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
 	}
 	move, ok := q.moves[task]
-	if !ok || move.at != place || move.release != release {
+	if !ok || move.at != place {
 		return false
 	}
 	delete(q.moves, task)
@@ -944,15 +944,12 @@ func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
-	if !m.release && m.state != workflow.TaskRunning {
+	if m.state != workflow.TaskRunning {
 		return fmt.Errorf("write deferred move of task %s of %s: state %q cannot enter a running step", m.line.task.Task, m.subject, m.state)
 	}
 	issue, err := c.issue(ctx, tx, m.subject)
 	if err != nil {
 		return err
-	}
-	if m.release {
-		return c.flow.ReleaseHeldStep(ctx, tx, issue, m.line.task.Task, record.ObligationRef{}, 0, time.Time{})
 	}
 	report, err := c.lastReport(ctx, tx, issue.Key, m.line, m.from)
 	if err != nil {

@@ -29,7 +29,7 @@ func (s *standInSource) Get(_ context.Context, tag string) (leakguard.Served, er
 
 func servedSource(t *testing.T, check map[string]leakguardtest.Member) *standInSource {
 	t.Helper()
-	body, manifest, err := leakguard.PackTarballManifest(bytes.NewReader(leakguardtest.GitHubTarball(t, check)))
+	body, manifest, err := leakguard.PackTarballManifest("", bytes.NewReader(leakguardtest.GitHubTarball(t, check)))
 	if err != nil {
 		t.Fatalf("pack the served check: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	leakguardtest.Companions(t, f.check, leakguardtest.Program)
-	own, err := leakguard.Manifest(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(f.check, name)) })
+	own, err := leakguard.Manifest("", func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(f.check, name)) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestACallUnderTheDigestRunsTheCheckFromACopyUnderTheStateDirectory(t *testi
 	ran := filepath.Join(t.TempDir(), "ran-from")
 	f.leakCheck("echo \"$(dirname \"$(readlink -f \"$0\")\")\" >>'" + ran + "'\n" + checkPasses)
 	leakguardtest.Companions(t, f.check, leakguardtest.Program)
-	own, err := leakguard.Manifest(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(f.check, name)) })
+	own, err := leakguard.Manifest("", func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(f.check, name)) })
 	if err != nil {
 		t.Fatal(err)
 	}

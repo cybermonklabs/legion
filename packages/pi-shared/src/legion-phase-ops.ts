@@ -358,17 +358,10 @@ export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
-    "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task), `children` (it " +
-    "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children) or " +
-    "`plan-sinks` (its plan has two or more tasks and records no needs among them, and not one of them stands at its merge with " +
-    "every other done, so no task of it would merge). A failed claim carries `failure`: the " +
+    "`task-stopped` (its owner stopped its task with stop_task). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
-    "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
-    "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
-    "first step (a task that never started waits for its gate and its line, as any task does before its first step), a root held " +
-    "`children` stays held until none of those holds it any longer, and a root held `plan-sinks` stays held: a todo does not end that hold, " +
-    "and only a later version of its plan does, since every version intake takes records the needs of two or more tasks or holds one " +
-    "task. " +
+    "`attempts`, the four counts it failed with. A todo written on a root held `task-stopped` starts its task again at its " +
+    "first step (a task that never started waits for its gate and its line, as any task does before its first step). " +
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
     "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
     "Nothing else says that a review App review is a role's. ",
@@ -408,9 +401,10 @@ export const PHASE_OP_SENTENCES = {
     "read_build reads no project state. ",
   submitReview:
     "submit_review (`event`: approve, request_changes or comment; `body`; `comments`, each with `path`, `line`, `side` LEFT or RIGHT where it names one, and `body`; `pull_request` with `repo` and `number`; optional `head`) " +
-    "posts your review as the review App on your task's pull request, or on the one `pull_request` names where the issue links it to your task or a review assignment names it. " +
-    "For your task's own pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
-    "With `pull_request`, `head` is the full commit you read on that pull request. If you omit it, the daemon uses its recorded head. " +
+    "posts your review as the review App on your task's pull request. With `pull_request`, you can name your task's pull request, an open pull request linked to your task, or your assigned pull request. " +
+    "When you do not name a pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
+    "For a named pull request, `head` is the full commit you read. If you omit it, the daemon uses the head of the reviewer's matching assignment, or the pull request's recorded head if none matches. " +
+    "The daemon clears the exact matching assignment when it records a confirmed review for a named target or returns that review for an identical request. " +
     "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. " +
     "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
     "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report. " +
@@ -429,10 +423,6 @@ export const STALE_ENTRY_INSTRUCTION =
   "report, commit or verdict";
 
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
-
-export const PLAN_SINKS_HELD_INSTRUCTION =
-  "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
-  "architect has registered the new version of the plan";
 
 export const NOT_CURRENT_STEP_INSTRUCTION =
   "end this turn without completing; the daemon sends you any next task itself";
@@ -507,9 +497,6 @@ export function legionToolDescription(host: {
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later refused start of your step supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
-    "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
-    "merge with every other done, so Legion holds the issue and steps none of " +
-    `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
     `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +

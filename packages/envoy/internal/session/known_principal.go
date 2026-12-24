@@ -2,10 +2,14 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -63,8 +67,8 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 // principal of the credential the session registered on, none included: a registration on a
 // credential that proves no principal writes a record naming none, whatever the stored record
 // named, since the record names the principal the session last registered as. It marks the
-// principal recorded (KnownSession.PrincipalRecorded), none included, and the record's projects
-// recorded under that principal (KnownSession.ScopeRecorded).
+// principal recorded, with the projects recorded under it as scope. It also stores the registration's
+// proof key thumbprint and proof hash.
 //
 // The write is a compare-and-swap at exactly the revision the registration's admission read or
 // wrote (AdmitRegistration, Admission), the one record the admission left naming this principal,
@@ -79,8 +83,8 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 // recorded.
 //
 // The refresh-age skip of an unchanged record holds for a registration only where the record its
-// admission read at the bucket's leader names this principal, recorded (Admission), and the
-// leader still holds that very revision when the skip is taken (leaderAt): this listener's copy
+// admission read at the bucket's leader names this principal, scope and key (Admission), and the
+// leader still holds that revision (leaderAt): this listener's copy
 // can be behind a registration of the session as another principal through another listener,
 // before this admission or after it, and a skip on that copy alone would answer the registration
 // as recorded while the other principal stands as the one the session last registered as. A skip
@@ -89,19 +93,10 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 //
 // Any other write that failed is read against the record the bucket's leader holds after it
 // (leaderRecordOf). Where the leader holds the session's record naming this registration's
-// principal, recorded, with this registration's projects recorded under it, it is ErrRecordStands
-// wrapping the write's failure: the failure cost the record only its topics and last_seen. Where
-// the leader holds a record naming another principal, recorded, or this principal with other
-// projects or none recorded under it, it is ErrPrincipalUnrecorded wrapping the write's failure:
-// the handover gate would read a principal this session did not last register as, or a stopped
-// session's read and send would be held to a scope its last registration's token did not list.
-// Where the leader read failed, it is ErrPrincipalUnrecorded wrapping the read's failure, with the
-// write's failure as text alone: nobody confirmed what the record names, and the read's failure,
-// not the write's, is what a retry can change. Where the leader holds no record of the session, or
-// one naming no recorded principal, it is the write's failure as it came: the gate refuses or
-// cannot judge such a record, a listener reads its scope as unknown, and nothing records the
-// session as this principal. How the registration route answers each is its own (cmd/listener's
-// answerRegistration).
+// principal, scope and key thumbprint, it is ErrRecordStands wrapping the write's failure.
+// If the record names a different principal, scope or key, it is ErrPrincipalUnrecorded.
+// If the leader read fails, ErrPrincipalUnrecorded wraps the read's error, with the write's
+// error in the message. If there is no record or no recorded principal, the write error stands.
 //
 // A registration admitted while the store's bucket was not open (Admission.notOpen) writes
 // nothing and is ErrKnownSessionsUnavailable, as its admission was, whether or not the bucket
@@ -135,10 +130,9 @@ func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission 
 //
 // A compare-and-swap the record moved under is read against the leader: the earlier attempt of
 // this registration may be the write that moved it. Where the leader holds the session's record
-// naming this registration's principal, recorded, with its projects recorded under it, it is
-// ErrRecordStands beside ErrRecordWrittenSince, and nothing is written over that record: the
-// session is recorded as the registration it makes. Any other answer of the leader, or a read that
-// failed, leaves the compare-and-swap's ErrPrincipalUnrecorded and ErrRecordWrittenSince as
+// naming this registration's principal, scope and key thumbprint, it is ErrRecordStands beside
+// ErrRecordWrittenSince, and nothing is written over that record.
+// Any other leader result leaves ErrPrincipalUnrecorded and ErrRecordWrittenSince as
 // RecordRegistrationWithin answers it. Every other failed write is read against the leader as
 // RecordRegistrationWithin reads it. sent counts the write's bucket writes as
 // RecordRegistrationWithin's does, nil for none.
@@ -153,7 +147,7 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 		return err
 	case errors.Is(err, ErrRecordWrittenSince):
 		if held, readErr := s.leaderRecordOf(readCtx, record); readErr == nil && held == leaderNamesRegistration {
-			return fmt.Errorf("%w: %w (session %s, revision %d), and the record written since names this registration's principal", ErrRecordStands, ErrRecordWrittenSince, record.SessionID, admission.revision)
+			return fmt.Errorf("%w: %w (session %s, revision %d): the record written since matches the registration", ErrRecordStands, ErrRecordWrittenSince, record.SessionID, admission.revision)
 		}
 		return err
 	case errors.Is(err, ErrPrincipalUnrecorded):
@@ -185,22 +179,60 @@ func (k *KnownSession) markRegistration() {
 // on (RecordRegistrationWithin). The zero Admission is a key the bucket's stream holds no message
 // for, which a nil store's admission answers too.
 type Admission struct {
-	revision   uint64
-	holds      bool
-	scope      []string
-	scoped     bool
-	notOpen    bool
-	clearTried bool
+	revision      uint64
+	streamCreated time.Time
+	holds         bool
+	scope         []string
+	scoped        bool
+	keyThumbprint string
+	proofHash     string
+	notOpen       bool
+	clearTried    bool
 }
 
-// Holds reports whether the record the admission found names the admitted principal, recorded,
-// with projects, the registering token's, recorded under it as the record's scope (holdsScope):
-// the first half of the confirmation a registration's skip of its record write needs, since the
-// record it would write carries that principal and that scope; the second is that the bucket's
-// leader still holds the record at the admission's revision (KnownSessions.LeaderHoldsAdmission).
-// A record whose scope nothing recorded, or recorded with other projects, does not hold: the
-// registration writes it.
-func (a Admission) Holds(projects []string) bool { return a.holds && a.holdsScope(projects) }
+// Revision is the leader revision a successful registration replaces. Successive writes
+// in the same bucket have increasing revisions, even when their replies arrive out of order.
+func (a Admission) Revision() uint64 { return a.revision }
+
+// Holds reports whether the leader record names the admitted principal, projects and key
+// thumbprint. Skipping a write also requires LeaderHoldsAdmission.
+func (a Admission) Holds(projects []string, keyThumbprint string) bool {
+	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
+}
+
+// RegistrationKey returns the key to record and whether a full registration can issue a proof.
+// A different key must present the current proof or be attested for the same principal.
+func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+	if a.notOpen || presented == "" {
+		return a.keyThumbprint, a.proofHash, false
+	}
+	if a.keyThumbprint == "" || a.keyThumbprint == presented || (verifiedPod && a.holds) {
+		return presented, "", true
+	}
+	if proof != "" && a.proofHash != "" {
+		hash := sha256.Sum256([]byte(proof))
+		var encoded [sha256.Size * 2]byte
+		hex.Encode(encoded[:], hash[:])
+		if subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
+			return presented, "", true
+		}
+	}
+	return a.keyThumbprint, a.proofHash, false
+}
+
+// RegistrationBucket confirms the stream did not change between admission and the write.
+// A reply must not label its proof revision with a different bucket's sequence space.
+func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
+	watcher := s.watch()
+	if watcher == nil || a.streamCreated.IsZero() {
+		return ""
+	}
+	state, err := watcher.KV().ReadStreamState(ctx)
+	if err != nil || !state.FromLeader || !state.Created.Equal(a.streamCreated) {
+		return ""
+	}
+	return state.Created.UTC().Format(time.RFC3339Nano)
+}
 
 // ClearTried reports whether the admission tried to clear another principal from the record and
 // called beforeClear. A failed clear returns the zero Admission unless the bucket was deleted:
@@ -221,10 +253,6 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 		return false
 	}
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
-}
-
-func (a Admission) holdsScope(projects []string) bool {
-	return a.scoped && slices.Equal(a.scope, projects)
 }
 
 // AdmitRegistration is the step a registration of sessionID on a credential acting for principal
@@ -268,11 +296,10 @@ func (a Admission) holdsScope(projects []string) bool {
 // record's write: the record another registration wrote since this one was admitted then stands
 // beside this one's entry, until its client registers again.
 //
-// A clear calls beforeClear, nil for nothing, before it sends its first bucket write, whether or
-// not that write lands, so what a caller counts there is the clear's attempt. sent counts each
-// clear's bucket write as it is sent, whether or not it lands (clearPrincipal); nil counts
-// nothing.
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func()) (Admission, error) {
+// A clear calls beforeClear with the admission, nil for nothing, before its first bucket write.
+// An error refuses the principal change without touching the record. sent counts each clear's
+// bucket write as it is sent (clearPrincipal); nil counts nothing.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -280,7 +307,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	if watcher == nil {
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
-	kv, _ := watcher.Handle()
+	kv, streamCreated := watcher.StreamHandle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
@@ -289,11 +316,19 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held := leaderRegistration(stored)
+	admission := Admission{
+		revision: stored.Revision, streamCreated: streamCreated,
+		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+	}
 	if !held.PrincipalRecorded || held.Principal == principal {
-		return Admission{revision: stored.Revision, holds: held.PrincipalRecorded, scope: held.scopeProjects(), scoped: held.ScopeRecorded()}, nil
+		admission.holds = held.PrincipalRecorded
+		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
+		return admission, nil
 	}
 	if beforeClear != nil {
-		beforeClear()
+		if err := beforeClear(admission); err != nil {
+			return Admission{}, err
+		}
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {
@@ -302,7 +337,8 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	return Admission{revision: revision, clearTried: true}, nil
+	admission.revision, admission.clearTried = revision, true
+	return admission, nil
 }
 
 func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
@@ -362,10 +398,8 @@ var ErrPrincipalUnrecorded = errors.New("session: the registration's principal i
 // it, and refused the compare-and-swap (RecordRegistrationWithin).
 var ErrRecordWrittenSince = errors.New("the known-session record was written since this registration was admitted")
 
-// ErrRecordStands wraps a registration's write that failed while the bucket's leader holds the
-// session's record naming that registration's principal, recorded, with that registration's
-// projects recorded under it (RecordRegistrationWithin): the failure cost the record only its
-// topics and last_seen, and the session stays recorded as the registration it makes.
+// ErrRecordStands wraps a failed write when the leader still names the registration's principal,
+// scope and key thumbprint (RecordRegistrationWithin).
 var ErrRecordStands = errors.New("session: the known-session record was not written, and the record the bucket holds names this registration's principal and projects")
 
 type leaderRecord int
@@ -383,7 +417,8 @@ func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession)
 		return leaderNamesNone, err
 	case !found || !stored.PrincipalRecorded:
 		return leaderNamesNone, nil
-	case stored.Principal == record.Principal && stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
+	case stored.Principal == record.Principal && stored.KeyThumbprint == record.KeyThumbprint &&
+		stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
 		return leaderNamesRegistration, nil
 	}
 	return leaderNamesAnother, nil
@@ -400,5 +435,7 @@ func leaderRegistration(stored bus.LeaderEntry) KnownSession {
 	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
 		return KnownSession{}
 	}
-	return KnownSession{Principal: record.Principal, PrincipalRecorded: record.PrincipalRecorded, Scope: record.Scope}
+	var registration KnownSession
+	registration.keepRegistration(record)
+	return registration
 }

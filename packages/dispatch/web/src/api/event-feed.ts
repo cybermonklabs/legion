@@ -16,7 +16,12 @@ import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
 import { hearLiveEvent } from "./query-client";
-import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
+import {
+  type RefreshTarget,
+  refreshOnFocus,
+  refreshQueries,
+  trackQueryFetches,
+} from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
@@ -58,6 +63,8 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 }
 
 export const BATCH_WINDOW_MS = 100;
+
+const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
 
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
 
@@ -164,16 +171,16 @@ export function useEventFeed({
     const stop = liveSocketFor(queryClient).subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
+        const resumed = cursor !== null;
         if (cursor === null) {
           cursor = eventPosition(since);
         }
+        const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
-        if (!afterGap) {
-          return;
-        }
-        if (!replayComplete) {
+        if (missedReplay) {
           refreshEverything();
         }
+        if (!afterGap && !missedReplay) return;
         reaskHeldCredentialList(queryClient);
       },
       onEvent: (id, raw) => {
@@ -217,17 +224,11 @@ export function useEventFeed({
     });
     const stopFocus = focusManager.subscribe((focused) => {
       if (!focused) return;
-      const targets: RefreshTarget[] = [];
       for (const query of queryClient.getQueryCache().findAll({ type: "active" })) {
-        if (query.meta?.inboxListHalf !== true || query.state.fetchStatus !== "idle") continue;
-        const { queryKey } = query;
-        const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
-        const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
-        if (query.state.status === "error" || query.isStaleByTime(maxAge)) {
-          targets.push({ exact: true, queryKey });
+        if (query.meta?.inboxListHalf === true) {
+          refreshOnFocus(queryClient, query.queryKey, INBOX_FOCUS_WAIT_MS);
         }
       }
-      if (targets.length !== 0) refreshQueries(queryClient, targets);
     });
 
     return () => {

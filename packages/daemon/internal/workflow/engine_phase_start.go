@@ -86,15 +86,14 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if linkedMerge != nil {
 		merge = linkedMerge
 	}
-	standing := record.MergedInMerging(merge, move.into)
-	closes := mergeClosesAtMove(merge, move.into)
-	linkHolds := false
+	closes := record.MergedInMerging(merge, move.into)
+	standing := closes
 	if closes {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		linkHolds = len(holds) > 0
+		linkHolds := len(holds) > 0
 		if !linkHolds {
 			if linkHolds, err = e.awaitsBoot(ctx, tx); err != nil {
 				return err
@@ -119,7 +118,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, closes && !linkHolds); err != nil {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, standing); err != nil {
 			return err
 		}
 	}
@@ -141,10 +140,6 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	}
 	_, err = e.closeMerged(ctx, tx, s, merge, nil)
 	return err
-}
-
-func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
-	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
 }
 
 func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -250,9 +245,6 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
-	}
-	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
-		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
