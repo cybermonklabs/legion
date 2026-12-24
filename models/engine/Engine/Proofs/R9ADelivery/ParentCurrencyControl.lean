@@ -1,4 +1,5 @@
-import Engine.Proofs.R9ADelivery.DivergentWait
+import Engine.Proofs.R9ADelivery.LegacyOwnerControl
+import Engine.Proofs.R9.DrainConclusionFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -498,8 +499,17 @@ private def parentEffects3 (merge : OpaqueMerge.State) := completeParentOldEffec
 private def parentEffects4 (merge : OpaqueMerge.State) := completeParentOldEffect (parentEffects3 merge) (.personAsk, 5)
 private def parentEffectsDone (merge : OpaqueMerge.State) := completeParentOldEffect (parentEffects4 merge) (.personAsk, 6)
 
-private theorem completeBootedParentOrdinaryEffects (merge : OpaqueMerge.State) :
-    RuleRunner.Path Original (bootedFirstExecutableParent merge) (parentEffectsDone merge) ∧
+private theorem bootedParentCompletionEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (bootedFirstExecutableParent merge) .dispatch (.drain (.complete 0 (.admissionGrant 0, 3)))
+      (parentEffects1 merge) ∧
+    RuleRunner.Step Original (parentEffects1 merge) .dispatch (.drain (.complete 0 (.start, 3)))
+      (parentEffects2 merge) ∧
+    RuleRunner.Step Original (parentEffects2 merge) .dispatch (.drain (.complete 0 (.executionGrant, 3)))
+      (parentEffects3 merge) ∧
+    RuleRunner.Step Original (parentEffects3 merge) .dispatch (.drain (.complete 0 (.personAsk, 5)))
+      (parentEffects4 merge) ∧
+    RuleRunner.Step Original (parentEffects4 merge) .dispatch (.drain (.complete 0 (.personAsk, 6)))
+      (parentEffectsDone merge) ∧
     ((parentEffectsDone merge).native.drain.ledger (parentEffectsDone merge).fleet 0).covered := by
   let s := bootedFirstExecutableParent merge
   let a := parentEffects1 merge
@@ -533,7 +543,7 @@ private theorem completeBootedParentOrdinaryEffects (merge : OpaqueMerge.State) 
   have e5 := completeParentOldEffectEdge d (.personAsk, 6) ⟨6, .personAsk, .a2, 0⟩ rfl rfl
     ⟨(by intro bad; cases bad), .a2, .a1, rfl⟩
     ⟨(by rw [frameD]), rfl, (by rw [frameD]), (by intro bad; cases bad)⟩ (by rw [frameD]) (by decide)
-  refine ⟨.next (.next (.next (.next (.next .initial e1) e2) e3) e4) e5, ?_⟩
+  refine ⟨e1, e2, e3, e4, e5, ?_⟩
   intro address effect effectAt
   change ((parentEffectsDone merge).native.drain.rows 0).effects address = some effect at effectAt
   rw [frameEnd] at effectAt
@@ -542,6 +552,12 @@ private theorem completeBootedParentOrdinaryEffects (merge : OpaqueMerge.State) 
   change ((parentEffectsDone merge).native.drain.rows 0).dispositions address = some q
   rw [frameEnd]
   exact saved
+
+private theorem completeBootedParentOrdinaryEffects (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (bootedFirstExecutableParent merge) (parentEffectsDone merge) ∧
+    ((parentEffectsDone merge).native.drain.ledger (parentEffectsDone merge).fleet 0).covered := by
+  obtain ⟨e1, e2, e3, e4, e5, covered⟩ := bootedParentCompletionEdges merge
+  exact ⟨.next (.next (.next (.next (.next .initial e1) e2) e3) e4) e5, covered⟩
 
 private abbrev workDebt : NativeDutyDrain.Debt := ⟨parentKey, 0, 1, none⟩
 private def proposeParentPrefixWork (s : RuleRunner.State) (id : Nat) : RuleRunner.State :=
@@ -923,6 +939,237 @@ theorem bootedParentA2ContinuationDeliversReopenedDuty (merge : OpaqueMerge.Stat
       (parentReaderSends merge)) ingress) (parentReaderAccepts merge), active, read, rfl, rfl, rfl⟩
 
 #print axioms bootedParentA2ContinuationDeliversReopenedDuty
+
+private def parentReopeningState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 18 then lateReverseTapeState merge n else
+  match n with
+  | 19 => withChild merge
+  | 20 => withDest merge
+  | 21 => childEligible merge
+  | 22 => childDue merge
+  | 23 => parentQueued merge
+  | 24 => parentRecorded merge
+  | 25 => bootedAway merge
+  | 26 => bootedFence merge
+  | 27 => bootedReopen merge
+  | 28 => bootedFirstExecutableParent merge
+  | 29 => parentEffects1 merge
+  | 30 => parentEffects2 merge
+  | 31 => parentEffects3 merge
+  | 32 => parentEffects4 merge
+  | 33 => parentEffectsDone merge
+  | 34 => parentFirstCarry merge
+  | 35 => parentBothCarries merge
+  | _ => concludeBootedParent merge false
+
+private def parentReopeningEvent (n : Nat) : RuleRunner.Event :=
+  if n < 18 then lateReverseTapeEvent n else
+  match n with
+  | 18 => .fleet (.base (.engine (.engine (.create 1))))
+  | 19 => .fleet (.base (.engine (.engine (.create 2))))
+  | 20 => .fleet (.base (.engine (.eligibleChild childKey)))
+  | 21 => .fleet .tick
+  | 22 => .fleet (.base (.engine (.enqueue overdue)))
+  | 23 => .fleet (.base (.engine (.commit overdue)))
+  | 24 => .fleet reparentLabel
+  | 25 => .drain (.fence 0 .a1)
+  | 26 => .fleet reparentLabel
+  | 27 => .duties (.answer 5 8)
+  | 28 => .drain (.complete 0 (.admissionGrant 0, 3))
+  | 29 => .drain (.complete 0 (.start, 3))
+  | 30 => .drain (.complete 0 (.executionGrant, 3))
+  | 31 => .drain (.complete 0 (.personAsk, 5))
+  | 32 => .drain (.complete 0 (.personAsk, 6))
+  | 33 => .dutyDrain 0 0 (.work 4) ⟨workDebt, .carry⟩
+  | 34 => .dutyDrain 0 0 (.work 7) ⟨workDebt, .carry⟩
+  | 35 => .drain (.finishSwitch 0 1 .a1)
+  | _ => .fleet .tick
+
+private def parentReopeningOwner (n : Nat) : Part :=
+  if n < 18 then lateReverseTapeOwner n else
+  match n with
+  | 20 | 21 | 22 => .daemon
+  | _ => .dispatch
+
+private theorem parentReopeningTapeStep (merge : OpaqueMerge.State) (n : Nat) (beforeTail : n < 36) :
+    ComposedStep Original (parentReopeningState merge n) {} (parentReopeningOwner n)
+      (parentReopeningEvent n) none (parentReopeningState merge (n + 1)) {} := by
+  by_cases prefix : n < 18
+  · have earlier : n ≤ 18 := by omega
+    have after : n + 1 ≤ 18 := by omega
+    simpa [parentReopeningState, parentReopeningOwner, parentReopeningEvent, prefix, earlier, after] using
+      lateReverseTapeEdge merge n (by omega)
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 18 ≤ n by omega)
+  obtain ⟨carry4, carry7⟩ := parentPrefixCarryEdges merge
+  obtain ⟨complete1, complete2, complete3, complete4, complete5, _⟩ := bootedParentCompletionEdges merge
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | refine ⟨?_, rfl, Or.inr (Or.inl trivial)⟩
+  · exact createTodoStep _ 1 (some 0) rfl rfl rfl rfl rfl
+  · exact createTodoStep _ 2 none rfl rfl rfl rfl rfl
+  · exact childEligibleEdge merge
+  · exact childDueEdge merge
+  · exact parentQueuedEdge merge
+  · exact parentRecordedEdge merge
+  · exact bootedAwayEdge merge
+  · exact bootedParentFenceEdge merge
+  · exact bootedReopenEdge merge
+  · exact bootedParentAnswerEdge merge
+  · exact complete1
+  · exact complete2
+  · exact complete3
+  · exact complete4
+  · exact complete5
+  · exact carry4
+  · exact carry7
+  · exact bootedFinishParent merge
+
+private def parentReopeningPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 36 where
+  state := parentReopeningState merge
+  owner := parentReopeningOwner
+  event := parentReopeningEvent
+  sender _ := {}
+  senderEvent _ := none
+  valid := parentReopeningTapeStep merge
+
+private theorem parentA1HasNoRunningWorker (merge : OpaqueMerge.State) :
+    ∀ id key, (world (concludeBootedParent merge false)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
+  intro id key found
+  by_cases same : id = 3
+  · subst id
+    change some oldParentAttempt = some ⟨key, .worker, .running⟩ at found
+    cases found
+  · change put (put (fun _ => none) 3 (some (⟨parentKey, .architect, .pending⟩ : Attempt)))
+      3 (some oldParentAttempt) id = some ⟨key, .worker, .running⟩ at found
+    simp [put, same] at found
+
+private def parentReopeningTail (merge : OpaqueMerge.State) : Runner Original :=
+  fixedNativeClockContinuation (concludeBootedParent merge false) {} rfl rfl rfl rfl rfl (parentA1HasNoRunningWorker merge)
+
+private theorem parentReopeningTailAgrees (merge : OpaqueMerge.State) :
+    (parentReopeningTail merge).state 0 = (parentReopeningPrefix merge).state 36 :=
+  fixedNativeClockStartsAt (concludeBootedParent merge false) {} rfl rfl rfl rfl rfl (parentA1HasNoRunningWorker merge)
+
+private def parentA1Run (merge : OpaqueMerge.State) : Runner Original :=
+  (parentReopeningPrefix merge).join (parentReopeningTail merge) rfl (parentReopeningTailAgrees merge) rfl
+
+private theorem parentClosedAtReopenEdge (merge : OpaqueMerge.State) :
+    ¬ DutyOpen ((parentA1Run merge).state 26) parentKey (.parent overdue) := by
+  intro openAt
+  have link := openAt.2.1.1
+  change (some 2 : Option Nat) = some 0 at link
+  cases link
+
+private theorem parentA1OpensLastInDrain (merge : OpaqueMerge.State) :
+    LastDutyOpening (parentA1Run merge) 26 36 parentKey (.parent overdue) ⟨parentKey, 1, 2, none⟩ := by
+  refine ⟨by decide, parentClosedAtReopenEdge merge, rfl, rfl, ?_⟩
+  intro k lower upper
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ k by omega)
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | exact ⟨
+    ⟨rfl, ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl,
+      (by intro _ h; cases h with | tail _ impossible => cases impossible)⟩, ⟨parentNotice, rfl⟩, rfl, rfl⟩, rfl⟩
+
+private theorem parentA1BeforeOpeningNotExecutable (merge : OpaqueMerge.State) (k : Nat) (early : k < 28) :
+    ¬ DutyExecutable ((parentA1Run merge).state k) parentKey (.parent overdue) := by
+  intro executable
+  by_cases beforeRecord : k < 24
+  · obtain ⟨_, _, ⟨debt, stored⟩, _⟩ := executable.1
+    have noDebt : (fleet ((parentA1Run merge).state k)).engine.owed overdue = none := by
+      rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | k <;> first | omega | rfl
+    rw [noDebt] at stored
+    cases stored
+  · have cuts : k = 24 ∨ k = 25 ∨ k = 26 ∨ k = 27 := by omega
+    rcases cuts with rfl | rfl | rfl | rfl
+    · exact executable.2.2.2.1 ⟨5, rootAsk, rfl, rfl, rfl, rfl⟩
+    · have link := executable.1.2.1.1
+      change (some 2 : Option Nat) = some 0 at link
+      cases link
+    · exact parentClosedAtReopenEdge merge executable.1
+    · exact executable.2.2.2.1 ⟨5, rootAsk, rfl, rfl, rfl, rfl⟩
+
+/-- The accepted wait clears after the stored parent duty reopens.
+The actual A1 finish, not a new source or an old carry, owns it. -/
+theorem bootedParentA1ContinuationMeetsLastOpeningOwner (merge : OpaqueMerge.State) (b : Boundary) :
+    let r := parentA1Run merge
+    Boots r ∧ (world (r.state 28)).currentArchitect parentKey 3 ∧
+    FirstExecutable r 28 parentKey (.parent overdue) ∧
+    LegacyOwnsDeliveryDuty r b 28 parentKey (.parent overdue) := by
+  let r := parentA1Run merge
+  have boot : Boots r := by
+    refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+    · intro c h; cases h
+    · intro c h; cases h
+  let res : Admission.Reservation := ⟨3, parentKey, ⟨1, 0⟩, .needsGrant⟩
+  let debt : NativeDutyDrain.Debt := ⟨parentKey, 1, 2, none⟩
+  have fence : IssueFenceAt r 0 0 25 .a2 .a1 := ⟨rfl, rfl, Or.inl rfl⟩
+  have before : CutoverRunAt (r.state 25) parentKey 0 res :=
+    ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩
+  have cutover : CutoverConclusion r 35 0 1 .a2 .a1 false :=
+    R9.nativeSelectedCutoverRecords r boot 35 0 1 .a2 .a1 false rfl rfl rfl
+  have installed : CutoverRunAt (r.state 36) parentKey 1 res :=
+    ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩
+  have owner : LegacyDeciderOwns r 36 parentKey :=
+    ⟨_, res, rfl, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, 35, by decide, 1, .a2, .a1, false, cutover, rfl, rfl⟩
+  have interval (k : Nat) (lo : 25 < k) (hi : k ≤ 35) :
+      CutoverRunAt (r.state k) parentKey 1 res ∧ IssueDrainPhase (r.state k) 0 .a2 .a1 ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) 0).epoch = 1 := by
+    obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 26 ≤ k by omega)
+    rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+    all_goals first | omega | exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl⟩
+  have source : LateSourceInstalledInLegacy r 26 36 parentKey (.parent overdue) debt := by
+    have final := NativeDutyDrain.State.resolveWithoutProposal
+      (s := (parentBothCarries merge).native.dutyDrain) (f := (parentBothCarries merge).fleet)
+      (i := 0) (epoch := 0) (duty := .parent overdue) rfl rfl
+    have finalRows : (r.state 36).native.dutyDrain.dispositions (0, 0, .parent overdue) = none ∧
+        (r.state 36).native.dutyDrain.successors (0, 0, .parent overdue) = none := by
+      change ((parentBothCarries merge).native.dutyDrain.conclude (parentBothCarries merge).fleet 0 .a2 0 .a1 1).dispositions
+          (0, 0, .parent overdue) = none ∧
+        ((parentBothCarries merge).native.dutyDrain.conclude (parentBothCarries merge).fleet 0 .a2 0 .a1 1).successors
+          (0, 0, .parent overdue) = none
+      simp [NativeDutyDrain.State.conclude, final]
+      exact ⟨rfl, rfl⟩
+    refine ⟨25, 35, 0, .a2, .a1, false, res, by decide, by decide, by decide, fence, before, ?_,
+      cutover, rfl, installed, rfl, finalRows.1, finalRows.2, ?_, owner⟩
+    · intro k lo hi
+      obtain ⟨run, phase, epoch⟩ := interval k lo hi
+      refine ⟨run, phase, epoch, ?_, ?_, ?_⟩
+      all_goals
+        obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 26 ≤ k by omega)
+        rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+      all_goals first | omega | exact noBootedParentSnapshot merge | rfl
+    · intro k lo hi
+      have same : k = 36 := by omega
+      subst k
+      exact ⟨installed.2.1, ⟨_, rfl, rfl, Or.inl rfl⟩, (by intro bad; cases bad)⟩
+  refine ⟨boot, ⟨rfl, rfl⟩, ⟨?_, parentA1BeforeOpeningNotExecutable merge⟩, ?_⟩
+  · refine ⟨((parentA1OpensLastInDrain merge).2.2.2.2 28 (by decide) (by decide)).1,
+      ⟨_, rfl, rfl, Or.inl rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩,
+      ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+    rintro ⟨ask, _, registered, _, _, unanswered⟩
+    have same : 5 = ask := Option.some.inj registered
+    subst ask
+    cases unanswered
+  · refine ⟨36, 36, res, debt, 26, debt, by decide, by decide, by decide, owner, parentA1OpensLastInDrain merge,
+      Or.inr (Or.inl source), ⟨owner, Or.inr ⟨25, 35, 0, .a2, .a1, false, by decide, by decide, rfl,
+        fence, before, interval, cutover, rfl, installed⟩⟩, rfl, rfl, rfl, ?_, debt, rfl, rfl, rfl, rfl,
+      fun _ h => h⟩
+    intro k lo hi
+    by_cases early : k ≤ 35
+    · obtain ⟨run, phase, _⟩ := interval k (by omega) early
+      refine ⟨run.2.1, ?_, fun wrong => by cases phase.symm.trans wrong⟩
+      obtain ⟨row, found, same, epoch⟩ := run.1
+      have atRow : (world (r.state k)).dispatch.issues 0 = some {bootedParentRow with modeEpoch := 1} := by
+        obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 28 ≤ k by omega)
+        rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | offset <;> first | omega | rfl
+      have exactRow := Option.some.inj (found.symm.trans atRow)
+      subst row
+      exact ⟨_, found, same.symm, Or.inl rfl⟩
+    · have same : k = 36 := by omega
+      subst k
+      exact ⟨installed.2.1, ⟨_, rfl, rfl, Or.inl rfl⟩, (by intro bad; cases bad)⟩
+
+#print axioms bootedParentA1ContinuationMeetsLastOpeningOwner
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
