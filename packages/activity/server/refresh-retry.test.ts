@@ -1,8 +1,18 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
+import { createHandler } from "./http";
+import { openModel } from "./model";
+import { startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
+
+const temp = temporaryDirectories("activity-store-retry");
+const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
 
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.
@@ -53,3 +63,114 @@ test("a refresh retries a store read the door refused at its start, and the gene
     }
   }
 });
+
+// The first line of `stream` that matches one of `patterns`, or all the text if none matches.
+async function firstMatch(stream: ReadableStream<Uint8Array>, patterns: readonly RegExp[]) {
+  const lines = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      for (const pattern of patterns) {
+        const match = text.match(pattern);
+        if (match) return match[0];
+      }
+      const chunk = await lines.read();
+      if (chunk.done) return text;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    lines.releaseLock();
+  }
+}
+
+test("the writer process retries a store read the door refused, at the same cut", async () => {
+  const store = restartingStore();
+  const writer = Bun.spawn({
+    cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
+    env: {
+      ...process.env,
+      ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
+      ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
+      ACTIVITY_REFRESH_SECONDS: "3600",
+    },
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  try {
+    const logged = await settled(
+      "the writer to log its first store failure",
+      firstMatch(writer.stderr, [/Activity store read failed.*/, /Activity refresh failed.*/])
+    );
+    expect(logged).toEndWith("try 2 of 5 in 5 s at the same cut");
+    expect(store.requests()).toBe(1);
+  } finally {
+    writer.kill("SIGKILL");
+    await writer.exited;
+    await store.server.stop(true);
+  }
+}, 20_000);
+
+test("a read worker process makes one store try, so a read the door refused fails at once", async () => {
+  let requests = 0;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      requests++;
+      return new Response("", { status: 503 });
+    },
+  });
+  const database = join(temp(), "model.sqlite");
+  openModel(database).close();
+  // A surface whose route reads the store once, through the reader the read worker builds.
+  const entry = join(entries(), "entry.ts");
+  await Bun.write(
+    entry,
+    `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
+import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
+import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+const storeProbe = {
+  routes: ({ store }) => [
+    defineRoute({
+      path: "/api/store-probe",
+      schema: z.int(),
+      async handle({ signal }) {
+        return (await Array.fromAsync(store("SELECT 1 AS value", {}, (row) => row, signal))).length;
+      },
+    }),
+  ],
+};
+await runService({ path: import.meta.path, surfaces: [storeProbe] });
+`
+  );
+  const env = {
+    ...process.env,
+    ACTIVITY_DB_PATH: database,
+    ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
+  };
+  const pool = await startReadPool({
+    size: 1,
+    spawn: (receive) =>
+      Bun.spawn({
+        cmd: [process.execPath, entry, "--read"],
+        env,
+        serialization: "advanced",
+        stdio: ["ignore", "inherit", "inherit"],
+        ipc: (message) => receive(message),
+      }),
+  });
+  try {
+    // The deadline outlasts the writer's first retry delay of 5 s.
+    const handle = createHandler(pool, { deadlineMs: 8_000 });
+    const response = await handle(
+      new Request("http://localhost/api/store-probe", {
+        headers: { "Tailscale-User-Login": "operator@example.com" },
+      })
+    );
+    expect([response.status, requests]).toEqual([500, 1]);
+  } finally {
+    await pool.close();
+    await store.stop(true);
+  }
+}, 20_000);
