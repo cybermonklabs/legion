@@ -158,3 +158,43 @@ test("a read waits while the service warms, then returns the data, and other err
     unavailable.mockRestore();
   }
 }, 10_000);
+
+test("a read tries again after a stopped worker, at most three times", async () => {
+  const stopped = () =>
+    Response.json(
+      {
+        error: {
+          code: "unavailable",
+          message: "The read worker for this request stopped. Try again in a few seconds.",
+        },
+      },
+      { status: 503, headers: { "Retry-After": "1" } }
+    );
+  const once = [stopped(), Response.json(first)];
+  const recovered = replaceFetch(async () => once.shift() ?? Response.json(first));
+  const { client, observer } = fixture();
+  try {
+    const result = await observer.refetch();
+    expect(result.data?.pages).toEqual([first]);
+    expect(once).toHaveLength(0);
+  } finally {
+    client.clear();
+    recovered.mockRestore();
+  }
+  let calls = 0;
+  const always = replaceFetch(async () => {
+    calls++;
+    return stopped();
+  });
+  const other = fixture();
+  try {
+    const result = await other.observer.refetch();
+    expect(result.error?.message).toBe(
+      "The read worker for this request stopped. Try again in a few seconds."
+    );
+    expect(calls).toBe(4);
+  } finally {
+    other.client.clear();
+    always.mockRestore();
+  }
+}, 15_000);

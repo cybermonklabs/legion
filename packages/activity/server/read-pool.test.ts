@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { createHandler, routeRunner } from "./http";
@@ -24,6 +25,7 @@ import {
 import { registerSurfaces } from "./surface-registry";
 
 const temp = temporaryDirectories("activity-read-pool");
+const entries = temporaryDirectories("activity-read-pool-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const empty: Sources = {
   async *issues() {},
@@ -193,6 +195,8 @@ async function recordedPool(size: number, config: FixtureConfig) {
       return reader;
     },
   });
+  // The pool serves once one worker loads; these tests count on every worker being warm.
+  await until("every worker to load", () => pool.health().state === "ready");
   return { pool, spawned };
 }
 
@@ -271,6 +275,8 @@ test("a worker that keeps stopping before it loads starts again after a doubling
   };
   const gap = (index: number) => (starts[index]?.at ?? Infinity) - (starts[index - 1]?.at ?? 0);
   try {
+    // The pool serves once one worker loads; kill a worker only after both have loaded.
+    await until("both warm workers to load", () => loaded(0) && loaded(1));
     process.kill(starts[0]?.pid ?? 0, "SIGKILL");
     await until("the second failed start", () => starts.length > 3);
     await until("the planned worker to load after two failures", () => loaded(4));
@@ -302,6 +308,101 @@ test("a worker that keeps stopping before it loads starts again after a doubling
         { code: 3, restartInMs },
       ])
     );
+  } finally {
+    errors.mockRestore();
+    await pool.close();
+  }
+}, 20_000);
+
+test("a worker that cannot load the read model at start leaves the others serving, with degraded health until its restart loads", async () => {
+  const fixture = fixtureReader({ directory: temp() });
+  let first = true;
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const pool = await startReadPool({
+    size: 1,
+    spawn(receive) {
+      if (!first) return fixture(receive);
+      first = false;
+      return Bun.spawn({
+        cmd: [process.execPath, "-e", "process.exit(3)"],
+        stdio: ["ignore", "ignore", "ignore"],
+        ipc: () => undefined,
+      });
+    },
+  });
+  try {
+    const handle = createHandler(pool, { health: () => pool.health() });
+    for (const _ of [1, 2]) {
+      const answer = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
+      expect(answer.status).toBe(200);
+    }
+    const degraded = await handle(new Request("http://localhost/healthz"));
+    expect([degraded.status, await degraded.json()]).toEqual([
+      200,
+      {
+        state: "degraded",
+        readWorkers: { loaded: 1, expected: 2 },
+        detail:
+          "1 of 2 read workers have loaded the read model. The service is starting the others again.",
+      },
+    ]);
+    await until("the restarted worker to load", () => pool.health().state === "ready");
+    const ready = await handle(new Request("http://localhost/healthz"));
+    expect([ready.status, await ready.json()]).toEqual([200, { state: "ready" }]);
+    expect(errors.mock.calls).toEqual([
+      [
+        "An Activity read worker stopped before it loaded the read model.",
+        { code: 3, restartInMs: 1_000 },
+      ],
+    ]);
+  } finally {
+    errors.mockRestore();
+    await pool.close();
+  }
+}, 20_000);
+
+test("a request whose worker stops gets 503 with Retry-After, and the next request answers", async () => {
+  const { pool } = await recordedPool(1, { directory: temp() });
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const handle = createHandler(pool);
+    const stopped = await handle(new Request("http://localhost/api/fixture/exit", { headers }));
+    expect([stopped.status, stopped.headers.get("Retry-After"), await stopped.json()]).toEqual([
+      503,
+      "1",
+      {
+        error: {
+          code: "unavailable",
+          message: "The read worker for this request stopped. Try again in a few seconds.",
+        },
+      },
+    ]);
+    const next = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
+    expect(next.status).toBe(200);
+  } finally {
+    errors.mockRestore();
+    await pool.close();
+  }
+}, 20_000);
+
+test("health is unavailable with Retry-After while no worker has loaded the read model", async () => {
+  const { pool, spawned } = await recordedPool(1, { directory: temp(), startupMs: 1_000 });
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const handle = createHandler(pool, { health: () => pool.health() });
+    for (const reader of spawned) reader.kill("SIGKILL");
+    await until("both workers to stop", () => spawned.length === 4);
+    const down = await handle(new Request("http://localhost/healthz"));
+    expect([down.status, down.headers.get("Retry-After"), await down.json()]).toEqual([
+      503,
+      "1",
+      {
+        state: "unavailable",
+        readWorkers: { loaded: 0, expected: 2 },
+        detail: "No read worker has loaded the read model. The service is starting them again.",
+      },
+    ]);
+    await until("a restarted worker to load", () => pool.health().state !== "unavailable");
   } finally {
     errors.mockRestore();
     await pool.close();
@@ -392,6 +493,7 @@ test("every worker reads a generation the writer publishes after the worker load
   const signal = new AbortController().signal;
   const first = await writer.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal);
   const pool = await startReadPool({ size: 2, spawn: fixtureReader({ directory, database }) });
+  await until("every worker to load", () => pool.health().state === "ready");
   const handle = createHandler(pool);
   const round = async (name: string) => {
     mkdirSync(join(directory, name));
@@ -444,8 +546,13 @@ test("the service answers surface reads from read worker processes it starts fro
   });
   try {
     await service.ready;
-    const health = await fetch(new URL("/healthz", service.server.url));
-    expect([health.status, await health.json()]).toEqual([200, { state: "ready" }]);
+    // The service serves once one worker has loaded; health says ready once all have.
+    const health = await until("every read worker to load", async () => {
+      const answer = await fetch(new URL("/healthz", service.server.url));
+      const body = await answer.json();
+      return body.state === "ready" && { status: answer.status, body };
+    });
+    expect(health).toEqual({ status: 200, body: { state: "ready" } });
     const summary = await fetch(
       new URL("/api/timeline/summary?scope=all&hours=24", service.server.url),
       { headers }
@@ -462,6 +569,47 @@ test("the service answers surface reads from read worker processes it starts fro
   } finally {
     await service.stop();
     await store.stop(true);
+  }
+}, 20_000);
+
+test("a read worker that cannot open the read model leaves the service serving, with degraded health until it loads", async () => {
+  const directory = temp();
+  const failedOnce = join(directory, "failed-once");
+  const entryPath = join(await entries(), "entry.ts");
+  // The first read worker to start stops as one that cannot open the read model does.
+  await Bun.write(
+    entryPath,
+    `import { openSync } from "node:fs";
+import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+if (process.argv[2] === "--read") {
+  let first = true;
+  try {
+    openSync(${JSON.stringify(failedOnce)}, "wx");
+  } catch {
+    first = false;
+  }
+  if (first) process.exit(3);
+}
+await runService({ ...(await serviceEntry()), path: import.meta.path });
+`
+  );
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const service = await startService(directory, { ...(await serviceEntry()), path: entryPath });
+  try {
+    for (const _ of [1, 2]) {
+      const answer = await service.get("/api/eager");
+      expect([answer.status, await answer.json()]).toEqual([200, 1]);
+    }
+    const health = await service.get("/healthz");
+    expect([health.status, (await health.json()).state]).toEqual([200, "degraded"]);
+    await until(
+      "the restarted worker to load",
+      async () => (await (await service.get("/healthz")).json()).state === "ready"
+    );
+  } finally {
+    errors.mockRestore();
+    await service.stop();
   }
 }, 20_000);
 

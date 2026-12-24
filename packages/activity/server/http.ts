@@ -72,7 +72,7 @@ export class HttpError extends Error {
   }
 }
 
-export type RouteResult = { status: number; body: string };
+export type RouteResult = { status: number; body: string; headers?: Record<string, string> };
 export type RouteOperation = {
   method: "GET" | "POST";
   path: string;
@@ -99,12 +99,41 @@ export function abortedResult(signal: AbortSignal): RouteResult {
     : errorResult(499, "cancelled", "The caller cancelled the request.");
 }
 
-function respond({ status, body }: RouteResult, headers: Record<string, string> = {}): Response {
+/** The answer to a request whose read worker stopped before it answered. */
+export function workerStoppedResult(): RouteResult {
+  return {
+    ...errorResult(
+      503,
+      "unavailable",
+      "The read worker for this request stopped. Try again in a few seconds."
+    ),
+    headers: { "Retry-After": "1" },
+  };
+}
+
+function respond(
+  { status, body, headers: own }: RouteResult,
+  headers: Record<string, string> = {}
+): Response {
   return new Response(body, {
     status,
-    headers: { ...jsonHeaders, "Content-Type": "application/json;charset=utf-8", ...headers },
+    headers: {
+      ...jsonHeaders,
+      "Content-Type": "application/json;charset=utf-8",
+      ...own,
+      ...headers,
+    },
   });
 }
+
+/** The service's state for `/healthz`: degraded while some read workers are not loaded. */
+export type Health =
+  | { state: "ready" }
+  | {
+      state: "degraded" | "unavailable";
+      readWorkers: { loaded: number; expected: number };
+      detail: string;
+    };
 
 /** The readiness path. A probe sends no caller, so it answers before the caller check. */
 export const healthPath = "/healthz";
@@ -264,6 +293,8 @@ export type HandlerOptions = {
   deadlineMs?: number;
   asset?: (request: Request, path: string) => Response | Promise<Response>;
   revision?: string;
+  /** The service's state; a service with no read pool is always ready. */
+  health?: () => Health;
 };
 
 export function createHandler(
@@ -297,8 +328,13 @@ export function createHandler(
   const document = openApi([preview, ...surfaces].flatMap((runner) => runner.operations));
   const deadlineMs = options.deadlineMs ?? 4_000;
   return async (request: Request): Promise<Response> => {
-    if (new URL(request.url).pathname === healthPath)
-      return Response.json({ state: "ready" }, { headers: jsonHeaders });
+    if (new URL(request.url).pathname === healthPath) {
+      const health = options.health?.() ?? { state: "ready" };
+      // A degraded service still serves, so the probe keeps it in rotation.
+      return health.state === "unavailable"
+        ? Response.json(health, { status: 503, headers: { ...jsonHeaders, "Retry-After": "1" } })
+        : Response.json(health, { headers: jsonHeaders });
+    }
     const caller = request.headers.get(callerHeader)?.trim();
     if (!caller || caller.includes(",")) {
       return respond(

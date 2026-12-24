@@ -102,9 +102,16 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
           stdio: ["ignore", "inherit", "inherit"],
           ipc: (message) => receive(message),
         }),
+      signal: lifetime.signal,
+    }).catch((cause: unknown) => {
+      if (lifetime.signal.aborted) return undefined;
+      throw cause;
     });
-    if (lifetime.signal.aborted) return;
-    server.reload({ fetch: createHandler([main, reads], handlerOptions) });
+    if (reads === undefined || lifetime.signal.aborted) return;
+    const pool = reads;
+    server.reload({
+      fetch: createHandler([main, pool], { ...handlerOptions, health: () => pool.health() }),
+    });
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
     // loop. Pages it writes stay in the page cache, so a new generation needs no second warm-up.
     writer = superviseWriter(

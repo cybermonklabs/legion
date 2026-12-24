@@ -17,6 +17,10 @@ The service runs each surface's `routes` handlers in a read worker process with 
 The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
 `ACTIVITY_READ_WORKERS` reads run at the same time; other requests wait in a queue, and the wait counts against their deadline.
 At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement, and an idle loaded worker takes the next request.
+A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries such a read again at most three times.
+A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s.
+The service serves once one worker has loaded the read model.
+`/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
@@ -26,6 +30,8 @@ A main route starts its surface's child process with `spawnSurface` to read or t
 One writer publishes a generation only after its core and surface updates succeed.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
+Every read-model connection waits up to 5 s for a lock.
+When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: five tries over about two minutes, at the same pinned cut.
 The service reports the selected window, generation, and source coverage together.
@@ -33,7 +39,7 @@ The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.
 They carry the generation ID so a rollback writer cannot leave stale indexes active.
 The reader uses the raw activity rows until the writer prepares indexes for the saved generation.
-At startup each read worker loads the saved generation's compact activity timestamps before the service listens.
+At startup each read worker loads the saved generation's compact activity timestamps before it takes a request.
 After a new generation publishes, it reads the new timestamp arrays from SQLite.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.

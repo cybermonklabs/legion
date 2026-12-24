@@ -64,6 +64,13 @@ export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
       },
     }),
     defineRoute({
+      path: "/api/fixture/exit",
+      schema: z.null(),
+      handle(): null {
+        process.exit(9);
+      },
+    }),
+    defineRoute({
       path: "/api/fixture/echo",
       method: "POST",
       requestSchema: echoSchema,
@@ -108,13 +115,16 @@ if (import.meta.main) {
     block(config.startupMs ?? 0);
     serveReads(fixtureRoutes(config));
   } else {
-    const routes =
+    const pool =
       mode === "inline"
+        ? undefined
+        : await startReadPool({ size: 2, spawn: fixtureReader(config) });
+    // The stall probe needs a second warm worker, so it listens once every worker has loaded.
+    while (pool && pool.health().state !== "ready") await Bun.sleep(10);
+    const routes =
+      pool === undefined
         ? [...fixtureMainRoutes(), ...fixtureRoutes(config)]
-        : [
-            routeRunner(fixtureMainRoutes()),
-            await startReadPool({ size: 2, spawn: fixtureReader(config) }),
-          ];
+        : [routeRunner(fixtureMainRoutes()), pool];
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createHandler(routes) });
     console.info(server.url.href);
   }

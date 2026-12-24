@@ -14,9 +14,14 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
-// The service answers 503 "warming" for a short time after it starts. The read stays pending,
-// so the page keeps its loading state, and tries again after the time the server names.
+// The service answers 503 "warming" for a short time after it starts, and 503 "unavailable" when
+// the read worker for a request stopped. The read stays pending, so the page keeps its loading
+// state, and tries again after the time the server names: while warming, until it ends; after a
+// stopped worker, at most `unavailableTries` times.
+const unavailableTries = 3;
+
 async function untilWarm(url: string, signal: AbortSignal): Promise<Response> {
+  let unavailable = 0;
   while (true) {
     const response = await fetch(url, { signal });
     if (response.status !== 503) return response;
@@ -25,7 +30,9 @@ async function untilWarm(url: string, signal: AbortSignal): Promise<Response> {
       .json()
       .catch(() => null);
     const error = errorSchema.safeParse(body);
-    if (!error.success || error.data.error.code !== "warming") return response;
+    const code = error.success ? error.data.error.code : undefined;
+    if (code !== "warming" && (code !== "unavailable" || ++unavailable > unavailableTries))
+      return response;
     const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const timer = setTimeout(resolve, seconds * 1000);

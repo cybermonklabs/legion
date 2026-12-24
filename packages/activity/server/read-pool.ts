@@ -1,6 +1,7 @@
 import {
   abortedResult,
   errorResult,
+  type Health,
   type Route,
   type RouteOperation,
   type RouteResult,
@@ -8,6 +9,7 @@ import {
   requestDeadline,
   routeRunner,
   withRequestDeadline,
+  workerStoppedResult,
 } from "./http";
 
 type ReadRequest = {
@@ -36,8 +38,12 @@ export type ReadPoolOptions = {
   /** How many reads run at the same time. */
   size: number;
   spawn(receive: (message: unknown) => void): ReadProcess;
+  /** Stops the workers and rejects the start while no worker has loaded the read model. */
+  signal?: AbortSignal;
 };
 export interface ReadPool extends RouteRunner {
+  /** Ready while every worker has loaded the read model; degraded while some have not. */
+  health(): Health;
   close(): Promise<void>;
 }
 
@@ -63,15 +69,16 @@ export function restartDelayMs(failures: number): number {
 const killGraceMs = 100;
 
 /**
- * Starts `size + 1` read workers and resolves when all of them have loaded the read model.
+ * Starts `size + 1` read workers and resolves when the first one has loaded the read model.
  * At most `size` workers hold a request, so a loaded worker is idle when another is killed.
+ * A worker that stops is started again, after a doubling delay if it never loaded, and the
+ * others keep serving: one worker that cannot open the read model never stops the service.
  */
-export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<ReadPool> {
+export async function startReadPool({ size, spawn, signal }: ReadPoolOptions): Promise<ReadPool> {
   const readers = new Set<Reader>();
   const queue: Job[] = [];
   const respawns = new Set<Timer>();
   const started = Promise.withResolvers<void>();
-  let starting = size + 1;
   let closing = false;
   let operations: readonly RouteOperation[] = [];
   let nextId = 0;
@@ -93,10 +100,8 @@ export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<R
       if (reader.ready) return;
       reader.ready = true;
       loadFailures = 0;
-      if (starting > 0) {
-        operations = message.operations;
-        if (--starting === 0) started.resolve();
-      }
+      operations = message.operations;
+      started.resolve();
       dispatch();
       return;
     }
@@ -144,17 +149,10 @@ export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<R
     readers.delete(reader);
     if (reader.job) {
       clearTimeout(reader.job.kill);
-      reader.job.finish(
-        errorResult(500, "internal_error", "The service could not complete the request.")
-      );
+      reader.job.finish(workerStoppedResult());
     }
     if (!reader.stopping && !closing) {
-      if (starting > 0) {
-        console.error("An Activity read worker stopped.", code);
-        started.reject(
-          new Error("An Activity read worker stopped before it loaded the read model.")
-        );
-      } else if (reader.ready) {
+      if (reader.ready) {
         console.error("An Activity read worker stopped.", code);
         launch();
       } else {
@@ -173,6 +171,24 @@ export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<R
     dispatch();
   }
 
+  function health(): Health {
+    const expected = size + 1;
+    const loaded = [...readers].filter(({ ready, stopping }) => ready && !stopping).length;
+    if (loaded >= expected) return { state: "ready" };
+    const readWorkers = { loaded, expected };
+    return loaded === 0
+      ? {
+          state: "unavailable",
+          readWorkers,
+          detail: "No read worker has loaded the read model. The service is starting them again.",
+        }
+      : {
+          state: "degraded",
+          readWorkers,
+          detail: `${loaded} of ${expected} read workers have loaded the read model. The service is starting the others again.`,
+        };
+  }
+
   async function close() {
     closing = true;
     for (const timer of respawns) clearTimeout(timer);
@@ -186,16 +202,22 @@ export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<R
     await Promise.all(exits);
   }
 
+  const stopStart = () => started.reject(new Error("The read pool stopped before it started."));
+  signal?.addEventListener("abort", stopStart, { once: true });
   for (let index = 0; index <= size; index++) launch();
   try {
+    if (signal?.aborted) stopStart();
     await started.promise;
   } catch (cause) {
     await close();
     throw cause;
+  } finally {
+    signal?.removeEventListener("abort", stopStart);
   }
 
   return {
     operations,
+    health,
     close,
     async run(request, caller, signal) {
       const deadline = requestDeadline(signal);
