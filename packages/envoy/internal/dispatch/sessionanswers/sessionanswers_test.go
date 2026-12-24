@@ -653,12 +653,14 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"capable generic plan")
 }
 
-// requireMessageDeliveryPlan permits only the source's one index-only scan of the window and the
-// two command probes keyed by message ID, not a window scan for each command, and requires the
-// intent arms to read each intent's receipts by its post (isReceiptLookup) rather than its attempt.
+// requireMessageDeliveryPlan permits only the source's one index-only scan of the window, the two
+// command probes keyed by message ID and the one probe by message ID of the attempts of a post
+// another attempt of which moved after the position (attemptKind.takenAtBound), not a window scan
+// for each command, and requires the intent arms to read each intent's receipts by its post
+// (isReceiptLookup) rather than its attempt.
 func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	var windows, probes int
+	var windows, probes, unmoved int
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "message_deliveries" {
 			continue
@@ -667,6 +669,8 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 		case node.Alias == "md" && node.Type == "Index Only Scan" && node.Index == "message_deliveries_session_taken" &&
 			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= "):
 			windows++
+		case strings.HasPrefix(node.Alias, "unmoved") && strings.Contains(node.IndexCond, "(message_id = "):
+			unmoved++
 		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
 			probes++
 		default:
@@ -674,8 +678,9 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 				subject, node, node.Alias, node.IndexCond, plan)
 		}
 	}
-	if windows != 1 || probes != 2 {
-		t.Errorf("%s: %d window scans and %d message ID probes; want 1 and 2:\n%s", subject, windows, probes, plan)
+	if windows != 1 || probes != 2 || unmoved != 1 {
+		t.Errorf("%s: %d window scans, %d command probes and %d probes of a moved post's attempts by message ID; want 1, 2 and 1:\n%s",
+			subject, windows, probes, unmoved, plan)
 	}
 	if !slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup) {
 		t.Errorf("%s reads the intents' receipts by no read of %s that names the post and bounds the id:\n%s",

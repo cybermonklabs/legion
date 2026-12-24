@@ -149,23 +149,30 @@ func ownWrite(bound string) string {
 }
 
 // attemptKind is what the list reads of the delivery attempts of one kind of post: receipt, the
-// type of their receipt event; keyedByTarget, whether an attempt's key holds its target, as a
-// mention's (comment_id, target, attempt) does and a message's (message_id, attempt) does not; and
-// stateAtCut, the select of the state of the attempt that an intent i names at a cut, from the
-// attempt's shadow by its primary key.
+// type of their receipt event; posts, the table of the posts, and attempts, that of their
+// attempts, whose column post holds the post's id; keyedByTarget, whether an attempt's key holds
+// its target, as a mention's (comment_id, target, attempt) does and a message's (message_id,
+// attempt) does not; and stateAtCut, the select of the state of the attempt that an intent i names
+// at a cut, from the attempt's shadow by its primary key.
 type attemptKind struct {
-	receipt       string
-	keyedByTarget bool
-	stateAtCut    string
+	receipt, posts, attempts, post string
+	keyedByTarget                  bool
+	stateAtCut                     string
 }
 
 var (
-	mentionAttempts = attemptKind{receipt: "comment.delivery", keyedByTarget: true, stateAtCut: `select mention_attempt.state from comment_deliveries mention_attempt
+	mentionAttempts = attemptKind{
+		receipt: "comment.delivery", posts: "comments", attempts: "comment_deliveries", post: "comment_id", keyedByTarget: true,
+		stateAtCut: `select mention_attempt.state from comment_deliveries mention_attempt
 			where mention_attempt.comment_id = i.post_id and mention_attempt.target = i.target
-			  and mention_attempt.attempt = i.attempt`}
+			  and mention_attempt.attempt = i.attempt`,
+	}
 	// A broadcast copy is a message of its own, which its intent names as the post.
-	messageAttempts = attemptKind{receipt: "message.delivery", stateAtCut: `select message_attempt.state from message_deliveries message_attempt
-			where message_attempt.message_id = i.post_id and message_attempt.attempt = i.attempt`}
+	messageAttempts = attemptKind{
+		receipt: "message.delivery", posts: "messages", attempts: "message_deliveries", post: "message_id",
+		stateAtCut: `select message_attempt.state from message_deliveries message_attempt
+			where message_attempt.message_id = i.post_id and message_attempt.attempt = i.attempt`,
+	}
 )
 
 // receipts is the from item and where clause, under the alias alias, of the receipts at or below
@@ -183,24 +190,75 @@ func (k attemptKind) receipts(alias, post, target, attempt, bound string) string
 	return from + ` and ` + alias + `.id <= ` + bound
 }
 
-// takenByPostAt is the SQL predicate that holds where some attempt of the post that the SQL
-// expression post names (text) was taken for the session $1 as of the event id bound: the latest
-// receipt at or below bound of one of its attempts is sent, or queued for a session that is not
-// running. The post's receipts are read through events_delivery_receipts by the post and the id.
-func (k attemptKind) takenByPostAt(post, bound string) string {
-	key := `latest_receipt.payload->>'attempt'`
-	if k.keyedByTarget {
-		key = `latest_receipt.payload->>'target', ` + key
-	}
+// takenAt is the SQL predicate that holds where the attempt that the SQL expressions post, target
+// and attempt key (text, as its receipts carry them) was taken for the session $1 as of the event
+// id bound: its latest receipt at or below bound is sent, or queued for a session that is not
+// running, and names the session.
+func (k attemptKind) takenAt(post, target, attempt, bound string) string {
 	return `exists (
 			select from (
-				select distinct on (` + key + `) latest_receipt.payload->>'state' as state, latest_receipt.payload->>'session_id' as session_id
-				from events latest_receipt
-				where latest_receipt.type = '` + k.receipt + `' and ` + receiptPost("latest_receipt") + ` is not null
-				  and ` + receiptPost("latest_receipt") + ` = ` + post + ` and latest_receipt.id <= ` + bound + `
-				order by ` + key + `, latest_receipt.id desc
+				select attempt_receipt.payload->>'state' as state, attempt_receipt.payload->>'session_id' as session_id
+				from ` + k.receipts("attempt_receipt", post, target, attempt, bound) + `
+				order by attempt_receipt.id desc limit 1
 			) attempt_at_bound
 			where attempt_at_bound.state in ` + model.DeliveryTakenStatesSQL + ` and attempt_at_bound.session_id = $1)`
+}
+
+// movedAttempt is the SQL predicate that a receipt after the position names the attempt that the
+// SQL expressions post, target and attempt key (text), as moved_attempts holds it (movedAttempts).
+func (k attemptKind) movedAttempt(post, target, attempt string) string {
+	condition := `moved.type = '` + k.receipt + `' and moved.post = ` + post + ` and moved.attempt = ` + attempt
+	if k.keyedByTarget {
+		condition += ` and moved.target = ` + target
+	}
+	return `exists (select from moved_attempts moved where ` + condition + `)`
+}
+
+// takenAtBound is the select of the posts of the kind that a receipt after the event id bound names
+// (moved_attempts) and that an attempt took for the session $1 as of bound, each attempt by its own
+// key: an attempt such a receipt names counts where its latest receipt at or below bound took it
+// (takenAt), and any other attempt of the post where it is taken for the session now, read by the
+// post's id, which its own table gives for the id as text, along the attempts' primary key. A
+// receipt of one attempt says nothing of another's state, which can have changed with no receipt
+// (a reply that takes a role's kept copy for its holder): the other attempt is in its state of now.
+// The offsets and the order keep that read a walk of each moved post's attempts along the primary
+// key: pulled up into a join, the planner reads every attempt of the session through its index on
+// session_id, and unordered, every attempt of the table where a post holds many.
+func (k attemptKind) takenAtBound(bound string) string {
+	key := "attempt"
+	if k.keyedByTarget {
+		key = "target, attempt"
+	}
+	return `select moved_attempt.post from moved_attempts moved_attempt
+		where moved_attempt.type = '` + k.receipt + `'
+		  and ` + k.takenAt("moved_attempt.post", "moved_attempt.target", "moved_attempt.attempt", bound) + `
+		union
+		select moved_post.post
+		from (select distinct post from moved_attempts where type = '` + k.receipt + `') moved_post
+		where exists (
+			select from (
+				select ` + key + `, session_id, state from ` + k.attempts + ` unmoved_attempt
+				where unmoved_attempt.` + k.post + ` = (select unmoved_post.id from ` + k.posts + ` unmoved_post where unmoved_post.id::text = moved_post.post)
+				order by ` + key + ` offset 0
+			) unmoved
+			where unmoved.session_id = $1 and unmoved.state in ` + model.DeliveryTakenStatesSQL + `
+			  and not ` + k.movedAttempt("moved_post.post", "unmoved.target", "unmoved.attempt::text") + `
+			offset 0)`
+}
+
+// failedCommandAt is the SQL predicate that the accepted attempt of a command, which the SQL
+// expressions post and attempt key (text) and whose command_outcome now is the expression outcome,
+// had failed with an outcome or stopped as of the event id bound: its latest receipt at or below
+// bound is failed, and the attempt carries an outcome or that receipt's error is the stopped one.
+// The session's failure records the outcome in the transaction that commits its receipt, and a
+// later reply that sends the attempt again keeps it (api's answerMessageDelivery), so the outcome
+// is read as the attempt holds it now.
+func failedCommandAt(post, attempt, outcome, bound string) string {
+	return `coalesce((
+			select command_receipt.payload->>'state' = 'failed'
+			       and (` + outcome + ` is not null or command_receipt.payload->>'error' = '` + stoppedBeforeCommand + `')
+			from ` + messageAttempts.receipts("command_receipt", post, "", attempt, bound) + `
+			order by command_receipt.id desc limit 1), false)`
 }
 
 // receiptPost is the SQL expression, on the receipt event that the alias receipt names
@@ -324,7 +382,7 @@ var commandQuery = currentQuery(true)
 func currentQuery(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (` + recipientsArm(false, "$4") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, sourceFilter{}, "$4") + itemRows("$3", false) + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, sourceFilter{}, "$4") + itemRows("$3", false, "$4") + itemOrder
 }
 
 // cutQuery is query at the cut $3, of what the viewer $4 may read. The events shadow supplies the
@@ -339,7 +397,7 @@ var commandCutQuery = queryAtCut(true)
 func queryAtCut(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (` + recipientsArm(true, "") + `
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, sourceFilter{}, "") + itemRows("$4", true) + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, sourceFilter{}, "") + itemRows("$4", true, "") + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -364,18 +422,17 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 // or below it alone, whatever happened after it: each source that leaves the list is read as the
 // events at or below bound decide it. A post's own intent counts while its attempt had no receipt
 // by then (pendingIntents). An attempt the listener took counts where it was taken for the session
-// as of bound, whatever its state is now. Every change of an attempt commits its receipt beside it,
-// so an attempt with no receipt after bound is in its state of then, and the arm reads the posts
-// the receipts after bound name (moved_posts), along events_pkey from bound up, a range an after
-// read walks or less: a post that none names counts where an attempt of it is taken now, read as
-// before through comment_deliveries_session or message_deliveries_session_taken, and a post that
-// one names counts where its receipts at or below bound took an attempt of it for the session
-// (attemptKind.takenByPostAt). An answer counts where the ask's latest answer or resolution by
-// then is an answer (answer_ids), read through events_ask_payload_id, whose time answer_at the
-// after read's reach holds to the window; a decline, and a failed receipt, where its event is at or
-// below bound. Rows of event_recipients never leave the list and count whatever the position
-// (recipientsArm). List passes no bound (noBound), which takes the list as every event now decides
-// it: no receipt follows it.
+// as of bound, whatever its state is now. A change of an attempt commits its receipt beside it, so
+// the arm reads the attempts that receipts after bound name (moved_attempts, movedAttempts): a post
+// none of whose attempts such a receipt names counts where an attempt of it is taken now, read as
+// before through comment_deliveries_session or message_deliveries_session_taken, and a post one of
+// whose attempts one names counts by each attempt's own state at bound (attemptKind.takenAtBound).
+// An answer counts where the ask's latest answer or resolution by then is an answer (answer_ids),
+// read through events_ask_payload_id, whose time answer_at the after read's reach holds to the
+// window; a decline, and a failed receipt, where its event is at or below bound. Rows of
+// event_recipients never leave the list and count whatever the position (recipientsArm). List
+// passes no bound (noBound), which takes the list as every event now decides it: no receipt
+// follows it.
 func itemSources(answerEvents string, commandOutcomes, atCut bool, filter sourceFilter, bound string) string {
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
@@ -400,18 +457,16 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 	answers := `answer_ids as (
 		select distinct id, null::text as answer_at from reached_by_destination where type = 'ask.answered'
 	)`
-	receiptsAfter := ""
+	moved := ""
 	if !atCut {
 		mentionsTaken += `
-		  and not exists (select from moved_posts moved where moved.type = 'comment.delivery' and moved.post = cd.comment_id::text)
+		  and not exists (select from moved_attempts moved where moved.type = 'comment.delivery' and moved.post = cd.comment_id::text)
 		union
-		select moved.post from moved_posts moved
-		where moved.type = 'comment.delivery' and ` + mentionAttempts.takenByPostAt("moved.post", bound) + filter.movedComments
+		` + mentionAttempts.takenAtBound(bound)
 		messagesTaken += `
-		  and not exists (select from moved_posts moved where moved.type = 'message.delivery' and moved.post = md.message_id::text)
+		  and not exists (select from moved_attempts moved where moved.type = 'message.delivery' and moved.post = md.message_id::text)
 		union
-		select moved.post from moved_posts moved
-		where moved.type = 'message.delivery' and ` + messageAttempts.takenByPostAt("moved.post", bound) + filter.movedMessages
+		` + messageAttempts.takenAtBound(bound)
 		// The ask's state events are aggregated rather than ordered and limited: with a limit the
 		// planner walks events_pkey down from the bound through every event until one of the ask's.
 		answers = `answer_ids as (
@@ -426,15 +481,9 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		) latest
 		where latest.type = 'ask.answered'
 	)`
-		receiptsAfter = `receipts_after as materialized (
-		select after_bound.type, after_bound.payload from events after_bound where after_bound.id > ` + bound + `
-	), moved_posts as (
-		select distinct r.type, ` + receiptPost("r") + ` as post
-		from receipts_after r
-		where r.type in ('comment.delivery', 'message.delivery') and ` + receiptPost("r") + ` is not null
-	), `
+		moved = movedAttempts(filter.movedPosts, bound)
 	}
-	return receiptsAfter + `mentioned as (` + mentionsTaken + `
+	return moved + `mentioned as (` + mentionsTaken + `
 		union
 		` + pendingIntents(`i.post_kind = '`+model.IntentPostComment+`'`, mentionAttempts, atCut, filter.mentionIntents, bound) + `
 	), ` + answers + `, answer_events as materialized (
@@ -472,13 +521,46 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 
 // sourceFilter narrows the delivery and intent arms of itemSources, each to a condition appended to
 // its where clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message
-// arm's message_deliveries md, movedComments and movedMessages to the posts that receipts after the
-// position name (moved), failedReceipts to the failed receipts' events e, and mentionIntents and
-// messageIntents to the pending intents i of the mention arm and of the message arm. The zero value
-// narrows nothing, which every statement of List takes; an after read narrows each to the items it
-// touched (touchedFilter).
+// arm's message_deliveries md, failedReceipts to the failed receipts' events e, and mentionIntents
+// and messageIntents to the pending intents i of the mention arm and of the message arm; and
+// movedPosts, a text[] expression of the posts whose attempts moved after the position the arms
+// read (movedAttempts). The zero value narrows nothing, which every statement of List takes; an
+// after read narrows each to the items it touched (touchedFilter).
 type sourceFilter struct {
-	mentions, deliveries, movedComments, movedMessages, failedReceipts, mentionIntents, messageIntents string
+	mentions, deliveries, movedPosts, failedReceipts, mentionIntents, messageIntents string
+}
+
+// movedAttempts is the CTE moved_attempts: each delivery attempt that a receipt after the event id
+// bound names, by the receipt's type, post, target and attempt as its payload carries them. Where
+// posts is empty, as a full read's is, it reads the events after bound along events_pkey: the read
+// takes its position at a horizon api proved after the request began (sinceHorizon), so they are
+// the events committed while it ran. Where posts names the posts an after read touched, it reads
+// each one's receipts after bound through events_delivery_receipts, from the post and bound on, so
+// its cost follows the touched posts whatever the log holds above bound, as it does while an open
+// event writer holds the after read's horizon below the events its snapshot sees. The bound is a
+// comparison of the index's whole key, which events_pkey cannot answer, and the offset keeps the
+// read one lookup for each post: as a join, the planner reads the whole index where it holds few
+// receipts, or the events above bound along events_pkey where it prices them few.
+func movedAttempts(posts, bound string) string {
+	if posts == "" {
+		return `receipts_after as materialized (
+		select after_bound.type, after_bound.payload from events after_bound where after_bound.id > ` + bound + `
+	), moved_attempts as (
+		select distinct r.type, ` + receiptPost("r") + ` as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
+		from receipts_after r
+		where r.type in ('comment.delivery', 'message.delivery') and ` + receiptPost("r") + ` is not null
+	), `
+	}
+	return `moved_attempts as (
+		select distinct r.type, moved_post.id as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
+		from unnest(` + posts + `) moved_post(id)
+		cross join lateral (
+			select r.type, r.payload from events r
+			where r.type in ('comment.delivery', 'message.delivery') and ` + receiptPost("r") + ` is not null
+			  and ` + receiptPost("r") + ` = moved_post.id and (` + receiptPost("r") + `, r.id) > (moved_post.id, ` + bound + `)
+			offset 0
+		) r
+	), `
 }
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
@@ -541,8 +623,15 @@ func readableMessage(viewer string, atCut bool) string {
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
-// the answer that the ask's newest state event at the cut carries.
-func itemRows(viewer string, atCut bool) string {
+// the answer that the ask's newest state event at the cut carries. A message that only a failed
+// receipt names is listed where the session's accepted attempt of the command had failed with an
+// outcome or stopped: at the present as of the position's event id bound (failedCommandAt), at a
+// cut as the attempt's shadow holds it, and either way with its outcome as the attempt holds it.
+func itemRows(viewer string, atCut bool, bound string) string {
+	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
+	if !atCut {
+		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome", bound)
+	}
 	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -603,7 +692,7 @@ func itemRows(viewer string, atCut bool) string {
 	) cmd
 	left join lateral (
 		-- The one accepted attempt wins, even if someone later tried a different mode.
-		select d.session_id, d.state, d.reply_id, d.command_outcome,
+		select d.session_id, d.attempt, d.state, d.reply_id, d.command_outcome,
 		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
 		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
@@ -649,8 +738,7 @@ func itemRows(viewer string, atCut bool) string {
 		order by r.created_at desc, r.id desc limit 1
 	) legacy on true
 	where m.author->>'kind' = 'user' and m.created_at >= $2
-	  and (x.id is not null or (accepted.session_id = $1
-		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
+	  and (x.id is not null or (accepted.session_id = $1 and ` + failedCommand + `))
 	  and ` + readableMessage(viewer, atCut) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
@@ -714,12 +802,13 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 const noBound int64 = math.MaxInt64
 
 // ListAsOf is a full read that hands out a cursor: the position at horizon, an event id at or below
-// which every event is final (api's sinceHorizon), and the list as of that position with the
-// window's start since, both read in one repeatable-read snapshot, so the list is the one the
-// position describes: a write that commits after the horizon is in no source the position bounds
-// (itemSources), whether or not the snapshot sees it, and the next after read names it from its
-// event. floor is the earliest start an after read renders (PositionAt); the position carries
-// since as its window's start (Position.Since).
+// which every event is final that api proved after the request began (sinceHorizon), and the list
+// as of that position with the window's start since, both read in one repeatable-read snapshot, so
+// the list is the one the position describes: a write that commits after the horizon is in no
+// source the position bounds (itemSources), whether or not the snapshot sees it, and the next after
+// read names it from its event. floor is the earliest start an after read renders (PositionAt).
+// The position carries no window: the next after read reaches the list as of it whatever since
+// gave this list (Changes).
 func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes bool) (Position, []model.SessionAnswer, error) {
 	var position Position
 	var items []model.SessionAnswer
@@ -728,7 +817,6 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
 			return err
 		}
-		position.Since = since
 		items, err = list(ctx, tx, viewer, session, since, position.ID, commandOutcomes)
 		return err
 	})

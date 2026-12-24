@@ -51,22 +51,14 @@ func (f *answersFixture) newest(t *testing.T) int64 {
 	return newest
 }
 
-// position is the position at the newest event, of a list over the week an after read renders.
+// position is the position at the newest event, of an after read over the week it renders.
 func (f *answersFixture) position(t *testing.T) Position {
 	t.Helper()
-	week := time.Now().Add(-7 * 24 * time.Hour)
-	position, err := PositionAt(context.Background(), f.database.Pool, *model.ServerViewer, f.newest(t), week)
+	position, err := PositionAt(context.Background(), f.database.Pool, *model.ServerViewer, f.newest(t), time.Now().Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatalf("read the position at the newest event: %v", err)
 	}
-	position.Since = week
 	return position
-}
-
-// samePlace is whether two positions name the same place in the log, whatever window each list
-// starts at: an after read's window follows the earliest start an after read renders forward.
-func samePlace(a, b Position) bool {
-	return a.ID == b.ID && a.CreatedAt.Equal(b.CreatedAt) && a.Unsettled.Equal(b.Unsettled)
 }
 
 // changesSince is session's after read from after up to the newest event, over the week an after
@@ -215,7 +207,7 @@ func TestAnAfterReadWithNothingNewReadsNoItem(t *testing.T) {
 	if len(change.Changed) != 0 || len(change.Removed) != 0 {
 		t.Fatalf("an after read with nothing new names %v changed and %v removed, want nothing", change.Changed, change.Removed)
 	}
-	if !samePlace(change.Next, cursor) {
+	if change.Next != cursor {
 		t.Fatalf("an after read with nothing new answers position %+v, want the cursor's %+v", change.Next, cursor)
 	}
 }
@@ -301,7 +293,7 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 					t.Fatalf("the next position %+v names something unsettled after the catch-up pass", change.Next)
 				}
 				idle := f.changesSince(t, session, change.Next)
-				if len(idle.Changed) != 0 || len(idle.Removed) != 0 || !samePlace(idle.Next, change.Next) {
+				if len(idle.Changed) != 0 || len(idle.Removed) != 0 || idle.Next != change.Next {
 					t.Fatalf("the caught-up session's idle delta is %+v, want no changes and position %+v", idle, change.Next)
 				}
 			})
@@ -513,18 +505,16 @@ func TestAnAfterReadCarriesTheThreadOfAnAskTheSessionRenewed(t *testing.T) {
 	f.requireChanged(t, answersReader, change.Changed, answer, comment)
 }
 
-// A cursor round-trips: the cursor a position writes parses back to that position, its window's
-// start with it, with and without an unsettled publication, and a text no position writes is
-// refused: an unprefixed cursor of a build before r1 as stale, anything else, an r1 cursor that names
-// no window's start among them, as malformed.
+// A cursor round-trips: the cursor a position writes parses back to that position, with and
+// without an unsettled publication, and a text no position writes is refused: an unprefixed cursor
+// of a build before r1 as stale, anything else as malformed.
 func TestACursorParsesBackToItsPosition(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 20, 3, 4, 5, 678901000, time.UTC)
-	since := at.Add(-72 * time.Hour)
 	for _, position := range []Position{
-		{Since: since},
-		{ID: 41, CreatedAt: at, Since: since},
-		{ID: 41, CreatedAt: at, Since: since, Unsettled: at.Add(-time.Minute)},
+		{},
+		{ID: 41, CreatedAt: at},
+		{ID: 41, CreatedAt: at, Unsettled: at.Add(-time.Minute)},
 	} {
 		parsed, err := ParseCursor(position.Cursor())
 		if err != nil || parsed != position {
@@ -539,8 +529,8 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 	for _, malformed := range []string{
 		"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5",
 		"9223372036854775808.5", "41.9223372036854775808", "41.5.9223372036854775808",
-		"r1:", "r1:41", "r1:41.5", "r1:01.5", "r1:41.x", "r1:41.5.0", "r1:41.5.6.7.8", "r1:r1:41.5.6", "r2:41.5.6",
-		"r1:9223372036854775808.5.6", "r1:41.9223372036854775808.6", "r1:41.5.9223372036854775808",
+		"r1:", "r1:41", "r1:01.5", "r1:41.x", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r2:41.5",
+		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
 	} {
 		if parsed, err := ParseCursor(malformed); !errors.Is(err, ErrCursorMalformed) {
 			t.Errorf("cursor %q parses to %+v (%v), want ErrCursorMalformed", malformed, parsed, err)
@@ -559,11 +549,11 @@ var touchedItemIndexes = []string{
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
 // events only by the ids of the touched items (touchedItemIndexes), the event of each of their
-// intents by its id (isOwnWriteProbe), the receipts of the touched posts at or below the position
-// by their posts (isReceiptLookup) and the events after the position along the primary key
-// (isReceiptsAfterScan), never the session's window through its rows, and every relation under an
-// index condition. Each failure names subject and prints the plan through t.Errorf, which is what
-// a control reads (explaintest.RequireControlFails).
+// intents by its id (isOwnWriteProbe), and the receipts of the touched posts at or below the
+// position and after it by their posts (isReceiptLookup, isMovedReceiptLookup), never the session's
+// window through its rows nor the events after the position along the primary key, and every
+// relation under an index condition. Each failure names subject and prints the plan through
+// t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -572,7 +562,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 		if node.Index == "" || !onEvents {
 			continue
 		}
-		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) && !isReceiptLookup(node) && !isReceiptsAfterScan(node) {
+		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) && !isReceiptLookup(node) && !isMovedReceiptLookup(node) {
 			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
 				subject, node, touchedItemIndexes, plan)
 		}
@@ -585,30 +575,37 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 const receiptsIndex = "events_delivery_receipts"
 
 // isReceiptLookup is whether node is a read of the receipts of a post at or below the position
-// (pendingIntents, attemptKind.takenByPostAt): a read of receiptsIndex whose condition names the
-// post and bounds the id from above.
+// (pendingIntents, attemptKind.takenAt, failedCommandAt): a read of receiptsIndex whose condition
+// names the post and bounds the id from above.
 func isReceiptLookup(node explaintest.Node) bool {
 	return node.Index == receiptsIndex && strings.Contains(node.IndexCond, "COALESCE") && strings.Contains(node.IndexCond, "id <=")
 }
 
-// isReceiptsAfterScan is whether node is itemSources' read of the events after the position
-// (receipts_after): a read of eventsKey bounded from below by the position, which an after read's
-// walk bounds, or less.
+// isMovedReceiptLookup is whether node is an after read's read of the receipts of its touched posts
+// after the position (movedAttempts): a read of receiptsIndex whose condition names the post and
+// bounds its whole key, the post and the id, from below.
+func isMovedReceiptLookup(node explaintest.Node) bool {
+	return node.Index == receiptsIndex && strings.Contains(node.IndexCond, "COALESCE") && strings.Contains(node.IndexCond, "> ROW(")
+}
+
+// isReceiptsAfterScan is whether node is a full read's read of the events after the position
+// (movedAttempts' receipts_after): a read of eventsKey bounded from below by the position.
 func isReceiptsAfterScan(node explaintest.Node) bool {
 	return node.Alias == "after_bound" && node.Index == eventsKey && strings.Contains(node.IndexCond, "id >")
 }
 
 // An after read renders the items it touched by their ids, so its cost follows what changed
-// rather than the session's window: under the generic plan a prepared statement settles on and
-// under the plan made for its values, both run, the render as of the newest event and the reach as
-// of a cursor as far back as an after read walks read events only through the indexes of the
-// touched items' payload ids, the event of each of their intents by its id, the receipts of a
-// touched post at or below the position by its post, and the events after the position along the
-// primary key (readsTheTouchedItemsByID), and each reads the receipts by their post
-// (isReceiptLookup), over the answers fixture, whose window holds 4,000 events delivered to other
-// sessions and the reader's own deliveries of a week. The control is the full read (query), which
-// reads the session's window through its rows of event_recipients and each row's event by its
-// primary key: the same check must fail on it.
+// rather than the session's window or the log above its positions: under the generic plan a
+// prepared statement settles on and under the plan made for its values, both run, the render as of
+// the newest event and the reach as of a cursor as far back as an after read walks, from no window's
+// start, read events only through the indexes of the touched items' payload ids, the event of each
+// of their intents by its id, and the receipts of a touched post by its post
+// (readsTheTouchedItemsByID), and each reads the receipts at or below its position and after it
+// by their post (isReceiptLookup, isMovedReceiptLookup), over the answers fixture, whose window
+// holds 4,000 events delivered to other sessions and the reader's own deliveries of a week. The
+// controls must fail the same check: the full read (query), which reads the session's window
+// through its rows of event_recipients and each row's event by its primary key, and the render with
+// the full read's read of the events after its position along the primary key.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -629,7 +626,12 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	newest := f.newest(t)
 	rendered := append(slices.Clone(touched), newest)
 	reached := append(slices.Clone(touched), newest-maxAfterEvents)
+	reached[1] = unbounded
 	full := []any{answersReader, since, serverVisibility, newest}
+	scansAfterItsPosition := strings.Replace(renderQuery, movedAttempts(touchedFilter.movedPosts, "$9"), movedAttempts("", "$9"), 1)
+	if scansAfterItsPosition == renderQuery {
+		t.Fatal("the render names no read of its touched posts' receipts after its position to replace")
+	}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
@@ -640,8 +642,17 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		{"an after read's reach", reachQuery, reached, false},
 		{"an after read's reach with command outcomes", commandReachQuery, reached, false},
 		{"the full read", query, full, true},
+		{"a render that reads the events after its position", scansAfterItsPosition, rendered, true},
 	} {
-		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
+		literalArguments := slices.Clone(text.arguments)
+		fromNoStart := literalArguments[1] == unbounded
+		if fromNoStart {
+			literalArguments[1] = time.Time{}
+		}
+		parameters, literals := benchtime.PreparedArguments(t, text.name, literalArguments...)
+		if fromNoStart {
+			literals[1] = "'-infinity'::timestamptz"
+		}
 		for _, plan := range []struct {
 			name string
 			plan json.RawMessage
@@ -653,13 +664,14 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		} {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
 			if text.control {
-				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's window from a read of the touched items",
+				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's window or of the log after the position from a read of the touched items",
 					plan.plan, func(t testing.TB) { readsTheTouchedItemsByID(t, plan.plan, subject) })
 				continue
 			}
 			readsTheTouchedItemsByID(t, plan.plan, subject)
-			if !slices.ContainsFunc(explaintest.Nodes(t, plan.plan), isReceiptLookup) {
-				t.Errorf("%s reads the touched posts' receipts by no read of %s that names the post and bounds the id:\n%s",
+			nodes := explaintest.Nodes(t, plan.plan)
+			if !slices.ContainsFunc(nodes, isReceiptLookup) || !slices.ContainsFunc(nodes, isMovedReceiptLookup) {
+				t.Errorf("%s reads the touched posts' receipts by no read of %s that names the post and bounds the id from above and one from below:\n%s",
 					subject, receiptsIndex, plan.plan)
 			}
 		}

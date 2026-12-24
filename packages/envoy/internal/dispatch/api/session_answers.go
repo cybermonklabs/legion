@@ -86,12 +86,16 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	var cursor string
 	items := []model.SessionAnswer{}
+	var horizon int64
+	var proven bool
 	if needsCursor {
-		horizon, err := s.sinceHorizon(r.Context())
-		if err != nil {
+		if horizon, proven, err = s.sinceHorizon(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	switch {
+	case proven:
 		position, read, err := sessionanswers.ListAsOf(r.Context(), s.deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -101,7 +105,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		if listed {
 			items = read
 		}
-	} else if listed {
+	case listed:
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -173,7 +177,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	horizon, err := s.sinceHorizon(r.Context())
+	horizon, _, err := s.sinceHorizon(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

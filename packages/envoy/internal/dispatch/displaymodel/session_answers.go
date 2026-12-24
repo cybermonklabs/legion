@@ -59,7 +59,7 @@ type SessionAnswersResponse struct {
 	Since     time.Time                `json:"since"`
 	Total     int                      `json:"total"`
 	Items     []SessionAnswerWithTrees `json:"items"`
-	Cursor    string                   `json:"cursor,omitempty" description:"Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars, omitted on every other."`
+	Cursor    string                   `json:"cursor,omitempty" description:"Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars and whose wait for the event log's horizon proved it within a second, omitted on every other."`
 }
 
 type SessionAnswersChanges struct {

@@ -35,14 +35,14 @@ body: |-
   records a session's row only once its copy reached the session's subject, and the catch-up pass
   from the copies an older outbox recorded, so such a row counts from its write at the present,
   as the release before listed the event, and at a past time once the event was published. A full
-  read that carries a cursor waits up to a second for the event log's horizon, then takes its list
-  and its cursor from one snapshot; the cursor carries the list's window start, and an after read
-  names what changed in that list and removes only what it held. Its opaque cursors identify these
-  membership rules. This build refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`; an
-  older server refuses this build's cursor with `400 INVALID_QUERY`. After either
-  incompatible-cursor refusal, a consumer reads the full list and replaces its cached items and
-  cursor. Alternating builds can require repeated full reads. The agent host already requests full
-  lists with `maxChars`.
+  read waits up to a second for the event log's horizon and, where the wait proves it, takes its
+  list and its cursor from one snapshot; otherwise it answers its present list with no cursor. An
+  after read names what changed in the session's 7-day list and removes only what the list held
+  at the earlier cursor. Its opaque cursors identify these membership rules. This build refuses a
+  valid older cursor with `409 ANSWERS_CURSOR_STALE`; an older server refuses this build's cursor
+  with `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the full list
+  and replaces its cached items and cursor. Alternating builds can require repeated full reads. The
+  agent host already requests full lists with `maxChars`.
 
   A catch-up pass, at boot and every 5 seconds in each process, writes the rows of what a server
   before this release published, from a cursor kept in `event_recipients_catch_up`; the first boot
@@ -59,7 +59,12 @@ body: |-
 
   Migrations `20261223090100` to `20261223090105` add the three tables, their triggers on `events`,
   the indexes `delivery_intents_session_target` and `events_person_words_published` (each built
-  concurrently), and the guard. The build before this one reads none of them.
+  concurrently), and the guard; migration `20261224210000` adds `events_delivery_receipts`, built
+  concurrently, through which an after read finds a touched post's delivery receipts. The build
+  before this one reads none of them.
+
+  `dispatch-seed` runs its own sessions with no statement timeout, so a role's default no longer
+  cancels its longer steps at `--scale 1`.
 time: 2026-12-21T01:44:08Z
 custom:
     Issue: INFRA-7344

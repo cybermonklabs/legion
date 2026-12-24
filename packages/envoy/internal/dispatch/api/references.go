@@ -164,7 +164,7 @@ func (s *server) readReferences(
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, _, err := s.sinceHorizon(r.Context())
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -648,7 +648,10 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 	return state
 }
 
-func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
+// sinceHorizon is the event log's horizon for a read of the present, as Horizon.AwaitWithin
+// answers it within referencesSinceWait: proven where it is at or above every event committed
+// before the call.
+func (s *server) sinceHorizon(ctx context.Context) (int64, bool, error) {
 	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
 	defer cancel()
 	return s.horizon().AwaitWithin(ctx, wait)
