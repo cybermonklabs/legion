@@ -76,10 +76,6 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
 	}},
-	workflow.EffectReadMergeState: {carry: func(c Core, ctx context.Context, _ pgx.Tx, _ string, f workflow.Effect) error {
-		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
-		return nil
-	}},
 	workflow.EffectAwaitChildren: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 		if err != nil {

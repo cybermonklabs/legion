@@ -684,6 +684,7 @@ For these five targets, `e2e/name-files.sh` binds declared files over `/etc/host
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
 The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.
+The three stub engine targets write the same files through `e2e/stub-browser-run.sh`. They start no Dispatch or PostgreSQL server.
 
 ### Served browser component records
 
@@ -2142,13 +2143,11 @@ The configuration declares these projects only for a local one-process run.
 Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
-Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
-`stubSpecs`, to keep a project that names neither selector from picking these rows up; a
-project's `testIgnore` replaces this one's, so both `stub` and `stub-phone` use an empty array.
+Each sets `testIgnore: []` to override the top-level `testIgnore`, which excludes stub specs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
-Both projects use `retries: 0`. On replay a stubbed row reaches
+All five use `retries: 0`. On replay a stubbed row reaches
 no server, no database and no fake: its answers come from a committed file, so a row that
 fails once and passes once is not a flake to be retried past but a defect of the recording,
 the page or the row, and the lane should say so. A recording run does reach the real
@@ -2161,8 +2160,28 @@ fixtures at all, so the guard's refusal is raised on the first attempt and never
 retry, and the run reports the row flaky and exits 0.
 
 `stub-phone`:
-`stub-phone` selects `@phone` and `@phone-only`; `stub` excludes only `@phone-only`.
+`stub-phone` selects `@phone` and `@phone-only`; `stub` excludes `@phone-only`. Both exclude `@engine-only`.
 
+
+`stub-webkit`, `stub-webkit-iphone` and `stub-firefox`:
+The stubbed layer in the engines that are not Chromium, each the twin of a real-stack project
+and selecting its rows by that project's own `grep`: `stub-webkit` is Desktop Safari with
+`webkit`'s `@webkit`, `stub-firefox` Desktop Firefox with `firefox`'s `@firefox`, and
+`stub-webkit-iphone` WebKit on an iPhone 13 with `webkit-iphone`'s titles, `webkitPhoneRows`,
+the one list both projects read. `stubProjects` (e2e/configurations.ts) gives every stub
+project its engine and device, which the config launches, and the real-stack projects whose
+rows it takes: `e2e/tools/row-diff.ts` refuses an `e2e/row-moves.ts` entry that moves a row to
+a stub project that does not take the row's project, so a moved row keeps its engine and its
+viewport. Each twin records and replays its own rows, under its own directory of
+`e2e/__recordings__/` (e2e/stub/recordings.ts), so its recording holds what its own engine
+asked and serves a row its Chromium project skips or does not select. A row only the twins run
+carries `@engine-only`, which the Chromium stub projects exclude. The Bazel group runs
+`//packages/dispatch:e2e_stub_webkit`, `:e2e_stub_webkit_iphone` and `:e2e_stub_firefox` separately
+from the Chromium shards. In a twin's replay, a request its recording does not answer fails the row
+at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.e2e.ts` holds
+the layer's own rows, which read the engine the page runs in against the one `stubProjects`
+names; `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`; and
+`e2e/stub-engines.test.ts` holds each project to the rows it lists.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is

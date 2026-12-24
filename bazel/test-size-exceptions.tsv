@@ -1234,10 +1234,8 @@
 
 //scripts:child_adoption_test	medium	moderate	280
 //scripts:composed_workflows_test	medium	moderate	280
-//scripts:conflict_accepting_test	medium	moderate	280
 //scripts:conflict_merger_test	medium	moderate	280
 //scripts:conflict_no_takeover_test	medium	moderate	280
-//scripts:conflict_retro_test	medium	moderate	280
 //scripts:left_issue_reads_test	large	long	840
 //scripts:merge_wait_readable_test	medium	moderate	280
 //scripts:nats_callout_sessions_test	medium	moderate	120

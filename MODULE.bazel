@@ -415,6 +415,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/commitid/",
+        "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/httpoutage/",
@@ -422,6 +423,7 @@ change_base(
         "packages/envoy/internal/cipher/oauthwire/",
         "packages/envoy/internal/contracts/",
         "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/blockwire/",
         "packages/envoy/internal/dispatch/bytelru/",
         "packages/envoy/internal/dispatch/memorybudget/",
         "packages/envoy/internal/dispatch/model/",

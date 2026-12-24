@@ -269,10 +269,7 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
-	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
-		return err
-	}
-	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
+	return e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks)
 }
 
 func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
