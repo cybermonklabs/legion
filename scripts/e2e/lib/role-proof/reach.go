@@ -12,6 +12,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 const (
@@ -183,7 +186,17 @@ func recvTypeName(fn *types.Func) string {
 	return types.TypeString(recv.Type(), nil)
 }
 
+var funcLabels sync.Map
+
 func funcLabel(fn *types.Func) string {
+	if label, ok := funcLabels.Load(fn); ok {
+		return label.(string)
+	}
+	label, _ := funcLabels.LoadOrStore(fn, formatFuncLabel(fn))
+	return label.(string)
+}
+
+func formatFuncLabel(fn *types.Func) string {
 	qualifier := ""
 	if fn.Pkg() != nil {
 		qualifier = fn.Pkg().Name() + "."
@@ -315,7 +328,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 	objs := s.sourceObjects(b.callback)
 	if len(objs) == 0 {
 		reason := "its callback holds no value the walk can see"
-		read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: types.ExprString(b.site.call) + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
+		read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: b.site.callExpr() + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
 	}
 	var queue []*funcNode
 	for _, o := range s.sourceObjects(s.callbackCandidates(b.site)) {
@@ -345,7 +358,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 	if len(unseen) > 0 {
 		slices.Sort(unseen)
 		const cannotSee = "its callback is a value the walk cannot see, so it cannot see what runs in the bubble: "
-		text := types.ExprString(b.site.call) + ": " + cannotSee + unseen[0]
+		text := b.site.callExpr() + ": " + cannotSee + unseen[0]
 		for _, why := range reasonKeys(unseen) {
 			read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true}, b.holder})
 		}
@@ -481,6 +494,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		return own[holder] || (seed != s && !seed.reached(holder))
 	}
 	hidden := map[*callSite]bool{}
+	var index *sigIndex
 	for _, u := range unresolved {
 		if inBubble[u.site.holder] != nil {
 			continue
@@ -490,16 +504,19 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		case r.binary:
 			c = hiddenBySig(r.sigs, u.site)
 		case seed == s || keyedByTest(u.site.holder):
-			c = s.hiddenBubble(u.site, uses, starts)
+			if index == nil {
+				index = newSigIndex(uses, starts)
+			}
+			c = s.hiddenBubble(u.site, index)
 		default:
 			c = r.bin.seedHiddenBubble(u.site)
 		}
 		if c != "" {
 			hidden[u.site] = true
 			const hides = "%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see"
-			text := types.ExprString(u.site.call) + ": " + fmt.Sprintf(hides, u.why, c)
+			text := u.site.callExpr() + ": " + fmt.Sprintf(hides, u.why, c)
 			for _, why := range u.reasons {
-				items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: text, in: u.site.holder.holder(), site: u.site.call.Pos(), callee: types.ExprString(u.site.call.Fun), reason: fmt.Sprintf(hides, why, c), defect: u.defect, call: u.site}, u.site.holder})
+				items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: text, in: u.site.holder.holder(), site: u.site.call.Pos(), callee: u.site.funExpr(), reason: fmt.Sprintf(hides, why, c), defect: u.defect, call: u.site}, u.site.holder})
 			}
 		}
 	}
@@ -766,21 +783,39 @@ func calleeSig(site *callSite) *types.Signature {
 	return withoutRecv(sig)
 }
 
-func (s *state) hiddenBubble(site *callSite, uses []valueUse, starts []*types.Func) string {
+type sigIndex struct {
+	starts typeutil.Map
+	uses   typeutil.Map
+}
+
+func newSigIndex(uses []valueUse, starts []*types.Func) *sigIndex {
+	index := &sigIndex{}
+	for _, start := range starts {
+		if index.starts.At(start.Type()) == nil {
+			index.starts.Set(start.Type(), start)
+		}
+	}
+	for _, use := range uses {
+		if use.sig == nil {
+			continue
+		}
+		prior, _ := index.uses.At(use.sig).([]valueUse)
+		index.uses.Set(use.sig, append(prior, use))
+	}
+	return index
+}
+
+func (s *state) hiddenBubble(site *callSite, index *sigIndex) string {
 	sig := calleeSig(site)
 	if sig == nil {
 		return ""
 	}
-	for _, start := range starts {
-		if types.Identical(start.Type(), sig) {
-			return "testing/synctest." + start.Name()
-		}
+	if start, ok := index.starts.At(sig).(*types.Func); ok {
+		return "testing/synctest." + start.Name()
 	}
 	var found *funcNode
+	uses, _ := index.uses.At(sig).([]valueUse)
 	for _, use := range uses {
-		if use.sig == nil || !types.Identical(use.sig, sig) {
-			continue
-		}
 		for _, body := range s.useBodies(use) {
 			if s.startsBubble(body) && (found == nil || body.id < found.id) {
 				found = body
@@ -865,7 +900,7 @@ func (s *state) startsBubble(n *funcNode) bool {
 func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleStart, unresolved *[]unresolvedCall) {
 	holder := site.holder
 	in := holder.holder()
-	expr := types.ExprString(site.call.Fun)
+	expr := site.funExpr()
 	operating := map[string]bool{}
 	add := func(kind int, pos token.Pos, text, callee, reason string) {
 		*items = append(*items, heldItem{item{kind: kind, pos: pos, text: text, in: in, site: site.call.Pos(), callee: callee, reason: reason}, holder})
@@ -927,7 +962,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		if len(reasons) > 1 {
 			why += fmt.Sprintf(" (and %d more)", len(reasons)-1)
 		}
-		text := types.ExprString(site.call) + ": " + why
+		text := site.callExpr() + ": " + why
 		for _, reason := range reasons {
 			add(kindUnresolved, site.call.Pos(), text, expr, reason)
 			it := &(*items)[len(*items)-1].it
@@ -985,7 +1020,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 					if t := site.paramType(index); t != nil {
 						sig, _ = t.Underlying().(*types.Signature)
 					}
-					callback := types.ExprString(site.call)
+					callback := site.callExpr()
 					if index < len(site.argExprs) {
 						callback = types.ExprString(site.argExprs[index])
 					}
@@ -1002,7 +1037,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 						to = o.fn.FullName()
 					}
 					reason := fmt.Sprintf("passes testing/synctest.%s to %s, outside the repository, so the bubble it starts cannot be judged", a.fn.Name(), to)
-					add(kindClockUnresolved, arg.Pos(), types.ExprString(site.call)+": "+reason, name, reason)
+					add(kindClockUnresolved, arg.Pos(), site.callExpr()+": "+reason, name, reason)
 				}
 			}
 		}
@@ -1026,14 +1061,23 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 }
 
 func (s *state) socketTaken(site *callSite, recvOnly bool) string {
-	var origins []string
+	seen := map[*object]bool{}
+	origins := map[string]bool{}
+	taken := ""
 	look := func(t types.Type, srcs []source) {
 		if isNATS(t) {
 			return
 		}
 		for _, o := range s.sourceObjects(srcs) {
-			if origin := s.socketOrigin(o); origin != "" {
-				origins = append(origins, origin)
+			if seen[o] {
+				continue
+			}
+			seen[o] = true
+			if origin := s.socketOrigin(o); origin != "" && !origins[origin] {
+				origins[origin] = true
+				if taken == "" || origin < taken {
+					taken = origin
+				}
 			}
 		}
 	}
@@ -1055,25 +1099,28 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 			}
 		}
 	}
-	if len(origins) == 0 {
+	if taken == "" {
 		return ""
 	}
-	slices.Sort(origins)
-	origins = slices.Compact(origins)
-	taken := origins[0]
 	if len(origins) > 1 {
 		taken += fmt.Sprintf(" (and %d more)", len(origins)-1)
 	}
 	return taken
 }
 
+var connOrigins sync.Map
+
 func (s *state) socketOrigin(o *object) string {
 	switch {
 	case o.kind == objSocket:
 		return o.why
 	case o.kind == objConn && !s.inProcess(o):
+		if origin, ok := connOrigins.Load(o); ok {
+			return origin.(string)
+		}
 		at := s.p.fset.Position(o.site.call.Pos())
-		return fmt.Sprintf("the NATS connection made at %s:%d", at.Filename, at.Line)
+		origin, _ := connOrigins.LoadOrStore(o, fmt.Sprintf("the NATS connection made at %s:%d", at.Filename, at.Line))
+		return origin.(string)
 	}
 	return ""
 }

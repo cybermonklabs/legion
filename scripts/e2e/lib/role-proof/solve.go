@@ -152,14 +152,24 @@ func (s *state) has(n *node, o *object) bool {
 }
 
 func (s *state) objects(n *node) []*object {
-	var out []*object
-	if s.parent != nil {
-		out = s.parent.objects(n)
+	own := slices.Clip(s.held[n])
+	if s.parent == nil {
+		return own
 	}
-	return append(out, s.held[n]...)
+	inherited := s.parent.objects(n)
+	switch {
+	case len(own) == 0:
+		return inherited
+	case len(inherited) == 0:
+		return own
+	}
+	return append(slices.Clip(inherited), own...)
 }
 
 func (s *state) sourceObjects(srcs []source) []*object {
+	if len(srcs) == 1 && srcs[0].obj == nil {
+		return s.objects(srcs[0].node)
+	}
 	var out []*object
 	for _, src := range srcs {
 		if src.obj != nil {
@@ -259,11 +269,18 @@ func (s *state) successors(from *funcNode) []*funcNode {
 }
 
 func (s *state) siteCallees(site *callSite) []*object {
-	var out []*object
-	for l := s; l != nil; l = l.parent {
-		out = append(out, l.callees[site]...)
+	own := slices.Clip(s.callees[site])
+	if s.parent == nil {
+		return own
 	}
-	return out
+	inherited := s.parent.siteCallees(site)
+	switch {
+	case len(inherited) == 0:
+		return own
+	case len(own) == 0:
+		return inherited
+	}
+	return append(own, inherited...)
 }
 
 func (s *state) activate(fn *funcNode) {
@@ -416,7 +433,7 @@ func (s *state) checkHeld() {
 	for _, fn := range s.reachable() {
 		for _, site := range s.p.template(fn).calls {
 			if s.holdsNothing(site) {
-				defect("a fixpoint of %s reached the call %s in %s, which holds neither a candidate source nor an unknown", s.bin.id, types.ExprString(site.call), site.holder.name(s.p.fset))
+				defect("a fixpoint of %s reached the call %s in %s, which holds neither a candidate source nor an unknown", s.bin.id, site.callExpr(), site.holder.name(s.p.fset))
 			}
 		}
 	}
