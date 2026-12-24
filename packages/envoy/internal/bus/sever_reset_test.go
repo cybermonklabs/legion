@@ -323,14 +323,23 @@ func TestConfirmMarkedConfirmsNoMarkedWriteNatsGoHasNotTaken(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	written := client.MarkUnconfirmed()
-	if client.ConfirmMarked(10 * time.Second) {
+	flushed := false
+	confirmed := client.ConfirmMarkedBy(func(conn *nats.Conn) error {
+		err := conn.FlushWithContext(testnats.Context(t))
+		flushed = err == nil
+		return err
+	})
+	if !flushed {
+		t.Error("the flush ConfirmMarked made while the marked write had not been taken was not answered, so its answer says nothing of the marks")
+	}
+	if confirmed {
 		t.Error("ConfirmMarked reported every mark confirmed while the marked write had not been taken by nats.go")
 	}
 	if !client.CarriesUnconfirmed() {
 		t.Error("the mark of a write nats.go had not taken was cleared")
 	}
 	written()
-	if !client.ConfirmMarked(10 * time.Second) {
+	if !client.ConfirmMarked(testwait.UntilGiveUp(t)) {
 		t.Error("control: ConfirmMarked did not confirm once the marked write was taken and the flush answered")
 	}
 	if client.CarriesUnconfirmed() {

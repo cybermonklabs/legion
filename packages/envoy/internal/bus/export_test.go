@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"runtime"
 	"testing"
@@ -120,8 +121,27 @@ func WithSignalledRecordRead(read func(found error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
 }
 
+func (c *Client) AwaitRefusalRecorded(ctx context.Context, subject string) bool {
+	for {
+		signal := c.refusalSignal()
+		if c.holdsRefusal(subject, time.Time{}) {
+			return true
+		}
+		select {
+		case <-signal:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
+}
+
+func OnReplyWaitBegins(t testing.TB, c *Client, begins func()) {
+	c.replyWaitBegins.Store(&begins)
+	t.Cleanup(func() { c.replyWaitBegins.Store(nil) })
 }
 
 func WithClosedHook(hook func()) ConnectOption {

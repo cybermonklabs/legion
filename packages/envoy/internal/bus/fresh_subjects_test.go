@@ -128,7 +128,7 @@ func TestABurstOfUncapturedJudgementsReadsTheDeployedSubjectsOncePerGap(t *testi
 	if StreamCaptures(uncaptured) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream captures", uncaptured)
 	}
-	client, _, uri := freshSubjectsClient(t)
+	client, _, uri := freshSubjectsClient(t, answered(t)...)
 	reads := streamInfoReads(t, client, uri)
 
 	answers, _ := judgeAtOnce(client, captured, burst)
@@ -167,7 +167,7 @@ func TestAnUncapturedJudgementReadsASubjectAddedSinceTheLastRead(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, js, _ := freshSubjectsClient(t)
+	client, js, _ := freshSubjectsClient(t, answered(t)...)
 	addNewerSubject(t, js)
 	if client.DeployedStreamCaptures(topic) {
 		t.Fatalf("the client judged %s captured before reading the stream's subjects again; the row needs a stale read", topic)
@@ -207,7 +207,7 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, js, _ := freshSubjectsClient(t)
+	client, js, _ := freshSubjectsClient(t, answered(t)...)
 	conn := client.ConnectedConn()
 	if conn == nil {
 		t.Fatal("the client is not connected")
@@ -224,15 +224,12 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 		}
 	}
 	r1 := make(chan struct{})
+	r1Wait := testwait.UntilGiveUp(t)
 	go func() {
 		defer close(r1)
-		client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead)
+		client.readDeployedSubjects(context.Background(), conn, r1Wait)
 	}()
-	select {
-	case <-held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read of the stream's subjects did not reach the moment before it keeps them")
-	}
+	testwait.Receive(t, "the periodic read of the stream's subjects to reach the moment before it keeps them", held)
 
 	addNewerSubject(t, js)
 	if client.AskDeployedSubjects().Uncaptured(context.Background(), topic) {
@@ -244,11 +241,7 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	}
 
 	releaseR1()
-	select {
-	case <-r1:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read did not end once released")
-	}
+	testwait.Receive(t, "the periodic read to end once released", r1)
 	if kept := client.deployedSubjects.Load(); kept != r2 {
 		t.Fatalf("after the periodic read that started first ended last, the client keeps %v (read %d), not the fresh read's %v (read %d)",
 			kept.subjects, kept.seq, r2.subjects, r2.seq)
@@ -267,16 +260,13 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	if conn == nil {
 		t.Fatal("the client is not connected")
 	}
-	if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
-		t.Fatal("the first read of the stream's subjects was refused")
-	}
-	r1 := client.deployedSubjects.Load()
+	r1 := requireReadKept(t, client, conn, "the first read of the stream's subjects")
 	if slices.Contains(r1.subjects, newerSubject) {
 		t.Fatalf("the first read kept %v before the newer build added notifications.x.>", r1.subjects)
 	}
 
 	addNewerSubject(t, js)
-	if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
+	if !client.readDeployedSubjects(context.Background(), conn, testwait.UntilGiveUp(t)) {
 		t.Fatal("the second read of the stream's subjects was refused")
 	}
 	r2 := client.deployedSubjects.Load()
@@ -408,9 +398,8 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the read the publishes join must be answered within firstStreamSubjectsRead (2 s) on the wall clock once the row lets nats.go's connection lock go.
 func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
+	t.Parallel()
 	const (
 		topic      = newerTopic
 		uncaptured = "notifications.nostream.held"
@@ -421,7 +410,8 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	}
 	uri := testnats.URL(t)
 	hold := testnats.StartHandshakeHold(t, uri)
-	client, js := freshSubjectsClientVia(t, uri, hold.URL())
+	rereads := clocktest.New(time.Now())
+	client, js := freshSubjectsClientVia(t, uri, hold.URL(), WithSubjectsRereadClock(movedAtTheGiveUp(t, rereads)))
 	reads := streamInfoReads(t, client, uri)
 	addNewerSubject(t, js)
 	atConnect := client.deployedSubjects.Load()
@@ -439,12 +429,11 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	type reread struct {
 		reading chan struct{}
 		seq     uint64
-		started time.Time
 	}
 	inFlight := func() reread {
 		client.subjectsRereadMu.Lock()
 		defer client.subjectsRereadMu.Unlock()
-		return reread{reading: client.subjectsRereading, seq: client.subjectsRereadSeq, started: client.subjectsRereadStarted}
+		return reread{reading: client.subjectsRereading, seq: client.subjectsRereadSeq}
 	}
 
 	release := hold.HoldWriteLock(t, conn)
@@ -458,16 +447,14 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 		read := inFlight()
 		return read, read.reading != nil
 	})
-	testwait.Until(t, "the read to outlast firstStreamSubjectsRead, past which a publish's transport joins it", func() (time.Duration, bool) {
-		age := time.Since(held.started)
-		return age, age >= firstStreamSubjectsRead
-	})
+	if armed := rereads.Armed(); len(armed) != 0 {
+		t.Fatalf("the reread clock holds deadlines %v before the row moves it; the row needs the read's bound armed only once the lock is let go", armed)
+	}
+	rereads.Advance(firstStreamSubjectsRead)
 	ending, end := context.WithCancel(ctx)
 	defer end()
 	ended := parkedInJoin(t, "the transport of the publish whose context ends", func() bool { return client.PublishTakesJetStream(ending, topic) })
-	bounded, cancel := context.WithTimeout(ctx, publishBound)
-	defer cancel()
-	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(bounded, topic) })
+	joined := parkedInJoin(t, "the transport of the publish that waits", func() bool { return client.PublishTakesJetStream(ctx, topic) })
 
 	end()
 	if testwait.Receive(t, "the transport of the publish whose context ended while the lock was held", ended) {
@@ -482,7 +469,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	if !testwait.Receive(t, "the transport of the publish that joined the read, once the lock was let go", joined) {
 		kept := client.deployedSubjects.Load()
 		t.Fatalf("the publish's transport that joined the read begun under nats.go's connection lock answered core NATS for %s once the lock was let go (its context: %v); the client keeps %v (read %d), the joined read is %d",
-			topic, bounded.Err(), kept.subjects, kept.seq, held.seq)
+			topic, ctx.Err(), kept.subjects, kept.seq, held.seq)
 	}
 	kept := client.deployedSubjects.Load()
 	if kept.seq != held.seq || !slices.Contains(kept.subjects, newerSubject) {
@@ -537,10 +524,7 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	client.streamConfig = &cfg
 	var r *subjectsRead
 	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
-		if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
-			t.Fatal("the read inside the ensure was refused")
-		}
-		r = client.deployedSubjects.Load()
+		r = requireReadKept(t, client, conn, "the read inside the ensure")
 	}}
 	if err := client.ensureStream(t.Context(), interleaved, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
@@ -559,4 +543,17 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	if !client.DeployedStreamCaptures(topic) {
 		t.Fatalf("DeployedStreamCaptures(%s) = false after the ensure that added notifications.x.>", topic)
 	}
+}
+
+func requireReadKept(t *testing.T, client *Client, conn *nats.Conn, what string) *subjectsRead {
+	t.Helper()
+	seq := client.subjectsReadSeq.Load() + 1
+	if !client.readDeployedSubjects(context.Background(), conn, testwait.UntilGiveUp(t)) {
+		t.Fatalf("%s was refused", what)
+	}
+	read := client.deployedSubjects.Load()
+	if read.seq != seq {
+		t.Fatalf("after %s, numbered %d, the client keeps read %d: that read's answer was not kept", what, seq, read.seq)
+	}
+	return read
 }

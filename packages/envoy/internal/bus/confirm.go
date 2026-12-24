@@ -30,14 +30,14 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
-	if err := windowSpent(ctx, deadline); err != nil {
+	if err := windowSpent(ctx, deadline, c.windowTime().Now()); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	before, answered := observeWithin(ctx, conn)
 	if !answered {
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
-	if err := windowSpent(ctx, deadline); err != nil {
+	if err := windowSpent(ctx, deadline, c.windowTime().Now()); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	if err := publish(msg); err != nil {
@@ -46,7 +46,7 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 		}
 		return c.refused(err, msg)
 	}
-	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline, c.windowTime().Now())
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
@@ -81,18 +81,20 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
-func windowSpent(ctx context.Context, deadline time.Time) error {
+func windowSpent(ctx context.Context, deadline, now time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !time.Now().Before(deadline) {
+	if !now.Before(deadline) {
 		return context.DeadlineExceeded
 	}
 	return nil
 }
 
-func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	remaining := time.Until(deadline)
+// confirmFlushed reads the remaining time at now, a moment on the clock deadline is on:
+// publishConfirmed reads both off the window clock, a window's Request off the real clock.
+func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline, now time.Time) error {
+	remaining := deadline.Sub(now)
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
 	}
@@ -100,10 +102,6 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 		return flushFailed{subject: subject, err: err}
 	}
 	return confirmPublished(ctx, conn, subject, before)
-}
-
-func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
 }
 
 type flushFailed struct {

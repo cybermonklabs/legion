@@ -110,7 +110,8 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+	windows := clocktest.New(time.Now())
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithWindowClock(windows))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -145,10 +146,13 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		}
 	}
 
-	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	end := windows.Now().Add(time.Millisecond)
+	ending, cancelShort := windows.WithDeadline(context.Background(), end)
 	defer cancelShort()
+	short := deadlineOn{Context: ending, at: end}
 	late := 0
 	lateErr := client.publishConfirmed(short, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
+		windows.Set(end)
 		<-short.Done()
 		late++
 		return conn.PublishMsg(msg)
@@ -168,6 +172,13 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		t.Fatalf("publishConfirmed with a deadline ahead called publish %d times, want 1", published)
 	}
 }
+
+type deadlineOn struct {
+	context.Context
+	at time.Time
+}
+
+func (d deadlineOn) Deadline() (time.Time, bool) { return d.at, true }
 
 // If this test fails because it is brittle, delete it.
 //

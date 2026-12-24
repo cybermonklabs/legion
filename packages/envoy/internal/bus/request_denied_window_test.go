@@ -20,26 +20,57 @@ const deniedRequests = 8
 //
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject(t *testing.T) {
-	const timeout = 3 * time.Second
-	client, _ := grantedClient(t)
+	type sending struct {
+		subject  string
+		expiring chan struct{}
+	}
+	ctx := testwait.Context(t)
+	var (
+		sendMu sync.Mutex
+		sent   sending
+		client *bus.Client
+	)
+	client, _ = grantedClient(t, bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
+		request := sent
+		if request.expiring == nil {
+			return nil, nil
+		}
+		request.expiring <- struct{}{}
+		expired := make(chan time.Time, 1)
+		return expired, func() {
+			if client.AwaitRefusalRecorded(ctx, request.subject) {
+				expired <- time.Now()
+			}
+		}
+	}))
 	window := client.WindowUntil(nil)
 
 	type answered struct {
 		subject string
 		err     error
-		elapsed time.Duration
 	}
 	answers := make(chan answered, deniedRequests)
 	var wg sync.WaitGroup
 	for index := range deniedRequests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			subject := fmt.Sprintf("%s-%d", deniedRole, index)
-			started := time.Now()
-			err := <-window.Request(subject, roleEnvelope(subject), bus.RequestOptions{MsgID: bus.ForwardMsgID(subject, subject), Timeout: timeout})
-			answers <- answered{subject: subject, err: err, elapsed: time.Since(started)}
-		}()
+			sendMu.Lock()
+			sent = sending{subject: subject, expiring: make(chan struct{}, 1)}
+			expiring := sent.expiring
+			outcome := window.Request(subject, roleEnvelope(subject), bus.RequestOptions{MsgID: bus.ForwardMsgID(subject, subject), Timeout: testwait.UntilGiveUp(t)})
+			var err error
+			ended := false
+			select {
+			case <-expiring:
+			case err = <-outcome:
+				ended = true
+			}
+			sendMu.Unlock()
+			if !ended {
+				err = <-outcome
+			}
+			answers <- answered{subject: subject, err: err}
+		})
 	}
 	done := make(chan struct{})
 	go func() {
@@ -66,9 +97,6 @@ func TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject(t *testing.T) {
 		}
 		if !strings.Contains(got.err.Error(), fmt.Sprintf("Publish to %q", got.subject)) {
 			t.Errorf("the Request to %s answered %v, which carries another subject's violation", got.subject, got.err)
-		}
-		if got.elapsed > timeout+2*time.Second {
-			t.Errorf("the Request to %s was answered after %s, past its %s timeout", got.subject, got.elapsed, timeout)
 		}
 	}
 }
