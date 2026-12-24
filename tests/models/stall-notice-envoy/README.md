@@ -412,12 +412,11 @@ It fails when pinned Quint is unavailable. Envoy's ordinary Go test target,
 `//packages/envoy/internal/mergestate:mergestate_test`, skips the model's three Go tests by name
 with its `-test.skip` argument (`MODEL_TESTS` in that package's `BUILD.bazel`). The go-tests
 leg invokes the same Bazel-built test executable with each of the manifest's three selectors.
-At `ci` the depth runs as two legs, each a Bazel target in `internal/mergestate` under the
-five-minute limit: `quint` (`:formal_model_stall_notice_envoy_quint`) runs the typecheck, the
-Quint tests, the simulator and TLC with every planted fault, and `go-tests`
-(`:formal_model_stall_notice_envoy_go_tests`) runs these Go tests. The Go tests live in
-`internal/mergestate` because a test in `cmd/dispatch` compiles the whole Dispatch server, which
-took one CI job past five minutes beside the TLC runs.
+At `ci` depth, `:formal_model_stall_notice_envoy_quint` runs four Bazel shards.
+One checks types and runs the Quint tests, one checks properties that do not
+require temporal reasoning, and two share the temporal properties. Each
+property keeps its existing bounds and planted faults.
+`:formal_model_stall_notice_envoy_go_tests` runs the three Go replays.
 
 `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` replays operational namespace traces
 through the production resolver (`mergestate.NewRepositoryResolver`, which Dispatch's reader runs
