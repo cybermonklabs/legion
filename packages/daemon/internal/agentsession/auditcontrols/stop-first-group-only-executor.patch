@@ -1,22 +1,29 @@
 diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -212,6 +212,7 @@
- 	users  int
- 	loaded bool
- 	newest int64
-+	killed bool
+@@ -192,6 +192,8 @@
+ 	mu       sync.Mutex
+ 	sessions map[uuid.UUID]*session
+ 	watching map[callKey]bool // true when this executor removed the watched record
++	killedMu sync.Mutex
++	killed   map[uuid.UUID]bool
+ 	lostErr  error
  }
  
- // New opens the executor's directory, which no other executor may hold, and resumes the calls its
-@@ -750,6 +751,10 @@
+@@ -750,6 +752,16 @@
  	if err := validCall(k.Call); err != nil {
  		return err
  	}
-+	if s.killed {
++	e.killedMu.Lock()
++	if e.killed[k.Session] {
++		e.killedMu.Unlock()
 +		return nil
 +	}
-+	s.killed = true
++	if e.killed == nil {
++		e.killed = make(map[uuid.UUID]bool)
++	}
++	e.killed[k.Session] = true
++	e.killedMu.Unlock()
  	if err := e.observe(s, k.Session, k.Epoch); err != nil {
  		return err
  	}
