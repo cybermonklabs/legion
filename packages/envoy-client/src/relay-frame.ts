@@ -12,6 +12,8 @@ export const RelayHeader = {
   storedAt: "Envoy-Stored-At",
   gap: "Envoy-Gap",
   probe: "Envoy-Probe",
+  firstHandling: "Envoy-First-Handling",
+  firstHandlingReply: "Envoy-First-Handling-Reply",
 } as const;
 
 export interface RelayHeaders {
@@ -34,6 +36,8 @@ export interface RelayFrame {
   readonly gap: boolean;
   readonly data: string;
   readonly reply: string;
+  readonly firstHandlingEpoch?: string | undefined;
+  readonly firstHandlingReply?: string | undefined;
 }
 
 type DecodedRelayFrame = { readonly frame: RelayFrame } | { readonly error: string };
@@ -63,6 +67,8 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   const storedAt = headers.get(RelayHeader.storedAt) ?? "";
   const storedAtMs = rfc3339Millis(storedAt);
   if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
+  const firstHandlingEpoch = headers.get(RelayHeader.firstHandling) || undefined;
+  const firstHandlingReply = headers.get(RelayHeader.firstHandlingReply) || undefined;
   return {
     frame: {
       subject,
@@ -74,6 +80,8 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
       gap: headers.get(RelayHeader.gap) === "true",
       data: typeof message.data === "string" ? message.data : decoder.decode(message.data),
       reply,
+      ...(firstHandlingEpoch === undefined ? {} : { firstHandlingEpoch }),
+      ...(firstHandlingReply === undefined ? {} : { firstHandlingReply }),
     },
   };
 }

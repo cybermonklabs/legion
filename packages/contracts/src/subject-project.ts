@@ -151,6 +151,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `${ENVOY_BROKER_WAKE_PREFIX}>`, read: none },
   { family: "notifications.envoy.resume.>", read: none },
   { family: "notifications.envoy.github_rate.>", read: none },
+  { family: "envoy.private.direct_send.>", read: none },
   {
     family: "notifications.envoy.takeover.>",
     read: (rest) => ({

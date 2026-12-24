@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The comparison excludes only the map's registry directory, never all of tools/. Pure
-// renames name both paths, and unreadable git objects are errors, not regeneration mismatches.
 func TestMapTestGitDiff(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())

@@ -810,13 +810,45 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		var original bus.StoredAck
+		var epoch, streamID string
+		send := request.DirectSend
+		if send != nil && item.Source == "dispatch" && item.Role == "" && !request.ConnectedOnly &&
+			body.IdempotencyKey != "" && hasEntry && sessionIsLive(recipientState) &&
+			target.Delivery == session.DeliveryConsumer && len(target.Capabilities) != 0 &&
+			bus.FirstHandlingEpoch(target.Epoch) && bus.FirstHandlingKey(send.MessageID) && send.Attempt > 0 {
+			enrollCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+			current, found, readErr := d.sessions.StoredByWriter(enrollCtx, targetSession)
+			if readErr == nil && found && current.Epoch == target.Epoch &&
+				current.Delivery == session.DeliveryConsumer && len(current.Capabilities) != 0 {
+				if id, err := d.client.StreamID(enrollCtx); err == nil {
+					epoch, streamID = current.Epoch, id
+				}
+			}
+			cancel()
+		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if epoch != "" {
+				var err error
+				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
+				return original, err
+			}
 			if body.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
 			}
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		if err == nil && !original.Duplicate && original.Sequence != 0 {
+			originCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+			err := d.client.RecordDirectSendOrigin(originCtx,
+				bus.DirectSendAttempt{Session: targetSession, Message: send.MessageID, Attempt: send.Attempt},
+				bus.DirectSendPublication{StreamID: streamID, Sequence: original.Sequence, EventID: item.EventID, Epoch: epoch})
+			cancel()
+			if err != nil {
+				logger.Warn("listener could not record a direct Send's origin", slog.String("session_id", targetSession), slog.String("event_id", item.EventID))
+			}
+		}
 		if err != nil {
 			wake()
 			record.refuseBusUnavailable(w, err)
@@ -1060,6 +1092,16 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
 			return
 		}
+		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")
+			return
+		}
+		if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+lane+" topics; that lane carries the secrets broker's wake or a notice to the session its subject names, and only that lane's writer stores one", "topic")
+			return
+		}
 		if !strings.HasPrefix(request.Topic, bus.NotificationTopicPrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic must begin with "+bus.NotificationTopicPrefix, "topic")
 			return
@@ -1086,16 +1128,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					"cannot publish to "+form+"; the listener alone reports a Legion daemon's message", "topic")
 				return
 			}
-		}
-		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+lane+" topics; that lane is the listener's own, holding the copies it keeps for a role's next holder with the cursors of its drains, or its record of where a deleted session consumer stopped, and the listener alone writes it", "topic")
-			return
-		}
-		if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+lane+" topics; that lane carries the secrets broker's wake or a notice to the session its subject names, and only that lane's writer stores one", "topic")
-			return
 		}
 		message, field, bodyExpectsReply := validateMessageBody(request.MessageBody)
 		if message != "" {
