@@ -121,7 +121,8 @@ func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	var dataType string
 	err := tx.QueryRow(ctx, `select data_type from information_schema.columns
-		where table_schema = current_schema() and table_name = 'schema_version' and column_name = 'version'`).Scan(&dataType)
+		where table_schema = any (current_schemas(true)) and table_name = 'schema_version' and column_name = 'version'
+		order by array_position(current_schemas(true), table_schema::name) limit 1`).Scan(&dataType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -149,11 +150,17 @@ func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, e
 	return recorded, nil
 }
 
+// SchemaVersionExists answers whether a table named schema_version is in a schema of the search
+// path, where an unqualified schema_version resolves. It reads pg_catalog.pg_tables, which each
+// statement reads afresh, so under the migration lock it sees a schema_version that another process
+// committed while this one waited; to_regclass can answer from this backend's catalog cache, which
+// waiting on an advisory lock does not refresh.
 func SchemaVersionExists(ctx context.Context, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }) (bool, error) {
 	var exists bool
-	if err := q.QueryRow(ctx, "select to_regclass('schema_version') is not null").Scan(&exists); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select 1 from pg_catalog.pg_tables
+		where tablename = 'schema_version' and schemaname = any (current_schemas(true)))`).Scan(&exists); err != nil {
 		return false, fmt.Errorf("look for schema_version: %w", err)
 	}
 	return exists, nil
