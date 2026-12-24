@@ -51,18 +51,6 @@ func (r *fleetRig) askTask(issue string, role claim.Role, secret, carried string
 	return recorder.Code, answer
 }
 
-// The daemon's prompt of a phase worker's first task is acknowledged and no turn takes it, the
-// delivery dropped: the claim sits between turns holding the task (dispatch://INFRA-3570, R42 of
-// its spec). Its plugin asks the daemon for the agent's task, and the daemon answers from its
-// record: the text its prompt carried, with that delivery's id. The worker's turn on it, which its
-// plugin starts and says carries that delivery's text, and which names no prompt, takes the task,
-// completes the phase through the
-// daemon's own route, and ends with the task retired, and the daemon sends no second prompt of it,
-// not even at the sweep's finding of the process alive, which sends a task left waiting.
-//
-// Its control (red-run.sh): the asked basis taken out of supervise (turnByAsk and the hold in
-// sendPending), under which the sweep's finding sends the task a second time and the turn's end
-// leaves the task held for a prompt result that never comes.
 func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	t.Parallel()
 	issue, role := fleetIssueB, claim.RolePlanner

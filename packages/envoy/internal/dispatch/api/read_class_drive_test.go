@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -75,7 +75,8 @@ var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',
 
 var askRewriteDraftRead = statementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 
-var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*` + regexp.QuoteMeta(searchWebsearchText) + `\)\s+as\s+full\)`)
+var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*r\.text\)\s+as\s+full,\s*r\.text\s+` +
+	`from\s+\(select\s+` + regexp.QuoteMeta(searchWebsearchText) + `\s+as\s+text\)\s+r\)`)
 
 var readRowDrives = map[string]rowDrive{
 	"GET /api/v1":               {target: "/api/v1", fromMemory: "the route index is built in memory when the table is registered"},
@@ -99,6 +100,8 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v2/projects/$project/controller",
 		statement: projectControllerReadStatement,
 	},
+	"GET /api/v2/projects/{key}/labels": {target: "/api/v2/projects/$project/labels",
+		statement: statementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
 	"GET /api/v2/projects/{key}/delivery": {
 		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
 		statement: projectRowRead,
@@ -180,6 +183,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/map":        {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
+	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
+		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
 	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
 	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+last_seq,\s*created_at\s+from\s+issues\b`)},
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
@@ -234,6 +239,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/agreements":         {target: "/api/v1/me/agreements", statement: statementOf(`\bfrom\s+answer_agreements\s+g\b`)},
 	"GET /api/v1/me/github-account": {target: "/api/v1/me/github-account", status: http.StatusForbidden,
 		fromMemory: "a token names no verified browser principal, so the route refuses it 403 BROWSER_SIGN_IN_REQUIRED having read no account"},
+	"GET /api/v1/me/push": {target: "/api/v1/me/push", status: http.StatusForbidden,
+		fromMemory: "the browser gate refuses both tokens before the handler reads the deployment's public key from memory"},
+	"GET /api/v2/me/push": {target: "/api/v2/me/push", status: http.StatusForbidden,
+		fromMemory: "the browser gate refuses both tokens before the handler reads the deployment's public key from memory"},
 	"GET /api/v1/me/reviews": {target: "/api/v1/me/reviews", statement: statementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v1/projects/{key}/asks/waiting-count": {target: "/api/v1/projects/$project/asks/waiting-count",
 		statement: inboxCountsStatement},
@@ -427,7 +436,7 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 			}
 		}
 	}
-	var rows []string
+	var rows, missing []string
 	drives := map[string]rowDrive{}
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
@@ -442,10 +451,15 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 			drive, ok = getWriteDrives[name]
 		}
 		if !ok {
-			t.Fatalf("%s: a row of its class with no drive in either registry", name)
+			missing = append(missing, name)
+			continue
 		}
 		rows = append(rows, name)
 		drives[name] = drive
+	}
+	if len(missing) != 0 {
+		sort.Strings(missing)
+		t.Fatalf("read rows of this class with no drive in either registry: %v", missing)
 	}
 	var unknown []string
 	for name := range only {

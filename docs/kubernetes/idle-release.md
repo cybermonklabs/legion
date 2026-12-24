@@ -168,7 +168,7 @@ A release moves no issue and ends no phase.
 A wake brings the pod back and resumes, in its own session, each role the wake is for.
 The wakes are these:
 
-- a phase start, task, backward move, notice, merge-forward message, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
+- a phase start, task, backward move, notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
 
 - a CI settlement the daemon records for the head of the issue's pull request, while a phase worker of the pod has its phase open (the Envoy listener's settlement fact: the daemon reads no check run of its own, and its own reads of a pull request run at the moments [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/) names).
   While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
@@ -177,16 +177,18 @@ The wakes are these:
 - a message published to the role topic of a role of the pod, which the Envoy listener reports to the daemon, one sent with `keep: false` included.
   A message that Envoy kept for the role reaches the woken role, for one hour after Envoy kept it: until the `kept_until` its publish answers with.
   If the role is not back inside that hour, Envoy drops the message, and when the publish named a sender session, Envoy sends that session a message that names it, unless it dropped it more than an hour late.
-  A publish through Envoy's API (`POST /v1/messages/publish`) that names no sender session is not kept: Envoy answers it `404`, since nothing could tell its sender if the copy expired, and it still wakes the role.
+  A publish through Envoy's API (`POST /v1/messages/publish`) that names no sender session is not kept:
+  Envoy answers it `404`, since nothing could tell its sender if the copy expired, and it still wakes the role.
   Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch message or comment mention sent as the role moves to a new live holder.
   While a kept message has at least 20 minutes of its hour left and no live session holds the role, the listener's sweep reports it again every five minutes.
   A message that Envoy did not keep, such as one sent with `keep: false`, does not reach the woken role, and its sender must send it again.
   The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session (`publishKeptToRole`, `internal/daemon/kept_role_message.go`), so Envoy keeps none of them for a role with no live holder and each one's outbox row keeps it instead.
   Its informational role messages to a released role (`outbox.roleMessage`, above) are neither published nor sent again, so they wake nothing and no next try reaches the role, except one that a project's pause held for a role that a pause stopped, which it publishes after the resume and sends again until the role's session holds its topic ([Pausing a project](pausing-a-project.md#pausing-a-project)).
-  Its other messages to a role (a notice, a hook prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-queue removal message, a merge-forward message) wake a released role themselves before they publish (`wakeForDelivery`, `internal/daemon/delivery_wake.go`, the first bullet).
+  Its other messages to a role (a notice, a hook prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-queue removal message) wake a released role themselves before they publish (`wakeForDelivery`, `internal/daemon/delivery_wake.go`, the first bullet).
   While the wake pacing holds such a resume for its turn, the claim reads `launching` with no process, and each of these messages waits rather than publishing, because a kept copy's hour runs from its publish and can end before the pod starts.
   It looks again at its turn or five minutes later, whichever comes first, so a park that ends early, through an operator's resume or a restart, delays the message by five minutes at most.
-  A hook prompt, a phase-ended message or a kept prompt to an agent of a task is then published once the resume has launched, while the woken session has not claimed its role yet, so Envoy answers it `404`, and its row tries again on its backoff until the woken session holds the role and takes it; a merge-queue removal message and a merge-forward message wait the same way until the woken session holds the role.
+  A hook prompt, a phase-ended message or a kept prompt to an agent of a task is then published once the resume has launched, while the woken session has not claimed its role yet, so Envoy answers it `404`, and its row tries again until the woken session holds the role and takes it.
+  A merge-queue removal message also waits for the session to hold the role.
 
   - A role-marked send with no sender session can find no live holder and no Legion daemon that takes it.
     Envoy keeps nothing, raises the role's wake, and returns `404 role_not_kept`.
@@ -245,13 +247,13 @@ The wakes are these:
   It stands in for a wait that raises no event of its own, such as polling a deploy run or a Kubernetes Job whose status is not published to Envoy.
   An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`, with one exception: the issue's own architect, while the issue stands in `accepting` and the release left its claim released (`armOwnerBackstop`, `internal/daemon/wake.go`), since no plugin runs in a released pod to ask the daemon for the step it owes.
   Its fire tells it the acceptance and wakes it only where it is silent past `worker_silence_minutes` since the latest of its last step, the start of the acceptance's run and the end of the run's last `owner-step`, and otherwise arms the backstop again for the end of that bound (`ownerBackstopFired`, `internal/workflow/owner_acceptance.go`).
-  Nor does a phase worker that owes its phase nothing: its completion of the phase's entry is recorded while the issue stays in the phase, a merge forward holds it, its merged pull request finished merging, it is behind that entry or still serves an earlier run, by the rule of the daemon's answer of what a claim owes (`record.PhaseOwed`, read by `armBackstops`, `internal/daemon/wake.go`).
+  Nor does a worker that owes its phase nothing: its completion is recorded, its pull request has merged in `merging`, or it serves an earlier entry or run (`record.PhaseOwed`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
   Any work such a worker gets later comes as a task or a message of the daemon's, which wakes the pod once it is sent: admission's owed-entry repair sends the entry's task to a worker behind its entry that holds no task of the issue's run and phase that no turn has confirmed.
   The exception is a task of news alone (`NewsOnly`), the second kind below.
   Two kinds of worker that owe their phase nothing still get the backstop (`getsBackstop`):
 
-  - The first is one that holds a task of the issue's run and phase that no turn has confirmed, of that entry, of an earlier one or of no entry, while it is behind its entry or still serves an earlier run of the issue, unless its completion is recorded, a merge forward holds its role or its merged pull request is finishing its merge (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
+  - The first holds an unconfirmed task for the current run and phase while it serves an earlier entry or run, unless its completion is recorded or its pull request has merged in `merging` (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
     A send can fail before any turn and then waits for the claim to come back.
     A relaunch of a failed or retired worker usually keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
     An untaken delivery of another plan task of the run gives way to a higher entry's start.
@@ -314,7 +316,7 @@ The release's teardown runs to its end, and the wake's start waits for it, becau
 The role then starts once, in the new pod.
 Its task says that its pod was released and that this wake brought it back, and the wake's resume is recorded against that release, or against no release where the teardown gave up on the release's record (above).
 A wake that a project's pause holds is recorded against no release, as every held wake is: the teardown's record moves only the release that wake saw and its times ([Pausing a project](pausing-a-project.md#pausing-a-project)).
-A notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message or merge-forward message for a `released` role of the issue takes no wake while the release runs, whether or not the release stopped that role.
+A notice, hook prompt, phase-ended message, kept prompt to an agent of a task or merge-queue removal message for a `released` role of the issue takes no wake while the release runs, whether or not the release stopped that role.
 It waits in its outbox row, reads the role again every 30 seconds, and wakes the role in the new pod once the teardown has finished.
 Such a message resumes the role inside the daemon, not through a start row, so nothing else keeps that resume out of the pod the teardown deletes.
 A wake of a role that the release did not stop still cancels the release, for example a role message to an architect that an earlier release left `released`.
@@ -375,7 +377,7 @@ While a committed release has not finished, the whole workflow of its issue wait
 
 - every start of a role of the issue waits behind the `issue_release` row: a phase start, an entry start, a wake's start and a cancel's resume;
 
-- every notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message and merge-forward message to a `released` role of the issue waits in its outbox row, and reads the role again every 30 seconds, at debug level;
+- every notice, hook prompt, phase-ended message, kept prompt to an agent of a task and merge-queue removal message to a `released` role of the issue waits in its outbox row and reads the role again every 30 seconds, at debug level;
 
 - the teardown row logs its error at each attempt, in its `outbox row failed` line.
 

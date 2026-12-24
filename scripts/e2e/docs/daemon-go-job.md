@@ -26,6 +26,8 @@ The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`,
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
 It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
+For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
+It refuses the request if that referenced rule is missing.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name.
 It refuses a name absent from all the packages.
@@ -107,7 +109,8 @@ The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 If the Job cannot supply a fixture, it still runs the tests.
 It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
-For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
+For a tested branch, the Job uses the merge base with its fetched `origin/main` for the migration fixture.
+It stages the Dispatch migration files before asking Bazel to build that fixture.
 A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.

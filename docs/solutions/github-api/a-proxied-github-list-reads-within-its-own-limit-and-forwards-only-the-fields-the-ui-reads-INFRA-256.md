@@ -37,6 +37,8 @@ When GitHub has no smaller media type for a list the web app needs:
 - `GET repos/cybermonklabs/legion/actions/runs?per_page=100` returned 1,291,575 bytes, about 12.8 KB a
   run (each run carries its repository, head repository and head commit with message and emails).
 - `packages/envoy/internal/dispatch/githubapi/proxy.go` reads `actions/runs` within
-  `workflowRunsResponseLimit` (16 MiB) and writes `total_count` plus `check_suite_id`, `event` and
-  `name` per run; `TestProxyTrimsAPageOfWorkflowRunsLargerThanTheGeneralLimit` returns 502 with the
-  limit set back to 1 MiB.
+  `trimmedResponseLimit` (16 MiB) and writes `total_count` plus `check_suite_id`, `event` and
+  `path` per run (`path`, not `name`, since INFRA-3663: the CI record the proxy also answers from
+  stores a run's workflow file, not its display name);
+  `TestProxyTrimsAPageOfWorkflowRunsLargerThanTheGeneralLimit` returns 502 with the limit set back
+  to 1 MiB.

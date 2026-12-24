@@ -136,18 +136,6 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 	return failure
 }
 
-// WithoutComments is text with each comment blanked: every byte of it becomes a space but a line
-// break, which stays, so an offset into the answer is the same offset into text, a line is the
-// same line, and a comment between two words still parts them, as it does for Postgres. Comments
-// are found as Postgres reads text with standard_conforming_strings on, the setting a pgx
-// statement and a migration are sent under: a -- comment runs to a newline or a carriage return,
-// a /* */ comment nests, and none starts inside a string, a quoted identifier or a dollar quote,
-// whose tag takes bytes 0x80-0xff as scan.l's ident_start does. A dollar quote's body is read the
-// same way, since a function's or a DO block's body is SQL or PL/pgSQL, whose comments these are;
-// its own strings and dollar quotes stay whole, as PL/pgSQL reads them: a dollar quote inside a
-// body is a string, even one the body EXECUTEs as SQL, so a -- in it is string text and a word in
-// it stays visible. Every other byte is kept. A reader that matches words in a statement reads it
-// through this, so a comment hides no word and a comment's text is none.
 func WithoutComments(text string) string {
 	out := []byte(text)
 	blankComments(text, out, 0, false)
@@ -178,11 +166,6 @@ func blankComments(text string, out []byte, at int, body bool) {
 	}, nil)
 }
 
-// Statements is text split at each semicolon that stands outside a string, a quoted identifier, a
-// dollar quote and a comment, as scan.l reads them with standard_conforming_strings on. It knows
-// no grammar, so the semicolons inside a BEGIN ATOMIC body split it too. Each statement is trimmed,
-// with its comments blanked as WithoutComments blanks them, and one that holds nothing else is
-// left out.
 func Statements(text string) []string {
 	blanked := WithoutComments(text)
 	var statements []string

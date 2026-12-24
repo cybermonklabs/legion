@@ -63,6 +63,7 @@ type Options struct {
 	ControllerRepository    func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills        func() []RepositorySkillFile
 	ControllerLaunched      bool
+	ControllerRegistered    func(ctx context.Context, c supervise.Claim)
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c supervise.Claim) bool
 	Backend                 func(role claim.Role) runtime.Backend
@@ -162,6 +163,7 @@ type server struct {
 	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills          func() []RepositorySkillFile
 	controllerLaunched        bool
+	controllerRegistered      func(ctx context.Context, c supervise.Claim)
 	pluginRelaunchable        bool
 	noPluginInstall           func(c supervise.Claim) bool
 	backend                   func(role claim.Role) runtime.Backend
@@ -257,6 +259,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
+		controllerRegistered:     opts.ControllerRegistered,
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,

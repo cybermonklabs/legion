@@ -160,7 +160,9 @@ go_test(
 )
 
 _AWS_CLI_IMAGE = "//bazel/images:ci_dispatch_aws_cli"
+
 _PGVECTOR_IMAGE = "//bazel/images:ci_dispatch_pgvector"
+
 _POSTGRES_CLIENT_IMAGE = "//bazel/images:ci_dispatch_postgres_client"
 
 # keep

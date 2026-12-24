@@ -41,13 +41,16 @@ After every copy, setup step and tool probe, the final runtime stage asserts tha
 That root-only check scans ELF contents for the pinned browser's `ChromeMain` symbol, including renamed binaries, and rejects browser resources, Chrome-containing ZIP archives and download-cache directories.
 The shell launcher is allowed; matching a filename alone is not the ELF check.
 The scan streams ELF reads over the finite image tree and fails the build on a detected payload or an unexpected read error.
-It inspects the merged root filesystem, not bytes hidden in deleted lower layers; the Dockerfile therefore downloads Chrome in no stage and never installs Debian's `chromium` package.
+It inspects the merged root filesystem, not bytes hidden in deleted lower layers;
+the Dockerfile therefore downloads Chrome in no stage and never installs Debian's `chromium` package.
 The image returns to uid 1000 afterward.
 A failed assertion fails the build, so the workflow publishes no such image.
 Iterate on a branch by dispatching the build there (trigger 2, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
 check the Dockerfile and workflow statically with `hadolint` and the "Check every workflow file with actionlint" step in [`.github/workflows/workflow-files.yaml`](../../.github/workflows/workflow-files.yaml), and run `bun test` for the TypeScript.
-Test the `chromium` launcher without building the image with `packages/daemon/docker/chromium/smoke.sh`: it runs the launcher from source in its own user, mount and PID namespace, with a private `/opt` and `/legion` under `TMPDIR`, and downloads the pinned archive twice.
-It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `flock`, `setsid`, Chrome's shared libraries and a set `TMPDIR`; inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
+Test the `chromium` launcher without building the image with `packages/daemon/docker/chromium/smoke.sh`:
+it runs the launcher from source in its own user, mount and PID namespace, with a private `/opt` and `/legion` under `TMPDIR`, and downloads the pinned archive twice.
+It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `flock`, `setsid`, Chrome's shared libraries and a set `TMPDIR`;
+inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
 A branch's dispatch builds and pushes the `sha-` tag of the branch's head only where no tag exists, and that build's attestation names the branch, so the verify command in [Pin by digest, never by tag](pin-by-digest-never-by-tag.md#pin-by-digest-never-by-tag) refuses it:
 pin a deployment only to a digest a run on `main` built.
 A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
@@ -59,9 +62,12 @@ In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and 
 npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
 A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
 A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
-Pushes and manual dispatches to `main` share `release-production`. The group holds one running and one pending run; a new arrival replaces the pending one, but never the running one.
-The source job checks the exact `refs/heads/main` spelling before any publisher starts. GitHub matches the concurrency group condition without regard to case, so do not dispatch to a case variant of `main`.
-The newer commit covers earlier changes still present in it. Versioned packages compare their release paths with their last tag; image publishers can reuse an already attested digest.
+Pushes and manual dispatches to `main` share `release-production`.
+The group holds one running and one pending run; a new arrival replaces the pending one, but never the running one.
+The source job checks the exact `refs/heads/main` spelling before any publisher starts.
+GitHub matches the concurrency group condition without regard to case, so do not dispatch to a case variant of `main`.
+The newer commit covers earlier changes still present in it.
+Versioned packages compare their release paths with their last tag; image publishers can reuse an already attested digest.
 Neither a staging CI completion nor a merge-queue CI completion can displace a pending release.
 
 The build has no prerequisites outside this repository.

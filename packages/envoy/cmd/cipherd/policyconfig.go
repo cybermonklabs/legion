@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
-// policyConfigCommand and its two words print the broker's policy settings list and a settings
-// file's policy descriptor instead of serving: `broker policy-config settings` and `broker
-// policy-config descriptor --settings-json <file>`.
 const (
 	policyConfigCommand           = "policy-config"
 	policyConfigSettingsCommand   = "settings"
@@ -27,37 +24,14 @@ const (
 	settingsJSONFlag              = "settings-json"
 )
 
-// policyConfigForm is the subcommand as a person writes it, which its usage line and the unknown
-// subcommand's line name.
 const policyConfigForm = policyConfigCommand + " " + policyConfigSettingsCommand + "|" + policyConfigDescriptorCommand + " --" + settingsJSONFlag + " <file>"
 
-// policyConfigUsage is the one line every usage error of the subcommand prints.
 const policyConfigUsage = "broker: usage: broker " + policyConfigCommand + " " + policyConfigSettingsCommand + ", with no argument, or broker " +
 	policyConfigCommand + " " + policyConfigDescriptorCommand + " --" + settingsJSONFlag + " <file>, one JSON object naming each setting " +
 	policyConfigCommand + " " + policyConfigSettingsCommand + " prints and nothing else, each a string, \"\" for a setting left unset"
 
-// policyDescriptorName opens every line the descriptor writes on stderr.
 const policyDescriptorName = policyConfigCommand + " " + policyConfigDescriptorCommand
 
-// runPolicyConfig runs `policy-config settings` or `policy-config descriptor`, the producer of the
-// configuration identity a deployment compares before it rolls out (profiles check --config and
-// --against-config).
-//
-// settings prints the fixed list of settings the broker's policy parse reads in this build
-// (config.PolicySettings), one name a line: the names a settings file must hold.
-//
-// descriptor reads the settings file --settings-json names and nothing else, never the process
-// environment, through the parse the boot runs (config.LoadPolicyInputs, the getenv it is given
-// answering the file's values alone), and prints one RFC 8785 line (descriptorLine): the
-// descriptor's version, its digest, its inputs with each default resolved, and defaulted, the
-// settings the file gives "" that took this binary's defaults, which no digest covers. The file is
-// one JSON object of strings naming every listed setting, "" for one the deployment leaves unset.
-// A usage error is exit 2, and so is a file that is not such an object, a key outside the list and
-// a listed setting the file leaves out, each named by its key and never its value, so a misspelled
-// or credential-bearing setting is refused rather than ignored and a forgotten one takes no default
-// in silence. A value the parser refuses is exit 1, in the parser's words, which quote no
-// credential: the list holds none. It opens no database, network connection or credential and
-// binds nothing.
 func runPolicyConfig(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -76,7 +50,6 @@ func runPolicyConfig(args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
-// runPolicyDescriptor is `policy-config descriptor` (runPolicyConfig).
 func runPolicyDescriptor(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker "+policyDescriptorName, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -112,11 +85,6 @@ func runPolicyDescriptor(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// readSettingsFile reads a settings file: one JSON object of strings whose keys are exactly
-// config.PolicySettings. Each fault is named by its key, never its value, and none quotes the
-// file's bytes, since a settings file may hold a credential pasted where it does not belong: a
-// file that is not one such object (a value of another type among it), each key outside the list,
-// and each listed setting the file does not name.
 func readSettingsFile(path string) (map[string]string, []string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -150,10 +118,6 @@ func readSettingsFile(path string) (map[string]string, []string) {
 	return settings, faults
 }
 
-// descriptorLine is the line `policy-config descriptor` prints for inputs, RFC 8785 throughout
-// (policy.CanonicalJSON): descriptor_version, digest (policy.Configuration.Descriptor, the one
-// function the boot computes it with), inputs, the canonical inputs that digest covers
-// (policy.Configuration.Inputs at policy.DescriptorVersion), and defaulted, which it does not.
 func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 	_, digest, err := inputs.Configuration.Descriptor()
 	if err != nil {
@@ -171,27 +135,14 @@ func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 	}{inputs.Defaulted, policy.DescriptorVersion, digest, members})
 }
 
-// configDescriptor is one descriptor file profiles check's --config or --against-config names, as
-// readDescriptorFile read it and recomputed its digest: its version, its digest and its canonical
-// inputs, each member by name (policy.Configuration.Inputs at its version).
 type configDescriptor struct {
 	version int
 	digest  string
 	inputs  map[string]jsontext.Value
 }
 
-// descriptorMembers are the members of the line policy-config descriptor prints, each of which a
-// descriptor file holds.
 var descriptorMembers = []string{"defaulted", "descriptor_version", "digest", "inputs"}
 
-// readDescriptorFile reads a descriptor file, the line policy-config descriptor printed, and
-// holds it to what that command prints: one JSON object of the four members, a descriptor_version
-// this binary reads (a version member, policy.VersionMember, from 1 through
-// policy.DescriptorVersion; a newer one is refused, naming the image to run the check with),
-// inputs that are that version's canonical inputs (policy.Configuration.Inputs), each member
-// present with its type and none a later version added, and a digest that is the one its
-// descriptor_version and inputs give (policy.Configuration.DescriptorOf). defaulted is read for its
-// type and compared by nothing.
 func readDescriptorFile(path string) (configDescriptor, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -249,10 +200,6 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	return d, nil
 }
 
-// configurationChanges is how old and now differ, in order: "descriptor_version <old> → <new>"
-// where the two versions differ, then each member of either's inputs whose value differs, in member
-// order, as "<member> <old> → <new>", each value as its canonical JSON and a member one version
-// does not hold as absent.
 func configurationChanges(old, now configDescriptor) []string {
 	was, is := old.inputs, now.inputs
 	var changes []string
@@ -272,8 +219,6 @@ func configurationChanges(old, now configDescriptor) []string {
 	return changes
 }
 
-// inputValue is a member's canonical JSON as a configuration change writes it, or absent where
-// the descriptor's version does not hold the member.
 func inputValue(value jsontext.Value, held bool) string {
 	if !held {
 		return "absent"

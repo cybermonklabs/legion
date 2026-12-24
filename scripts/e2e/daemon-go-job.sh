@@ -268,7 +268,7 @@ python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.
   cd "$query_root"
   "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
-    --noproto:flatten_selects --proto:output_rule_attrs=env,args,services > "$work/rules.jsonl"
+    --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
 ) || {
   jq -r '.[] | .packages | to_entries[] | "Go package \(.value.spec): //\(.key):*"' "$work/resolved.json" >&2
   refuse 'cannot read evaluated Bazel test and PostgreSQL targets'

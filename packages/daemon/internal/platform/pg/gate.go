@@ -8,32 +8,22 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Gate is a pool's leader gate: the project whose leader epoch each write of the pool holds, and
-// the function the pool calls once when a write finds that another boot of the project took a
-// newer epoch. The zero Gate is no gate: such a pool takes no epoch and sends no gate statement.
 type Gate struct {
 	Project string
 	Deposed func(*DeposedError)
 }
 
-// WithGate gives the pool the leader gate of gate.Project. A gated pool refuses each write
-// transaction before its take (TakeEpoch) with ErrNoEpoch, and each write's opening batch takes
-// the gate's shared lock and reads the project's epoch.
 func WithGate(gate Gate) Option {
 	return func(o *options) { o.gate = gate }
 }
 
-// GateProject names the project whose leader epoch each write holds, or "" on an ungated pool.
 func (p *Pool) GateProject() string { return p.gate.Project }
 
-// Epoch is the leader epoch a take gave its project, and the epoch before it, 0 for the first.
 type Epoch struct {
 	Project         string
 	Epoch, Previous int64
 }
 
-// DeposedError is a write that read another epoch than its pool's: another boot of the project
-// took a newer one. StoredBoot is the stored row's boot, 0 where it has none.
 type DeposedError struct {
 	Project                        string
 	Epoch, StoredEpoch, StoredBoot int64
@@ -43,19 +33,12 @@ func (e *DeposedError) Error() string {
 	return fmt.Sprintf("%v: project %s, this pool's epoch %d, the stored epoch %d", ErrDeposed, e.Project, e.Epoch, e.StoredEpoch)
 }
 
-// Is makes a DeposedError ErrDeposed to errors.Is.
 func (e *DeposedError) Is(target error) bool { return target == ErrDeposed }
 
 var (
-	// ErrDeposed is a write of a pool whose project another boot took a newer leader epoch of.
-	ErrDeposed = errors.New("platform/pg: another boot of this project took a newer leader epoch")
-	// ErrNoEpoch is a write of a gated pool before its take (TakeEpoch).
-	ErrNoEpoch = errors.New("platform/pg: this pool has taken no leader epoch, so it sends no write")
-	// ErrIsolation is a write transaction asked for at another level than READ COMMITTED.
-	ErrIsolation = errors.New("platform/pg: a write transaction runs at read committed")
-	// ErrOptionsText is a transaction on the daemon's database whose options carry SQL text of their
-	// own, which pgx would send as given: a BeginQuery or a CommitQuery, or an IsoLevel, AccessMode or
-	// DeferrableMode that is not one of pgx's constants (refuseOptionsText).
+	ErrDeposed     = errors.New("platform/pg: another boot of this project took a newer leader epoch")
+	ErrNoEpoch     = errors.New("platform/pg: this pool has taken no leader epoch, so it sends no write")
+	ErrIsolation   = errors.New("platform/pg: a write transaction runs at read committed")
 	ErrOptionsText = errors.New("platform/pg: a transaction on the daemon's database names only pgx's isolation, access and deferrable constants, and no BEGIN or COMMIT text")
 )
 
@@ -115,11 +98,6 @@ func (p *Pool) depose(e *DeposedError) *DeposedError {
 	return e
 }
 
-// TakeEpoch takes the next leader epoch of the pool's project in one transaction of class boot,
-// which writes without the gate: it takes the gate's key exclusively, so it waits for each open
-// write of the project (each holds the key shared to its end), and a write that asks for the key
-// after it waits behind it. It then writes the next epoch, and once it commits the pool's writes
-// hold that epoch. The caller bounds the wait with ctx.
 func (p *Pool) TakeEpoch(ctx context.Context) (Epoch, error) {
 	project := p.gate.Project
 	if project == "" {

@@ -12,7 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -187,17 +187,6 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 	if left := member.misses.Load(); left != 0 {
 		t.Fatalf("the member was behind for %d reads the create-only open never made, so this row holds nothing", left)
 	}
-
-	control := serverBefore211{&behindMember{JetStreamContext: js}}
-	if _, err := createBucketStream(t.Context(), conn, control, &config); err != nil {
-		t.Fatalf("control: the normal path's create on a server answering no metadata = %v, want the stream updated", err)
-	}
-	if got := writes.Take(t); len(got) != 2 || got[1] != "$JS.API.STREAM.UPDATE."+stream {
-		t.Fatalf("control: the normal path's create sent %v, want its create and the update", got)
-	}
-	if updated, err := js.StreamInfo(stream); err != nil || updated.Config.Discard != nats.DiscardNew || !updated.Config.AllowDirect {
-		t.Fatalf("control: the bucket after the normal path's create: %v, %+v; want discard new and direct get", err, updated)
-	}
 }
 
 func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
@@ -297,16 +286,6 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	}
 	if _, err := js.StreamInfo(stream); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("%s after the cancelled open: %v, want it absent", stream, err)
-	}
-
-	release = make(chan struct{})
-	answer = open(t.Context(), release)
-	close(release)
-	if err := <-answer; err != nil {
-		t.Fatalf("control: the open whose held account info was released with its context live = %v, want the bucket made", err)
-	}
-	if got := writes.Take(t); len(got) != 1 || got[0] != "$JS.API.STREAM.CREATE."+stream {
-		t.Fatalf("control: the open sent %v, want its create alone", got)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The global engine key must serialize engine work across database connections.
 func TestTheGlobalKeyTakesTheEngineLock(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null)`)
@@ -56,8 +56,6 @@ func TestTheGlobalKeyTakesTheEngineLock(t *testing.T) {
 	}
 }
 
-// A Submit inside a task's body joins the body's transaction: it runs at once, with no queue,
-// commits in the same transaction, and rolls back with it.
 func TestASubmitInATaskBodyJoinsIt(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null, xid text not null)`)
@@ -109,7 +107,7 @@ func TestASubmitInATaskBodyJoinsIt(t *testing.T) {
 }
 
 // A hook a task registers to run before the next task runs before the next task on the task's key
-// starts.
+// starts: when it runs, the engine has started only the first task.
 func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -123,10 +121,11 @@ func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 		order = append(order, what)
 	}
 	first := make(chan error, 1)
+	var startedAtHook uint64
 	go func() {
 		_, err := e.Submit(context.Background(), engine.Task{Name: "first", Keys: []engine.Key{key}, Root: engine.RootOf(key),
 			Open: engine.Write(st.PG(), func(ctx context.Context, _ pg.Tx, _ engine.Turn) (engine.Outcome, error) {
-				engine.OnCommitBeforeNext(ctx, func() { time.Sleep(50 * time.Millisecond); record("before next") })
+				engine.OnCommitBeforeNext(ctx, func() { startedAtHook = e.Series().Tasks; record("before next") })
 				testwait.Eventually(t, "the second task waits behind the first", func() bool { return e.Series().QueuedTasks == 2 })
 				return engine.Outcome{}, nil
 			})})
@@ -144,13 +143,14 @@ func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 	if err := testwait.Receive(t, "the first task's Submit", first); err != nil {
 		t.Fatalf("the first task: %v", err)
 	}
+	if startedAtHook != 1 {
+		t.Fatalf("the hook ran when the engine had started %d tasks, want 1: the second task started before it", startedAtHook)
+	}
 	if !slices.Equal(order, []string{"before next", "second"}) {
 		t.Fatalf("order %v, want the hook before the second task", order)
 	}
 }
 
-// A commit hook registered after the task's release runs once the task's key is free: a Submit on
-// that key from the hook runs, neither refused as a wait on itself nor stuck behind its task.
 func TestALaterCommitHookCanSubmitOnTheKeyItsTaskHeld(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null)`)
@@ -176,7 +176,6 @@ func TestALaterCommitHookCanSubmitOnTheKeyItsTaskHeld(t *testing.T) {
 	}
 }
 
-// layerPool is a layer pool over its own pgx pool of dsn.
 func layerPool(t *testing.T, dsn string) *pg.Pool {
 	t.Helper()
 	raw, err := pgxpool.New(context.Background(), dsn)
@@ -187,8 +186,6 @@ func layerPool(t *testing.T, dsn string) *pg.Pool {
 	return pg.Wrap(raw)
 }
 
-// faultRig is a clone with a table fault_marker (v text), the layer pool direct over it, and the
-// layer pool faulted over a proxy whose fault breaks a COMMIT of a transaction that wrote to it.
 func faultRig(t *testing.T) (direct, faulted *pg.Pool, fault *testdb.CommitFault) {
 	t.Helper()
 	dsn := testpg.Clone(t, "legion_engine_test")
@@ -203,8 +200,6 @@ func faultRig(t *testing.T) (direct, faulted *pg.Pool, fault *testdb.CommitFault
 	return direct, faulted, fault
 }
 
-// A task whose commit outcome the store cannot say hands its key on as its Open returns: the next
-// task on the key runs while the first task's commit hooks still wait for the store's answer.
 func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
 	t.Parallel()
 	direct, faulted, fault := faultRig(t)
@@ -241,10 +236,6 @@ func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
 	}
 }
 
-// A fact task whose commit reply is lost is settled by its transaction's id, which the opening
-// batch read: one the store says committed returns its turn with its mark kept, so its next
-// delivery is a repeat; one the store says never committed returns the commit's error with no mark,
-// so its next delivery applies.
 func TestALostCommitReplyIsSettledByTheTransactionsID(t *testing.T) {
 	t.Parallel()
 	direct, faulted, fault := faultRig(t)
@@ -290,8 +281,6 @@ func TestALostCommitReplyIsSettledByTheTransactionsID(t *testing.T) {
 	}
 }
 
-// A task whose route names a key it does not hold runs again on that key; a route that keeps
-// moving gives up after MaxReroutes runs again.
 func TestATaskWhoseRouteMovedRunsOnItsNewKeys(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table written (v text not null)`)
@@ -326,9 +315,6 @@ func TestATaskWhoseRouteMovedRunsOnItsNewKeys(t *testing.T) {
 	}
 }
 
-// Under Alone the task's Body runs its opening statements itself, in the transaction the layer
-// opened: its key's lock is held there and its fact is marked. A transaction the layer did not
-// open is refused before the Body sends anything.
 func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -377,7 +363,10 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 
 // The engine exports the peak of tree commits in flight: two tasks of distinct roots that wait for
 // each other after their handlers read 2; two tasks of one root read 1; two tasks of distinct roots
-// whose handlers take one shared lock read 1, because the lock holds until the first commits.
+// whose handlers take one shared lock read 1, because the lock holds until the first commits. The
+// first to take the lock holds it until the other's handler waits on it; the other's handler, which
+// takes it once the first commits, ends once the engine counts the first's commit ended, which is
+// after the database released the lock.
 func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -397,6 +386,7 @@ func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 			e := newEngine(t, engine.Config{Pool: st.PG()})
 			var barrier sync.WaitGroup
 			barrier.Add(2)
+			var tookFirst atomic.Bool
 			var wg sync.WaitGroup
 			for i, root := range row.roots {
 				wg.Add(1)
@@ -408,9 +398,19 @@ func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 							return st.PG().Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 								err := engine.Body(ctx, tx, func(ctx context.Context, _ engine.Turn) (engine.Outcome, error) {
 									if row.shared {
-										_, err := tx.Exec(ctx, pg.Write(`select pg_advisory_xact_lock(7)`))
-										time.Sleep(50 * time.Millisecond)
-										return engine.Outcome{}, err
+										if _, err := tx.Exec(ctx, pg.Write(`select pg_advisory_xact_lock(7)`)); err != nil {
+											return engine.Outcome{}, err
+										}
+										if tookFirst.CompareAndSwap(false, true) {
+											testwait.Eventually(t, "the other task's handler waits on the shared lock", func() bool {
+												return count(t, st, `select count(*) from pg_stat_activity
+													where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`) == 1
+											})
+										} else {
+											testwait.Eventually(t, "the engine counts the first task's commit ended", func() bool {
+												return e.Series().TreeCommitsInFlight == 0
+											})
+										}
 									}
 									return engine.Outcome{}, nil
 								})

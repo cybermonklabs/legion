@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
@@ -134,46 +133,15 @@ func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	}
 }
 
-func TestAMergeStateReadIsAskedOnCommit(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Reviewing)
-	r.carry("read", nil, workflow.Effect{Kind: workflow.EffectReadMergeState, Read: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}})
-	select {
-	case got := <-r.reads:
-		if got != (engine.PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
-			t.Fatalf("the merge state read was of %+v, want sjawhar/legion#42", got)
-		}
-	default:
-		t.Fatal("no merge state read was asked after the apply committed")
-	}
-}
-
 func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing)
 	read := workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 2, Position: 4, Entry: 1}}
 	r.carry("read-1", nil, read)
 	r.carry("read-2", nil, read)
-	want := []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 2, ReadAttestations: true, AttestationPosition: 4, AttestationEntry: 1}}
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the issue's branch rows = %+v, want the one read %+v", got, want)
-	}
-}
-
-func TestAJoinQueuesTheJoinAndKeepsItsStart(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing)
-	r.carry("join", func(s *workflow.State) {
-		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	},
-		workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2,
-			Phase: workflow.Implementing, From: workflow.Testing, Reason: "input b failed"}})
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 1}}) {
-		t.Errorf("the issue's branch rows = %+v, want the join of attempt 1", got)
-	}
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and start_reason = 'input b failed'
-		and step_wait_from = 'testing' and start_moved_back`, issueKey); n != 1 {
-		t.Errorf("tasks keeping the join's start = %d, want 1", n)
+	want := []record.TaskAttestationRead{{Generation: 7, Task: "default", Attempt: 2, AttestationPosition: 4, AttestationEntry: 1}}
+	if got := payloads[record.TaskAttestationRead](r, record.OutboxKindTaskAttestationRead); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the issue's ancestry read rows = %+v, want the one read %+v", got, want)
 	}
 }
 
@@ -297,7 +265,6 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	reviewed := workflow.Row{Task: "default", Place: 4, Role: "reviewer", Claim: "legion-legion-legion-208-reviewer", Commit: "h4", Summary: "approved",
 		Record: "rec-review", Version: 1, Report: `{"head":"h4"}`, Session: "ses-reviewer", Completed: ms(epoch),
 		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it", Person: true, Refused: "stale",
-			Deferred: workflow.DeferredStuck{Repo: "sjawhar/legion", Number: 42, Head: "h4", Record: "rec-review", Version: 1},
 			ToldHead: "h3", ToldState: workflow.MergeStateBlocked, Told: []workflow.StuckTold{{State: workflow.MergeStateBlocked, Hold: "review_request"}}},
 		ReviewedHead: "h4", Reviews: []workflow.ReviewRead{{Claim: "legion-legion-legion-208-reviewer", Head: "h4", Entry: 1}}}
 	evidence := workflow.Attestation{Task: "default", Attester: "default", Position: 4, Entry: 1, SourceHead: "h1", ReadHead: "h4", Verdict: "pass", Report: "rec-review"}
@@ -429,7 +396,6 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 		Mergeability: workflow.MergeabilityMergeable, HeadChecks: workflow.HeadChecksRunning, ReviewsRequested: &requested,
 		NullMergeableReads: 2, NullMergeableSince: read, StateReadAt: read, EvidenceReadAt: read.Add(time.Minute), ConflictingHead: "h3",
 		ConflictRead:   &record.ConflictRead{Head: "h3", Base: "b1", At: read},
-		MergeForward:   &record.MergeForward{Head: "h3", Base: "b1", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: read},
 		Pushes:         []record.ClassifiedPush{{Before: "h3", SHA: "h4"}},
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -440,8 +406,7 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	pr := s.PullRequest
 	want := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h4", Repo: "sjawhar/legion", Number: 42, Task: "default",
 		Branch: claim.IssueBranch(issueKey), WorkingCopy: "\"$LEGION_WORKSPACE\"",
-		MergeForward: workflow.MergeForward{Head: "h3", Base: "b1", Role: "implementer", Phase: workflow.Reviewing},
-		Pushes:       []workflow.Push{{Before: "h3", SHA: "h4"}}, MergeState: workflow.MergeStateBlocked, Mergeability: workflow.MergeabilityMergeable,
+		Pushes: []workflow.Push{{Before: "h3", SHA: "h4"}}, MergeState: workflow.MergeStateBlocked, Mergeability: workflow.MergeabilityMergeable,
 		HeadChecks: workflow.HeadChecksRunning, Checks: pr.Checks, ReviewRequests: 1, ReviewRequestsRead: true, NullMergeableReads: 2,
 		NullMergeableSince: ms(read), StateReadAt: ms(read), EvidenceReadAt: ms(read.Add(time.Minute)), ConflictRead: "h3", ConflictingHead: "h3",
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}}

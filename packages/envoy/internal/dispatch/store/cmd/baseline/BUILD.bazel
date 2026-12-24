@@ -54,6 +54,7 @@ go_test(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
     # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
@@ -101,6 +102,7 @@ go_test_part(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
     data = [":baseline_history"],
     deadline = 240,
     env = {
