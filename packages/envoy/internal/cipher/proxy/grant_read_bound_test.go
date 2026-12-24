@@ -631,16 +631,17 @@ func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
 }
 
 func TestACarriedCallCutsForATimelyReplyToAnOlderAsk(t *testing.T) {
-	t.Run("timely held reply", func(t *testing.T) { carriedCallWithOlderAsk(t, true) })
-	t.Run("no reply at the original ask deadline", func(t *testing.T) { carriedCallWithOlderAsk(t, false) })
+	t.Run("timely held reply", func(t *testing.T) { carriedCallWithOlderAsk(t, 2900*time.Millisecond) })
+	t.Run("no reply at the original ask deadline", func(t *testing.T) { carriedCallWithOlderAsk(t, 0) })
+	t.Run("a late held reply is saved for the next check", func(t *testing.T) { carriedCallWithOlderAsk(t, 4*time.Second) })
 }
 
-func carriedCallWithOlderAsk(t *testing.T, timely bool) {
+func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
 	t.Helper()
 	refresh := time.Now()
 	start := refresh.Add(54*time.Second + 300*time.Millisecond)
 	wake := refresh.Add(56*time.Second + 490*time.Millisecond)
-	reply := refresh.Add(57*time.Second + 200*time.Millisecond)
+	reply := start.Add(replyAfter)
 	askDeadline := start.Add(3 * time.Second)
 	nextWake := wake.Add(watchInterval - hold.DecisionBudget)
 	clk := clocktest.New(refresh.Add(15*time.Second - time.Millisecond))
@@ -655,7 +656,7 @@ func carriedCallWithOlderAsk(t *testing.T, timely bool) {
 			close(asked)
 			select {
 			case <-release:
-				if !timely {
+				if replyAfter == 0 {
 					return nil, context.DeadlineExceeded
 				}
 			case <-r.Context().Done():
@@ -666,7 +667,8 @@ func carriedCallWithOlderAsk(t *testing.T, timely bool) {
 	})}
 	client := projectaccess.New(dispatch.URL, dispatch.Account, httpClient)
 	client.UseClock(clk.Now)
-	client.Keep(storetest.Open(t), slog.New(slog.DiscardHandler), nil)
+	st := storetest.Open(t)
+	client.Keep(st, slog.New(slog.DiscardHandler), nil)
 	gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk})
 	if got := gate.Decide(t.Context(), holdPerson); got.Kind != hold.Served {
 		t.Fatalf("the last saved answer before the watch: %+v, want served", got)
@@ -700,7 +702,7 @@ func carriedCallWithOlderAsk(t *testing.T, timely bool) {
 		return deadlinesAt(armed, askDeadline) >= 2 || deadlinesAt(armed, nextWake) >= 2
 	})
 	fellBack := deadlinesAt(timers, nextWake) >= 2
-	if !timely {
+	if replyAfter == 0 || reply.After(askDeadline) {
 		if fellBack {
 			t.Fatal("the watch fell back before the original ask deadline")
 		}
@@ -710,6 +712,31 @@ func carriedCallWithOlderAsk(t *testing.T, timely bool) {
 			t.Fatalf("the unanswered flight gave %+v after %d asks, want the saved not-held answer and one fresh ask", got, asks.Load())
 		}
 		t.Logf("the unanswered flight stopped delaying the watch at R+%s", clk.Now().Sub(refresh))
+		if replyAfter == 0 {
+			return
+		}
+		select {
+		case got := <-cuts:
+			t.Fatalf("the watch cut on an unanswered question: %+v", got)
+		default:
+		}
+		clk.Set(reply)
+		dispatch.SetHeld(holdPerson, true)
+		answer()
+		testwait.Until(t, "the late held reply to be saved", func() (struct{}, bool) {
+			kept, found, err := st.PersonStanding(t.Context(), holdPerson)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return struct{}{}, found && kept.Held
+		})
+		clk.Set(nextWake)
+		got := testwait.Receive(t, "the next watch to cut on the saved late reply", (<-chan decision)(cuts))
+		if got.code != hold.CodeHeld || !got.at.Equal(nextWake) || asks.Load() != 2 {
+			t.Fatalf("the next watch cut with %s at R+%s after %d asks; want %s at R+%s with only the warm ask and the original question",
+				got.code, got.at.Sub(refresh), asks.Load(), hold.CodeHeld, nextWake.Sub(refresh))
+		}
+		t.Logf("saved the held reply at ask+%s; the next watch cut with %s after %d asks (warm and original)", replyAfter, got.code, asks.Load())
 		return
 	}
 	if fellBack {
