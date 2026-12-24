@@ -33,7 +33,7 @@ type refusedStartRig struct {
 	owed     core.EffectID
 	task     string
 	boundary func(ctx context.Context) error
-	stopped chan error
+	stopped  chan error
 }
 
 func newRefusedStartRig(t *testing.T) *refusedStartRig {
@@ -189,10 +189,10 @@ func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.Effec
 func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
+		name     string
 		boundary func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error
-		restart bool
-		refused bool
+		restart  bool
+		refused  bool
 	}{
 		{name: "the task is stopped before the launch gate reads it", refused: true, restart: true,
 			boundary: func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error {
