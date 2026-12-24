@@ -36,5 +36,9 @@ func Read(run func(stdin io.Reader, args ...string) ([]byte, error), names, ids 
 		}
 		texts[i], out = rest[:size:size], rest[size+1:]
 	}
+	if len(out) != 0 {
+		last := len(ids) - 1
+		return nil, fmt.Errorf("%s: git cat-file --batch answered %d bytes after the blob %s, the last asked for", names[last], len(out), ids[last])
+	}
 	return texts, nil
 }

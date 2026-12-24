@@ -52,4 +52,18 @@ check "every file of the directory is written" \
 check "a written file holds the commit's text" "$(is "$(cat "$out/files/dir/sub/7.txt" 2>/dev/null)" 'file 7')"
 check "the run fetches the missing blobs in one fetch" "$(is "$(($(packs) - packs_before))" 1)"
 
+git_fixture -C "$source_repo" checkout -q -b replacement
+printf 'replaced 7\n' >"$source_repo/dir/sub/7.txt"
+git_fixture -C "$source_repo" commit -q -am replacement
+replacement=$(git_fixture -C "$source_repo" rev-parse HEAD)
+git_fixture -C "$clone" fetch -q origin replacement
+git_fixture -C "$clone" replace "$commit" "$replacement"
+replaced_out=$work/replaced-out
+status=0
+output=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$change_base" "$clone" "$commit" "$replaced_out" dir/ 2>&1) ||
+  status=$?
+check "a run beside a replacement of the commit exits 0 (exit $status: $output)" "$(is "$status" 0)"
+check "a run beside a replacement of the commit writes the commit's text, not the replacement's" \
+  "$(is "$(cat "$replaced_out/files/dir/sub/7.txt" 2>/dev/null)" 'file 7')"
+
 summary "change-base.sh's fetch of a directory's files"

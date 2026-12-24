@@ -173,8 +173,7 @@ const (
 	// (readCarried). A head it reads from GitHub costs at least two requests, RequestPace apart
 	// (readWhole, and a stopped head's named-pull read), so a pass that reads ends on its
 	// five-minute bound, at some 200 such heads, before it reaches 500, and leaves the heads it did
-	// not reach for the passes after it; 500 bounds the rows each of those statements reads, and the
-	// bucket reads of a pass whose heads its records carry.
+	// not reach for the passes after it; 500 bounds the rows each of those statements reads.
 	UnreadPerPass = 500
 )
 
