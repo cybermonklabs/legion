@@ -36,8 +36,7 @@ permissions:
 jobs:
   # Says whether the run is on main, for the login, the push and attest, which cannot test that in
   # an `if:`: GitHub compares `github.ref` with a string ignoring case, so a branch named `Main`
-  # would push. .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says
-  # more. It checks nothing out; Actions write is only for cancelling old PR runs.
+  # would push. It checks nothing out; Actions write is only for cancelling old PR runs.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -119,7 +118,6 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
           cleanup: false
           # provenance-add-gha=false keeps $GITHUB_EVENT_PATH's JSON out of any provenance
           # predicate. image= is the copy of moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).

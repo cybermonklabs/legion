@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -50,8 +51,20 @@ const (
 
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
+const inboxFallbackBase = "/tmp"
+
+func inboxBase(base string) string {
+	if base == "" {
+		base = os.TempDir()
+	}
+	if len(base)+len("/"+InboxLongestPath) < len(syscall.RawSockaddrUnix{}.Path) {
+		return base
+	}
+	return inboxFallbackBase
+}
+
 func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp(tempDir, inboxDirPrefix)
+	dir, err := os.MkdirTemp(inboxBase(tempDir), inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}

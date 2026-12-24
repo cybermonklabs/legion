@@ -20,13 +20,13 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -561,21 +561,6 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 	require.True(t, strings.HasPrefix(err.Error(), "natscallout: connect to the hub's 1 BROKER_NATS_URLS entry: "), "the error does not name one hub in the singular: %v", err)
 }
 
-// Every user the service admits expires at most 900 seconds after its decision began, whatever
-// credential its connection presented, read off the wire from the answer the service signed
-// (authWire). One connection of each kind of entry BROKER_NATS_SERVICES takes presents a platform
-// token of 3,660 seconds, the longest life the service admits a service's token with. Each of
-// those users expires 900 seconds after its decision began. A credential that expires sooner keeps
-// its own expiry: a session's token of 7 minutes, a session's not-held deadline 5 minutes ahead, a
-// daemon's token of 12 minutes. A person's session and a job's session present tokens that live
-// an hour, as a longer BROKER_ACCESS_TOKEN_SECONDS mints them, and their users expire ten minutes
-// after the decision (sessionLife), as the operator's does (operatorLife).
-//
-// The decision's clock (Deps.Now) reads one set moment through each decision and moves on ten
-// minutes as the decision returns, which stands for an answer sent late. A cap counted from the
-// answer, not from before the decision, would let each long credential's user live those ten
-// minutes longer, past the limit. The negative control removes the cap from admit: the service
-// tokens of 3,660 seconds are then admitted for their whole life, and their rows fail.
 func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	t.Parallel()
 	const limit = 900 * time.Second

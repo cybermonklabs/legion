@@ -20,6 +20,7 @@ type MaintenancePass struct {
 	Started      time.Time `json:"started"`
 	HeldSeconds  float64   `json:"held_seconds"`
 	TotalSeconds float64   `json:"total_seconds"`
+	DroppedStore bool      `json:"dropped_store,omitempty"`
 	Error        string    `json:"error,omitempty"`
 }
 

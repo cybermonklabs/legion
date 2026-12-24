@@ -23,8 +23,8 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 131 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1071 to run all eight processes without shrinking their pools.
+// A server needs 8 x 137 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1119 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -53,17 +53,19 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
 // package's own pool and the harness's reads. Among those reads, each storetest test binary, a
-// copy of itself that a test starts included, holds one connection for its whole run: its
+// copy of itself that a test starts included, holds two connections for its whole run: its
 // template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn). Nothing measures these at run time: PoolBudget reserves them by this constant, and
-// the test connection budget (testdb.TakeSlots) counts them only as each binary's one harness slot.
-// A lane whose Postgres log shows a 53300 refusal that no guard refused first needs more.
+// templateConn), and its owner connection, on which it holds its run's lock (storetest's
+// claimRun); and one more, its sweep connection, until its sweep of the databases that ended runs
+// left ends (storetest's startSweep). Nothing measures these at run time: PoolBudget reserves them
+// by this constant, and the test connection budget (testdb.TakeSlots) counts them only as each
+// binary's one harness slot. A lane whose Postgres log shows a 53300 refusal that no guard refused
+// first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
-// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows this
-// many connections beyond its superuser reserve, so PoolBudget gives each process one fewer
-// connection than store.ConnectionsPerTestProcess.
+// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
+// FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve

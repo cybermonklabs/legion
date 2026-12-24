@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +12,8 @@ import (
 )
 
 const tickPeriod = 5 * time.Minute
+
+const workerEventIDsKept = 7 * 24 * time.Hour
 
 func (w *workflowRuntime) tickWorkerLane(ctx context.Context) {
 	ticks := w.workerTicks
@@ -27,6 +30,9 @@ func (w *workflowRuntime) tickWorkerLane(ctx context.Context) {
 			if err := w.queueWorkerTick(ctx); err != nil {
 				w.log.Warn("queue the worker lane's tick failed", "project", w.dispatchProject, "error", err)
 			}
+			if w.owedWorkerEvents != nil {
+				w.owedWorkerEvents(ctx)
+			}
 		}
 	}
 }
@@ -36,6 +42,9 @@ func (w *workflowRuntime) queueWorkerTick(ctx context.Context) error {
 		return nil
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from worker_event_ids where written_at < now() - make_interval(secs => $1)`, workerEventIDsKept.Seconds()); err != nil {
+			return fmt.Errorf("forget the ids of worker events queued more than %s ago: %w", workerEventIDsKept, err)
+		}
 		seq, err := w.records.PublishedStateSeq(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
