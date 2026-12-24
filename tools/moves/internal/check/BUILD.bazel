@@ -25,7 +25,9 @@ go_test(
         "head_test.go",
         "replacements_test.go",
     ],
+    data = ["//tools/moves/internal/splittest:programs"],  # keep
     deadline = 900,  # keep
+    env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
     tags = [
         "no-sandbox",
         "requires-network",

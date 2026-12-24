@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
@@ -35,9 +35,11 @@ go_library(
         "curvetrend.go",
         "dashboard.go",
         "delivery.go",
+        "durable_probe.go",
         "editors.go",
         "events.go",
         "guard.go",
+        "hold_check.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -222,8 +224,10 @@ go_test(
     size = "small",
     srcs = [
         "cloudsqlcpu_test.go",
+        "durable_probe_test.go",
         "events_test.go",
         "guard_test.go",
+        "hold_check_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -240,6 +244,10 @@ go_test(
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
+    args = [
+        "-test.skip",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
         "open-docs-2026-11-30.json",  # keep
@@ -267,11 +275,25 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+    ],
+    env = {"LOADTEST_PG_TESTS": "required"},
+    services = ["postgres_commit_ts"],
 )
 
 # keep
@@ -478,6 +500,7 @@ tool_harness_test(
         ["cluster/**"],
         exclude = ["cluster/*.test.sh"],
     ) + [
+        "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",

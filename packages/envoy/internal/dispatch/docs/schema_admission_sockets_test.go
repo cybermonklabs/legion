@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -183,6 +184,42 @@ func admission(t *testing.T, serverURL, artifactID string, query url.Values, tok
 	authenticated = tokenWritable(t, connection, artifactID, token)
 	_ = connection.Close()
 	return socket, authenticated
+}
+
+// A close of a room waits for a socket that has joined no instance only once that socket is past
+// the room's recovery (joining): until then it holds no room and joins none, so a close that
+// waited for it would wait out its whole bound for a socket that cannot reach the instance, and a
+// failed room's recovery and its pages' reconnections would wait with it.
+func TestACloseWaitsForAnUnjoinedSocketOnlyOnceItIsPastTheRoomsRecovery(t *testing.T) {
+	t.Parallel()
+	instance := &roomInstance{}
+	admissions := &schemaAdmissions{}
+	admitted := func(room string, joining bool, joined *roomInstance) *schemaAdmission {
+		admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, end: newSocketEnd(context.Background(), context.Background())}
+		admission.joining.Store(joining)
+		if joined != nil {
+			admission.instance.Store(joined)
+		}
+		admissions.admit(admission)
+		return admission
+	}
+	beforeRecovery := admitted("doc-1", false, nil)
+	pastRecovery := admitted("doc-1", true, nil)
+	joined := admitted("doc-1", true, instance)
+	admitted("doc-2", true, nil)
+	admitted("doc-1", true, &roomInstance{})
+
+	waited := admissions.closing("doc-1", instance, true)
+
+	if len(waited) != 2 || !slices.Contains(waited, pastRecovery.end) || !slices.Contains(waited, joined.end) {
+		t.Fatalf("a close of doc-1 waits for %d socket(s), want the one past the room's recovery and the one that joined the instance", len(waited))
+	}
+	if slices.Contains(waited, beforeRecovery.end) {
+		t.Error("a close of doc-1 waits for a socket before the room's recovery, which joins no instance of it")
+	}
+	if waited := admissions.closing("doc-1", instance, false); len(waited) != 1 || waited[0] != joined.end {
+		t.Fatalf("a close of an instance the room has replaced waits for %d socket(s), want the one that joined it", len(waited))
+	}
 }
 
 // A pass counts the sockets it closed on that pass, and no socket a pass before it closed, whose
@@ -482,7 +519,7 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 		{name: "the live socket's token first"},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			const room, token = "room", "2"
+			const token = "2"
 			admitting := schemaFleet{minVersion: 2, maxCreatable: 2}
 			live := schemaPage{version: 2, creatable: 1, valid: true}
 			losing := schemaPage{version: 2, creatable: 2, valid: true}
@@ -491,7 +528,7 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 					t.Fatalf("the page %s is not admitted writable by the fleet both sockets opened under", name)
 				}
 			}
-			service := &Service{}
+			service, room := tokenAnswerService(t)
 			liveCtx, liveAdmission := admitSchemaSocket(t, service, room, token, live, true)
 			revokedCtx, revokedAdmission := admitSchemaSocket(t, service, room, token, losing, true)
 
@@ -538,8 +575,8 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 	t.Parallel()
-	const room, token = "room", "2"
-	service := &Service{}
+	const token = "2"
+	service, room := tokenAnswerService(t)
 	revokedCtx, revoked := admitSchemaSocket(t, service, room, token, schemaPage{version: 2, creatable: 2, valid: true}, true)
 	if closed := service.schemaAdmissions.revokeUnless(schemaFleet{minVersion: 2, maxCreatable: 1}); len(closed) != 1 || closed[0] != revoked {
 		t.Fatalf("the rollback revoked %d sockets, want the newer page's alone", len(closed))
@@ -557,6 +594,12 @@ func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 			t.Errorf("%s = %#v, %v; want read-only", answer.what, config, err)
 		}
 	}
+}
+
+func tokenAnswerService(t *testing.T) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	return newTestServiceOn(t, database), createDocument(t, database, "# Token")
 }
 
 type credentialExpiredStandIn struct{}

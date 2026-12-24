@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 func TestTypedBlockDirectiveRoundTrips(t *testing.T) {
@@ -572,13 +572,13 @@ func TestTypedBlockAttributeValuesCarryTheKindTheSchemaDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render check: %v", err)
 	}
-	var attributes []model.BlockAttributeValue
+	var attributes []blockwire.BlockAttributeValue
 	for _, offset := range offsets {
 		if offset.ID == "k1" {
 			attributes = offset.Attributes
 		}
 	}
-	want := []model.BlockAttributeValue{
+	want := []blockwire.BlockAttributeValue{
 		{Name: "serves", Value: "dispatch://CORE-1/spec#b-r1", Kind: "block[]"},
 		{Name: "surface", Value: "cli", Kind: "enum"},
 		{Name: "run", Value: "dispatch read --ref dispatch://CORE-1/spec#b-r1", Kind: "string"},
@@ -586,6 +586,37 @@ func TestTypedBlockAttributeValuesCarryTheKindTheSchemaDeclares(t *testing.T) {
 	}
 	if !reflect.DeepEqual(attributes, want) {
 		t.Fatalf("the check's attributes = %+v, want %+v", attributes, want)
+	}
+}
+
+func TestTheConclusionBlockHoldsItsStatementDifferenceAndEvidence(t *testing.T) {
+	t.Parallel()
+	const markdown = ":::conclusion{#c1 statement=\"a-bill-is-sent\" difference=\"code_breaks\"}\n" +
+		"Evidence: The test of a sent bill fails at the head.\n\nOutcomes: A sent bill reads sent again.\n:::\n\n" +
+		":::conclusion{#c2 no_statement=\"true\"}\nEvidence: The deploy job named the wrong host.\n\nOutcomes: none.\n:::\n"
+	tree, err := Parse(markdown)
+	if err != nil {
+		t.Fatalf("parse the conclusions: %v", err)
+	}
+	rendered, offsets, err := RenderWithBlockOffsets(tree)
+	if err != nil {
+		t.Fatalf("render the conclusions: %v", err)
+	}
+	if rendered != markdown {
+		t.Errorf("the conclusions render\n%q\nwant them as written\n%q", rendered, markdown)
+	}
+	attributes := map[string][]blockwire.BlockAttributeValue{}
+	for _, offset := range offsets {
+		attributes[offset.ID] = offset.Attributes
+	}
+	want := map[string][]blockwire.BlockAttributeValue{
+		"c1": {{Name: "statement", Value: "a-bill-is-sent", Kind: "string"}, {Name: "difference", Value: "code_breaks", Kind: "enum"}},
+		"c2": {{Name: "no_statement", Value: "true", Kind: "bool"}},
+	}
+	for id, values := range want {
+		if !reflect.DeepEqual(attributes[id], values) {
+			t.Errorf("the conclusion %s carries the attributes %+v, want %+v", id, attributes[id], values)
+		}
 	}
 }
 
@@ -599,7 +630,12 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 		{
 			name:     "unknown type",
 			markdown: ":::unknown{#block-1}\nBody.\n:::\n",
-			want:     `unknown typed block "unknown" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)`,
+			want:     `unknown typed block "unknown" (known types: ask, callout, check, component, conclusion, decision, plan_role, plan_task, reading, requirement)`,
+		},
+		{
+			name:     "a conclusion naming a difference that is none of the four",
+			markdown: ":::conclusion{#a-conclusion difference=\"looks_wrong\"}\nEvidence: E.\n\nOutcomes: O.\n:::\n",
+			want:     `attribute "difference": must be one of files_differ, code_breaks, check_wrong, statement_wrong, got "looks_wrong"`,
 		},
 		{
 			name:     "invalid enum",

@@ -349,11 +349,54 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	}
 }
 
-// TestAGoingRelationOutsideBothEdgeFamiliesFails: a catalogue entry names the relations its
-// verbs write, and a name in neither edge family — the global relation names
-// (model.GraphEdgeKinds) and the `block[]` attributes of the typed blocks (pmdoc.LinkKinds) — is
-// refused, so no entry can promise an edge the graph has no kind for.
-//
+func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
+	t.Parallel()
+	catalogue, err := BuildGoingCatalogue()
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	edit := func(precondition map[string]any, count any) map[string]any {
+		arguments := map[string]any{"issue": "DSP-1", "artifact": "spec",
+			"ops": []any{map[string]any{"op": "delete_column", "block": "table-123", "index": 1}}, "precondition": precondition}
+		if count != nil {
+			arguments["delete_count"] = count
+		}
+		return arguments
+	}
+	guard := func() map[string]any {
+		return map[string]any{"blocks": []any{map[string]any{"id": "table-123", "token": "sha256:current-table-token"}}}
+	}
+	doer := &countingDoer{}
+	caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+	if _, err := caller.Do(context.Background(), "dispatch_doc_edit", edit(guard(), 2)); err != nil {
+		t.Fatalf("a call naming the count in the body: %v", err)
+	}
+	if len(doer.requests) != 1 {
+		t.Fatalf("the caller sent %d request(s), want 1", len(doer.requests))
+	}
+	var body struct {
+		DeleteCount  *float64       `json:"delete_count"`
+		Precondition map[string]any `json:"precondition"`
+	}
+	if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+		t.Fatalf("read the sent body: %v", err)
+	}
+	if body.DeleteCount == nil || *body.DeleteCount != 2 {
+		t.Errorf("the write's delete_count is %v, want 2", body.DeleteCount)
+	}
+	for _, args := range []map[string]any{
+		edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), nil),
+		edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), 2),
+	} {
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		var refused GoingArgumentError
+		if _, err := caller.Do(context.Background(), "dispatch_doc_edit", args); !errors.As(err, &refused) || len(doer.requests) != 0 {
+			t.Fatalf("a call naming a count inside its precondition = %v with %d request(s), want a GoingArgumentError and none sent", err, len(doer.requests))
+		}
+	}
+}
+
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	families := edgeFamilies()

@@ -583,3 +583,79 @@ func countDocumentRender(markdown string) {
 func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
 }
+
+var (
+	// ErrSocketPausePoint refuses a pause at a point a document socket's token step has no seam for.
+	ErrSocketPausePoint = errors.New("unknown socket pause point")
+	// ErrSocketPauseArmed refuses a pause armed for a document and point already armed.
+	ErrSocketPauseArmed = errors.New("a socket pause is already armed for this document and point")
+	// ErrSocketPauseNotArmed refuses a wait for, or a release of, a pause nobody armed.
+	ErrSocketPauseNotArmed = errors.New("no socket pause is armed for this document and point")
+)
+
+// SocketPausePoint names where the token step of a document socket (authorizeSchemaVersion) parks
+// for a test, so the test can commit a delete between the socket's admission and its token's
+// answer.
+type SocketPausePoint string
+
+const (
+	// SocketPauseBeforeToken parks the token step before it reads the document's count of deletes
+	// again.
+	SocketPauseBeforeToken SocketPausePoint = "before-token"
+	// SocketPauseAfterTokenRead parks the token step once it has read that count, before it
+	// judges it.
+	SocketPauseAfterTokenRead SocketPausePoint = "after-token-read"
+)
+
+type socketPauseKey struct {
+	artifactID string
+	point      SocketPausePoint
+}
+
+// ArmSocketPause makes the next token step of a socket of artifactID to reach point park there
+// until ReleaseSocketPause. AwaitSocketParked says when it has.
+func (s *Service) ArmSocketPause(artifactID string, point SocketPausePoint) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	if point != SocketPauseBeforeToken && point != SocketPauseAfterTokenRead {
+		return ErrSocketPausePoint
+	}
+	return armPause(h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseArmed)
+}
+
+// AwaitSocketParked waits until a token step has parked at the pause armed for artifactID and
+// point, or ctx ends.
+func (s *Service) AwaitSocketParked(ctx context.Context, artifactID string, point SocketPausePoint) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	return awaitPause(ctx, h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseNotArmed)
+}
+
+// ReleaseSocketPause disarms the pause armed for artifactID and point and lets the token step
+// parked there, if one is, go on. It reports whether a token step had parked.
+func (s *Service) ReleaseSocketPause(artifactID string, point SocketPausePoint) (bool, error) {
+	h := s.hooks
+	if h == nil {
+		return false, ErrTestHooksOff
+	}
+	return releasePause(h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseNotArmed)
+}
+
+func (s *Service) socketPause(ctx context.Context, room string, point SocketPausePoint) {
+	h := s.hooks
+	if h == nil {
+		return
+	}
+	pause := takePause(h, h.socketPauses, socketPauseKey{artifactID: room, point: point})
+	if pause == nil {
+		return
+	}
+	s.log().Info("dispatch: test hook parked a document socket's token step", "room", room, "point", string(point))
+	pause.hold(ctx)
+	s.log().Info("dispatch: test hook let a document socket's token step go on", "room", room, "point", string(point),
+		"socket_ended", ctx.Err() != nil)
+}

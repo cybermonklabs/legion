@@ -25,6 +25,17 @@ func rewriteDefineTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Status: http.StatusAccepted,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.ask(t, tour.issue(t))},
+					Body: map[string]any{"instructions": "Make it shorter."}, As: alice,
+				}
+			},
+			Missing:           []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
+			RefusesUndeclared: true,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t))}, As: alice}

@@ -30,6 +30,8 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 		{"plan_task", "size", 15},
 		{"plan_task", "issue", 16},
 		{"plan_task", "pull_request", 19},
+		{"requirement", "kind", 22},
+		{"check", "statement", 22},
 	} {
 		t.Run(tc.block+"."+tc.attribute, func(t *testing.T) {
 			attribute := Element{Kind: AttributeElement, Block: tc.block, Name: tc.attribute}
