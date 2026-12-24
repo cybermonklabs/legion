@@ -427,7 +427,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
     },
   });
 
-export function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
+function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
   if (!anyPendingMutation(client, filters)) {

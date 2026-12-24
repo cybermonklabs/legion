@@ -96,12 +96,12 @@ func (texts rankListingTexts) routedQuery(pinned bool, source issueListingSource
 }
 
 func (s *server) rankListing(
-	w http.ResponseWriter, r *http.Request, texts rankListingTexts, pinned, paged bool, source issueListingSource, routeStatus string, known *routeRoster,
+	w http.ResponseWriter, r *http.Request, texts rankListingTexts, pinned, paged bool, source issueListingSource, routeStatus string,
 ) (string, *routeRoster, []byte, bool) {
 	if !paged || routeStatus == "" || source == listingAtCut {
 		return texts.query(pinned, paged, source), nil, nil, true
 	}
-	roster, argument, ok := s.routeStatusRoster(w, r, routeStatus, known)
+	roster, argument, ok := s.routeStatusRoster(w, r, routeStatus)
 	switch {
 	case !ok:
 		return "", nil, nil, false

@@ -1,8 +1,8 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
-import { boardMoveMutationKey } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
 import {
   cardClosesOverOpenChild,
@@ -17,13 +17,7 @@ import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
 
-export interface BoardMoveView {
-  readonly cards: () => readonly IssueSummary[];
-  readonly place: (
-    next: readonly IssueSummary[],
-    previous: readonly IssueSummary[]
-  ) => { restore: () => void; refresh: (landed: boolean) => Promise<unknown> };
-}
+const everyIssue = () => true;
 
 export interface BoardMoveVariables {
   readonly input: UpdateIssueInput;
@@ -70,8 +64,8 @@ function withStatusChange(
 
 export function useBoardMoves(
   project: string,
-  view: BoardMoveView,
-  isVisible?: (issue: IssueSummary) => boolean
+  labels: readonly string[] = [],
+  isVisible: (issue: IssueSummary) => boolean = everyIssue
 ): {
   error: string | undefined;
   moveCard: (
@@ -89,6 +83,7 @@ export function useBoardMoves(
   ) => Promise<void>;
   question: ParentStatusQuestion | undefined;
 } {
+  const queryClient = useQueryClient();
   const [error, setError] = useState<string>();
   const parentStatus = useParentStatusMove();
   const { ask, move } = parentStatus;
@@ -110,30 +105,43 @@ export function useBoardMoves(
   const { mutateAsync: patchMove } = patch;
   const { mutateAsync: placedMove } = placed;
   const { mutateAsync: inScope } = check;
+  const queryKey = projectIssuesQueryKey(project, labels);
+  const refetch = useCallback(
+    async (landed: boolean) => {
+      if (landed && labels.length > 0) {
+        await queryClient.invalidateQueries({ queryKey: projectIssuesQueryKey(project, []) });
+      }
+      await queryClient.invalidateQueries({ queryKey });
+    },
+    [labels, project, queryClient, queryKey]
+  );
   const place = useCallback(
     async (
       key: string,
       plan: MovePlan,
       send: MoveWrite,
       listener?: MoveListener
-    ): Promise<{ refusal?: unknown; refresh?: Promise<unknown> }> => {
-      const previous = view.cards();
-      const moved = plan(previous);
-      if (moved === undefined) return {};
-      const placement = view.place(moved.issues, previous);
+    ): Promise<{ landed: boolean; refusal?: unknown }> => {
+      const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
+      const moved = previous === undefined ? undefined : plan(previous);
+      if (previous === undefined || moved === undefined) {
+        return { landed: false };
+      }
+      void queryClient.cancelQueries({ queryKey, exact: true });
+      queryClient.setQueryData(queryKey, moved.issues);
       listener?.placed();
       try {
         await send({ input: moved.input, key });
         setError(undefined);
-        return { refresh: placement.refresh(true) };
+        return { landed: true };
       } catch (cause) {
         listener?.restored();
-        placement.restore();
+        queryClient.setQueryData(queryKey, previous);
         if (!isParentStatusConflict(cause)) setError(moveFailure(cause, key));
-        return { refusal: cause, refresh: placement.refresh(false) };
+        return { landed: false, refusal: cause };
       }
     },
-    [view]
+    [queryClient, queryKey]
   );
   const placeAfterChange = useCallback(
     async (
@@ -142,7 +150,7 @@ export function useBoardMoves(
       answer: StatusChangeAnswer | null,
       listener?: MoveListener
     ) => {
-      await place(
+      const { landed } = await place(
         key,
         (issues) => {
           const moved = plan(withStatusChange(issues, key, answer));
@@ -153,8 +161,9 @@ export function useBoardMoves(
         placedMove,
         listener
       );
+      void refetch(landed);
     },
-    [place, placedMove]
+    [place, placedMove, refetch]
   );
   const asked = useCallback(
     async (
@@ -174,7 +183,8 @@ export function useBoardMoves(
       const end = await move({
         key,
         patch: async () => {
-          const { refusal } = await place(key, plan, placedMove, listener);
+          const { landed, refusal } = await place(key, plan, placedMove, listener);
+          void refetch(landed);
           if (isParentStatusConflict(refusal)) await asked(key, status, plan, refusal, listener);
         },
         refusable: true,
@@ -183,29 +193,29 @@ export function useBoardMoves(
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, listener);
     },
-    [asked, move, place, placeAfterChange, placedMove]
+    [asked, move, place, placeAfterChange, placedMove, refetch]
   );
   const commit = useCallback(
     async (key: string, plan: MovePlan, listener?: MoveListener) => {
-      const previous = view.cards();
-      const moved = plan(previous);
+      const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
+      const moved = previous === undefined ? undefined : plan(previous);
       if (moved === undefined) {
         listener?.placed();
         return;
       }
       const status = moved.input.status ?? undefined;
-      const card = previous.find((issue) => issue.key === key);
+      const card = previous?.find((issue) => issue.key === key);
       if (status !== undefined && card !== undefined && cardClosesOverOpenChild(card, status)) {
         await inScope(() => checked(key, status, plan, listener));
         return;
       }
-      const { refusal, refresh } = await place(key, () => moved, patchMove, listener);
-      await refresh;
+      const { landed, refusal } = await place(key, () => moved, patchMove, listener);
+      await refetch(landed);
       if (status !== undefined && isParentStatusConflict(refusal)) {
         await inScope(() => asked(key, status, plan, refusal, listener));
       }
     },
-    [asked, checked, inScope, patchMove, place, view]
+    [asked, checked, inScope, patchMove, place, queryClient, queryKey, refetch]
   );
   const moveCard = useCallback(
     (key: string, targetStatus: IssueStatus, insertionIndex: number, listener?: MoveListener) =>

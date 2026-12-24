@@ -1264,11 +1264,11 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
-    options?: { signal?: AbortSignal; trees?: boolean }
+    options?: { trees?: boolean }
   ): Promise<Json200<Op<P, "get">>> {
     return this.exchange(
       routeUrl(pattern, params, query),
-      options?.signal === undefined ? {} : { signal: options.signal },
+      {},
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       undefined,
