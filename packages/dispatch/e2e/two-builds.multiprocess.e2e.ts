@@ -671,7 +671,6 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   ).toEqual([]);
   expect(
     Object.keys(lazyPieces).filter((piece) => {
-      // Only the previous web build can still have this lazy chunk during a rolling release.
       if (
         piece === "issue-map" &&
         ![...dist.files.keys()].some((file) => issueMapChunk.test(file))

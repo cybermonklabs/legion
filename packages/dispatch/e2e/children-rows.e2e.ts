@@ -112,7 +112,6 @@ for (const newPage of [false, true]) {
       if (request.method() === "GET") gets.push(new URL(request.url()));
     });
     await page.goto(`/issues/${root.key}/children`);
-    // The outline's link is labelled with the key; its title is separate row text.
     const link = (key: string) => page.locator(`a[href="/issues/${key}"]`).first();
     const matches = children.map(({ key }) => `a[href="/issues/${key}"]`).join(",");
     const childrenLinks = page.locator(matches);
@@ -125,7 +124,6 @@ for (const newPage of [false, true]) {
     await expect.soft(laterLink).toHaveCount(0, { timeout: 3_000 });
     const more = page.getByRole("button", { name: "Show more children" });
     await expect.soft(more).toBeVisible({ timeout: 3_000 });
-    // Continue on the old page, which already renders every child but has no pager.
     if (await more.isVisible()) await more.click();
     await expect(childrenLinks).toHaveCount(23);
     await expect(laterLink).toBeVisible();
