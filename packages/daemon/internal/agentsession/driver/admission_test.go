@@ -1,7 +1,12 @@
 package driver
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"image"
+	imagepng "image/png"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -344,7 +349,8 @@ func TestAReservationFollowsRoutesAndBytes(t *testing.T) {
 }
 
 // A window that holds more bytes than its route's window is reserved for them: a session resumed
-// with a 1 MiB input keeps a second session waiting under a budget that holds two small turns.
+// with a 600×600 image (few tokens, about 1.9 MB encoded) keeps a second session waiting under a
+// budget that holds two small turns.
 func TestAWindowsBytesRaiseItsReservation(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.", "fake/m1")
@@ -353,11 +359,21 @@ func TestAWindowsBytesRaiseItsReservation(t *testing.T) {
 	const window = 10_000
 	d, _ := r.start("driver", func(c *Config) {
 		oneTurnBudget(window)(c)
+		c.Deployment.Providers["fake"].Models["m1"] = agentdef.ModelEntry{ContextWindow: window, Vision: true}
 		c.MemoryBudget += turnMemory(window)
 	})
 	s1, s2 := r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"})
-	big := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "big", Source: event.SourceACP,
-		Items: []event.Item{event.Text(event.RoleUser, strings.Repeat("b", 1<<20))}})
+	noise := image.NewNRGBA(image.Rect(0, 0, 600, 600))
+	if _, err := rand.NewChaCha8([32]byte{1}).Read(noise.Pix); err != nil {
+		t.Fatal(err)
+	}
+	var png bytes.Buffer
+	if err := imagepng.Encode(&png, noise); err != nil {
+		t.Fatal(err)
+	}
+	pic := event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{{Type: "input_image",
+		ImageURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png.Bytes())}}}
+	big := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "big", Source: event.SourceACP, Items: []event.Item{pic}})
 	if _, _, err := r.log.AppendInput(testwait.Context(t), s1, testOwner, big, sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +383,7 @@ func TestAWindowsBytesRaiseItsReservation(t *testing.T) {
 	r.send(s2, "s2", "s2")
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "s2 to wait for room", func() bool { return waitsFor(d, s2) })
 	if owner := r.head(s2).LeaseOwner; owner != "" || len(g.called) != 0 {
-		t.Fatalf("s2 is leased to %q beside a session holding 1 MiB; %d more calls started", owner, len(g.called))
+		t.Fatalf("s2 is leased to %q beside a session holding a %d-byte image; %d more calls started", owner, len(big.Body), len(g.called))
 	}
 	g.release("s1")
 	g.release("s2")
