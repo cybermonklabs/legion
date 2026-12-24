@@ -40,6 +40,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - `nativeclient`: the public native Go session library.
   Its `Machine` takes inputs and emits effects without I/O; `Session` runs those effects on each context's NATS connection and calls the host for durable handling.
   A host may call `UnfollowInEachContext` from `Handle`, so the recovery's required `ReportGap` may run during that `Handle`; no other `Handle` or `ReportGap` of the context overlaps.
+  That overlap holds only when the call runs on the `ctx` that `Handle` was given or one derived from it: with any other `ctx` the recovery waits for that `Handle`, which waits for the call.
   `ContextIsNew` and the other host methods keep their independent contracts.
   `modelreplay/nativeclient` drives the same machine with the delivery-promise model's traces.
 
@@ -48,6 +49,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Publishers on one connection share subject-local ordering and immutable permission-error snapshots, because a NATS permission error identifies a subject, not a publication.
   The first publisher owns the connection's error handler; external handlers are installed before construction, and every publish to an actively managed subject goes through the coordinator.
   A bounded Flush/PONG frontier before the first call and after an uncertain call separates earlier errors from the next call without waiting for the asynchronous callbacks to run.
+  A publisher sets no closed handler and leaves the shared registry when its connection closes, because the connection's owner may replace that handler or close without it running.
+  A native session ends its link at any reconnect of its connection, a forced one included, because its subscriptions missed what the server sent while it was away; it dials again and reads a new tail before any frame.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 

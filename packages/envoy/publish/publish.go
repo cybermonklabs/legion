@@ -113,8 +113,8 @@ type refusalWait struct {
 
 // New uses nc without taking ownership of the connection. The first New or NewSessionSender
 // owns nc's error handler until nc closes; install external error handlers before that call.
-// Each error reaches the original external handler once. Close handlers installed afterwards
-// must chain the previous handler.
+// Each error reaches the original external handler once. New sets no closed handler: nc's stays
+// its owner's.
 //
 // While a subject has an active managed call, route every publish to that subject through this
 // package, including stream-configuration reads. Publishers on the same connection share subject
@@ -282,8 +282,8 @@ type SessionSender struct {
 }
 
 // NewSessionSender uses New's shared subject ordering and owns nc's error handler on the same
-// terms: install external error handlers before construction, chain later close handlers, and
-// route all publishes to a managed subject through this package while its call is active.
+// terms: install external error handlers before construction, and route all publishes to a
+// managed subject through this package while its call is active.
 func NewSessionSender(nc *nats.Conn, opts Options) (*SessionSender, error) {
 	p, err := New(nc, opts)
 	if err != nil {

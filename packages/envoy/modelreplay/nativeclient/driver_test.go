@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -487,6 +488,10 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		if e.Reason == client.CountBufferOverflow {
 			r.overflows[r.byID[e.Context]]++
 		}
+	case client.DropChange, client.WithheldCopies:
+		// The adapter's alone: one cancels a staged change request, which the replay never stages,
+		// and the other tells the host a count of withheld items, which the model holds none of. The
+		// model has no step for either, so the replay answers neither.
 	case client.SendRoleCatchup, client.SendReceipt, client.ReadLease:
 		// The model holds no role mailbox (its README, "What it leaves out"), and no context the
 		// replay configures holds a role.
@@ -1062,4 +1067,20 @@ func (r *replay) takeIdentity(c string, keys []fateKey) error {
 		}
 	}
 	return nil
+}
+
+// The driver answers the adapter's own effects, which the model has no step for, with nothing and
+// no error: a change attempt the machine drops and a withheld count, as a suspension or a scope
+// change tells it. A trace that meets either goes on.
+func TestTheDriverTakesTheAdaptersOwnEffects(t *testing.T) {
+	t.Parallel()
+	r := &replay{}
+	for _, e := range []client.Effect{
+		client.DropChange{Context: "c", Verb: listenerwire.CatchupVerbRegister, RequestID: "r"},
+		client.WithheldCopies{Context: "c", Count: 1},
+	} {
+		if inputs, err := r.effect(nil, e); err != nil || inputs != nil {
+			t.Errorf("effect %T answered %v, %v; want nothing", e, inputs, err)
+		}
+	}
 }

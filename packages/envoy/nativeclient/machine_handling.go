@@ -100,8 +100,7 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		return true
 	}
 	if a := c.attempt; a != nil && a.closed {
-		c.attempt = nil
-		m.tellWithheld(c)
+		m.endAttempt(c)
 		if a.result != nil {
 			m.finishRead(c, a.result)
 		}
@@ -188,9 +187,9 @@ func (m *Machine) handle(c *contextState, e *entry) {
 			m.refuse(c, e)
 			return
 		}
-		c.tickets++
-		c.item = &item{ticket: c.tickets, frame: &e.frame, copy: e.copy}
-		m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
+		t := m.ticket()
+		c.item = &item{ticket: t, frame: &e.frame, copy: e.copy}
+		m.emit(Deliver{Context: c.id, Ticket: t, Copy: *e.copy})
 	case native.ItemTypeGap:
 		switch g := e.frame.Item.Gap; g.Kind {
 		case native.GapKindWithheld:
@@ -225,16 +224,16 @@ func (m *Machine) replay(c *contextState, i int) {
 		m.newerFormat(c, e.newer)
 		return
 	}
-	c.tickets++
-	c.item = &item{ticket: c.tickets, copy: e.copy}
-	m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
+	t := m.ticket()
+	c.item = &item{ticket: t, copy: e.copy}
+	m.emit(Deliver{Context: c.id, Ticket: t, Copy: *e.copy})
 }
 
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
 	g.ReloadableIssueState = m.reloadHints(c, &g)
-	c.tickets++
-	c.item = &item{ticket: c.tickets, frame: f, gap: &g}
-	m.emit(ReportGap{Context: c.id, Ticket: c.tickets, Gap: g})
+	t := m.ticket()
+	c.item = &item{ticket: t, frame: f, gap: &g}
+	m.emit(ReportGap{Context: c.id, Ticket: t, Gap: g})
 }
 
 // reloadHints are the reload hints of gap g, which context c reports: for a gap that names its
@@ -283,21 +282,26 @@ func (m *Machine) tellWithheld(c *contextState) {
 	c.withheld = withheldCount{}
 }
 
-// redeliver gives the host again the copy or gap it answered wait or error for, under a new ticket.
+// redeliver gives the host again the copy or gap it answered wait or error for, under a new ticket,
+// once no other host call of the context is outstanding (hostBusy) and only when the end's gate
+// lets the call go.
 func (m *Machine) redeliver(c *contextState) {
 	it := c.item
-	if it == nil || !c.hostWaiting || c.challenge != nil && c.challenge.overlap {
+	if it == nil || !c.hostWaiting || c.hostBusy() {
 		return
 	}
-	c.hostWaiting = false
-	c.tickets++
-	it.ticket = c.tickets
+	t := m.ticket()
+	var call Effect
 	if it.copy != nil {
-		m.emit(Deliver{Context: c.id, Ticket: it.ticket, Copy: *it.copy})
+		call = Deliver{Context: c.id, Ticket: t, Copy: *it.copy}
+	} else {
+		it.gap.ReloadableIssueState = m.reloadHints(c, it.gap)
+		call = ReportGap{Context: c.id, Ticket: t, Gap: *it.gap}
+	}
+	if !m.emit(call) {
 		return
 	}
-	it.gap.ReloadableIssueState = m.reloadHints(c, it.gap)
-	m.emit(ReportGap{Context: c.id, Ticket: it.ticket, Gap: *it.gap})
+	it.ticket, c.hostWaiting = t, false
 }
 
 func (c *contextState) reloadableIssueState() []IssueState {
@@ -321,7 +325,7 @@ func (m *Machine) pass(c *contextState, f *native.Frame) {
 		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
 	}
 	if own && !c.act.known && c.activatesAt(f) {
-		c.act = activation{known: true, point: f.Sequence}
+		c.setActivation(activation{known: true, point: f.Sequence})
 	}
 }
 
@@ -344,7 +348,7 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 	if f.Item.Type != native.ItemTypeMarker {
 		return false
 	}
-	if c.act.replaced && c.act.through != nil {
+	if c.act.through != nil {
 		if f.Sequence <= *c.act.through {
 			return false
 		}
@@ -365,22 +369,26 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 // gap passes with outcome gap; a replay's copy passes nothing. wait and error move nothing, and the
 // same item goes to the host again after Periods.Retry.
 func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outcome HostOutcome) {
-	if ch := c.challenge; ch != nil && ch.overlap && ch.report != nil && ch.report.ticket == ticket {
-		ch.report = nil
-		ch.overlap = false
-		if outcome == HostApplied || outcome == HostAlreadyApplied {
-			m.acknowledge(c, now)
-		} else {
-			ch.askHold = true
-			m.arm(c, TimerQuestion, now.Add(m.periods.Retry))
+	if o := c.overlap; o != nil && o.ticket == ticket {
+		c.overlap = nil
+		if ch := c.challenge; ch != nil && ch.overlap && ch.report == o {
+			ch.report = nil
+			ch.overlap = false
+			if outcome == HostApplied || outcome == HostAlreadyApplied {
+				m.acknowledge(c, now)
+			} else {
+				ch.askHold = true
+				m.arm(c, TimerQuestion, now.Add(m.periods.Retry))
+			}
 		}
-		if c.hostWaiting && !m.isArmed(c, TimerHost) {
+		if !m.isArmed(c, TimerHost) {
 			m.redeliver(c)
 		}
 		return
 	}
 	if mb := c.roleItemOf(ticket); mb != nil {
 		m.roleHostAnswer(c, mb, now, outcome)
+		m.releaseAnswered(c, mb, now)
 		return
 	}
 	it := c.item
@@ -438,7 +446,7 @@ func (m *Machine) replace(c *contextState) bool {
 	c.pos.MailboxSeq, c.pos.ReadSeq = 0, 0
 	c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
 	c.pos.SourceStreamID, c.pos.SourceSeq = "", 0
-	c.act = activation{replaced: true, through: c.restoredThrough}
+	c.setActivation(activation{through: c.restoredThrough, stream: id})
 	c.restoredThrough = nil
 	m.startRead(c)
 	return true
@@ -515,7 +523,8 @@ func (m *Machine) duplicate(c *contextState, now time.Time) {
 
 // A first-write conflict takes the stored record as a confirmed start. Only a registration
 // already in force may replace its pair, and another mailbox identity goes through a fresh tail.
-func (m *Machine) reconcilePosition(c *contextState, in positionFound) {
+// A record of the identity a restore bounds keeps that bound (setActivation).
+func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	if c.writing == nil || c.writing.id != in.Write {
 		m.count(c, CountStaleAnswer, "position")
 		return
@@ -530,7 +539,7 @@ func (m *Machine) reconcilePosition(c *contextState, in positionFound) {
 	c.writeHold, c.writeQueued = false, false
 	m.disarm(c, TimerWrite)
 	c.pos, c.written = stored, stored
-	c.act = activation{floor: stored.MailboxSeq}
+	c.setActivation(activation{floor: stored.MailboxSeq})
 	if stored.MailboxStreamID != inForce.MailboxStreamID {
 		if c.registered {
 			c.pos.RegistrationSeq, c.pos.RegistrationStream = inForce.RegistrationSeq, inForce.RegistrationStream
@@ -543,7 +552,7 @@ func (m *Machine) reconcilePosition(c *contextState, in positionFound) {
 	}
 	if c.registered && (stored.RegistrationSeq != inForce.RegistrationSeq || stored.RegistrationStream != inForce.RegistrationStream) {
 		m.takePair(c, native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}, inForce.MailboxStreamID, inForce.AccountedSeq, inForce.AccountedAt)
-	} else if in.Activated {
-		c.act = activation{known: true}
+	} else if c.startActivated {
+		c.setActivation(activation{known: true})
 	}
 }

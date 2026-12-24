@@ -15,7 +15,7 @@ func TestCell7OverlappingReportHoldsHandleRetryUntilItAnswers(t *testing.T) {
 			r := newRig(t, activatedAt(3))
 			r.settle()
 			deliver := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
-			unfollow := one[nativeclient.SendUnfollow](t, r.step(nativeclient.UnfollowInHandle(nativeclient.ChangeTopics{Now: r.now, Context: r.ctx, Ticket: 1, Verb: listenerwire.CatchupVerbUnfollow, Topics: []string{originTopic}}, deliver.Ticket)))
+			unfollow := one[nativeclient.SendUnfollow](t, r.step(nativeclient.ChangeTopics{Now: r.now, Context: r.ctx, Ticket: 1, Verb: listenerwire.CatchupVerbUnfollow, Topics: []string{originTopic}, HandleTicket: deliver.Ticket}))
 			ref := refusalOf(listenerwire.CatchupRefusalUnknown)
 			tail := one[nativeclient.SendTail](t, r.unfollowAnswer(unfollow, ref))
 			report := one[nativeclient.ReportGap](t, r.tailChallengedAs(r.ctx, tail.Request.RequestID, ref))
@@ -46,7 +46,7 @@ func TestCell7HandleUnfollowAfterTheChallengeStartsItsReport(t *testing.T) {
 	ref := refusalOf(listenerwire.CatchupRefusalUnknown)
 	tail := one[nativeclient.SendTail](t, r.followAnswer(follow, ref))
 	none[nativeclient.ReportGap](t, r.tailChallengedAs(r.ctx, tail.Request.RequestID, ref))
-	effects := r.step(nativeclient.UnfollowInHandle(nativeclient.ChangeTopics{Now: r.now, Context: r.ctx, Ticket: 2, Verb: listenerwire.CatchupVerbUnfollow, Topics: []string{originTopic}}, deliver.Ticket))
+	effects := r.step(nativeclient.ChangeTopics{Now: r.now, Context: r.ctx, Ticket: 2, Verb: listenerwire.CatchupVerbUnfollow, Topics: []string{originTopic}, HandleTicket: deliver.Ticket})
 	if report := one[nativeclient.ReportGap](t, effects); report.Gap.Kind != nativeclient.GapContextUnknown || report.Gap.Context != r.ctx {
 		t.Fatalf("report %+v, want the context_unknown report of %s during the Handle", report, r.ctx)
 	}

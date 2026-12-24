@@ -32,7 +32,7 @@ func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) 
 		c.tail = nil
 		return
 	}
-	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, pair: c.pairMarker != nil, admissions: c.admissions, progress: slices.Clone(c.inherited.progress)}
+	c.tail = &tailRequest{id: m.newRequestID(), sentAt: c.arrivals, purpose: purpose, pending: true, recheck: c.recheckOwed, pair: c.pairMarker != nil, registrations: c.registrations, progress: slices.Clone(c.inherited.progress)}
 	m.emit(SendTail{Context: c.id, Request: listenerwire.CatchupTailRequest{RequestID: c.tail.id, Progress: tailProgress(c.tail.progress)}})
 	m.arm(c, TimerTail, now.Add(m.periods.CatchupAnswer))
 }
@@ -105,13 +105,13 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	}
 }
 
-// tailChallenged takes a tail check's challenge. A request sent before the registration in force
-// was admitted, as the check that goes with a registration is, can read the context's head before
+// tailChallenged takes a tail check's challenge. A request sent before a registration result the
+// context took, as the check that goes with a registration is, can read the context's head before
 // that registration's record lands and be answered after it: in a running session its challenge
-// binds a state the registration in force replaced, so the check goes again. At the session's end
-// no check goes again, so the challenge is taken as it stands.
+// binds a state that registration replaced, so the check goes again. At the session's end no check
+// goes again, so the challenge is taken as it stands.
 func (m *Machine) tailChallenged(c *contextState, now time.Time, t *tailRequest, ch native.ContextChallenge) {
-	if c.registered && t.admissions != c.admissions && !m.ending {
+	if t.registrations != c.registrations && !m.ending {
 		m.sendTail(c, now, t.purpose)
 		return
 	}
@@ -384,6 +384,7 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 		return
 	}
 	c.reg = nil
+	c.registrations++
 	// The commit answer's watermark is the pair the service captured just before the
 	// registration's record: its time is a service time.
 	m.seeServiceTime(c, r.Commit.Watermark.At)
@@ -408,7 +409,6 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 // registration in force ends the challenge the context was in.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
-	c.admissions++
 	c.challenge = nil
 	if rt := c.retiring; rt != nil {
 		rt.recovering = false
@@ -432,7 +432,8 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 // takePair writes pair as the registration in force's, with read_seq 0 and the first watermark
 // (accountedSeq, accountedAt) where the triple's identity, watermarkStream, is the position's, and
 // a void one otherwise; mailbox_seq and the source pair stay. The activation point is the pair's
-// registration marker stored above the mailbox_seq kept.
+// registration marker stored above the mailbox_seq kept, and above the restore boundary the
+// context holds (setActivation).
 func (m *Machine) takePair(c *contextState, pair native.ContextRetirementPair, watermarkStream string, accountedSeq uint64, accountedAt time.Time) {
 	c.pos.RegistrationSeq, c.pos.RegistrationStream = pair.Seq, pair.Stream
 	c.pos.ReadSeq = 0
@@ -440,7 +441,7 @@ func (m *Machine) takePair(c *contextState, pair native.ContextRetirementPair, w
 	if watermarkStream == c.pos.MailboxStreamID {
 		c.pos.AccountedSeq, c.pos.AccountedAt = accountedSeq, accountedAt
 	}
-	c.act = activation{floor: c.pos.MailboxSeq}
+	c.setActivation(activation{floor: c.pos.MailboxSeq})
 	m.queueWrite(c, native.OutcomeRegistered)
 }
 
@@ -472,11 +473,13 @@ var emptyState, creationState = func() (string, string) {
 // follows. A challenge that binds the state of the one the context is in, at another time, changes
 // nothing more: the host reports that state once, and the registration that acknowledges either
 // binding replaces it. Any other challenge is the context's from now on, owing its question or its
-// report, and the registration in progress, which no challenged state takes, ends. One over the
-// creation record alone owes neither where the host answered new for the context in this run and
-// the library sent an acknowledged registration after it: a commit refused after catch-up stored
-// that record leaves it standing, nothing was delivered under the context, and the host, which
-// began the registration at its new, would answer known.
+// report, and the registration in progress, which no challenged state takes, ends; so does a
+// registration result that waits behind the host to be admitted, since the challenge came after it
+// (tailChallenged) and admitting it would end the challenge. One over the creation record alone
+// owes neither where the host answered new for the context in this run and the library sent an
+// acknowledged registration after it: a commit refused after catch-up stored that record leaves it
+// standing, nothing was delivered under the context, and the host, which began the registration at
+// its new, would answer known.
 func (m *Machine) challenged(c *contextState, got native.ContextChallenge, acknowledged bool) bool {
 	key, err := native.GapChallengeRecordKey(got.Challenge)
 	if err != nil {
@@ -495,10 +498,8 @@ func (m *Machine) challenged(c *contextState, got native.ContextChallenge, ackno
 	if old := c.challenge; old != nil && !acknowledged && sameState(old.binding, got.Challenge) {
 		return true
 	}
-	if g := c.reg; g != nil && g.failed == nil {
-		m.disarm(c, TimerRegistration)
-		c.reg = nil
-	}
+	m.endRegistration(c)
+	c.notices = slices.DeleteFunc(c.notices, func(n notice) bool { return n.kind == noticeRegistered })
 	b := got.Challenge
 	creation := b.Reason == native.ContextChallengeUnknown && b.State == creationState
 	c.challenge = &challenge{
@@ -530,11 +531,20 @@ func (m *Machine) endRead(c *contextState) {
 		i++
 	}
 	m.dropGapEntries(c)
-	c.attempt = nil
+	m.endAttempt(c)
 	c.readHold = false
 	m.disarm(c, TimerCatchup)
 	m.endInherited(c)
 	m.startRead(c)
+}
+
+// endAttempt is the one end of the context's catch-up attempt: its read is complete, cut by a lost
+// connection, a new identity, a challenge, a new pair, a scope change, the session's end or its
+// suspension. The host is told the withheld items the attempt passed (tellWithheld) as it ends, so
+// no count waits for a later request.
+func (m *Machine) endAttempt(c *contextState) {
+	m.tellWithheld(c)
+	c.attempt = nil
 }
 
 // recover takes the next step the context owes for its challenge, and sends the tail check a held
@@ -554,7 +564,7 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		m.sendTail(c, now, tailPair)
 	}
 	ch := c.challenge
-	if ch == nil || ch.acked || ch.asking != 0 || ch.askHold || ch.report != nil {
+	if ch == nil || ch.acked || ch.asking != 0 || ch.askHold || ch.report != nil || c.question != 0 || c.overlap != nil {
 		return
 	}
 	if c.leaving() && (c.retiring == nil || !c.retiring.recovering) {
@@ -565,8 +575,8 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		return
 	}
 	if ch.missing {
-		c.tickets++
-		ch.asking = c.tickets
+		t := m.ticket()
+		ch.asking, c.question = t, t
 		ask := AskContextIsNew{Context: c.id, Ticket: ch.asking}
 		if !ch.seen.IsZero() {
 			seen := ch.seen
@@ -593,10 +603,10 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 	}
 	if overlap {
 		g.ReloadableIssueState = m.reloadHints(c, &g)
-		c.tickets++
-		ch.report = &item{ticket: c.tickets, gap: &g}
-		ch.overlap = true
-		m.emit(ReportGap{Context: c.id, Ticket: c.tickets, Gap: g})
+		t := m.ticket()
+		ch.report = &item{ticket: t, gap: &g}
+		ch.overlap, c.overlap = true, ch.report
+		m.emit(ReportGap{Context: c.id, Ticket: t, Gap: g})
 	} else {
 		m.reportGap(c, g, nil)
 		ch.report = c.item
@@ -608,6 +618,9 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 // with no report; known reports the challenge; an error, which a question with no answer is too,
 // leaves the context in its challenge, taking neither answer, and asks again after Periods.Retry.
 func (m *Machine) questionAnswered(c *contextState, now time.Time, ans ContextIsNewAnswer) {
+	if c.question == ans.Ticket {
+		c.question = 0
+	}
 	ch := c.challenge
 	if ch == nil || ch.asking == 0 || ch.asking != ans.Ticket {
 		m.count(c, CountStaleAnswer, "question")
@@ -641,11 +654,23 @@ func (m *Machine) challengeReported(c *contextState, now time.Time) {
 // id that each of its retries keeps.
 func (m *Machine) acknowledge(c *contextState, now time.Time) {
 	c.challenge.acked = true
-	if g := c.reg; g != nil && g.failed == nil {
-		m.disarm(c, TimerRegistration)
-		c.reg = nil
-	}
+	m.endRegistration(c)
 	m.register(c, now)
+}
+
+// endRegistration ends the registration in progress, unless it failed for good: a registration
+// that acknowledges another binding, or none, is no longer the one the context sends. Its attempt
+// in flight goes with it (DropChange).
+func (m *Machine) endRegistration(c *contextState) {
+	g := c.reg
+	if g == nil || g.failed != nil {
+		return
+	}
+	m.disarm(c, TimerRegistration)
+	if g.pending {
+		m.dropChange(c, listenerwire.CatchupVerbRegister, g.id)
+	}
+	c.reg = nil
 }
 
 // holdPairMarker holds e, a marker the context handles, where it is a registration marker of the

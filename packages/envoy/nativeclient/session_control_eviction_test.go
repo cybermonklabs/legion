@@ -79,10 +79,13 @@ func startHeldScopeRig(t *testing.T, position *native.NativePosition, held ...*h
 		links:      &recorded[*fakeLink]{},
 		requests:   &recorded[*serviceCall]{},
 		stores:     &recorded[storeCall]{},
+		ready:      make(chan struct{}),
 	}
+	r.watchHost()
 	r.bucket.put(t, *position)
 	r.ctx = contextID(t, "scope-o")
 	r.mailbox = mailboxOf(t, r.ctx)
+	r.host.defaultMailbox = r.mailbox
 	r.host.begin(r.ctx)
 	var err error
 	if r.live, err = native.SessionLiveSubject(session, r.ctx); err != nil {
@@ -118,7 +121,7 @@ func startHeldScopeRig(t *testing.T, position *native.NativePosition, held ...*h
 	if err != nil {
 		t.Fatalf("start the session: %v", err)
 	}
-	t.Cleanup(func() { _ = r.s.Close() })
+	close(r.ready)
 	return r
 }
 

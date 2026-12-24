@@ -46,7 +46,7 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 // and the read. A copy with the host, a dead letter's refused copy and a position write go on, and
 // a dead letter, retirement or follow or unfollow in flight is sent again on the next connection.
 func (m *Machine) disconnect(c *contextState) {
-	m.tellWithheld(c)
+	m.endAttempt(c)
 	c.subscribed = false
 	c.held = ""
 	c.tail = nil
@@ -56,7 +56,6 @@ func (m *Machine) disconnect(c *contextState) {
 		}
 	}
 	c.buf, c.frames, c.bytes = nil, 0, 0
-	c.attempt = nil
 	c.reading, c.readHold = false, false
 	m.endInherited(c)
 	c.inherited.hold = false
@@ -350,7 +349,9 @@ func (m *Machine) chain(c *contextState, e *entry) bool {
 // drops and counts each buffered frame of another identity that arrived before the request was
 // sent, with no use of its sequence; one that arrived later waits for a tail answer of its own. A
 // new identity takes the stream_replaced path before any frame's sequence is used, with restored,
-// the restored_through the answer names, as the bound of what the restore kept.
+// the restored_through the answer names, as the bound of what the restore kept. Under the identity
+// the position holds, or takes now for want of one, that bound is the activation's while the
+// context is not activated.
 func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *uint64) {
 	for i := 0; i < len(c.buf); {
 		e := c.buf[i]
@@ -369,18 +370,16 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 	c.held = id
 	m.decideRoles(c, id, sentAt)
 	switch c.pos.MailboxStreamID {
-	case "":
-		// A context with no position starts under the current identity.
+	case "", id:
+		// A context with no position starts under the current identity, and the identity the view
+		// is bound to stands: no replacement is owed.
 		c.pos.MailboxStreamID = id
-	case id:
-		// The identity the view is bound to stands: no replacement is owed.
 		c.replacing, c.restoredThrough = "", nil
 		if !c.activated() && restored != nil {
 			through := *restored
-			c.act.replaced, c.act.through = true, &through
+			c.setActivation(activation{floor: c.act.floor, through: &through, stream: id})
 		}
 	default:
-		m.tellWithheld(c)
 		c.pairMarker = nil
 		c.formatWaiting = false
 		// The read in progress counts in the replaced stream's sequences, so it ends here; its
@@ -390,10 +389,10 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 		c.inherited.progress = nil
 		c.inherited.from = ""
 		if c.attempt != nil {
-			c.attempt = nil
 			c.readHold = false
 			m.disarm(c, TimerCatchup)
 		}
+		m.endAttempt(c)
 		if it := c.item; it != nil && it.refusal != nil {
 			c.item = nil
 			m.disarm(c, TimerDeadLetter)

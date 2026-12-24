@@ -51,7 +51,6 @@ go_library(
 go_test(
     name = "nativeclient_test",
     srcs = [
-        "export_cell7_test.go",
         "export_test.go",
         "library_codecs_live_test.go",
         "library_codecs_test.go",
@@ -65,6 +64,8 @@ go_test(
         "machine_changes_test.go",
         "machine_delivery_test.go",
         "machine_inherited_test.go",
+        "machine_invariants_test.go",
+        "machine_lifecycle_test.go",
         "machine_refusal_test.go",
         "machine_rig_test.go",
         "machine_role_pages_test.go",
@@ -95,6 +96,7 @@ go_test(
         "session_gap_markers_live_test.go",
         "session_inherited_live_test.go",
         "session_lifecycle_cells_live_test.go",
+        "session_lifecycle_test.go",
         "session_live_test.go",
         "session_merged_live_test.go",
         "session_missing_head_live_test.go",

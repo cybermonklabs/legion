@@ -174,9 +174,9 @@ func partOverhead(change string) (head, each int, err error) {
 
 // publishRequest sends body, the next body of change request p, on a reply token of its own, which
 // replaces the token of p's slot. A send that fails keeps p in flight, so the machine's next
-// attempt of the change sends the same body.
+// attempt of the change sends the same body. A request the machine dropped sends nothing more.
 func (s *Session) publishRequest(c *contextLink, p *pendingRequest, body []byte) {
-	if s.ending {
+	if p.dropped {
 		return
 	}
 	subject, err := native.SessionServiceSubject(string(p.verb), s.sid, c.id)
@@ -261,11 +261,19 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 
 // sendStaged renews the machine's answer wait of change request p and sends its next body.
 func (s *Session) sendStaged(c *contextLink, p *pendingRequest) {
-	if s.ending {
-		return
-	}
 	s.step(ContextPartStored{Now: s.now(), Context: c.id, RequestID: p.requestID, Verb: p.verb})
 	s.publishRequest(c, p, p.staged.bodies[p.staged.next])
+}
+
+// dropChange ends the change request the machine dropped (DropChange): its token takes no answer,
+// and none of its bodies goes again.
+func (c *contextLink) dropChange(e DropChange) {
+	for token, p := range c.pending {
+		if p.verb == e.Verb && p.requestID == e.RequestID {
+			p.dropped = true
+			c.endRequest(token, p)
+		}
+	}
 }
 
 // contextAnswers is the answer a change request took: a registration's result or challenge, a

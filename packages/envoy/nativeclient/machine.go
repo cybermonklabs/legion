@@ -196,14 +196,20 @@ type Machine struct {
 	// armed is the time each armed timer is set for.
 	armed map[Timer]time.Time
 	out   []Effect
+	// tickets is the session's one ticket counter (ticket), of every host call of every context
+	// and role mailbox, so a host's answer names one call however many contexts of one id the
+	// session held.
+	tickets uint64
 
 	// moves are the old contexts of the scope changes in progress, in the order they began.
 	moves []*contextState
-	// ending says EndSession was taken, and closed that the session's Close went out; report is
-	// every answer the end's retirements took, in the order they came.
-	ending bool
-	closed bool
-	report []RetirementReport
+	// ending says EndSession or Suspend was taken, suspended that it was Suspend, and closed that
+	// the session's Close went out; report is every answer the end's retirements took, in the
+	// order they came.
+	ending    bool
+	suspended bool
+	closed    bool
+	report    []RetirementReport
 }
 
 // contextState is one context's state.
@@ -221,10 +227,13 @@ type contextState struct {
 	written native.NativePosition
 
 	registered bool
-	// admissions counts the registrations the context admitted (admit), so a tail answer to a
-	// request sent before the registration in force is told apart from one sent under it.
-	admissions uint64
-	reg        *registration
+	// startActivated is the start's ContextConfig.Activated: a record a first write meets takes
+	// activation point 0 by it (reconcilePosition).
+	startActivated bool
+	// registrations counts the registration results the context took, so a tail answer to a
+	// request sent before a registration committed is told apart from one sent after it.
+	registrations uint64
+	reg           *registration
 
 	subscribed bool
 	// held is the mailbox_stream_id of the last tail answer to a request sent after the live
@@ -269,7 +278,6 @@ type contextState struct {
 	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
 	item        *item
 	hostWaiting bool
-	tickets     uint64
 
 	// formatWaiting stops reads and deliveries after a newer-format copy until a new connection
 	// or stream identity meets it again.
@@ -283,8 +291,11 @@ type contextState struct {
 	writes      uint64
 
 	// roles are the role leases the context holds, by role name in order, and attempts numbers
-	// each role receipt and lease read the context sends.
+	// each role receipt and lease read the context sends. released are the role mailboxes a claim
+	// no longer names whose host call is still out: its answer moves nothing, and no context works
+	// the mailbox until it comes (handingOver).
 	roles    []*roleState
+	released []*roleMailbox
 	attempts uint64
 
 	// successor is, for a context a scope change stops, that change's new context (leaving).
@@ -305,6 +316,11 @@ type contextState struct {
 	// position, held until the tail check it started answers.
 	challenge  *challenge
 	pairMarker *entry
+	// question is the ticket of the question over a missing head with the host, 0 for none, and
+	// overlap the recovery report with the host that overlaps a Handle: each is the context's
+	// until the host returns, also once a later challenge replaces the one that asked it.
+	question uint64
+	overlap  *item
 	// answeredNew says the host answered new for the context in this run, and acknowledged that the
 	// library sent an acknowledged registration after that answer. Together with a challenge over
 	// the creation record's bytes, they show that record is the library's own. A commit answer ends
@@ -316,12 +332,12 @@ type contextState struct {
 
 // challenge is a challenge the context took and what it owes for it: the binding as the challenge
 // carried it, its generation_seen (zero for none) and its record key; missing says the host is
-// asked first, over a missing head it has not answered known for; asking is the ticket of the
+// asked first, over a missing head it has not answered known for; asking is the ticket of its
 // question in flight, 0 for none, and askHold a failed question that waits for its retry; report
-// is the report with the host; acked says the host answered the report with success, or new, so
-// the registration that acknowledges the binding may go; own says the binding is the creation
-// record of the context's own acknowledged registration in this run, which owes neither a question
-// nor a report.
+// is its report with the host, overlap one that overlaps a Handle; acked says the host answered the
+// report with success, or new, so the registration that acknowledges the binding may go; own says
+// the binding is the creation record of the context's own acknowledged registration in this run,
+// which owes neither a question nor a report.
 type challenge struct {
 	binding native.ContextBinding
 	seen    time.Time
@@ -338,20 +354,21 @@ type challenge struct {
 // activation is what the machine knows of a context's activation point: known with its point, or
 // the marker it waits for. That is the registration marker of the registration in force, the one
 // whose Envoy-Source-Seq is registration_seq and whose source stream's native.RegistrationStream
-// is registration_stream, unless replaced with a restored_through (through): on the
-// stream_replaced path it is that marker when it is stored above through, and otherwise the first
-// rebuild_complete marker stored above it. A marker at or below through is one the restore kept,
-// which cannot show that fan-out rebuilt the view, so it activates no context. With no
+// is registration_stream, unless a restore's restored_through (through) bounds the identity stream
+// the position is bound to: then it is that marker when it is stored above through, and otherwise
+// the first rebuild_complete marker stored above it. A marker at or below through is one the
+// restore kept, which cannot show that fan-out rebuilt the view, so it activates no context. With no
 // restored_through, no recorded restore kept a copy of the stream, so the registration marker in
 // force is the activation point. A marker at or below floor, the mailbox_seq the context kept when
 // its pair last changed or held at its start, is one it passed under an earlier registration, so
 // it activates nothing either: the resolved pair can come back to one an earlier marker names.
+// setActivation is its one writer.
 type activation struct {
-	known    bool
-	point    uint64
-	replaced bool
-	through  *uint64
-	floor    uint64
+	known   bool
+	point   uint64
+	through *uint64
+	stream  string
+	floor   uint64
 }
 
 type tailPurpose int
@@ -382,9 +399,9 @@ type tailRequest struct {
 	// and pair that it went while a registration marker waits for it (pairMarker).
 	recheck bool
 	pair    bool
-	// admissions is the context's admissions when the request went.
-	admissions uint64
-	progress   native.ProgressReport
+	// registrations is the context's registrations when the request went.
+	registrations uint64
+	progress      native.ProgressReport
 }
 
 // registration is one registration of a context: its change id, "" until its first attempt draws
@@ -636,19 +653,20 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		return nil, fmt.Errorf("nativeclient: context %q: %w", cc.ID, err)
 	}
 	c := &contextState{
-		id:         cc.ID,
-		mailbox:    mailbox,
-		scope:      cc.Scope,
-		readOnly:   cc.ReadOnly,
-		projects:   slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
-		topics:     slices.Clone(cc.Topics),
-		registered: cc.Position != nil,
+		id:             cc.ID,
+		mailbox:        mailbox,
+		scope:          cc.Scope,
+		readOnly:       cc.ReadOnly,
+		projects:       slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
+		topics:         slices.Clone(cc.Topics),
+		registered:     cc.Position != nil,
+		startActivated: cc.Activated,
 	}
-	if cc.Activated && c.registered {
-		c.act = activation{known: true}
-	}
-	if p := cc.Position; p != nil && !cc.Activated {
-		c.act.floor = p.MailboxSeq
+	switch p := cc.Position; {
+	case p != nil && cc.Activated:
+		c.setActivation(activation{known: true})
+	case p != nil:
+		c.setActivation(activation{floor: p.MailboxSeq})
 	}
 	c.pos.MailboxSubject = mailbox
 	if p := cc.Position; p != nil {
@@ -739,7 +757,7 @@ func (m *Machine) Step(in Input) []Effect {
 		m.positionWritten(c, in.Write)
 	case PositionWriteFailed:
 		m.positionWriteFailed(c, now, in.Write)
-	case positionFound:
+	case PositionFound:
 		m.reconcilePosition(c, in)
 	case RoleHeld:
 		m.roleHeld(c, in.Role)
@@ -762,6 +780,7 @@ func (m *Machine) Step(in Input) []Effect {
 		m.retire(c, now)
 	}
 	m.moveScopes(now)
+	m.finishEnd()
 	return m.flush()
 }
 
@@ -810,6 +829,18 @@ func (c *contextState) activated() bool {
 	return c.act.known && c.pos.ReadSeq >= c.act.point
 }
 
+// setActivation is the one write of the context's activation. A known point needs no restore
+// boundary. An unknown one waits for a marker above floor and keeps the restore boundary it holds
+// while the position stays under the identity that boundary bounds, unless next names one of its
+// own: a new pair or a record a first write met moves no restore, so a marker the restore kept
+// stays one that activates nothing.
+func (c *contextState) setActivation(next activation) {
+	if !next.known && next.through == nil && c.act.through != nil && c.act.stream == c.pos.MailboxStreamID {
+		next.through, next.stream = c.act.through, c.act.stream
+	}
+	c.act = next
+}
+
 // leaving says a scope change stops the context's deliveries and reads. A retirement refused
 // retired or unknown still checks the tail and can register it again before resending.
 func (c *contextState) leaving() bool {
@@ -826,14 +857,69 @@ func (c *contextState) hasRecord() bool {
 	return c.written.MailboxStreamID != ""
 }
 
-// idle says nothing is with the host, no position write is in flight or owed, and no registration
-// marker waits for its tail check.
+// idle says the context's own lane is free (hostHeld), no position write is in flight or owed,
+// and no registration marker waits for its tail check.
 func (c *contextState) idle() bool {
-	return c.item == nil && c.writing == nil && !c.writeQueued && c.pairMarker == nil
+	return !c.hostHeld() && c.writing == nil && !c.writeQueued && c.pairMarker == nil
 }
 
-func (m *Machine) emit(e Effect) {
+// hostHeld says the context's own lane is held: a host call of it is outstanding (hostBusy), or
+// its item waits to go to the host again after a wait or an error, or waits for its dead letter.
+// Handling one item at a time and a scope change's steps read it; the session's end and its
+// suspension wait only for the calls hostBusy names, since no retry goes once they begin.
+func (c *contextState) hostHeld() bool {
+	return c.item != nil || c.hostBusy()
+}
+
+// hostBusy says a host call of the context's own is outstanding: the copy or gap with the host
+// that it has not answered yet, the recovery report that overlaps a Handle, or the question over a
+// missing head. It is the one test of an outstanding host call: handling one item at a time (idle),
+// a redelivery, a scope change's steps and the session's end read it, and with roles
+// (rolesBusy) the role mailboxes' too.
+func (c *contextState) hostBusy() bool {
+	it := c.item
+	return it != nil && it.refusal == nil && !c.hostWaiting || c.question != 0 || c.overlap != nil
+}
+
+// rolesBusy says a host call of one of the context's role mailboxes is outstanding.
+func (c *contextState) rolesBusy() bool {
+	for _, r := range c.roles {
+		for _, mb := range r.mailboxes {
+			if mb.hostBusy() {
+				return true
+			}
+		}
+	}
+	return len(c.released) > 0
+}
+
+// emit hands effect e to the driver, and says whether it did. While the session ends it is the one
+// gate of the end: only the end's own effects pass (endEffect), and every other effect stops here.
+func (m *Machine) emit(e Effect) bool {
+	if m.ending && !endEffect(e) {
+		return false
+	}
 	m.out = append(m.out, e)
+	return true
+}
+
+// endEffect says effect e is one the session's end makes: a retirement or a position write, the
+// timers of either, a disarmed timer, the end of a wait or a change, a withheld count the end
+// tells, a count, the end's report and its close.
+func endEffect(e Effect) bool {
+	switch e := e.(type) {
+	case SendRetirement, WritePosition, Disarm, TopicsChanged, DropChange, WithheldCopies, Count, EndReport, Close:
+		return true
+	case Arm:
+		return e.Timer.Kind == TimerRetirement || e.Timer.Kind == TimerWrite || e.Timer.Kind == TimerRepeats
+	}
+	return false
+}
+
+// ticket draws the next host call's ticket. A call the end's gate stops leaves its ticket unused.
+func (m *Machine) ticket() uint64 {
+	m.tickets++
+	return m.tickets
 }
 
 func (m *Machine) count(c *contextState, reason, detail string) {
@@ -849,8 +935,9 @@ func (m *Machine) disarm(c *contextState, kind TimerKind) {
 }
 
 func (m *Machine) armTimer(t Timer, at time.Time) {
-	m.armed[t] = at
-	m.emit(Arm{Timer: t, At: at})
+	if m.emit(Arm{Timer: t, At: at}) {
+		m.armed[t] = at
+	}
 }
 
 func (m *Machine) disarmTimer(t Timer) {

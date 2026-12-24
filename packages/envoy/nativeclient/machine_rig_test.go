@@ -150,6 +150,8 @@ type rig struct {
 	ctx, mailbox            string
 	sibling, siblingMailbox string
 	ids, changes            int
+	// inv checks the effect stream after every step (invariants).
+	inv *invariants
 }
 
 // newRig is a machine of one context, ctx, which configure shapes; opts shape the Config.
@@ -189,6 +191,11 @@ func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...f
 		t.Fatalf("NewMachine: %v", err)
 	}
 	r.m = m
+	started := map[string]bool{}
+	for _, c := range cfg.Contexts {
+		started[c.ID] = c.Activated
+	}
+	r.inv = newInvariants(t, m, started)
 	return r
 }
 
@@ -276,7 +283,10 @@ func retiredBy(req listenerwire.CatchupRetireRequest) *native.ContextCommitAnswe
 
 func (r *rig) step(in nativeclient.Input) []nativeclient.Effect {
 	r.t.Helper()
-	return r.m.Step(in)
+	before := r.inv.snapshot()
+	effects := r.m.Step(in)
+	r.inv.observe(in, effects, before)
+	return effects
 }
 
 func (r *rig) view() nativeclient.ContextView {

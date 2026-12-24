@@ -486,12 +486,14 @@ func TestARunningRetirementRecoversFromRetiredAndUnknownButTheEndDoesNot(t *test
 			acknowledging(t, reg)
 			effects = r.registered(first.Context, reg, 9)
 			none[nativeclient.ReportGap](t, effects)
+			registered := one[nativeclient.WritePosition](t, effects)
 			again := one[nativeclient.SendRetirement](t, effects)
 			if again.Context != first.Context || again.Request.Change != first.Request.Change || again.Request.RequestID == first.Request.RequestID {
 				t.Fatalf("the retirement went again as %+v after %+v", again, first)
 			}
-			if c := one[nativeclient.Close](t, r.retirementAnswer(again, nil)); c.Context != first.Context {
-				t.Fatalf("closed %+v, want the old context's connection", c)
+			none[nativeclient.Close](t, r.retirementAnswer(again, nil))
+			if c := one[nativeclient.Close](t, r.step(nativeclient.PositionWritten{Now: r.now, Context: first.Context, Write: registered.Write})); c.Context != first.Context {
+				t.Fatalf("closed %+v, want the old context's connection once its registration's write is durable", c)
 			}
 		})
 		t.Run(string(code)+"/registered", func(t *testing.T) {

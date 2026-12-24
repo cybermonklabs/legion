@@ -611,18 +611,41 @@ func registrationAnswers(all []carried, prefix, id string) []registrationAnswer 
 // gap and no delivery, and then delivers". The real service answers the registration: it refuses
 // transfer_pending a session whose verified transition history names legacy as its profile, and
 // admits a session created native. The history reader stands in for the transition contract's,
-// which no reader of this module serves yet (catchuptest.Histories): it answers legacy for the
-// session's first two registrations and native from then on. The session, whose context holds no
-// position, registers as it connects; after each transfer_pending answer it arms the same
-// registration one retry_after_ms on, on its clock, where a millisecond short of it nothing fires,
-// and sends it again, the same change id under a new request id, once the clock reaches it. Until
-// the admission the host is shown nothing, though the mailbox holds a copy, and no catch-up read
-// goes; once admitted, the session reads the copy to the host. Catches: a session that reports a
-// gap or reads, and so delivers, under a registration the service has not admitted, that retries
-// before the interval or never, or under a new change id, which the service takes for another
-// registration.
+// which no reader of this module serves yet (catchuptest.Histories): it answers legacy until the
+// test sets native. The session, whose context holds no position, registers as it connects, and
+// its start's tail check meets the missing-head challenge, which the host answers new. The
+// registration that acknowledges that challenge is the one the counts follow: a plain one sent
+// before the challenge came is ended by it, and the acknowledged one goes under a new change id.
+// After each transfer_pending answer the session arms the same registration one retry_after_ms
+// on, on its clock, where a millisecond short of it nothing fires, and sends it again, the same
+// change id under a new request id, once the clock reaches it. Until the admission the host is
+// shown nothing, though the mailbox holds a copy, and no catch-up read goes; once admitted, the
+// session reads the copy to the host. The plain-first order is the one a loaded run takes; the
+// second case forces it by holding the start's tail check at a proxy until the plain registration
+// has its transfer_pending answer. Catches: a session that reports a gap or reads, and so
+// delivers, under a registration the service has not admitted, that retries before the interval
+// or never, or under a new change id, which the service takes for another registration.
 func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalThenDelivers(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		plainFirst bool
+	}{{"as the wire carries it", false}, {"a plain registration first", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			transferPendingRegistrationRetries(t, tc.plainFirst)
+		})
+	}
+}
+
+// acknowledgedRegistration is the first registration among those the session sent that
+// acknowledges a challenge, and its index among them.
+type acknowledgedRegistration struct {
+	index   int
+	request listenerwire.CatchupRegisterRequest
+}
+
+func transferPendingRegistrationRetries(t *testing.T, plainFirst bool) {
 	r := newLiveRig(t, false)
 	histories := catchuptest.NewHistories()
 	histories.Set(liveSession, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}})
@@ -632,22 +655,54 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 	read := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
 	_, _, prefix := r.subjects()
 	tap := newWireTap()
+	urls := r.cluster.URLs()
+	var tailHeld *testnats.Withheld
+	if plainFirst {
+		proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+		tailHeld = proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx), "")
+		urls = []string{proxy.URL()}
+	}
 	// The session's clock reads the wall clock plus what the test moved it by, so an answer is
 	// taken no earlier than before and the retry it arms lies one interval after a moment between
 	// before and the clock's present.
 	before := r.clock.Now()
-	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+	s := r.startWith(urls, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
 		cfg.Activated = false
 	})
-	first := awaitRecorded(t, "the session's registration", tap.carried, func(all []carried) ([]wireMessage, bool) {
-		sent := sentOn(all, register)
-		return sent, len(sent) > 0
-	})[0]
-	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](first.body)
-	if err != nil {
-		t.Fatalf("the session's registration %q: %v", first.body, err)
+	if plainFirst {
+		plain := awaitRecorded(t, "the session's plain registration", tap.carried, func(all []carried) ([]wireMessage, bool) {
+			sent := sentOn(all, register)
+			return sent, len(sent) > 0
+		})[0]
+		request, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](plain.body)
+		if err != nil || request.Acknowledges != nil {
+			t.Fatalf("the session's first registration %+v (%v), want one that acknowledges nothing while its tail check is held", request, err)
+		}
+		answer := awaitRecorded(t, "the plain registration's answer", tap.carried, func(all []carried) (registrationAnswer, bool) {
+			answers := registrationAnswers(all, prefix, request.RequestID)
+			if len(answers) == 0 {
+				return registrationAnswer{}, false
+			}
+			return answers[0], true
+		})
+		if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTransferPending {
+			t.Fatalf("the plain registration was answered %+v, want transfer_pending", answer)
+		}
+		tailHeld.Release()
 	}
+	first := awaitRecorded(t, "the session's acknowledged registration", tap.carried, func(all []carried) (acknowledgedRegistration, bool) {
+		for i, m := range sentOn(all, register) {
+			if request, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](m.body); err == nil && request.Acknowledges != nil {
+				return acknowledgedRegistration{index: i, request: request}, true
+			}
+		}
+		return acknowledgedRegistration{}, false
+	})
+	if plainFirst && first.index == 0 {
+		t.Fatal("the acknowledged registration was the session's first, want the plain one before it")
+	}
+	base, registration := first.index, first.request
 	attempt := registration
 	for pending := 1; pending <= 2; pending++ {
 		answer := awaitRecorded(t, fmt.Sprintf("answer %d of the registration", pending), tap.carried, func(all []carried) (registrationAnswer, bool) {
@@ -670,8 +725,8 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 		if !slices.Contains(r.clock.Armed(), due[0]) {
 			t.Fatalf("the registration's retry at %s fired a millisecond short of it", due[0].Format(time.RFC3339Nano))
 		}
-		if n := len(sentOn(tap.carried.all(), register)); n != pending {
-			t.Fatalf("a millisecond short of the retry the session has sent %d registrations, want %d", n, pending)
+		if n := len(sentOn(tap.carried.all(), register)); n != base+pending {
+			t.Fatalf("a millisecond short of the retry the session has sent %d registrations, want %d: %d before the acknowledged one and %d from it", n, base+pending, base, pending)
 		}
 		if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.Registered {
 			t.Fatalf("after %d transfer_pending answers the session's view is %+v, registered", pending, v)
@@ -684,17 +739,17 @@ func TestLibsVProtocolATransferPendingRegistrationIsAskedAgainAfterEachIntervalT
 		}
 		before = due[len(due)-1]
 		r.advanceTo(before)
-		again := awaitRecorded(t, fmt.Sprintf("registration %d", pending+1), tap.carried, func(all []carried) ([]wireMessage, bool) {
+		again := awaitRecorded(t, fmt.Sprintf("registration %d from the acknowledged one", pending+1), tap.carried, func(all []carried) ([]wireMessage, bool) {
 			sent := sentOn(all, register)
-			return sent, len(sent) > pending
+			return sent, len(sent) > base+pending
 		})
-		retry, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](again[pending].body)
+		retry, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](again[base+pending].body)
 		if err != nil {
-			t.Fatalf("registration %d %q: %v", pending+1, again[pending].body, err)
+			t.Fatalf("registration %d %q: %v", pending+1, again[base+pending].body, err)
 		}
 		if retry.Change != registration.Change || retry.RequestID == attempt.RequestID || retry.Scope != registration.Scope ||
 			!slices.Equal(retry.Projects, registration.Projects) || !slices.Equal(retry.Topics, registration.Topics) {
-			t.Fatalf("registration %d is %+v, want the first %+v again, its change id under a new request id", pending+1, retry, registration)
+			t.Fatalf("registration %d is %+v, want the acknowledged %+v again, its change id under a new request id", pending+1, retry, registration)
 		}
 		attempt = retry
 	}

@@ -271,8 +271,14 @@ func (c *contextState) roleReadOf(id string) *roleMailbox {
 	return nil
 }
 
-// roleItemOf is the role mailbox whose item with the host has ticket ticket.
+// roleItemOf is the role mailbox whose item with the host has ticket ticket, also one a claim no
+// longer names (released).
 func (c *contextState) roleItemOf(ticket uint64) *roleMailbox {
+	for _, mb := range c.released {
+		if it := mb.item; it != nil && !it.refused() && it.ticket == ticket {
+			return mb
+		}
+	}
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
 			if it := mb.item; it != nil && !it.refused() && it.ticket == ticket {
@@ -294,32 +300,56 @@ func (m *Machine) roleMailboxHolder(c *contextState, subject string) *contextSta
 	return nil
 }
 
-// quiet says no copy of the mailbox is with the host and it owes no receipt: a context that a
-// scope change stops has handed the mailbox over.
+// quiet says the mailbox's lane is free (hostHeld) and it owes no receipt: a context that a scope
+// change stops has handed the mailbox over.
 func (mb *roleMailbox) quiet() bool {
-	return mb.item == nil && mb.receipt == nil && len(mb.queue) == 0
+	return !mb.hostHeld() && mb.receipt == nil && len(mb.queue) == 0
 }
 
-// handingOver says a context other than c that a scope change stops still works role mailbox
-// subject: c takes nothing of it, sends it no read and no receipt until it is handed over.
+// hostHeld says the mailbox's lane is held: a host call of it is outstanding (hostBusy), its item
+// waits to go to the host again, or its refused copy waits for its refusal receipt.
+func (mb *roleMailbox) hostHeld() bool {
+	return mb.item != nil
+}
+
+// hostBusy says a host call of the mailbox is outstanding: its copy or gap with the host, unless
+// the host answered it wait or error.
+func (mb *roleMailbox) hostBusy() bool {
+	return mb.item != nil && !mb.item.refused() && !mb.hostWaiting
+}
+
+// handingOver says role mailbox subject is still worked by a context other than c, keyed by the
+// mailbox across the session: one that a scope change stops has not handed it over, or a host call
+// of it, which a claim no longer names, is still out (released). c takes nothing of it and sends
+// it no read and no receipt until then.
 func (m *Machine) handingOver(c *contextState, subject string) bool {
 	for _, o := range m.contexts {
-		if o != c && o.leaving() {
-			if mb := o.roleMailbox(subject); mb != nil && !mb.quiet() {
-				return true
-			}
+		if mb := o.roleMailbox(subject); o != c && mb != nil && !mb.quiet() {
+			return true
+		}
+		if slices.ContainsFunc(o.released, func(mb *roleMailbox) bool { return mb.subject == subject }) {
+			return true
 		}
 	}
 	return false
 }
 
 // handedOver says context o, which a scope change stops, has handed over each role mailbox that
-// another context holds.
-func (m *Machine) handedOver(o *contextState) bool {
+// another context holds, and with all each mailbox o holds or released: none has a host call
+// outstanding or an item that waits (quiet), and o owes it no receipt. o retires once the first
+// holds, and closes only once the second does, so a later hold of a mailbox o held never meets a
+// host call of o's.
+func (m *Machine) handedOver(o *contextState, all bool) bool {
+	if all && len(o.released) > 0 {
+		return false
+	}
 	for _, r := range o.roles {
 		for _, mb := range r.mailboxes {
 			if mb.quiet() {
 				continue
+			}
+			if all {
+				return false
 			}
 			for _, c := range m.contexts {
 				if c != o && c.roleMailbox(mb.subject) != nil {
@@ -614,7 +644,7 @@ func (m *Machine) leaveRoles(c *contextState, now time.Time) {
 // frame waits, whose stored order is passed through every frame it discarded or set aside, and
 // which owes a hold nothing more.
 func (m *Machine) nextRole(c *contextState, mb *roleMailbox) bool {
-	if mb.role.ended || mb.item != nil {
+	if mb.role.ended || mb.hostHeld() {
 		return false
 	}
 	if mb.replacing != "" {
@@ -746,30 +776,33 @@ func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, refusal: &native.RoleReceiptRefusal{Reason: d.reason, Detail: d.detail}})
 		return
 	}
-	c.tickets++
-	mb.item = &roleItem{ticket: c.tickets, run: mb.run, entry: e}
+	t := m.ticket()
+	mb.item = &roleItem{ticket: t, run: mb.run, entry: e}
 	if e.copy != nil {
-		m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
+		m.emit(Deliver{Context: c.id, Ticket: t, Copy: *e.copy})
 		return
 	}
-	m.emit(ReportGap{Context: c.id, Ticket: c.tickets, Gap: *e.gap})
+	m.emit(ReportGap{Context: c.id, Ticket: t, Gap: *e.gap})
 }
 
 // redeliverRole gives the host again the copy or gap it answered wait or error for, under a new
-// ticket.
+// ticket, only when the end's gate lets the call go.
 func (m *Machine) redeliverRole(c *contextState, mb *roleMailbox) {
 	it := mb.item
 	if it == nil || !mb.hostWaiting {
 		return
 	}
-	mb.hostWaiting = false
-	c.tickets++
-	it.ticket = c.tickets
+	t := m.ticket()
+	var call Effect
 	if e := it.entry; e.copy != nil {
-		m.emit(Deliver{Context: c.id, Ticket: it.ticket, Copy: *e.copy})
+		call = Deliver{Context: c.id, Ticket: t, Copy: *e.copy}
 	} else {
-		m.emit(ReportGap{Context: c.id, Ticket: it.ticket, Gap: *e.gap})
+		call = ReportGap{Context: c.id, Ticket: t, Gap: *e.gap}
 	}
+	if !m.emit(call) {
+		return
+	}
+	it.ticket, mb.hostWaiting = t, false
 }
 
 // roleHostAnswer takes the host's answer for the mailbox's item. applied or already_applied passes
@@ -806,6 +839,20 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 		mb.head = max(reach, *e.gap.RoleGap.CoveredSeq)
 	case *e.frame.RolePredecessor <= reach:
 		mb.head = max(reach, e.frame.Sequence)
+	}
+}
+
+// releaseAnswered takes mb, a mailbox a claim no longer names, out of the context's released ones
+// once its host call has returned, and lets each other context that holds the mailbox now work it.
+func (m *Machine) releaseAnswered(c *contextState, mb *roleMailbox, now time.Time) {
+	if mb.hostBusy() || !slices.Contains(c.released, mb) {
+		return
+	}
+	c.released = slices.DeleteFunc(c.released, func(r *roleMailbox) bool { return r == mb })
+	for _, o := range m.contexts {
+		if o != c && !o.leaving() && o.roleMailbox(mb.subject) != nil {
+			m.pumpRoles(o, now)
+		}
 	}
 }
 
@@ -1147,6 +1194,9 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 	for _, mb := range old {
 		if r.mailbox(mb.subject) == nil {
 			m.dropRoleWork(c, mb, "scope")
+			if mb.hostBusy() {
+				c.released = append(c.released, mb)
+			}
 		}
 	}
 }

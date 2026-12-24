@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/connend"
 )
 
 var connections = struct {
@@ -42,18 +43,15 @@ func coordinate(conn *nats.Conn) *coordinator {
 		subjects: make(map[string]*subjectCalls), active: make(map[string]*refusalWait),
 	}
 	calls.install()
-	closed := conn.ClosedHandler()
-	conn.SetClosedHandler(func(nc *nats.Conn) {
+	connend.AtClose(conn, func() {
 		connections.Lock()
-		if connections.calls[nc] == calls {
-			delete(connections.calls, nc)
+		if connections.calls[conn] == calls {
+			delete(connections.calls, conn)
 		}
 		connections.Unlock()
-		if closed != nil {
-			closed(nc)
-		}
 	})
-	// SetClosedHandler does not replay a close that already happened.
+	// The release waits for this lock, so the release of a close before this check finds nothing
+	// to delete: a connection closed by now is not stored.
 	if !conn.IsClosed() {
 		connections.calls[conn] = calls
 	}

@@ -39,10 +39,12 @@ func (s *Session) Unfollow(ctx context.Context, contextID string, topics []strin
 // Unfollow drops it from one, all at once, and returns once each has ended: the call a host makes
 // when it handles subscription.removed, so a follow of the topic the session made again after
 // catch-up committed the removal does not outlive it. A context a scope change stops takes no
-// change and retires, its follows with it, so its ErrContextLeaving is no error here. It returns
-// every other context's error joined, each naming its context, an error for a topic the unfollow
-// request refuses, ErrClosed once the session has closed, or ctx's error first, when the unfollows
-// go on without the caller.
+// change and retires, its follows with it, so its ErrContextLeaving is no error here. Called from
+// Handle on Handle's ctx or a context derived from it, a refused unfollow's recovery may give its
+// ReportGap while that Handle runs (Host); called on any other context, that recovery waits for the
+// Handle, which waits for this call. It returns every other context's error joined, each naming its
+// context, an error for a topic the unfollow request refuses, ErrClosed once the session has
+// closed, or ctx's error first, when the unfollows go on without the caller.
 func (s *Session) UnfollowInEachContext(ctx context.Context, topic string) error {
 	topics := []string{topic}
 	if err := checkTopics(listenerwire.CatchupVerbUnfollow, topics); err != nil {
@@ -58,7 +60,7 @@ func (s *Session) UnfollowInEachContext(ctx context.Context, topic string) error
 			s.topicWaits[s.topicTicket] = ended[cid]
 			in := ChangeTopics{Now: s.now(), Context: cid, Ticket: s.topicTicket, Verb: listenerwire.CatchupVerbUnfollow, Topics: topics}
 			if call.context == cid {
-				in.handleTicket = call.ticket
+				in.HandleTicket = call.ticket
 			}
 			s.step(in)
 		}

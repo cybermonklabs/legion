@@ -131,6 +131,23 @@ func ActivationPoint(m *Machine, cid string) (uint64, bool) {
 	return c.act.point, c.act.known
 }
 
+// PendingWithheld is context cid's withheld count the host has not been told, the request it
+// counts, and the requests of the attempts in progress: its catch-up read's and its inherited
+// read's.
+func PendingWithheld(m *Machine, cid string) (request string, count uint64, live []string) {
+	c := m.contexts[cid]
+	if c == nil {
+		return "", 0, nil
+	}
+	if a := c.attempt; a != nil {
+		live = append(live, a.id)
+	}
+	if a := c.inherited.attempt; a != nil {
+		live = append(live, a.request.Request)
+	}
+	return c.withheld.request, c.withheld.count, live
+}
+
 // Reading directly from the test would race the session's owner loop.
 func SessionActivationPoint(s *Session, cid string) (uint64, bool) {
 	type point struct {

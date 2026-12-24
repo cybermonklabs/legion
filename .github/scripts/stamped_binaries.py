@@ -26,11 +26,12 @@ Run from anywhere; it reads the checkout it is in:
    .github/workflows or .github/actions), test harnesses and testdata left out, as ExecutedByCI
    leaves them out (tools/bazelci/repositoryinputs/executed.go). A command names a package by its
    import path, or by a relative path read from the command's -C directory where it gives one by a
-   literal path, else from the Go module directory that holds the file (every module's, for a file
-   in none) and from the repository's root. A build or install with no package argument names `.`
-   in those same directories. It builds the package with the command's own flags, giving the
-   stamp HEAD's commit where the command takes its value from a variable, a command substitution
-   or a workflow expression, and reads go version -m on the result: the build
+   literal path, before the verb or as the verb's first flag, written -C dir, -C=dir, --C dir or
+   --C=dir, as go takes it; else from the Go module directory that holds the file (every module's,
+   for a file in none) and from the repository's root. A build or install with no package argument
+   names `.` in those same directories. It builds the package with the command's own flags,
+   giving the stamp HEAD's commit where the command takes its value from a variable, a command
+   substitution or a workflow expression, and reads go version -m on the result: the build
    information must hold -X buildversion.commit=<HEAD's commit>. It reads the stamp from the
    command's own -ldflags: a command that passes them through a variable of its file reads as
    unstamped. A go build that keeps no binary, one written to /dev/null or one of several packages
@@ -330,17 +331,16 @@ def parse_go(path, number, kind, words):
             at += 1
     if at >= len(words) or not (words[at] == "go" or words[at].endswith("/go")):
         return None
-    at += 1
-    directory = None
-    if at + 1 < len(words) and words[at] == "-C":
-        directory, at = words[at + 1], at + 2
-    elif at < len(words) and words[at].startswith("-C="):
-        directory, at = words[at][len("-C="):], at + 1
+    directory, at = chdir_flag(words, at + 1)
     verb = words[at] if at < len(words) else None
     if verb not in ("build", "install", "run"):
         return None
+    at += 1
+    # Go reads one -C, before the verb or else as the verb's first flag (cmd/go's handleChdirFlag).
+    if directory is None:
+        directory, at = chdir_flag(words, at)
     flags, arguments = [], []
-    rest = words[at + 1:]
+    rest = words[at:]
     index = 0
     while index < len(rest):
         word = rest[index]
@@ -367,6 +367,17 @@ def parse_go(path, number, kind, words):
                 len(arguments) > 1 or any("..." in argument for argument in arguments)):
             return None
     return Command(path, number, kind, directory, tuple(flags), tuple(arguments))
+
+
+def chdir_flag(words, at):
+    """The directory of the -C flag that is words[at], in any form go takes (-C dir, -C=dir, --C dir,
+    --C=dir), and the index of the word after the flag; None and at where words[at] is no -C flag."""
+    word = words[at] if at < len(words) else ""
+    if word in ("-C", "--C") and at + 1 < len(words):
+        return words[at + 1], at + 2
+    if word.startswith(("-C=", "--C=")):
+        return word.split("=", 1)[1], at + 1
+    return None, at
 
 
 def bases(command, module_dirs):

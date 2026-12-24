@@ -91,9 +91,16 @@ type fakeBucket struct {
 	// ops is each read ("read") and each write ("write at <revision>") in the order they came.
 	ops []string
 	// loseAnswer makes the next store an outage of a store that took: the value is stored, and the
-	// answer the writer gets is lost.
-	loseAnswer bool
-	staleReads []nativeclient.PositionRead
+	// answer the writer gets is lost. loseRefusal makes the next write the key refuses an outage
+	// too: nothing is stored, and the refusal is lost.
+	loseAnswer  bool
+	loseRefusal bool
+	staleReads  []nativeclient.PositionRead
+	// echo is how many reads after a write answer with the record that write attempted, at the
+	// revision it named, as a replica catching up answers with an earlier record of the same bytes.
+	echo       int
+	attempt    []byte
+	attemptRev uint64
 	writes     []native.NativePosition
 }
 
@@ -139,6 +146,14 @@ func (b *fakeBucket) read() nativeclient.PositionRead {
 		b.staleReads = b.staleReads[1:]
 		return read
 	}
+	if b.echo > 0 && b.attempt != nil {
+		b.echo--
+		p, err := native.DecodeNativePosition(b.attempt)
+		if err != nil {
+			panic(err)
+		}
+		return nativeclient.PositionRead{Position: &p, Value: slices.Clone(b.attempt), Revision: b.attemptRev}
+	}
 	if b.value == nil {
 		return nativeclient.PositionRead{Revision: b.revision}
 	}
@@ -161,7 +176,12 @@ func (b *fakeBucket) write(p native.NativePosition, revision uint64) (uint64, er
 	defer b.mu.Unlock()
 	b.ops = append(b.ops, fmt.Sprintf("write at %d", revision))
 	b.writes = append(b.writes, p)
+	b.attempt, b.attemptRev = value, revision
 	if revision != b.revision {
+		if b.loseRefusal {
+			b.loseRefusal = false
+			return 0, &positions.Outage{Op: fmt.Sprintf("write at revision %d", revision), Err: errors.New("the refusal was lost")}
+		}
 		return 0, fmt.Errorf("write at revision %d, the key at %d: %w", revision, b.revision, jetstream.ErrKeyRevisionMismatch)
 	}
 	b.revision++
@@ -202,10 +222,13 @@ func (l *fakeLink) subscribed() []string {
 	return slices.Clone(l.subjects)
 }
 
+// Forward hands the session each message the server delivers, and records each challenge among
+// them as the challenge of the link's context (sessionRig.sawChallenge).
 func (l *fakeLink) Forward(deliver func(*nats.Msg) bool) {
 	for {
 		select {
 		case msg := <-l.in:
+			l.rig.sawChallenge(l.cid, msg.Data)
 			if !deliver(msg) {
 				return
 			}
@@ -372,6 +395,12 @@ type hostWithheld struct {
 // contexts whose registration it began before this session's, as for each context a test gives a
 // position (begin): known for one of them, new for any other; the first silent questions it leaves
 // unanswered until their ctx ends, and records as no answer.
+//
+// Under a rig that checks it (sessionRig.watchHost), it holds every gap report and every question
+// until the rig releases it (held): each answer waits until the session's wire, flushed, carries no
+// registration that acknowledges what the call still holds back, and a violation is the test's
+// failure. A report during a Handle passes only as the report of that Handle's unfollow recovery,
+// keyed by a challenge its context took (challengeKeys).
 type fakeHost struct {
 	calls      *recorded[hostCall]
 	questions  *recorded[hostQuestion]
@@ -389,10 +418,18 @@ type fakeHost struct {
 	lanes          map[string]*fakeHostLane
 	violations     []string
 	defaultMailbox string
+	// held is the rig's flushed-wire check of a held call (sessionRig.heldCheck), and mark the
+	// rig's wire mark at a call's start, nil where no rig checks; challengeKeys are the record keys
+	// of the challenges context cid took.
+	held          func(cid, key string, mark int) string
+	mark          func() int
+	challengeKeys func(cid string) []string
+	// succeeded holds each record key whose report the host answered success for in time.
+	succeeded map[string]bool
 }
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{calls: &recorded[hostCall]{}, questions: &recorded[hostQuestion]{}, withheld: &recorded[hostWithheld]{}, begun: map[string]bool{}}
+	return &fakeHost{calls: &recorded[hostCall]{}, questions: &recorded[hostQuestion]{}, withheld: &recorded[hostWithheld]{}, begun: map[string]bool{}, succeeded: map[string]bool{}}
 }
 
 type fakeHostLane struct {
@@ -401,7 +438,13 @@ type fakeHostLane struct {
 	recovering bool
 }
 
-func (h *fakeHost) enterLane(mailbox string, report bool) func() {
+// enterLane takes a Handle (gap nil) or a ReportGap of gap on mailbox's lane, and records a
+// violation where another is running there: only the report of the running Handle's unfollow
+// recovery may run beside it, a gap that names the lane's context and a record key of one of that
+// context's challenges.
+func (h *fakeHost) enterLane(mailbox string, gap *nativeclient.Gap) func() {
+	report := gap != nil
+	recovery := report && gap.Context != "" && h.challengeKeys != nil && slices.Contains(h.challengeKeys(gap.Context), gap.RecordKey)
 	h.mu.Lock()
 	if mailbox == "" {
 		mailbox = h.defaultMailbox
@@ -414,8 +457,8 @@ func (h *fakeHost) enterLane(mailbox string, report bool) func() {
 		lane = &fakeHostLane{}
 		h.lanes[mailbox] = lane
 	}
-	if lane.reporting || lane.handling && (!report || !lane.recovering) {
-		h.violations = append(h.violations, fmt.Sprintf("Handle/ReportGap overlap on %s (report %t, recovery %t)", mailbox, report, lane.recovering))
+	if lane.reporting || lane.handling && (!report || !lane.recovering || !recovery) {
+		h.violations = append(h.violations, fmt.Sprintf("Handle/ReportGap overlap on %s (report %t, recovery %t, the recovery's challenge report %t)", mailbox, report, lane.recovering, recovery))
 	}
 	if report {
 		lane.reporting = true
@@ -461,8 +504,35 @@ func (h *fakeHost) isBegun(ctx string) bool {
 	return h.begun[ctx]
 }
 
+// wireMark is where the session's wire stands as a held call starts, -1 where no rig checks it.
+func (h *fakeHost) wireMark() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.mark == nil {
+		return -1
+	}
+	return h.mark()
+}
+
+// release lets a held call of context cid answer once the rig's flushed-wire check finds nothing
+// that acknowledges what it holds back: key is a report's record key, "" for a question, whose
+// check reads the wire from mark on, or from the latest challenge's arrival where that came first.
+func (h *fakeHost) release(cid, key string, mark int) {
+	h.mu.Lock()
+	check := h.held
+	h.mu.Unlock()
+	if mark < 0 || check == nil {
+		return
+	}
+	if violation := check(cid, key, mark); violation != "" {
+		h.mu.Lock()
+		h.violations = append(h.violations, violation)
+		h.mu.Unlock()
+	}
+}
+
 func (h *fakeHost) Handle(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
-	defer h.enterLane(c.MailboxSubject, false)()
+	defer h.enterLane(c.MailboxSubject, nil)()
 	h.calls.add(hostCall{copy: &c})
 	if h.handle != nil {
 		return h.handle(ctx, c)
@@ -478,8 +548,20 @@ func (h *fakeHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativecli
 	if g.Context != "" {
 		mailbox, _ = native.SessionMailboxSubject(session, g.Context)
 	}
-	defer h.enterLane(mailbox, true)()
+	defer h.enterLane(mailbox, &g)()
+	mark := h.wireMark()
 	h.calls.add(hostCall{gap: &g})
+	outcome, err := h.reported(ctx, g)
+	h.release(g.Context, g.RecordKey, mark)
+	if g.RecordKey != "" && err == nil && ctx.Err() == nil && (outcome == nativeclient.HostApplied || outcome == nativeclient.HostAlreadyApplied) {
+		h.mu.Lock()
+		h.succeeded[g.RecordKey] = true
+		h.mu.Unlock()
+	}
+	return outcome, err
+}
+
+func (h *fakeHost) reported(ctx context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
 	if h.report != nil {
 		return h.report(ctx, g)
 	}
@@ -494,21 +576,41 @@ func (h *fakeHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativecli
 }
 
 func (h *fakeHost) ContextIsNew(ctx context.Context, session, cid string, seen *time.Time) (bool, error) {
+	mark := h.wireMark()
+	isNew, err := h.asked(ctx, session, cid, seen)
+	h.release(cid, "", mark)
+	return isNew, err
+}
+
+// asked answers a question and records it: a silent one as it comes, before its wait.
+func (h *fakeHost) asked(ctx context.Context, session, cid string, seen *time.Time) (bool, error) {
+	q := hostQuestion{session: session, context: cid, seen: seen}
 	if h.question != nil {
-		return h.question(ctx, session, cid, seen)
+		isNew, err := h.question(ctx, session, cid, seen)
+		q.isNew, q.silent = isNew, err != nil
+		h.questions.add(q)
+		return isNew, err
 	}
 	h.mu.Lock()
 	if h.silent > 0 {
 		h.silent--
 		h.mu.Unlock()
-		h.questions.add(hostQuestion{session: session, context: cid, seen: seen, silent: true})
+		q.silent = true
+		h.questions.add(q)
 		<-ctx.Done()
 		return false, ctx.Err()
 	}
-	isNew := !h.begun[cid]
+	q.isNew = !h.begun[cid]
 	h.mu.Unlock()
-	h.questions.add(hostQuestion{session: session, context: cid, seen: seen, isNew: isNew})
-	return isNew, nil
+	h.questions.add(q)
+	return q.isNew, nil
+}
+
+// succeededFor says the host answered the report under record key success, in time.
+func (h *fakeHost) succeededFor(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.succeeded[key]
 }
 
 func (h *fakeHost) WithheldCopies(_ context.Context, session, ctx string, count uint64) error {
@@ -545,11 +647,17 @@ type sessionRig struct {
 	requests   *recorded[*serviceCall]
 	stores     *recorded[storeCall]
 	s          *nativeclient.Session
+	// ready closes once s is set.
+	ready chan struct{}
 
-	// mu guards storeAnswer, how each store is answered, ResultStored where it is nil.
-	mu          sync.Mutex
-	buckets     map[string]*fakeBucket
-	storeAnswer func(storeCall) (publish.Stored, error)
+	// mu guards storeAnswer, how each store is answered, ResultStored where it is nil,
+	// challenges, the record keys of the challenges each context took, and challengedAt, where the
+	// wire stood as the latest of them reached its context.
+	mu           sync.Mutex
+	buckets      map[string]*fakeBucket
+	storeAnswer  func(storeCall) (publish.Stored, error)
+	challenges   map[string][]string
+	challengedAt map[string]int
 
 	ctx, mailbox, live, replyPrefix string
 }
@@ -579,7 +687,9 @@ func startPreparedSessionRig(t *testing.T, position *native.NativePosition, conf
 		requests:   &recorded[*serviceCall]{},
 		buckets:    map[string]*fakeBucket{},
 		stores:     &recorded[storeCall]{},
+		ready:      make(chan struct{}),
 	}
+	r.watchHost()
 	if position != nil {
 		r.bucket.put(t, *position)
 	}
@@ -631,15 +741,116 @@ func startPreparedSessionRig(t *testing.T, position *native.NativePosition, conf
 	if err != nil {
 		t.Fatalf("start the session: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = r.s.Close()
+	close(r.ready)
+	return r
+}
+
+// watchHost has the rig check its host: each held report and question waits for its flushed-wire
+// check (heldCheck), a report during a Handle is checked against the challenges each context took,
+// and each violation the host recorded fails the test once the session has closed.
+func (r *sessionRig) watchHost() {
+	r.host.held = r.heldCheck
+	r.host.mark = func() int { return len(r.published.all()) }
+	r.host.challengeKeys = r.challengeKeys
+	r.t.Cleanup(func() {
+		select {
+		case <-r.ready:
+			_ = r.s.Close()
+		default:
+		}
 		r.host.mu.Lock()
 		defer r.host.mu.Unlock()
 		for _, violation := range r.host.violations {
-			t.Error(violation)
+			r.t.Error(violation)
 		}
 	})
-	return r
+}
+
+// heldCheck is the flushed-wire check of a host call the host holds for context cid: once the
+// session has run every effect it stepped before (View), the wire carries no registration of cid
+// that acknowledges what the call holds back. For a report under record key key, that is a binding
+// of that key the host has not answered success for; for a question (key ""), one over a missing
+// head sent since the latest challenge reached cid, or from mark on where none did. The question's
+// call starts on a goroutine of its own, so a registration sent in the same step can come before
+// mark. It names the registration it finds, "" for none.
+func (r *sessionRig) heldCheck(cid, key string, mark int) string {
+	ctx := testwait.Context(r.t)
+	select {
+	case <-r.ready:
+	case <-ctx.Done():
+		return ""
+	}
+	_, _ = r.s.View(ctx)
+	register, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRegister), session, cid)
+	if err != nil {
+		return ""
+	}
+	r.mu.Lock()
+	if at, ok := r.challengedAt[cid]; ok {
+		mark = min(mark, at)
+	}
+	r.mu.Unlock()
+	for i, p := range r.published.all() {
+		b, ok := acknowledgedBinding(p.msg)
+		if p.msg.Subject != register || !ok {
+			continue
+		}
+		if key != "" {
+			if k, err := native.GapChallengeRecordKey(b); err == nil && k == key && !r.host.succeededFor(key) {
+				return fmt.Sprintf("fake host: context %s sent a registration acknowledging %s while its host held that report", cid, key)
+			}
+			continue
+		}
+		if i >= mark && b.Reason == native.ContextChallengeUnknown && (b.State == emptyState || b.State == creationState) {
+			return fmt.Sprintf("fake host: context %s sent a registration acknowledging a missing head while its host held the question", cid)
+		}
+	}
+	return ""
+}
+
+// acknowledgedBinding is the binding registration msg acknowledges, as its canonical request or its
+// manifest carries it, and false for any other message.
+func acknowledgedBinding(msg *nats.Msg) (native.ContextBinding, bool) {
+	if req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](msg.Data); err == nil && req.Acknowledges != nil {
+		return *req.Acknowledges, true
+	}
+	if manifest, err := native.DecodeContextManifest(msg.Data); err == nil && manifest.Acknowledges != nil {
+		return *manifest.Acknowledges, true
+	}
+	return native.ContextBinding{}, false
+}
+
+// sawChallenge records a challenge among data, a message the server delivered to context cid: a
+// registration's or a tail check's.
+func (r *sessionRig) sawChallenge(cid string, data []byte) {
+	var b *native.ContextBinding
+	if ch, err := native.DecodeContextChallenge(data); err == nil {
+		b = &ch.Challenge
+	} else if tail, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](data); err == nil && tail.Challenge != nil {
+		b = &tail.Challenge.Challenge
+	}
+	if b == nil {
+		return
+	}
+	key, err := native.GapChallengeRecordKey(*b)
+	if err != nil {
+		return
+	}
+	at := len(r.published.all())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.challenges == nil {
+		r.challenges, r.challengedAt = map[string][]string{}, map[string]int{}
+	}
+	r.challenges[cid] = append(r.challenges[cid], key)
+	r.challengedAt[cid] = at
+}
+
+// challengeKeys are the record keys of the challenges context cid took.
+func (r *sessionRig) challengeKeys(cid string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.challenges[cid])
 }
 
 // link is the session's newest connection.

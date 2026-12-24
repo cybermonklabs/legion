@@ -131,7 +131,9 @@ func (c moduleClock) AfterFunc(d time.Duration, f func()) ClockTimer {
 // Host is the session's host: the agent host whose durable record holds each message and gap it
 // was shown. Each method is called on a goroutine of its own. At most one Handle or ReportGap runs
 // at a time for a context or each role mailbox, except that ReportGap may run during the Handle
-// whose UnfollowInEachContext needs that context's recovery. No other Handle or ReportGap overlaps.
+// whose UnfollowInEachContext needs that context's recovery, and only when that call runs on
+// Handle's ctx or a context derived from it: on any other context the recovery waits for the
+// Handle to return, which waits for the unfollow. No other Handle or ReportGap overlaps.
 // Each call must return once ctx ends, which it does when the session closes.
 type Host interface {
 	// Handle shows the host one copy, keyed by the receiving session and c.PublicationDigest.
@@ -271,6 +273,7 @@ type Session struct {
 	dial     dialFunc
 	// controlSubject is the session's agent-stream control subject.
 	controlSubject string
+	uncertain      uncertainSends
 
 	// ctx ends when the session closes: every host call, write and dial runs under it.
 	ctx    context.Context
@@ -318,10 +321,10 @@ type contextLink struct {
 	reconnect      ClockTimer
 	controlBarrier *nats.Msg
 	controlEpoch   uint64
-	// revision is the revision of the context's position key the session holds.
-	revision       uint64
-	unconfirmed    bool
-	startActivated bool
+	// revision is the revision of the context's position key the session holds, and unconfirmed
+	// says the start read no record there, which the first write's conflict then finds.
+	revision    uint64
+	unconfirmed bool
 	// pending is each request in flight by its reply token, and slots the token of each slot's.
 	pending map[string]*pendingRequest
 	slots   map[slot]string
@@ -362,7 +365,6 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 	}
 	c.revision = read.Revision
 	c.unconfirmed = read.Position == nil
-	c.startActivated = cfg.Activated
 	s.m, err = NewMachine(Config{
 		Session: s.sid,
 		Contexts: []ContextConfig{{
@@ -700,7 +702,10 @@ func (s *Session) EndSession(ctx context.Context) (EndReport, error) {
 }
 
 // Suspend closes the session with every context still registered, for a session that returns
-// later under the same id: it retires nothing. A session that is ending is not suspended.
+// later under the same id: it retires nothing and starts no other work, and the connection closes
+// once every host call already made has returned and every position write already permitted is
+// durable, so the resumed session gives its host no handled copy again. A session that is ending
+// is not suspended.
 func (s *Session) Suspend(ctx context.Context) error {
 	taken := make(chan error, 1)
 	if !s.post(func() {
@@ -835,6 +840,10 @@ func (s *Session) apply(e Effect) {
 		if wait := s.topicWaits[e.Ticket]; wait != nil {
 			delete(s.topicWaits, e.Ticket)
 			wait <- e.Err
+		}
+	case DropChange:
+		if c := s.contexts[e.Context]; c != nil {
+			c.dropChange(e)
 		}
 	case SendReceipt:
 		s.requestOn(e.Context, e)
@@ -976,7 +985,9 @@ func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, e
 // revision the key moved past confirms the write when a read finds e's position: the read after
 // the loss, or else one made on the refusal, since a replica that had not yet applied the first
 // attempt answers the read after the loss with the record before it. Any other refusal is a
-// failed write the machine asks again, at the revision read.
+// failed write the machine asks again, at the revision read. The conflict of a first write after a
+// start that read no record takes the record the key holds as the stream's leader confirms it
+// (confirmPosition), never the bytes a read gives (PositionFound).
 func (s *Session) writePosition(e WritePosition) {
 	c := s.contexts[e.Context]
 	if c == nil || c.link == nil {
@@ -996,11 +1007,14 @@ func (s *Session) writePosition(e WritePosition) {
 			stored, err = s.storePosition(l, e.Position, revision)
 		}
 		conflict := errors.Is(err, jetstream.ErrKeyRevisionMismatch)
-		if conflict && !held {
+		switch {
+		case conflict && unconfirmed:
+			// The record the first write met is the start's, whatever bytes a replica gives for
+			// it: a position carries no attempt, so a replica catching up can give a record equal
+			// to e's while the leader holds a later one.
+			read, readErr = s.confirmPosition(s.ctx, c, l, true)
+		case conflict && !held:
 			read, readErr = s.loadPosition(l)
-			if unconfirmed && readErr == nil && !read.holds(e.Position) {
-				read, readErr = s.confirmPosition(s.ctx, c, l, true)
-			}
 		}
 		s.post(func() {
 			c := s.contexts[e.Context]
@@ -1019,7 +1033,7 @@ func (s *Session) writePosition(e WritePosition) {
 					c.revision = read.Revision
 					if c.unconfirmed && read.Position != nil {
 						c.unconfirmed = false
-						s.step(positionFound{Now: s.now(), Context: e.Context, Write: e.Write, Position: *read.Position, Activated: c.startActivated})
+						s.step(PositionFound{Now: s.now(), Context: e.Context, Write: e.Write, Position: *read.Position})
 						return
 					}
 					if read.holds(e.Position) {

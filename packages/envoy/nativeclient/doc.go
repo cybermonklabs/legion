@@ -98,8 +98,9 @@
 // registered it sends the change again with no gap. At the session's end every pending change ends
 // with ErrEnding, and a retirement's refusal is final. UnfollowInEachContext drops one topic from
 // every context the session holds, including inside Handle for subscription.removed. Its recovery
-// ReportGap may run during that Handle when called with Handle's context or a derived one. No
-// other Handle or ReportGap of that context may overlap; ContextIsNew keeps its own contract.
+// ReportGap may run during that Handle only when called with Handle's ctx or one derived from it;
+// with any other ctx the recovery waits for the Handle. No other Handle or ReportGap of that
+// context may overlap; ContextIsNew keeps its own contract.
 //
 // A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
 // under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),

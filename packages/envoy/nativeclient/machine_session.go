@@ -82,7 +82,7 @@ func (m *Machine) changeScope(in ChangeScope) {
 		if err != nil {
 			why = err.Error()
 		} else {
-			m.tellWithheld(o)
+			m.endAttempt(o)
 			n.registered = false
 			m.contexts[n.id] = n
 			o.successor, n.predecessor = n, o
@@ -98,7 +98,10 @@ func (m *Machine) changeScope(in ChangeScope) {
 // nothing and has no position write in flight, the new one may read (step 3), and once the new
 // one's registration is in force and the old one has handed over each role mailbox the new one
 // holds, the old one retires (step 4). The new context's role mailboxes go on at each step, so one
-// moves as soon as the old context hands it over.
+// moves as soon as the old context hands it over. The old context closes once its retirement has
+// its final answer, it is idle again, its host calls returned and a write its recovery made
+// durable, and its role work has ended in every mailbox it holds, held by another context yet or
+// not.
 func (m *Machine) moveScopes(now time.Time) {
 	if m.ending {
 		return
@@ -106,7 +109,7 @@ func (m *Machine) moveScopes(now time.Time) {
 	for i := 0; i < len(m.moves); {
 		o := m.moves[i]
 		i++
-		if o.retiring != nil && o.retiring.done && m.handedOver(o) {
+		if o.retiring != nil && o.retiring.done && o.idle() && m.handedOver(o, true) {
 			m.emit(Close{Context: o.id})
 			m.drop(o)
 			if n := o.successor; !n.leaving() {
@@ -126,7 +129,7 @@ func (m *Machine) moveScopes(now time.Time) {
 			n.predecessor = nil
 			m.pump(n, now)
 		}
-		if o.retiring == nil && n.registered && m.handedOver(o) {
+		if o.retiring == nil && n.registered && m.handedOver(o, false) {
 			o.retiring = &retirement{}
 			m.retire(o, now)
 		}
@@ -183,10 +186,6 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans Retiremen
 		m.count(c, CountRefusal, refusalCode(ref))
 	}
 	rt.done = true
-	if m.ending {
-		m.finishEnd()
-		return
-	}
 }
 
 // drop takes a context out of the machine, with its timers.
@@ -208,8 +207,9 @@ func (m *Machine) drop(c *contextState) {
 }
 
 // endSession ends the session: it sends the retirement of every context in this one step, each
-// whose connection is up, in context order, and every later step sends no other request. A scope
-// change's retirement under way is the same change, whose change id the end's attempts keep.
+// whose connection is up, in context order, and every later step sends no other request
+// (endEffect). A scope change's retirement under way is the same change, whose change id the end's
+// attempts keep. Each catch-up attempt, registration and change in progress ends here.
 func (m *Machine) endSession(now time.Time) {
 	if m.ending {
 		return
@@ -217,7 +217,8 @@ func (m *Machine) endSession(now time.Time) {
 	m.ending = true
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
 		c := m.contexts[id]
-		m.tellWithheld(c)
+		m.endAttempt(c)
+		m.endRegistration(c)
 		m.endChanges(c, ErrEnding)
 		c.recheckOwed = false
 		var change string
@@ -236,27 +237,41 @@ func (m *Machine) endSession(now time.Time) {
 		c.retiring = &retirement{change: change}
 		m.retire(c, now)
 	}
+	m.finishEnd()
 }
 
-// finishEnd reports the end and closes the session's connection once every context's retirement
-// has its final answer.
+// finishEnd closes the session's connection once no host call of any context or role mailbox is
+// outstanding (hostBusy) and every position write the end let finish is durable: none is in
+// flight, held for its retry or queued behind another. At the session's end it waits too for
+// every context's retirement's final answer and reports the end first; a suspension retires
+// nothing and reports nothing.
 func (m *Machine) finishEnd() {
+	if !m.ending || m.closed {
+		return
+	}
 	for _, c := range m.contexts {
-		if !c.retiring.done {
+		if !m.suspended && !c.retiring.done || c.hostBusy() || c.rolesBusy() || c.writing != nil || c.writeQueued {
 			return
 		}
 	}
-	m.emit(EndReport{Retirements: m.report})
+	if !m.suspended {
+		m.emit(EndReport{Retirements: m.report})
+	}
 	m.emit(Close{})
 	m.report = nil
 	m.closed = true
 }
 
-// suspend closes the session's connection with every context still registered.
+// suspend stops the session with every context still registered: it ends each catch-up attempt,
+// starts no other work, as the end does (ending), and closes the session's connection once
+// finishEnd finds no host call running and no permitted position write outstanding.
 func (m *Machine) suspend() {
 	if m.ending {
 		return
 	}
-	m.emit(Close{})
-	m.closed = true
+	m.ending, m.suspended = true, true
+	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
+		m.endAttempt(m.contexts[id])
+	}
+	m.finishEnd()
 }

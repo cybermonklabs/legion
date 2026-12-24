@@ -66,7 +66,7 @@ func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
 		m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket, Err: err})
 		return
 	}
-	c.changes = append(c.changes, &topicChange{ticket: in.Ticket, verb: in.Verb, topics: slices.Clone(in.Topics), handleTicket: in.handleTicket})
+	c.changes = append(c.changes, &topicChange{ticket: in.Ticket, verb: in.Verb, topics: slices.Clone(in.Topics), handleTicket: in.HandleTicket})
 	m.sendChange(c, now)
 	// A Handle's unfollow can come after its context's challenge, and only its arrival lets that
 	// challenge's report overlap the Handle.
@@ -150,10 +150,21 @@ func appliedTopics(held []string, ch *topicChange) []string {
 	return slices.DeleteFunc(held, func(topic string) bool { return slices.Contains(ch.topics, topic) })
 }
 
+// endChange ends the context's first change: its attempt in flight goes with it (DropChange), and
+// TopicsChanged tells its caller the end.
 func (m *Machine) endChange(c *contextState, commit *native.ContextCommitAnswer, err error) {
 	ch := c.changes[0]
 	c.changes = c.changes[1:]
+	if ch.id != "" {
+		m.dropChange(c, ch.verb, ch.id)
+	}
 	m.emit(TopicsChanged{Context: c.id, Ticket: ch.ticket, Commit: commit, Err: err})
+}
+
+// dropChange ends attempt id of a registration, follow or unfollow (verb) that the machine ended
+// while it was in flight: the driver sends none of its remaining bodies.
+func (m *Machine) dropChange(c *contextState, verb listenerwire.CatchupVerb, id string) {
+	m.emit(DropChange{Context: c.id, Verb: verb, RequestID: id})
 }
 
 func (m *Machine) endChanges(c *contextState, err error) {

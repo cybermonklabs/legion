@@ -21,7 +21,11 @@ body: |-
   before it, and all publishes to an actively managed subject go through the
   package. A first call and a call after uncertainty establish a Flush/PONG
   frontier within the caller's acknowledgement bound; a failed fence sends
-  nothing. Each publisher keeps its own clock and wait.
+  nothing. Each publisher keeps its own clock and wait. A publisher sets no
+  closed handler: it leaves the shared registry when the connection closes,
+  whatever handler the connection's owner set or whether one runs. A session
+  ends its link at any reconnect of the connection, a forced one included,
+  and dials again on its own period, reading a new tail before any frame.
   `nativeclient` holds the session's client state machine: it takes a live
   frame only from a mailbox it may read and only once a tail answer requested
   after its subscription names the frame's stream identity, takes catch-up
@@ -67,8 +71,10 @@ body: |-
   `Session.UnfollowInEachContext` drops one topic from the follows of every
   context the session holds, the call a host makes when it handles
   `subscription.removed`; a context a scope change stops takes no change.
-  A recovery report may run during the `Handle` whose unfollow needs it;
-  no other `Handle` or `ReportGap` of the context overlaps.
+  A recovery report may run during the `Handle` whose unfollow needs it,
+  only when that `Handle` calls `UnfollowInEachContext` with the `ctx` it was
+  given or one derived from it; with any other context the recovery waits for
+  the `Handle`. No other `Handle` or `ReportGap` of the context overlaps.
   A registration takes catch-up's commit answer:
   its `registration_seq` and `registration_stream`, which every native position
   write then carries, so a registration under another `registration_stream`

@@ -1740,7 +1740,9 @@ func (g *liveRules) checkHeld(run int, cid, key string) {
 func (g *liveRules) check() {
 	challenges, acks := g.protocol()
 	events := g.enrichedEvents()
-	g.checkOverlap(events)
+	for _, violation := range g.checkOverlap(events, challenges) {
+		g.r.t.Error(violation)
+	}
 	for _, ch := range challenges {
 		for _, ack := range acks {
 			if ack.run != ch.run || ack.context != ch.context || ack.order <= ch.order || !sameLiveState(ack.binding, ch.answer.Challenge) {
@@ -2319,10 +2321,11 @@ func (r *liveRuleRun) resolveCopy(c nativeclient.Copy, candidates []liveFrameIde
 	return liveHostEvent{}, strings.Join(writes, "; "), false
 }
 
-// checkOverlap holds the Host contract of one Handle or ReportGap at a time for each receiving
-// context and each role mailbox, except a ReportGap inside the UnfollowInEachContext a Handle
-// makes, which the library serves while that Handle waits.
-func (g *liveRules) checkOverlap(events []liveHostEvent) {
+// checkOverlap names each break of the Host contract of one Handle or ReportGap at a time for each
+// receiving context and each role mailbox, except a ReportGap inside the UnfollowInEachContext a
+// Handle makes, which the library serves while that Handle waits: the report of that Handle's
+// context, keyed by a challenge of the context that the wire carried before the report began.
+func (g *liveRules) checkOverlap(events []liveHostEvent, challenges []liveChallenge) []string {
 	type callKey struct {
 		run  int
 		call uint64
@@ -2331,6 +2334,12 @@ func (g *liveRules) checkOverlap(events []liveHostEvent) {
 		kind, key  string
 		run        int
 		start, end uint64
+		gap        *nativeclient.Gap
+	}
+	recovery := func(run int, receiver string, start uint64, gap *nativeclient.Gap) bool {
+		return gap.Context == receiver && gap.RecordKey != "" && slices.ContainsFunc(challenges, func(ch liveChallenge) bool {
+			return ch.run == run && ch.context == receiver && ch.key == gap.RecordKey && ch.order < start
+		})
 	}
 	ends := map[callKey]uint64{}
 	for _, e := range events {
@@ -2351,11 +2360,11 @@ func (g *liveRules) checkOverlap(events []liveHostEvent) {
 		switch e.Kind {
 		case "handle":
 			if e.Receiver != "" || strings.HasPrefix(e.Copy.MailboxSubject, native.RoleMailboxPrefix) {
-				calls = append(calls, interval{"Handle", liveHostScope(e.Receiver, e.Copy.MailboxSubject), e.Run, e.Order, end(e.Run, e.Order)})
+				calls = append(calls, interval{"Handle", liveHostScope(e.Receiver, e.Copy.MailboxSubject), e.Run, e.Order, end(e.Run, e.Order), nil})
 			}
 		case "report":
 			if e.Receiver != "" || strings.HasPrefix(e.Gap.MailboxSubject, native.RoleMailboxPrefix) {
-				calls = append(calls, interval{"ReportGap", liveHostScope(e.Receiver, e.Gap.MailboxSubject), e.Run, e.Order, end(e.Run, e.Order)})
+				calls = append(calls, interval{"ReportGap", liveHostScope(e.Receiver, e.Gap.MailboxSubject), e.Run, e.Order, end(e.Run, e.Order), e.Gap})
 			}
 		case "unfollowing":
 			open[callKey{e.Run, e.Call}] = e.Order
@@ -2368,18 +2377,55 @@ func (g *liveRules) checkOverlap(events []liveHostEvent) {
 	for k, start := range open {
 		unfollowing[k] = append(unfollowing[k], interval{start: start, end: ^uint64(0)})
 	}
+	var violations []string
 	for i, a := range calls {
 		for _, b := range calls[i+1:] {
 			if a.run != b.run || a.key != b.key || b.start >= a.end {
 				continue
 			}
-			inside := a.kind == "Handle" && b.kind == "ReportGap" && slices.ContainsFunc(unfollowing[callKey{a.run, a.start}], func(u interval) bool {
+			inside := a.kind == "Handle" && b.kind == "ReportGap" && recovery(b.run, a.key, b.start, b.gap) && slices.ContainsFunc(unfollowing[callKey{a.run, a.start}], func(u interval) bool {
 				return u.start < b.start && b.end < u.end
 			})
 			if !inside {
-				g.r.t.Errorf("host overlap: %s at %d and %s at %d of %s overlap", a.kind, a.start, b.kind, b.start, a.key)
+				violations = append(violations, fmt.Sprintf("host overlap: %s at %d and %s at %d of %s overlap", a.kind, a.start, b.kind, b.start, a.key))
 			}
 		}
+	}
+	return violations
+}
+
+// The live overlap check takes, inside a Handle's UnfollowInEachContext, only the report of that
+// Handle's context keyed by a challenge the wire carried to it first: not a report under another
+// key, and not one outside the unfollow. Catches: a check that takes any report in the window.
+func TestTheLiveOverlapCheckTakesOnlyTheRecoverysChallengeReport(t *testing.T) {
+	t.Parallel()
+	ctx := contextID(t, "scope-o")
+	mailbox := mailboxOf(t, ctx)
+	challenges := []liveChallenge{{wireEvent: wireEvent{run: 1, order: 3}, context: ctx, key: "challenge-key"}}
+	for _, tc := range []struct {
+		name       string
+		key        string
+		unfollowed uint64
+		violation  bool
+	}{
+		{name: "the recovery's report", key: "challenge-key", unfollowed: 6},
+		{name: "a report under another key", key: "other-key", unfollowed: 6, violation: true},
+		{name: "a report after the unfollow", key: "challenge-key", unfollowed: 3, violation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			events := []liveHostEvent{
+				{Kind: "handle", Run: 1, Order: 1, Receiver: ctx, Copy: &nativeclient.Copy{MailboxSubject: mailbox}},
+				{Kind: "unfollowing", Run: 1, Order: 2, Call: 1},
+				{Kind: "unfollowed", Run: 1, Order: tc.unfollowed, Call: 1},
+				{Kind: "report", Run: 1, Order: 4, Receiver: ctx, Gap: &nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: ctx, RecordKey: tc.key}},
+				{Kind: "reported", Run: 1, Order: 5, Call: 4},
+				{Kind: "handled", Run: 1, Order: 7, Call: 1},
+			}
+			if got := (&liveRules{}).checkOverlap(events, challenges); (len(got) > 0) != tc.violation {
+				t.Fatalf("the check named %q, want a violation %t", got, tc.violation)
+			}
+		})
 	}
 }
 

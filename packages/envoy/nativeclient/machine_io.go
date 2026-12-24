@@ -126,16 +126,19 @@ type PositionWriteFailed struct {
 	Write   uint64
 }
 
-type positionFound struct {
-	Now       time.Time
-	Context   string
-	Write     uint64
-	Position  native.NativePosition
-	Activated bool
+// PositionFound answers the WritePosition effect Write of a context that started with no record:
+// the write met one, and Position is that record as its key holds it at the stream's leader. The
+// machine takes it as the context's confirmed start in place of its own: it keeps the record's
+// pair unless a registration in force names another, which it then writes over it; it keeps the
+// restore bound it holds of the record's identity; it takes the start's activation
+// (ContextConfig.Activated); and for a record of another mailbox identity it sends a tail check.
+// A record of another mailbox, or of no mailbox stream, is taken as PositionWriteFailed.
+type PositionFound struct {
+	Now      time.Time
+	Context  string
+	Write    uint64
+	Position native.NativePosition
 }
-
-func (in positionFound) contextID() string { return in.Context }
-func (in positionFound) when() time.Time   { return in.Now }
 
 // RoleCatchupAnswer is the answer to a SendRoleCatchup request, which comes after the read's last
 // frame, as native.DecodeRoleCatchupAnswer took it against the request it names.
@@ -198,13 +201,15 @@ type RetirementAnswer struct {
 // (listenerwire.CatchupVerbUnfollow) of Topics by the context. The context takes its changes one at a
 // time in the order they came; the follows the host holds take a change only once catch-up commits
 // it, and every later registration of the context sends them. A TopicsChanged naming Ticket ends it.
+// HandleTicket is the Ticket of the Deliver whose Handle makes this unfollow, 0 for none: while that
+// Handle runs, the report a refused unfollow's recovery owes may run beside it.
 type ChangeTopics struct {
 	Now          time.Time
 	Context      string
 	Ticket       uint64
 	Verb         listenerwire.CatchupVerb
 	Topics       []string
-	handleTicket uint64
+	HandleTicket uint64
 }
 
 // FollowAnswer is the answer to a SendFollow request.
@@ -258,15 +263,18 @@ type ChangeScope struct {
 // retired or unknown tail answer and its recovery on reconnect, gives the host nothing more and
 // sends no other request; it sends the retirement of every context at once, each on its own
 // connection as soon as that connection is up, and asks again after an unavailable answer. Once
-// every retirement has its final answer it reports every answer (EndReport) and closes the
+// every retirement has its final answer, every host call already made has returned and every
+// position write already permitted is durable, it reports every answer (EndReport) and closes the
 // session's connection (Close). A context whose retirement fails stays registered.
 type EndSession struct {
 	Now time.Time
 }
 
 // Suspend stops the machine for a session that returns later under the same id: it retires no
-// context, so each stays registered and its mail waits in its mailbox; the machine closes the
-// session's connection (Close) and takes no input after it.
+// context, so each stays registered and its mail waits in its mailbox. As at EndSession, the machine
+// starts no other work; once every host call already made has returned and every position write
+// already permitted is durable, it closes the session's connection (Close) and takes no input
+// after it.
 type Suspend struct {
 	Now time.Time
 }
@@ -289,6 +297,7 @@ func (in RequestFailed) contextID() string       { return in.Context }
 func (in HostAnswer) contextID() string          { return in.Context }
 func (in PositionWritten) contextID() string     { return in.Context }
 func (in PositionWriteFailed) contextID() string { return in.Context }
+func (in PositionFound) contextID() string       { return in.Context }
 func (in RoleHeld) contextID() string            { return in.Context }
 func (in RoleCatchupAnswer) contextID() string   { return in.Context }
 func (in ReceiptAnswer) contextID() string       { return in.Context }
@@ -316,6 +325,7 @@ func (in RequestFailed) when() time.Time       { return in.Now }
 func (in HostAnswer) when() time.Time          { return in.Now }
 func (in PositionWritten) when() time.Time     { return in.Now }
 func (in PositionWriteFailed) when() time.Time { return in.Now }
+func (in PositionFound) when() time.Time       { return in.Now }
 func (in RoleHeld) when() time.Time            { return in.Now }
 func (in RoleCatchupAnswer) when() time.Time   { return in.Now }
 func (in ReceiptAnswer) when() time.Time       { return in.Now }
@@ -450,6 +460,15 @@ type TopicsChanged struct {
 	Err     error
 }
 
+// DropChange ends attempt RequestID of a registration, follow or unfollow (Verb) that the machine
+// ended while it was in flight: the driver sends none of the part requests or the manifest it has
+// still to send, and takes no answer to it.
+type DropChange struct {
+	Context   string
+	Verb      listenerwire.CatchupVerb
+	RequestID string
+}
+
 // EndReport is what the session end reports once every context's retirement has its final
 // answer: every answer the service gave, an unavailable one and its retry's answer included, in
 // the order they came. A Close of the session's connection follows it.
@@ -559,6 +578,7 @@ func (SendRetirement) effect()   {}
 func (SendFollow) effect()       {}
 func (SendUnfollow) effect()     {}
 func (TopicsChanged) effect()    {}
+func (DropChange) effect()       {}
 func (SendReceipt) effect()      {}
 func (ReadLease) effect()        {}
 func (Deliver) effect()          {}

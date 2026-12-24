@@ -26,6 +26,15 @@
 #                 `go -C /src/packages/envoy`, a script's `env ... go install` that names the
 #                 package by its import path and stamps $(git rev-parse HEAD), and a go run whose
 #                 program takes an -ldflags of its own after the package: all read, all pass;
+#   directory before the verb
+#                 `go -C=dir build`, `go --C dir build` and `go --C=dir build`, unstamped, beside a
+#                 stamped go_binary: each is read from its directory and fails, naming the build;
+#   directory after the verb
+#                 a stamped go_binary beside builds that give -C as the verb's first flag, written
+#                 -C dir, -C=dir, --C dir and --C=dir, in a script, a Dockerfile and a workflow, a
+#                 go run, a build of one package with no -o and a directory given by a variable
+#                 among them: each unstamped one is read from its directory, or from the file's
+#                 module and the root for the variable, and fails; the stamped one carries the stamp;
 #   status        a status command that fails, and one that prints no key with HEAD's commit, fail
 #                 the check, naming the command;
 #   query         without --rules the check asks Bazel, and a query that fails fails the check;
@@ -160,6 +169,11 @@ run() {
 }
 
 errors() { grep -c '^::error::' <<<"$out" || true; }
+
+# unstamped <name> <where>: the fault line of an unstamped build of packages/envoy/cmd/<name>.
+unstamped() {
+  echo "^::error::github.com/sjawhar/envoy/cmd/$1 (packages/envoy/cmd/$1) reaches $native, and its $2 is unstamped: go version -m shows no -X $stamp in its build information$"
+}
 
 new_case none
 run
@@ -381,6 +395,77 @@ check "it reads the go install that names the import path" \
 check "it reads the go run, and the words after its package as the program's" \
   "$(contains "$out" "^stamped_binaries:   script build at scripts/install-eight.sh:4: carries $stamp$")"
 check "it names no fault" "$(is "$(errors)" 0)"
+
+new_case "directory before the verb"
+main_package nine "$native"
+binary nine "x_defs=$stamp={STABLE_LEGION_COMMIT}"
+mkdir -p "$root/scripts"
+cat > "$root/scripts/build-nine.sh" <<'SH'
+#!/usr/bin/env bash
+go -C=packages/envoy/cmd/nine build -o "$OUT/nine-equals"
+go --C packages/envoy/cmd/nine build -o "$OUT/nine-double"
+go --C=packages/envoy build -o "$OUT/nine-double-equals" ./cmd/nine
+SH
+run
+check "it exits 1" "$(is "$status" 1)"
+check "it reads the go_binary beside them as stamped" \
+  "$(contains "$out" "^stamped_binaries:   go_binary //packages/envoy/cmd/nine:nine: carries $stamp$")"
+check "it reads go -C=dir build from its directory" \
+  "$(contains "$out" "$(unstamped nine "script build at scripts/build-nine.sh:2")")"
+check "it reads go --C dir build from its directory" \
+  "$(contains "$out" "$(unstamped nine "script build at scripts/build-nine.sh:3")")"
+check "it reads go --C=dir build's package from its directory" \
+  "$(contains "$out" "$(unstamped nine "script build at scripts/build-nine.sh:4")")"
+check "it reads the go_binary and the three builds" \
+  "$(contains "$out" "^stamped_binaries: 1 Go main package(s) reach $native; the check read 4 build(s) of them$")"
+check "it names three faults" "$(is "$(errors)" 3)"
+
+new_case "directory after the verb"
+main_package ten "$native"
+binary ten "x_defs=$stamp={STABLE_LEGION_COMMIT}"
+mkdir -p "$envoy/scripts" "$envoy/docker" "$root/.github/workflows"
+cat > "$envoy/scripts/build-ten.sh" <<'SH'
+#!/usr/bin/env bash
+go build -C packages/envoy/cmd/ten -o "$OUT/ten"
+go build -C=packages/envoy/cmd/ten -o "$OUT/ten-equals"
+go build --C packages/envoy ./cmd/ten
+go run -C packages/envoy ./cmd/ten
+go build -C packages/envoy -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$(git rev-parse HEAD)" -o "$OUT/ten-stamped" ./cmd/ten
+go build -C "$ENVOY_DIR" -o "$OUT/ten-variable" ./cmd/ten
+SH
+printf 'FROM golang AS build\nRUN go build --C /src/packages/envoy -o /out/ten ./cmd/ten\n' \
+  > "$envoy/docker/ten.Dockerfile"
+cat > "$root/.github/workflows/ten.yaml" <<'YAML'
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: go install --C=packages/envoy ./cmd/ten
+YAML
+run
+check "it exits 1" "$(is "$status" 1)"
+check "it reads the go_binary beside them as stamped" \
+  "$(contains "$out" "^stamped_binaries:   go_binary //packages/envoy/cmd/ten:ten: carries $stamp$")"
+check "it reads go build -C dir with no package from its directory" \
+  "$(contains "$out" "$(unstamped ten "script build at packages/envoy/scripts/build-ten.sh:2")")"
+check "it reads go build -C=dir from its directory" \
+  "$(contains "$out" "$(unstamped ten "script build at packages/envoy/scripts/build-ten.sh:3")")"
+check "it reads go build --C dir of one package with no -o as a build that keeps its binary" \
+  "$(contains "$out" "$(unstamped ten "script build at packages/envoy/scripts/build-ten.sh:4")")"
+check "it reads go run -C dir's package, the word after the directory" \
+  "$(contains "$out" "$(unstamped ten "script build at packages/envoy/scripts/build-ten.sh:5")")"
+check "it builds go build -C dir with the command's flags and not -C, so the stamp carries" \
+  "$(contains "$out" "^stamped_binaries:   script build at packages/envoy/scripts/build-ten.sh:6: carries $stamp$")"
+check "it reads a Dockerfile's go build --C from its absolute directory" \
+  "$(contains "$out" "$(unstamped ten "Dockerfile build at packages/envoy/docker/ten.Dockerfile:2")")"
+check "it reads go build -C \$dir's package from the file's module, the directory being a variable" \
+  "$(contains "$out" "$(unstamped ten "script build at packages/envoy/scripts/build-ten.sh:7")")"
+check "it reads a workflow's go install --C=dir from its directory" \
+  "$(contains "$out" "$(unstamped ten "workflow build at .github/workflows/ten.yaml:6")")"
+check "it reads the go_binary and the eight builds" \
+  "$(contains "$out" "^stamped_binaries: 1 Go main package(s) reach $native; the check read 9 build(s) of them$")"
+check "it names seven faults" "$(is "$(errors)" 7)"
 
 new_case status
 run

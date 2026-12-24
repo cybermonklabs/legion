@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/connend"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsdial"
 	"github.com/sjawhar/envoy/positions"
@@ -39,7 +40,8 @@ type link interface {
 	// Forward hands them on.
 	Subscribe(ctx context.Context, subjects []string) error
 	// Forward hands deliver each message the subscriptions took, in the order the connection took
-	// them, until deliver reports false or the link is closed, and then returns.
+	// them, until deliver reports false, the link is closed or its connection reconnected, and
+	// then returns.
 	Forward(deliver func(*nats.Msg) bool)
 	// DrainBarrier flushes, then queues marker behind every message the link took before the
 	// flush completed. Forward delivers that same marker in order.
@@ -67,8 +69,8 @@ type link interface {
 }
 
 // linkEvents are what a link tells its session as they happen, each on a goroutine of the
-// link's own: lost, once, when the connection closes, and failed for each asynchronous error the
-// connection reports, a permissions violation among them.
+// link's own: lost, once, when the connection closes or reconnects, and failed for each
+// asynchronous error the connection reports, a permissions violation among them.
 type linkEvents struct {
 	lost   func()
 	failed func(error)
@@ -99,8 +101,11 @@ type natsLink struct {
 // clientConnectionName, since legacy-subjects-gate.sh reads each connection's build from the end of
 // its name in the hub's census of connections; so a session's every dial goes through here: its
 // first, its dial again after a lost connection, and a new context's on ChangeScope. The connection
-// does not reconnect by itself (natsdial); the session recovers on its own period. Each send's
-// acknowledgement waits StoreAnswer on clk.
+// does not reconnect by itself (natsdial), and a reconnect that a holder of the connection forces
+// (nats.Conn.ForceReconnect, which ignores AllowReconnect) ends the link as a close does: the
+// subscriptions of a resumed connection missed what the server sent while it was away, so the
+// session dials again on its own period and reads a new tail first. Each send's acknowledgement
+// waits StoreAnswer on clk.
 func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 	build := buildversion.ConnectionBuild()
 	named := func(o *nats.Options) error {
@@ -137,18 +142,7 @@ func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 			return nil, fmt.Errorf("nativeclient: %w", err)
 		}
 		l := &natsLink{conn: conn, sid: cfg.Session, cid: cid, sender: sender, msgs: make(chan *nats.Msg, messageBuffer), stop: make(chan struct{})}
-		lost := sync.OnceFunc(events.lost)
-		// The caller's own handlers, which its options may have set, still run after the session's.
-		closed := conn.ClosedHandler()
-		conn.SetClosedHandler(func(c *nats.Conn) {
-			lost()
-			if closed != nil {
-				closed(c)
-			}
-		})
-		if conn.IsClosed() {
-			lost()
-		}
+		connend.AtCloseOrReconnect(conn, events.lost)
 		return l, nil
 	}
 }
@@ -171,7 +165,11 @@ func (l *natsLink) Forward(deliver func(*nats.Msg) bool) {
 		case <-l.stop:
 			return
 		case msg := <-l.msgs:
-			if !deliver(msg) {
+			// A reconnect ends the link (dialNATS), but the session hears of it on another
+			// goroutine, so the resumed connection can resubscribe and take messages before the
+			// session closes the link. nats.go counts the reconnect before it resubscribes, so a
+			// message taken while the count is 0 came on the connection the session dialed.
+			if l.conn.Stats().Reconnects != 0 || !deliver(msg) {
 				return
 			}
 		}

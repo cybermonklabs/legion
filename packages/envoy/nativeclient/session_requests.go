@@ -52,8 +52,9 @@ type slot struct {
 }
 
 // pendingRequest is one request in flight: its slot, the catch-up verb and request id of a
-// catch-up request or a role read, the role read's request, and the attempt and request of a role
-// service request.
+// catch-up request or a role read, the role read's request, the attempt and request of a role
+// service request, and a change's change id and staged bodies; dropped says the machine ended the
+// change while it was in flight (DropChange).
 type pendingRequest struct {
 	slot      slot
 	verb      listenerwire.CatchupVerb
@@ -63,6 +64,7 @@ type pendingRequest struct {
 	receipt   native.RoleReceiptRequest
 	change    string
 	staged    *stagedChange
+	dropped   bool
 }
 
 // what names the request in a count's detail: its catch-up verb, "role", "receipt" or "lease".
