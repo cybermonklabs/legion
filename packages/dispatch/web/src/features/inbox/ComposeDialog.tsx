@@ -1,12 +1,11 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useState } from "react";
-import { lastReadEnd, readsInFlight } from "../../lib/read-observation";
 import { borderDefault, card, dangerText } from "../../theme/shell-classes";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
 import { useDialog } from "../shell/useDialog";
 import type { ComposeDialogBody } from "./ComposeDialogBody";
 
-const NETWORK_QUIET_MS = 3_000;
+const READER_ACTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
 
 let pending: Promise<typeof ComposeDialogBody> | undefined;
 let ready: typeof ComposeDialogBody | undefined;
@@ -25,48 +24,20 @@ export function warmCompose(): void {
   void loadCompose().catch(() => undefined);
 }
 
-function observeResourceEnds(): { last: () => number; stop: () => void } {
-  let last = Number.NEGATIVE_INFINITY;
-  if (
-    typeof PerformanceObserver === "undefined" ||
-    PerformanceObserver.supportedEntryTypes?.includes("resource") !== true
-  ) {
-    return { last: () => last, stop: () => undefined };
-  }
-  const observer = new PerformanceObserver((list) => {
-    for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
-      last = Math.max(last, entry.responseEnd);
-    }
-  });
-  observer.observe({ buffered: true, type: "resource" });
-  return { last: () => last, stop: () => observer.disconnect() };
-}
-
 export function useWarmCompose(): void {
   useEffect(() => {
     if (ready !== undefined) return;
-    const resources = observeResourceEnds();
-    let timer: number | undefined;
-    let idle: number | undefined;
-    const settle = () => {
-      const quiet = performance.now() - Math.max(lastReadEnd(), resources.last());
-      if (readsInFlight() > 0 || quiet < NETWORK_QUIET_MS) {
-        timer = window.setTimeout(settle, Math.max(250, NETWORK_QUIET_MS - quiet));
-        return;
-      }
-      resources.stop();
-      if (typeof window.requestIdleCallback === "function") {
-        idle = window.requestIdleCallback(warmCompose);
-      } else warmCompose();
+    const options = { capture: true, passive: true } as const;
+    const stop = () => {
+      for (const act of READER_ACTS) window.removeEventListener(act, warmOnAct, options);
     };
-    if (document.readyState === "complete") settle();
-    else window.addEventListener("load", settle, { once: true });
-    return () => {
-      resources.stop();
-      window.removeEventListener("load", settle);
-      window.clearTimeout(timer);
-      if (idle !== undefined) window.cancelIdleCallback(idle);
-    };
+    function warmOnAct(event: Event) {
+      if (!event.isTrusted) return;
+      stop();
+      warmCompose();
+    }
+    for (const act of READER_ACTS) window.addEventListener(act, warmOnAct, options);
+    return stop;
   }, []);
 }
 

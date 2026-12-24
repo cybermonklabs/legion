@@ -32,7 +32,7 @@ import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes"
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
-import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const ABSENCE_MARGIN_MS = 150;
@@ -946,37 +946,28 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   }
 });
 
-test("New Message warms after the Inbox's first load ends, then opens offline for the first time", async ({
+test("New Message warms on the reader's first act on the Inbox, then opens offline with n", async ({
   page,
   context,
 }) => {
   const compose = /\/assets\/ComposeDialogBody-[\w-]+\.js$/;
-  let inFlight = 0;
-  let lastEnd = Date.now();
-  let warmedAfter: { inFlight: number; quietMs: number } | undefined;
-  const settled = () => {
-    inFlight -= 1;
-    lastEnd = Date.now();
-  };
+  const requested: string[] = [];
   page.on("request", (request) => {
-    if (warmedAfter === undefined && compose.test(new URL(request.url()).pathname)) {
-      warmedAfter = { inFlight, quietMs: Date.now() - lastEnd };
-    }
-    inFlight += 1;
+    if (compose.test(new URL(request.url()).pathname)) requested.push(request.url());
   });
-  page.on("requestfinished", settled);
-  page.on("requestfailed", settled);
+  await page.goto("/");
+  await expect(newMessage(page)).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(requested, "the Inbox fetched New Message's code before the reader acted").toEqual([]);
   const warmed = page.waitForResponse(
     (response) => compose.test(new URL(response.url()).pathname) && response.ok()
   );
-  await page.goto("/");
-  await expect(newMessage(page)).toBeVisible();
+  await page.mouse.wheel(0, 120);
   await warmed;
-  expect(warmedAfter).toEqual({ inFlight: 0, quietMs: expect.any(Number) });
-  expect(warmedAfter?.quietMs).toBeGreaterThanOrEqual(1_500);
   await context.setOffline(true);
   try {
-    await newMessage(page).click();
+    await blurFocus(page);
+    await page.keyboard.press("n");
     await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
   } finally {
     await context.setOffline(false);
@@ -1007,31 +998,21 @@ test("New Message opens offline from a drawer that was opened online", async ({
   }
 });
 
-test("New Message that could not load offline reloads through Reload to retry", async ({
+test("a reader who never acted on the Inbox before going offline gets New Message's failure and Reload to retry", async ({
   page,
   context,
 }) => {
-  const compose = /\/assets\/ComposeDialogBody-[\w-]+\.js$/;
-  const held = Promise.withResolvers<Route>();
-  let seen = 0;
-  await page.route(compose, async (route) => {
-    seen += 1;
-    if (seen === 1) held.resolve(route);
-    else await route.abort("internetdisconnected");
-  });
   await page.goto("/");
   await expect(newMessage(page)).toBeVisible();
-  const warm = await held.promise;
+  await page.waitForLoadState("networkidle");
   const panel = page.getByRole("region", { name: "New message" });
   await context.setOffline(true);
   try {
-    await warm.abort("internetdisconnected");
     await newMessage(page).click();
     await expect(panel.getByRole("alert")).toContainText("Could not load New Message");
   } finally {
     await context.setOffline(false);
   }
-  await page.unroute(compose);
   await Promise.all([
     page.waitForEvent("load"),
     panel.getByRole("button", { name: "Reload to retry", exact: true }).click(),
