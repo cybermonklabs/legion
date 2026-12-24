@@ -63,13 +63,14 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				slog.Error("dispatch: open legacy CI polling", "error", err)
 			} else if r != nil {
 				r.GitHubReads, r.PassDeadline, r.VerifyLeases = record, s.boot.CIReconcilePassDeadline, s.leases.ciVerify
+				r.VerifyEvery = s.boot.loopPeriods().ciVerify
 				runCtx, cancel := context.WithCancel(ctx)
 				tick := firstTick
 				var stopped sync.WaitGroup
 				stopped.Go(func() {
 					duty.RunLeased(runCtx, s.leases.ciReconcile, cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
 				})
-				stopped.Go(func() { duty.RunWoken(runCtx, duty.WokenLoop{MinGap: cireconcile.VerifyInterval, Pass: r.Verify}) })
+				stopped.Go(func() { duty.RunWoken(runCtx, duty.WokenLoop{MinGap: r.VerifyEvery, Pass: r.Verify}) })
 				s.ciPollingActive.Store(true)
 				stop = func() {
 					cancel()

@@ -219,6 +219,8 @@ type Reconciler struct {
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
 	Pace time.Duration
+	// VerifyEvery is how long after each verify pass the next one starts: VerifyInterval where zero.
+	VerifyEvery time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
 	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
 	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the

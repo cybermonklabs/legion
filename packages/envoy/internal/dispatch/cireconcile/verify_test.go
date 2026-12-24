@@ -2021,3 +2021,26 @@ func TestARequestInAnotherCaseForAFormerHeadIsNotReadFromGitHub(t *testing.T) {
 		}
 	}
 }
+
+func TestAVerifyPassSchedulesTheNextAtVerifyEvery(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		every time.Duration
+		want  time.Duration
+	}{
+		{name: "VerifyEvery unset", want: VerifyInterval},
+		{name: "VerifyEvery 3s", every: 3 * time.Second, want: 3 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := &Reconciler{VerifyEvery: row.every, Open: func() (Writer, error) { return nil, errors.New("NATS is not connected") }}
+			before := time.Now()
+			next := r.Verify(t.Context())
+			after := time.Now()
+			if next.Before(before.Add(row.want)) || next.After(after.Add(row.want)) {
+				t.Fatalf("the next verify pass is due %s after the pass began, want %s", next.Sub(before), row.want)
+			}
+		})
+	}
+}

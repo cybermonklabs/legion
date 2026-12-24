@@ -42,10 +42,10 @@ const (
 	legionAgentRetryMaxWait   = time.Minute
 )
 
-func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, opts ...legionagents.Option) *legionAgentRegistry {
+func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, maxWait time.Duration, opts ...legionagents.Option) *legionAgentRegistry {
 	return startLegionAgentRegistry(conn, logger, func(ctx context.Context, conn *nats.Conn) (*legionagents.Store, error) {
 		return legionagents.Open(ctx, conn, opts...)
-	}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+	}, legionAgentRetryFirstWait, maxWait)
 }
 
 func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait time.Duration) *legionAgentRegistry {

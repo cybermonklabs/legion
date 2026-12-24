@@ -131,7 +131,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: DefaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: StreamSubjectsRefresh, startClock: clock.Real()}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -753,7 +753,9 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	return nil
 }
 
-const streamSubjectsRefresh = 60 * time.Second
+// StreamSubjectsRefresh is how often a client reads the stream's deployed subjects again, unless
+// WithStreamSubjectsRefresh sets another period.
+const StreamSubjectsRefresh = 60 * time.Second
 
 const firstStreamSubjectsRead = 2 * time.Second
 

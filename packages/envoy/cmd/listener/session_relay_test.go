@@ -3136,17 +3136,34 @@ func TestTheNakDelayClimbsWithTheMessagesDeliveryCount(t *testing.T) {
 			1600 * ms, 3200 * ms, 6400 * ms, 12800 * ms, 25600 * ms, 30 * time.Second, 30 * time.Second}
 		for i, want := range short {
 			delivered := uint64(i + 1)
-			if got := relayNakDelayFor(50*ms, delivered); got != want {
+			if got := relayNakDelayFor(50*ms, relayNakDelayMax, delivered); got != want {
 				t.Errorf("with a 50 ms first rung, the nak of delivery %d asked for %s, want %s", delivered, got, want)
 			}
 		}
 		for _, delivered := range []uint64{0, 1<<63 - 1, 1 << 63, 1<<63 + 1, math.MaxUint64} {
-			if got := relayNakDelayFor(50*ms, delivered); got != relayNakDelayMax {
+			if got := relayNakDelayFor(50*ms, relayNakDelayMax, delivered); got != relayNakDelayMax {
 				t.Errorf("with a 50 ms first rung, the nak of delivery %d asked for %s, want the ceiling %s", delivered, got, relayNakDelayMax)
 			}
 		}
-		if got := relayNakDelayFor(time.Duration(math.MaxInt64), math.MaxUint64); got != relayNakDelayMax {
+		if got := relayNakDelayFor(time.Duration(math.MaxInt64), relayNakDelayMax, math.MaxUint64); got != relayNakDelayMax {
 			t.Errorf("with the largest first rung and delivery count, the nak asked for %s, want the ceiling %s", got, relayNakDelayMax)
+		}
+	})
+
+	t.Run("the ceiling nakDelayMax sets", func(t *testing.T) {
+		relays.nakDelayMax = 5 * time.Second
+		t.Cleanup(func() { relays.nakDelayMax = 0 })
+		capped := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
+		for i, want := range capped {
+			delivered := uint64(i + 1)
+			if got := nakAt(delivered); got != want {
+				t.Errorf("with a 5s ceiling, the nak of delivery %d asked the server for %s, want %s", delivered, got, want)
+			}
+		}
+		for _, delivered := range []uint64{0, 1000, math.MaxUint64} {
+			if got := nakAt(delivered); got != 5*time.Second {
+				t.Errorf("with a 5s ceiling, the nak of delivery %d asked the server for %s, want the ceiling", delivered, got)
+			}
 		}
 	})
 }
@@ -3169,8 +3186,32 @@ func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing
 	if flat := relays(func(uint64) time.Duration { return relayNakDelay }); flat != 259_201 {
 		t.Fatalf("a flat %s delay counts %d deliveries over %s, want 259,201", relayNakDelay, flat, retention)
 	}
-	if got := relays(func(delivered uint64) time.Duration { return relayNakDelayFor(relayNakDelay, delivered) }); got != 8_644 {
+	if got := relays(func(delivered uint64) time.Duration {
+		return relayNakDelayFor(relayNakDelay, relayNakDelayMax, delivered)
+	}); got != 8_644 {
 		t.Errorf("the nak ladder relays a refused frame %d times over the stream's %s retention, want 8,644: 6 deliveries in the first 31 s, then one every %s", got, retention, relayNakDelayMax)
+	}
+}
+
+func TestEachRelayRunNamesItsFirstUnresolvedCICopyReference(t *testing.T) {
+	t.Parallel()
+	first := &relayRun{sessionID: "ses_unresolved_copy"}
+	if !first.namesUnresolvedCopy(3, false) {
+		t.Fatal("the run's first unresolved reference, delivered three times, went unnamed")
+	}
+	if first.namesUnresolvedCopy(4, false) {
+		t.Error("a second unresolved reference of the run, redelivered, was named again")
+	}
+	if !first.namesUnresolvedCopy(1, false) || !first.namesUnresolvedCopy(5, true) {
+		t.Error("a reference first delivered, or one whose give-back failed, went unnamed")
+	}
+	first.relock(time.Now())
+	if !first.namesUnresolvedCopy(6, false) {
+		t.Error("the first unresolved reference after the run restarted went unnamed")
+	}
+	second := &relayRun{sessionID: first.sessionID}
+	if !second.namesUnresolvedCopy(7, false) {
+		t.Error("a later run of the same session left its first unresolved reference unnamed")
 	}
 }
 
