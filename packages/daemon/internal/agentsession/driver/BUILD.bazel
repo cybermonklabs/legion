@@ -50,6 +50,7 @@ go_test(
     name = "driver_test",
     size = "small",  # keep
     srcs = [
+        "cancel_scope_test.go",
         "driver_test.go",
         "quarantine_test.go",
         "replay_test.go",
