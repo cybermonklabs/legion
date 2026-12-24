@@ -622,11 +622,17 @@ test("a base's state is known only where evidence closes it", () => {
   const lastPush = [
     { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
   ];
-  const tipped = (tip: string, fetched: number, cutoff = window.cutoff) =>
+  // A fetch that began at `started` and ended at `ended` minutes read the tip.
+  const tipped = (tip: string, started: number, ended = started, cutoff = window.cutoff) =>
     branchStates(
       change,
       lastPush,
-      { ...mirror, fetchedAt: changeMs + fetched * minute, tips: new Map([["main", tip]]) },
+      {
+        ...mirror,
+        tipsAt: changeMs + started * minute,
+        fetchedAt: changeMs + ended * minute,
+        tips: new Map([["main", tip]]),
+      },
       { since: 0, cutoff }
     );
   expect(runAt(branchStates(change, lastPush, mirror, window), 30)).toBe("unknown");
@@ -635,7 +641,16 @@ test("a base's state is known only where evidence closes it", () => {
     "unknown",
   ]);
   expect(runAt(tipped(unrelatedRevision, 60), 30)).toBe("unknown");
-  expect(runAt(tipped(holding, 60, changeMs + 50 * minute), 30)).toBe("unknown");
+  expect(runAt(tipped(holding, 60, 60, changeMs + 50 * minute), 30)).toBe("unknown");
+  // The tip closes the state when its fetch began: a push may have landed while the fetch ran,
+  // so a run during the fetch is not placed, and a fetch that ended after the cutoff says nothing.
+  expect([30, 61].map((offset) => runAt(tipped(holding, 40, 62), offset))).toEqual([
+    "contains",
+    "unknown",
+  ]);
+  expect(runAt(tipped(holding, 40, 62, changeMs + 61 * minute), 30)).toBe("unknown");
+  // A fetch that began before the state started does not show the state held.
+  expect(runAt(tipped(holding, 5, 30), 30)).toBe("unknown");
   // A push before the read starts is left out: the merge's state then has no closing push.
   const early = [
     ...lastPush,

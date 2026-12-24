@@ -33,8 +33,9 @@ export type MirrorSnapshot = {
   /** Changes off the default branch's first-parent history that the mirror holds, checked
    * against every head it holds. */
   targets: string[];
-  /** Each branch's tip at the fetch. */
+  /** Each branch's tip at the fetch, which the branch held from `tipsAt`, when the fetch began. */
   tips?: { branch: string; tip: string }[];
+  tipsAt?: number;
 };
 
 const sha = /^[0-9a-f]{40}$/;
@@ -167,6 +168,10 @@ async function refreshWithin(
     [...at, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/pull/*/head"],
     signal
   );
+  // The fetch reads the remote's refs after it starts, so the branch tips it stores held at least
+  // from this moment; a push after it may already be in them, which a reader must not credit
+  // earlier than the fetch's end.
+  const tipsAt = Date.now();
   await must(git, [...at, "fetch", "--prune", "--no-tags", "--filter=tree:0", "origin"], signal);
   await must(git, [...at, "commit-graph", "write", "--reachable"], signal);
   const fetchedAt = Date.now();
@@ -285,5 +290,6 @@ async function refreshWithin(
     heads: results,
     targets: offChain,
     tips,
+    tipsAt,
   };
 }

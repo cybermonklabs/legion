@@ -878,7 +878,8 @@ sqlTest("a base's state counts only where evidence received by the cutoff closes
         return (
           view && {
             ...view,
-            fetchedAt: Date.parse("2026-01-02T01:00:00Z"),
+            tipsAt: Date.parse("2026-01-02T01:00:00Z"),
+            fetchedAt: Date.parse("2026-01-02T01:00:30Z"),
             tips: new Map([
               ["late", holder],
               ["twin", holder],

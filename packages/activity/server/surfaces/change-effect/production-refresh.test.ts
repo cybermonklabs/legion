@@ -143,6 +143,9 @@ test(
       ["main", repo.merged],
       ["repush", await repo.run("rev-parse", "repush")],
     ]);
+    // They are stored with the time the fetch began, before the mirror's own stamp.
+    expect(view?.tipsAt).toBeLessThanOrEqual(view?.fetchedAt ?? 0);
+    expect(view?.tipsAt).toBeGreaterThan(0);
     model.close();
   },
   gitRowGuardMs

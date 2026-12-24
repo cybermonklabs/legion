@@ -40,11 +40,12 @@ export const migrations: readonly Migration[] = [
     `,
   },
   {
-    // Each branch's tip at the latest successful fetch, which closes a branch's last known state.
+    // Each branch's tip at the latest successful fetch, which closes a branch's last known state,
+    // and when that fetch began (`seen_at`), the latest time the tip is known to have held.
     id: "change_effect.003",
     sql: `
       CREATE TABLE IF NOT EXISTS change_effect_tips (
-        repository TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL,
+        repository TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL, seen_at INTEGER NOT NULL,
         PRIMARY KEY (repository, branch)
       ) STRICT;
     `,
@@ -237,8 +238,9 @@ export function writeMirror(db: Database, result: Mirrored) {
   const link = db.query("INSERT INTO change_effect_chain VALUES (?, ?, ?)");
   for (const [index, commit] of chain.entries()) link.run(repository, commit, index + 1);
   db.query("DELETE FROM change_effect_tips WHERE repository = ?").run(repository);
-  const tip = db.query("INSERT OR REPLACE INTO change_effect_tips VALUES (?, ?, ?)");
-  for (const row of result.snapshot.tips ?? []) tip.run(repository, row.branch, row.tip);
+  const tip = db.query("INSERT OR REPLACE INTO change_effect_tips VALUES (?, ?, ?, ?)");
+  const seenAt = result.snapshot.tipsAt ?? result.snapshot.fetchedAt;
+  for (const row of result.snapshot.tips ?? []) tip.run(repository, row.branch, row.tip, seenAt);
   // Whether one commit contains another never changes, so an answer found once is kept, with the
   // history it was found against, when a later refresh cannot reach the head any more. `seen`
   // names the last refresh that held the head.
@@ -296,8 +298,10 @@ export type MirrorView = {
   /** The latest refresh checked the change, off the default branch, against every head. */
   changeChecked: boolean;
   heads: Map<string, HeadView>;
-  /** The asked branches' tips at the latest successful fetch, at `fetchedAt`. */
+  /** The asked branches' tips at the latest successful fetch, each known to have held from
+   * `tipsAt`, when that fetch began, which is before `fetchedAt`. */
   tips?: ReadonlyMap<string, string>;
+  tipsAt?: number | null;
 };
 
 export type MirrorReader = (
@@ -370,8 +374,8 @@ function readMirror(
     )
     .all(repository, change, JSON.stringify([...new Set(heads)]));
   const tips = db
-    .query<{ branch: string; tip: string }, [string, string]>(
-      `SELECT branch, tip FROM change_effect_tips
+    .query<{ branch: string; tip: string; seen_at: number }, [string, string]>(
+      `SELECT branch, tip, seen_at FROM change_effect_tips
        WHERE repository = ?1 AND branch IN (SELECT value FROM json_each(?2))`
     )
     .all(repository, JSON.stringify([...new Set(branches)]));
@@ -396,5 +400,6 @@ function readMirror(
       ])
     ),
     tips: new Map(tips.map((row) => [row.branch, row.tip])),
+    tipsAt: tips.length ? Math.min(...tips.map((row) => row.seen_at)) : null,
   };
 }

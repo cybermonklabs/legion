@@ -100,6 +100,40 @@ test(
   gitRowGuardMs
 );
 
+test(
+  "the branch tips are stamped when the fetch begins, and the mirror when it ends",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin();
+    const calls: { args: readonly string[]; started: number; ended: number }[] = [];
+    const git: Git = async (args, querySignal, input) => {
+      const started = Date.now();
+      const result = await repo.git(args, querySignal, input);
+      // Each call ends at least a millisecond after it starts, so the two stamps are told apart.
+      while (Date.now() <= started) await Promise.resolve();
+      calls.push({ args, started, ended: Date.now() });
+      return result;
+    };
+    const snapshot = await refreshMirror(
+      git,
+      {
+        root: join(repo.root, "data", "change-effect-mirrors"),
+        repository: "example/project",
+        remote: repo.remote,
+        heads: [repo.merged],
+      },
+      signal
+    );
+    const fetch = calls.find(({ args }) => args.includes("fetch"));
+    const graph = calls.find(({ args }) => args.includes("commit-graph"));
+    expect(fetch && graph).toBeTruthy();
+    expect(snapshot.tipsAt).toBeLessThanOrEqual(fetch?.started ?? 0);
+    expect(snapshot.fetchedAt).toBeGreaterThanOrEqual(graph?.ended ?? Number.POSITIVE_INFINITY);
+    expect(snapshot.tips).toContainEqual({ branch: "main", tip: repo.merged });
+  },
+  gitRowGuardMs
+);
+
 const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;

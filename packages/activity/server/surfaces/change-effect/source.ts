@@ -524,7 +524,8 @@ function union(ranges: readonly Range[]) {
  * push time with that delivery's `after` revision, or at the merge time with the merged revision
  * on the branch the change merged into. An interval is known only when evidence closes it: the
  * next delivery for the branch moves it from that revision, or, for the last one, the mirror's
- * tip for the branch, fetched by the cutoff, is that revision. A delivery without a push time
+ * tip for the branch, from a fetch that began after the interval started and ended by the cutoff,
+ * is that revision, which closes it when the fetch began. A delivery without a push time
  * leaves its interval and the one before it unknown. Deliveries before `since`, where the read
  * starts, are left out, so a state that started before then is unknown. Deliveries at the same
  * moment keep their given order. */
@@ -546,6 +547,10 @@ export function branchStates(
     if (push.at >= since) add(push.branch, { at: push.at, revision: push.after, push });
   }
   const tips = view?.tips;
+  // A tip was read during a fetch, between its start (`tipsAt`) and its end (`fetchedAt`): it
+  // shows the branch held its revision from the start, and counts only when the fetch ended by
+  // the cutoff.
+  const seen = view?.tipsAt ?? null;
   const fetched = view?.fetchedAt ?? null;
   const histories = new Map<string, BranchHistory>();
   for (const [branch, states] of byBranch) {
@@ -561,8 +566,9 @@ export function branchStates(
       const byTip =
         !closer &&
         tips?.get(branch) === state.revision &&
+        seen !== null &&
         fetched !== null &&
-        fetched >= state.at &&
+        seen >= state.at &&
         fetched <= cutoff;
       const closed =
         !state.push?.untimed &&
@@ -570,7 +576,7 @@ export function branchStates(
       // A closed interval runs to its closing evidence; one that no evidence closes is unknown
       // up to the next state that starts an interval.
       const range = closed
-        ? { from: state.at, to: closer ? closedAt : (fetched ?? open) }
+        ? { from: state.at, to: closer ? closedAt : (seen ?? open) }
         : { from: state.at, to: following?.at ?? open };
       if (closed && placeHead(state.revision, change, view) === "contains") held.push(range);
       else unheld.push(range);
