@@ -10,14 +10,15 @@ inductive FleetFact where
   | workRequests | workReplies | finalRequests | finalReplies | refusalActs
   | release | parentPending | parentOwed | parentRefused | parentDecisions | parentChoices | cancelledParentChoices
   | parentEffects
-  | retry | workerRetries | failures | capacity
+  | retry | workerRetries | failures | failureRecords | capacity
   | time | limits | starts | startOutbox | startResults | releaseActor | deliveries | releasePolicy
   | refusalDuties | refusalDecisions
 
 def FleetFact.owner : FleetFact → Part
   | .core f => f.owner
   | .eligibility | .grantReplies | .workReplies | .finalReplies | .refusalActs
-  | .parentOwed | .parentRefused | .parentDecisions | .cancelledParentChoices | .parentEffects | .refusalDuties => .dispatch
+  | .parentOwed | .parentRefused | .parentDecisions | .cancelledParentChoices | .parentEffects | .refusalDuties
+  | .failureRecords => .dispatch
   | .finalRequests | .parentChoices | .refusalDecisions => .agent
   | _ => .daemon
 
@@ -39,6 +40,7 @@ def FleetFact.Value : FleetFact → Type
   | .retry => Table EscalationKey Retry
   | .workerRetries => Table (IssueId × V3.RequestKey) Retry
   | .failures => Table SessionId FailureCause
+  | .failureRecords => Table SessionId FailureRecord
   | .capacity | .time => Nat
   | .limits => Nat × Nat × Nat
   | .starts => Table SessionId StartClock
@@ -72,6 +74,7 @@ def State.read (s : State) : (f : FleetFact) → f.Value
   | .retry => s.fleet.engine.retries
   | .workerRetries => s.fleet.engine.workerRetries
   | .failures => s.fleet.engine.failures
+  | .failureRecords => s.fleet.engine.failureRecords
   | .capacity => s.fleet.engine.capacity
   | .time => s.now
   | .limits => (s.startLimit, s.backoffCap, s.workerBudget)

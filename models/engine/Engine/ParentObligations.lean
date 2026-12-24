@@ -41,6 +41,17 @@ inductive FailureCause where
   | queueExpired | processLost
   deriving DecidableEq, Repr
 
+/-- R50: Dispatch's durable record of one failed attempt, on its issue: the
+run it belonged to, the attempt's role, the cause the daemon reported and, for
+a worker, the request of its run. A replacement of the same run reads these
+records by its key; the record opens no duty. -/
+structure FailureRecord where
+  key : EscalationKey
+  role : Role
+  cause : FailureCause
+  request : Option V3.RequestKey
+  deriving DecidableEq, Repr
+
 structure ParentChoice where
   actor : Nat
   authority : SessionId
@@ -62,6 +73,8 @@ structure State where
   architect's capped backoff. -/
   workerRetries : Table (IssueId × V3.RequestKey) Retry := fun _ => none
   failures : Table SessionId FailureCause := fun _ => none
+  /-- R50: Dispatch's record of each failed attempt (`FailureRecord`). -/
+  failureRecords : Table SessionId FailureRecord := fun _ => none
   refused : Table ParentDutyKey Unit := fun _ => none
   parentChoices : Table ParentDutyKey ParentChoice := fun _ => none
   cancelledChoices : Table ParentDutyKey ParentCancellation := fun _ => none
@@ -77,6 +90,7 @@ inductive Action where
   | retryArchitect (key : EscalationKey) (id : SessionId)
   | workerIntent (key : EscalationKey) (id : SessionId)
   | retryWorker (key : EscalationKey) (request : V3.RequestKey) (id : SessionId)
+  | recordFailure (id : SessionId)
   | reserveV7 (issue : IssueId)
   | refuseStaleDuty (key : ParentDutyKey)
   | commitParentChoice (key : ParentDutyKey)
@@ -235,6 +249,15 @@ inductive Step : State → Part → Action → State → Prop where
               (some (((s.workerRetries (turn.key.issue, turn.request)).getD {}).failed now cap))
           | _, _ => s.workerRetries
         failures := put s.failures id (some why) }
+  -- R50: "A failed or unproductive exit is recorded in Dispatch." Dispatch
+  -- commits the daemon's exact runtime evidence for one failed attempt, once.
+  -- No launch availability is needed, and no duty is opened.
+  | recordFailure (s : State) (id : SessionId) (a : Attempt) (why : FailureCause)
+      (found : s.world.daemon.attempts id = some a) (failed : s.failures id = some why)
+      (fresh : s.failureRecords id = none) :
+      Step s .dispatch (.recordFailure id) { s with
+        failureRecords := put s.failureRecords id
+          (some ⟨a.key, a.role, why, (s.world.daemon.workerTickets id).map (·.request)⟩) }
   | retryArchitect (s : State) (key : EscalationKey) (id : SessionId) (x : Issue) (now : Nat)
       (found : s.world.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
       (active : x.active) (held : key.issue ∈ s.world.daemon.slots)
@@ -291,6 +314,30 @@ theorem Step.workerIntentStampsTurn {s t : State} {key : EscalationKey} {id : Se
   exact ⟨_, _, _, by assumption, by assumption, by assumption, by assumption, by simp [put]⟩
 
 #print axioms Step.workerIntentStampsTurn
+
+/-- R50: Dispatch's record is exactly the daemon's evidence for that attempt,
+written once: its run, role, cause and the request of a worker's run. -/
+theorem Step.recordFailureExact {s t : State} {p : Part} {id : SessionId}
+    (step : Step s p (.recordFailure id) t) :
+    p = .dispatch ∧ s.failureRecords id = none ∧ ∃ a why, s.world.daemon.attempts id = some a ∧
+      s.failures id = some why ∧
+      t.failureRecords id = some ⟨a.key, a.role, why, (s.world.daemon.workerTickets id).map (·.request)⟩ := by
+  cases step with
+  | recordFailure _ a why found failed fresh =>
+    exact ⟨rfl, fresh, a, why, found, failed, by simp [put]⟩
+
+/-- R50: recording a failure opens no duty. It changes no world fact (so no
+Dispatch obligation), no pending or owed parent duty, no decision and no retry
+record; only the failure record is written. -/
+theorem Step.recordFailureOpensNoDuty {s t : State} {p : Part} {id : SessionId}
+    (step : Step s p (.recordFailure id) t) :
+    t.world = s.world ∧ t.pending = s.pending ∧ t.owed = s.owed ∧ t.decisions = s.decisions ∧
+      t.retries = s.retries ∧ t.workerRetries = s.workerRetries ∧ t.failures = s.failures := by
+  cases step
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+#print axioms Step.recordFailureExact
+#print axioms Step.recordFailureOpensNoDuty
 
 theorem backoffIsCapped (r : Retry) (now cap : Nat) :
     (r.failed now cap).nextAt ≤ now + cap := by

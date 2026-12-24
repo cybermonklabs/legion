@@ -220,6 +220,8 @@ structure Rules where
   /-- Fault: after an unproductive architect exit (R50) its run never starts
   a new architect attempt. -/
   stopsAfterUnproductiveExit : Bool := false
+  /-- Fault: Dispatch never records a failed attempt (R50). -/
+  dropsFailureRecord : Bool := false
 
 /-- The R50 fault's gate: an unproductive exit of an attempt of the run blocks
 every later architect start of that run. The original never blocks. -/
@@ -257,6 +259,7 @@ def Rules.permitsWaitWriter (rules : Rules) (s : State) (key : EscalationKey) (a
     The correct engine receives only the recorded start intent. -/
 def Rules.permitsFleetEvent (rules : Rules) (s : State) : TimedFleet.Event → Prop
   | .send _ => rules.readsGitBeforeSend = false ∨ s.merge.base.revision = ⟨0⟩
+  | .base (.engine (.recordFailure _)) => rules.dropsFailureRecord = false
   | _ => True
 
 def Rules.allowsNormal (rules : Rules) (native : NativeState) : Prop :=
@@ -569,8 +572,13 @@ theorem Rules.permitsAttachedDutyDrainUnconfigured (rules : Rules) (s : State) (
   cases e <;> first | trivial | exact Or.inl unconfigured
 
 theorem originalPermitsFleetEvent {rules : Rules} (clean : rules.readsGitBeforeSend = false)
-    (s : State) (e : TimedFleet.Event) : rules.permitsFleetEvent s e := by
-  cases e <;> first | exact Or.inl clean | trivial
+    (s : State) (e : TimedFleet.Event) (recorded : rules.dropsFailureRecord = false := by rfl) :
+    rules.permitsFleetEvent s e := by
+  unfold Rules.permitsFleetEvent
+  split
+  · exact Or.inl clean
+  · exact recorded
+  · trivial
 
 inductive RequestRef where
   | work (id : Nat) | grant (id : Nat) | terminal (id : Nat) | parent (id : ParentDutyKey)
@@ -1666,25 +1674,27 @@ theorem fleetTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (Audit.MoveWith rules.fleet) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) :
+    (parent : rules.parent = .original := by rfl)
+    (recorded : rules.dropsFailureRecord = false := by rfl) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.fleet _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl))
+      (originalPermitsFleetEvent clean _ _ recorded) (Or.inl parent) (unconfiguredNativeFleet rfl))
 
 theorem admissionTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (AdmissionControls.MoveWith rules.admission) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) :
+    (parent : rules.parent = .original := by rfl)
+    (recorded : rules.dropsFailureRecord = false := by rfl) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.admission _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl))
+      (originalPermitsFleetEvent clean _ _ recorded) (Or.inl parent) (unconfiguredNativeFleet rfl))
 
 def attachGap (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (gap : GapControls.State) : State :=
   ⟨gap.fleet, merge, mode, none, some gap.cursor, none, {}⟩
@@ -1800,12 +1810,13 @@ structure Run (rules : Rules) where
 
 def embedFleetRun {rules : Rules} (run : Audit.Run rules.fleet) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) : Run rules where
+    (parent : rules.parent = .original := by rfl)
+    (recorded : rules.dropsFailureRecord = false := by rfl) : Run rules where
   state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
   owner := run.owner
   event n := .fleet (run.event n)
   valid n := .fleet _ (run.valid n) (by intro _ impossible; cases impossible) rfl
-    (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl)
+    (originalPermitsFleetEvent clean _ _ recorded) (Or.inl parent) (unconfiguredNativeFleet rfl)
 
 def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (parent : rules.parent = .original := by rfl) : Run rules where
@@ -2088,5 +2099,21 @@ theorem noRestartAfterUnproductiveExitUnderFault {s t : State} {key : Escalation
   cases step <;> exact blocked (by assumption)
 
 #print axioms noRestartAfterUnproductiveExitUnderFault
+
+/-- R50 control: under `dropsFailureRecord` no runner step writes Dispatch's
+record of a failed attempt. The original writes it
+(`TimedFleet.Audit.failureRecordedWithoutLaunch`). -/
+theorem noFailureRecordUnderFault {s t : State} {p : Part} {id : SessionId} :
+    ¬ Step { dropsFailureRecord := true } s p (.fleet (.base (.engine (.recordFailure id)))) t := by
+  intro step
+  cases step with
+  | fleet _ _ _ permits _ _ _ =>
+    revert permits
+    simp [Rules.permitsFleetEvent]
+  | admission _ _ _ permits _ _ _ =>
+    revert permits
+    simp [Rules.permitsFleetEvent]
+
+#print axioms noFailureRecordUnderFault
 
 end Engine.V7.RuleRunner

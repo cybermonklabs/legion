@@ -1052,6 +1052,33 @@ theorem configuredBootWorkerRetry :
 
 #print axioms configuredBootWorkerRetry
 
+/-- R50: "A failed or unproductive exit is recorded in Dispatch", with no
+launch availability. On the configured boot run, Dispatch records the worker's
+first failure, before its budget runs out, with its run, role, cause and
+request; the run stays unexhausted and no world fact or obligation changes.
+A root architect's first turn times out and Dispatch records that failure
+the same way. -/
+theorem failureRecordedWithoutLaunch :
+    (∃ recorded, Step firstFailed .dispatch (.base (.engine (.recordFailure 9))) recorded ∧
+      recorded.fleet.engine.failureRecords 9 = some ⟨root, .worker, .firstTurnTimedOut, some workReq⟩ ∧
+      ¬ recorded.workerRunExhausted (0, workReq) ∧
+      recorded.fleet.engine.world = firstFailed.fleet.engine.world ∧
+      recorded.fleet.engine.owed = firstFailed.fleet.engine.owed) ∧
+    ∃ timedOut recorded, Reachable timedOut ∧
+      timedOut.fleet.engine.failures 8 = some .firstTurnTimedOut ∧
+      Step timedOut .dispatch (.base (.engine (.recordFailure 8))) recorded ∧
+      recorded.fleet.engine.failureRecords 8 = some ⟨root, .architect, .firstTurnTimedOut, none⟩ := by
+  refine ⟨⟨_, .base _ .dispatch _ _ (.engine _ _ _ _ (.recordFailure _ 9 ⟨root, .worker, .ended⟩
+      .firstTurnTimedOut rfl rfl rfl) trivial trivial) trivial trivial, rfl,
+      by unfold State.workerRunExhausted; decide, rfl, rfl⟩, ?_⟩
+  refine ⟨timeOut (tickOnce sent) 8 clock, _, ?_, rfl,
+    .base _ .dispatch _ _ (.engine _ _ _ _ (.recordFailure _ 8 ⟨root, .architect, .ended⟩
+      .firstTurnTimedOut rfl rfl rfl) trivial trivial) trivial trivial, rfl⟩
+  exact .next (.next (.next (.next reachedGranted nativeStart) nativeSend) (.tick _))
+    (.timeout _ 8 clock ⟨rfl, rfl, rfl⟩ (by decide))
+
+#print axioms failureRecordedWithoutLaunch
+
 theorem waitSlotRetentionControl :
     Reachable declared ∧
     MoveWith .original declared .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) waits ∧

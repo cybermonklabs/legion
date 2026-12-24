@@ -196,7 +196,7 @@ def DispatchHandler : TimedFleet.Event → Prop
   | .base (.admission (.reply _)) | .base (.work (.answer _)) | .base (.terminal (.answer _))
   | .base (.engine (.commit _)) | .base (.engine (.refuseStaleDuty _))
   | .base (.engine (.commitParentChoice _)) | .base (.engine (.commitParentEffect _ _))
-  | .base (.engine (.cancelParentChoice _)) => True
+  | .base (.engine (.cancelParentChoice _)) | .base (.engine (.recordFailure _)) => True
   | _ => False
 
 def SenderService {rules : Rules} (r : Runner rules) (p : Part) (action : SenderAction) : Prop :=
@@ -2073,8 +2073,29 @@ def RecoveryActionLaunchAvailable {rules : Rules} (r : Runner rules) (b : Bounda
         SubmittedStart r b m attempt ticket → JointLaunchAvailability r b (.send attempt ticket)
   | _ => True
 
+/-- R50: "A failed or unproductive exit is recorded in Dispatch." Every failed
+attempt, of any role and cause (before a worker budget runs out, an
+architect's loss or timeout, an unproductive exit), gets Dispatch's record on
+its issue: its run, role, cause and, for a worker, the request of its run, as
+the daemon's runtime evidence states it. A record exists only for such
+evidence, and recording opens no duty. No launch availability is assumed
+(INFRA-3570 owner, 2026-12-24 14:41Z). -/
+def FailureRecorded {rules : Rules} (r : Runner rules) : Prop :=
+  (∀ n id a why, (world (r.state n)).daemon.attempts id = some a →
+    (fleet (r.state n)).engine.failures id = some why →
+    ∃ m ≥ n, (fleet (r.state m)).engine.failureRecords id =
+      some ⟨a.key, a.role, why, ((world (r.state n)).daemon.workerTickets id).map (·.request)⟩) ∧
+  (∀ n id rec, (fleet (r.state n)).engine.failureRecords id = some rec →
+    ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key = rec.key ∧ a.role = rec.role ∧
+      (fleet (r.state n)).engine.failures id = some rec.cause ∧
+      rec.request = ((world (r.state n)).daemon.workerTickets id).map (·.request)) ∧
+  (∀ n id, Seen r n (.base (.engine (.recordFailure id))) →
+    world (r.state (n + 1)) = world (r.state n) ∧
+    (fleet (r.state (n + 1))).engine.owed = (fleet (r.state n)).engine.owed ∧
+    (fleet (r.state (n + 1))).engine.pending = (fleet (r.state n)).engine.pending)
+
 def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  SourceAtomic r b ∧ ReportAtomic r ∧
+  SourceAtomic r b ∧ ReportAtomic r ∧ FailureRecorded r ∧
   (∀ n id key d, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
     (∃ m ≥ n, (world (r.state m)).agents.decisions id ≠ none) →
     ∃ m ≥ n, (world (r.state m)).dispatch.decided id ≠ none ∨ IssueReplaced r m key ∨
@@ -3114,6 +3135,8 @@ def R9Ownership : Prop := CertifiedOriginal (fun _ => True) (fun r _ => singleOw
 def R64Resume : Prop :=
   CertifiedOriginal (fun r => Temporal r ∧ ReleaseOperatorService r) (fun r _ => StartsResume r)
 
+/-- A root whose every architect attempt fails. Each failure is also recorded
+in Dispatch with its run, role and cause (R50), with no launch premise. -/
 def RootAlwaysFails (r : Runner Original) (b : Boundary) : Prop :=
   Boots r ∧ Temporal r ∧ StartProgress r b ∧ ∃ n key,
     (∀ m ≥ n, (world (r.state m)).dispatch.parents key.issue = none ∧
@@ -3123,7 +3146,8 @@ def RootAlwaysFails (r : Runner Original) (b : Boundary) : Prop :=
     (∀ k ≥ n, ∃ m ≥ k, ∃ id ticket, ticket.key = key ∧ ticket.role = .architect ∧
       SubmittedStart r b m id ticket ∧ ∃ h > m, StartSent r h id key ∧
         ∃ l > h, ∃ cause, (fleet (r.state (l + 1))).engine.failures id = some cause ∧
-          ArchitectOwed (r.state (l + 1)) key)
+          ArchitectOwed (r.state (l + 1)) key ∧
+          ∃ j > l, (fleet (r.state j)).engine.failureRecords id = some ⟨key, .architect, cause, none⟩)
 
 def SameInputs (a b : Boundary) : Prop :=
   a.creationOrder = b.creationOrder ∧
@@ -3143,7 +3167,8 @@ def SingleFault (m : Rules) : Prop :=
     m.growsDutyCut ≠ Original.growsDutyCut, m.wakesAfterFence ≠ Original.wakesAfterFence,
     m.authorsWaitAfterFence ≠ Original.authorsWaitAfterFence,
     m.dropsWorkerExhaustion ≠ Original.dropsWorkerExhaustion,
-    m.stopsAfterUnproductiveExit ≠ Original.stopsAfterUnproductiveExit]
+    m.stopsAfterUnproductiveExit ≠ Original.stopsAfterUnproductiveExit,
+    m.dropsFailureRecord ≠ Original.dropsFailureRecord]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧
@@ -3814,6 +3839,19 @@ def r12_19_exhaustedWorker : Prop :=
     (fun _ b n w => ∃ k ≥ n, ∃ seq id, b.sourceCommit k = some (.session w.2.2 seq, ⟨w.1, w.2.1.runEpoch⟩, id))
     (fun _ b n w => ∀ k ≥ n, ∀ attempt seq id,
       b.sourceCommit k ≠ some (.session attempt seq, ⟨w.1, w.2.1.runEpoch⟩, id))
+
+/-- R50: an attempt fails (any role or cause, here before any budget is
+exhausted); the original records it in Dispatch with its run, role and cause,
+the mutant never does. -/
+def r12_19_unrecordedFailure : Prop :=
+  ExactControl { dropsFailureRecord := true } DurableLife true
+    (fun r _ n (w : SessionId × Attempt × FailureCause) =>
+      (world (r.state n)).daemon.attempts w.1 = some w.2.1 ∧
+      (fleet (r.state n)).engine.failures w.1 = some w.2.2 ∧
+      (fleet (r.state n)).engine.failureRecords w.1 = none)
+    (fun r _ n w => ∃ m ≥ n, ∃ request, (fleet (r.state m)).engine.failureRecords w.1 =
+      some ⟨w.2.1.key, w.2.1.role, w.2.2, request⟩)
+    (fun r _ n w => ∀ m ≥ n, (fleet (r.state m)).engine.failureRecords w.1 = none)
 
 def ParentRemedy {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9B r b ∧ ParentCurrency r b ∧ ParentTimerSafe r b
