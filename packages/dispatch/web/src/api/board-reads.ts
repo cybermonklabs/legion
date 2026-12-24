@@ -41,7 +41,7 @@ const cellKey = (project: string, filters: BoardFilters, { status, lane }: Board
 
 export type BoardClaimWarning = "refilling" | "unreachable";
 export type BoardPage = Omit<IssueListPageV2, "items" | "total"> & {
-  readonly items: IssueSummary[];
+  readonly items: IssueSummary[] | null;
   readonly total: number;
   readonly claimWarning?: BoardClaimWarning;
 };
