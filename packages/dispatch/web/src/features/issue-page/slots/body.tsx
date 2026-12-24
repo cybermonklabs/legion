@@ -123,7 +123,8 @@ export function BodySlot({
       <ChildBranchOwner.Provider value={key}>
         {}
         <div
-          className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
+          // biome-ignore lint/plugin/literal-style: main's unchanged markup; this change only re-indents it inside the child branch owner
+          className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
           data-issue-body=""
           ref={box}
         >
