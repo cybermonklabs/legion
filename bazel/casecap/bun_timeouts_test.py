@@ -550,6 +550,18 @@ WORKER = 'import {isParallelWorker as worker} from "@legion/test-fixtures/deadli
 WORKER += 'import {setDefaultTimeout} from "bun:test"; if (worker()) { setDefaultTimeout(60000); }'
 SOURCES["worker"] = [f"{WORKER_DIRECTORY}/worker-clock.ts", WORKER]
 PAIRS["worker_default_from_command_preloads"] = [(WORKER, WORKER.replace("60000", "60001"))]
+SOURCES["scoped-object-loader"] = [
+    FILE,
+    'import { plugin } from "bun";\nplugin({ name: "fixture", setup(build) { '
+    'build.module("@probe/external", () => ({ loader: "object", exports: { value: () => 1 } })); } });',
+]
+SOURCES["safe-bun-receiver"] = [
+    FILE,
+    'import { spyOn } from "bun:test"; const spawn = Bun.spawn;\n'
+    'spyOn(Bun, "spawn"); Reflect.apply(spawn, Bun, args);',
+]
+SOURCES["loader-receiver"] = [FILE, 'import { spyOn } from "bun:test"; spyOn(Bun, "plugin");']
+SOURCES["empty-loader"] = [FILE, 'Bun.plugin({ name: "empty", setup() {} });']
 
 CENSUS_PATH = "web/sample.test.ts"
 CENSUS = 'import {describe, test} from "bun:test";'
@@ -949,6 +961,11 @@ class BunTimeoutTest(TestCase):
                               'contents: \'test("literal", () => {}, 600_000);\', loader: "ts" })); } });',
         }, [(FILE,)])
         self.assertIn("Bun module loader in test/plugin.ts is UNKNOWN", err)
+        self.assertFalse(self.scans["safe-bun-receiver"]["transformsModules"])
+        self.assertTrue(self.scans["loader-receiver"]["transformsModules"])
+        self.assertFalse(self.scans["scoped-object-loader"]["transformsModules"])
+        self.assertEqual(self.scans["scoped-object-loader"]["mocks"], ["@probe/external"])
+        self.assertFalse(self.scans["empty-loader"]["transformsModules"])
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}

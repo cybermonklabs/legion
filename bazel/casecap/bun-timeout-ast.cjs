@@ -450,10 +450,59 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       : null;
   }
 
+  function inertValue(node) {
+    return !!node && (literalText(node) !== null || ts.isNumericLiteral(node) ||
+      node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||
+      node.kind === ts.SyntaxKind.NullKeyword || ts.isArrowFunction(node) || ts.isFunctionExpression(node) ||
+      (ts.isObjectLiteralExpression(node) && node.properties.every(
+        (prop) => ts.isPropertyAssignment(prop) && simple(prop.name) !== null && inertValue(prop.initializer)
+      )));
+  }
+  function objectPluginModules(node) {
+    const [options] = node.arguments;
+    if (node.arguments.length !== 1 || !ts.isObjectLiteralExpression(options)) return;
+    const setups = options.properties.filter((prop) => simple(prop.name) === "setup");
+    if (setups.length !== 1 || options.properties.some((prop) => prop !== setups[0] &&
+        !(ts.isPropertyAssignment(prop) && simple(prop.name) === "name" && literalText(prop.initializer) !== null)))
+      return;
+    const setup = setups[0];
+    if (!ts.isMethodDeclaration(setup) || !setup.body) return;
+    if (!setup.parameters.length && !setup.body.statements.length) return [];
+    if (setup.parameters.length !== 1 ||
+        !ts.isIdentifier(setup.parameters[0].name) || setup.parameters[0].initializer || setup.parameters[0].dotDotDotToken)
+      return;
+    const builder = symbol(setup.parameters[0].name);
+    if (!builder) return;
+    const modules = [];
+    for (const statement of setup.body.statements) {
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return;
+      const { expression, arguments: args } = statement.expression;
+      if (args.length !== 2 || !propertyAccess(expression) || memberName(expression) !== "module" ||
+          !ts.isIdentifier(expression.expression) || symbol(expression.expression) !== builder)
+        return;
+      const name = literalText(args[0]);
+      if (name === null || name.startsWith(".") || name === "bun" ||
+          !/^(?:@[\w.-]+\/)?[\w.-]+(?:\/[\w.-]+)*$/.test(name) ||
+          !ts.isArrowFunction(args[1]) || args[1].parameters.length || args[1].modifiers?.length)
+        return;
+      const body = ts.skipOuterExpressions(args[1].body);
+      if (!ts.isObjectLiteralExpression(body) || !inertValue(body) || body.properties.length !== 2 ||
+          !body.properties.some((prop) => simple(prop.name) === "loader" && literalText(prop.initializer) === "object") ||
+          !body.properties.some((prop) => simple(prop.name) === "exports" && ts.isObjectLiteralExpression(prop.initializer)))
+        return;
+      modules.push(name);
+    }
+    return modules;
+  }
+
   function inspect(node, scopes = []) {
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
     const api = callee(node.expression);
-    if (loaderApi(api)) transformsModules = true;
+    if (loaderApi(api)) {
+      const modules = api === "bun.plugin" ? objectPluginModules(node) : undefined;
+      if (modules) mocks.push(...modules);
+      else transformsModules = true;
+    }
     if (mockApis.has(api)) mocks.push(literalText(node.arguments[0]));
     else if (unknownMock(api) || api === "unknown") mocks.push(null);
     if (api === "unknown")
@@ -749,6 +798,21 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   }
   for (const site of sites)
     if (site.through && exempt.has(site.through)) site.record.passthrough = true;
+  function safeBunReceiver(use, receiver) {
+    if (!ts.isCallExpression(use)) return false;
+    if (callee(use.expression) === "spyOn" && use.arguments[0] === receiver) {
+      const member = literalText(use.arguments[1]);
+      return member !== null && member !== "plugin" && member !== "jest";
+    }
+    const target = use.expression;
+    if (!propertyAccess(target) || memberName(target) !== "apply" || use.arguments[1] !== receiver ||
+        !ts.isIdentifier(target.expression) || target.expression.text !== "Reflect" || symbol(target.expression))
+      return false;
+    const fn = use.arguments[0];
+    return !(ts.isIdentifier(fn) && written.has(symbol(fn))) &&
+      ["bun.spawn", "bun.spawnSync"].includes(callee(fn));
+  }
+
   const valueOrdinals = new Map();
   function valueUses(node) {
     if (propertyAccess(node) && (memberName(node) === null || ["module", "mock", "plugin"].includes(memberName(node)))) {
@@ -772,7 +836,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       const readMember = propertyAccess(use) && use.expression === outer;
       const aliased = ts.isVariableDeclaration(use) && use.initializer === outer;
       if ((loaderApi(binding) && !called) ||
-          (binding === "bun" && !readMember && !aliased && !ts.isTypeOfExpression(use)))
+          (binding === "bun" && !readMember && !aliased && !ts.isTypeOfExpression(use) && !safeBunReceiver(use, outer)))
         transformsModules = true;
       if ((mockApis.has(binding) || mockRoots.has(binding)) && !called &&
           !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use))))
