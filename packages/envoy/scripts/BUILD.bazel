@@ -443,15 +443,33 @@ go_binary(
     ],
 )
 
+_LASTSEQFAULT_SRCS = [
+    "forced-order.sh",
+    ":lastseqfault_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+_LASTSEQFAULT_LISTENER_SRCS = [
+    "forced-order.sh",
+    ":lastseqfault_listener_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
 hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
-    srcs = [
-        "forced-order.sh",
-        ":lastseqfault_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
+    srcs = _LASTSEQFAULT_SRCS,
+    module = "packages/envoy",
+    packages = ["./internal/lastseqfault/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_without_fix_binaries",
+    testonly = True,
+    srcs = _LASTSEQFAULT_SRCS,
+    build = "without-fix",
     module = "packages/envoy",
     packages = ["./internal/lastseqfault/"],
 )
@@ -459,12 +477,16 @@ hooked_test_binaries(
 hooked_test_binaries(
     name = "lastseqfault_listener_binaries",
     testonly = True,
-    srcs = [
-        "forced-order.sh",
-        ":lastseqfault_listener_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
+    srcs = _LASTSEQFAULT_LISTENER_SRCS,
+    module = "packages/envoy",
+    packages = ["./cmd/listener/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_listener_without_fix_binaries",
+    testonly = True,
+    srcs = _LASTSEQFAULT_LISTENER_SRCS,
+    build = "without-fix",
     module = "packages/envoy",
     packages = ["./cmd/listener/"],
 )
@@ -508,6 +530,8 @@ lastseqfault_tests(
         "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
     ],
     package = "./internal/lastseqfault/",
+    srcs = _LASTSEQFAULT_SRCS,
+    without_fix_binaries = ":lastseqfault_without_fix_binaries",
 )
 
 lastseqfault_tests(
@@ -526,6 +550,8 @@ lastseqfault_tests(
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
     package = "./cmd/listener/",
+    srcs = _LASTSEQFAULT_LISTENER_SRCS,
+    without_fix_binaries = ":lastseqfault_listener_without_fix_binaries",
 )
 
 # keep

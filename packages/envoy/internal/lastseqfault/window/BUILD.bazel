@@ -3,9 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "window",
     srcs = [
+        "census.go",
         "head.go",
         "judge.go",
         "placement.go",
+        "secondbuild.go",
         "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lastseqfault/window",
@@ -24,7 +26,9 @@ go_test(
     name = "window_test",
     size = "small",
     srcs = [
+        "census_test.go",
         "faultcases_test.go",
+        "secondbuild_test.go",
         "window_test.go",
     ],
     data = [

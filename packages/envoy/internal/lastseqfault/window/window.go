@@ -17,6 +17,14 @@
 // is BuildLinked or BuildWithoutFix inside the window and unset outside it, EnvNATSVersion the
 // version the build runs, and build (2)'s identity, by its kind (WithoutFix), in EnvPatchSHA256,
 // EnvModuleSum and EnvReverted.
+//
+// The merge group runs each fault case one trial a target, on each build, and the census of each
+// build (Census) holds those targets and the outside script's list to every trial of each case
+// once, and each case's planted controls to the harm the case names for them. A target of build (2)
+// asks no trial where the head's files put it outside the window, and otherwise fails where its
+// runfiles lack an input of build (2) (Head.SecondBuildInputs), where its build directory is not the
+// build the head's plan decides (CheckWithoutFixBuild), and where its report shows a trial on
+// another build or source tree, or a planted control without the harm it states (CheckReport).
 package window
 
 import (

@@ -56,7 +56,10 @@ def _hooked_test_binaries_impl(ctx):
         resource_set = _hooked_test_binaries_resources,
         progress_message = "Building the hooked nats-server's test binaries of %{label}",
     )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+    return [
+        DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output])),
+        OutputGroupInfo(listing = depset([listing])),
+    ]
 
 hooked_test_binaries = rule(
     implementation = _hooked_test_binaries_impl,
@@ -94,5 +97,5 @@ hooked_test_binaries = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "A directory of each package's test binary, built with -tags odatrace -trimpath and without -race on the hooked nats-server, with the manifest, the nats-server version, the plan and build values of the two-build window and test2json that forced-order.sh -binaries reads.",
+    doc = "A directory of each package's test binary, built with -tags odatrace -trimpath and without -race on the hooked nats-server, with the manifest, the nats-server version, the plan, build values and source digest of the two-build window and test2json that forced-order.sh -binaries reads. Its output group listing is the file that lists the files the build read, one path from the root a line, which a target of build (2) holds to its runfiles (secondbuild inputs).",
 )

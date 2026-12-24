@@ -30,14 +30,14 @@ import (
 // harm from Envoy's code and the faulted read; harm of Envoy's code as asks.Declared declares it,
 // on every build but build (1), where none applies; each control's outcome as Case.Expect states
 // it; Envoy's fault landed on its second writer's call, or that writer made none; and the release
-// the servers announce, the head's on the first build. Once every trial has run, it fails t where
-// the case's planted controls together do not show the harm the case names (controlsProblems). It
-// fails t at once where c is a case its expectations refuse (Case.expectations), and where the
-// head's files cannot be read (headFiles). It skips t where no report is named (reportPath) and as
-// root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES set, it runs no
-// trial: it fails t unless exactly one of the slices it names, with the trials of the runfile
-// LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's test holds one
-// (census).
+// the servers announce, the head's on the first build. Once every trial has run in this process,
+// as in a run of the whole case by hand, it fails t where the case's planted controls together do
+// not show the harm the case names (controlsProblems). It fails t at once where c is a case its
+// expectations refuse (Case.expectations), and where the head's files cannot be read (headFiles).
+// It skips t where no report is named (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each
+// skip fails t. With LASTSEQFAULT_SLICES set, it runs no trial: it fails t where the slices it
+// names and the lines of the runfile LASTSEQFAULT_OUTSIDE names do not hold each trial of c once,
+// or the kinds c's planted controls state do not hold the harm c names for them (window.Census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -45,15 +45,17 @@ func Run(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	if given, ok := os.LookupEnv(slicesEnv); ok {
-		targets := strings.Fields(given)
+		var outside []string
 		if list := os.Getenv(outsideEnv); list != "" {
-			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
+			data, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
 			if err != nil {
 				t.Fatal(err)
 			}
-			targets = append(targets, strings.Fields(string(outside))...)
+			outside = strings.Fields(string(data))
 		}
-		census(t, c, targets)
+		for _, p := range window.Census(censusCase(t.Name(), c, expect), strings.Fields(given), outside) {
+			t.Error(p)
+		}
 		return
 	}
 	if reportPath() == "" {
@@ -108,31 +110,15 @@ const (
 	outsideEnv = "LASTSEQFAULT_OUTSIDE"
 )
 
-func census(t *testing.T, c Case, targets []string) {
-	t.Helper()
-	held := map[string]bool{}
+// censusCase is c, run by the test named test, as the census reads it: each trial, and each
+// planted control with the kinds of harm expect states for it.
+func censusCase(test string, c Case, expect map[Trial]Expectation) window.CensusCase {
+	cc := window.CensusCase{Test: test, ControlsShow: c.ControlsShow}
 	for _, run := range c.Trials() {
-		trial := t.Name() + "/" + run.name()
-		var holders []string
-		for _, target := range targets {
-			if trial == target || strings.HasPrefix(trial, target+"/") {
-				holders = append(holders, target)
-				held[target] = true
-			}
-		}
-		switch len(holders) {
-		case 0:
-			t.Errorf("no fault target runs %s", trial)
-		case 1:
-		default:
-			t.Errorf("%d fault targets run %s, and one must: %s", len(holders), trial, strings.Join(holders, ", "))
-		}
+		control := run.Variant == PlantedSuccess || run.Variant == PlantedNoGate
+		cc.Trials = append(cc.Trials, window.CensusTrial{Path: run.name(), Control: control, States: expect[run].Harms})
 	}
-	for _, target := range targets {
-		if strings.HasPrefix(target, t.Name()+"/") && !held[target] {
-			t.Errorf("the fault target of %s holds no trial of %s", target, t.Name())
-		}
-	}
+	return cc
 }
 
 // expected is run's expectation in words, on a build that fixed names as one with the fix, "" for

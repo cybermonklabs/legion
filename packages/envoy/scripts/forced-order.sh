@@ -546,7 +546,7 @@ if [ -n "$which_build" ]; then
     if [ "$plan_window" = closed ]; then
       echo "forced-order.sh: the head is outside the two-build window ($(plan_value why)), so no build without the fix runs" >&2
       if [ -n "$build_only" ]; then
-        rm -f -- "$build_only/manifest" "$build_only/nats-version" "${build_files[@]/#/$build_only/}"
+        rm -f -- "$build_only/manifest" "$build_only/nats-version" "$build_only/source-digest" "${build_files[@]/#/$build_only/}"
         printf '%s\n' "$plan" >"$build_only/plan"
       fi
       exit 0
@@ -671,7 +671,7 @@ if [ -n "$output" ]; then
 fi
 
 if [ -n "$build_only" ]; then
-  rm -f -- "$build_only/plan" "${build_files[@]/#/$build_only/}"
+  rm -f -- "$build_only/plan" "$build_only/source-digest" "${build_files[@]/#/$build_only/}"
   "${go_cmd[@]}" test "${flags[@]}" -c -o "$build_only/" "$@" || die "go test -c could not build the test binaries"
   : >"$build_only/manifest"
   for package in "$@"; do
@@ -683,6 +683,7 @@ if [ -n "$build_only" ]; then
     printf '%s\t%s\t%s\n' "$binary" "$import_path" "$dir" >>"$build_only/manifest"
   done
   printf '%s\n' "$ENVOY_FORCED_ORDER_NATS_VERSION" >"$build_only/nats-version"
+  printf '%s\n' "$digest" >"$build_only/source-digest"
   [ -z "$plan" ] || printf '%s\n' "$plan" >"$build_only/plan"
   for i in "${!build_files[@]}"; do
     value="${!build_vars[$i]:-}"

@@ -241,6 +241,7 @@ digest1=$(said digest)
 probe "$root" "$work/member.1"
 check "a second start of build (1) keeps its source digest" "$(is "$(said digest)" "$digest1")"
 check "the source digest is a sha256" "$( [[ $digest1 =~ ^[0-9a-f]{64}$ ]] && echo true || echo false)"
+check "build (1)'s directory records the digest its server was built with" "$(is "$(value "$work/member.1" source-digest)" "$digest1")"
 
 build "$root" "$plan" "$work/member.2" -build without-fix
 check "build (2) of the cut is built" "$(is "$status" 0)"
@@ -254,6 +255,7 @@ check "build (2), the member reversed, takes the stock set of its base" "$(is "$
 check "the run of build (2) is handed without-fix" "$(is "$(said ENVOY_FORCED_ORDER_BUILD)" without-fix)"
 check "the run of build (2) is handed the patch hash" "$(is "$(said ENVOY_FORCED_ORDER_PATCH_SHA256)" "$fix_sha256")"
 check "build (1) and build (2) differ by their source digest" "$( [ -n "$(said digest)" ] && [ "$(said digest)" != "$digest1" ] && echo true || echo false)"
+check "build (2)'s directory records the digest its server was built with" "$(is "$(value "$work/member.2" source-digest)" "$(said digest)")"
 
 build "$root" "$plan" "$work/member.0"
 check "with no -build, the cut builds once" "$(is "$status" 0)"
@@ -272,6 +274,7 @@ check "it takes the stock set" "$(is "$(said set)" stock@v2.15.4)"
 build "$root" "$plan" "$work/nofix.2" -build without-fix
 check "build (2) outside the window succeeds" "$(is "$status" 0)"
 check "build (2) outside the window builds nothing" "$(is "$(value "$work/nofix.2" manifest)" absent)"
+check "build (2) outside the window records no source digest" "$(is "$(value "$work/nofix.2" source-digest)" absent)"
 check "build (2) outside the window keeps the closed plan" "$(contains "$(value "$work/nofix.2" plan)" '^window: closed$')"
 probe "$root" "$work/nofix.2"
 check "running build (2) outside the window runs nothing and passes" "$( [ "$status" -eq 0 ] && [ -z "$(said set)" ] && echo true || echo false)"
