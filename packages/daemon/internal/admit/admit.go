@@ -1916,16 +1916,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	a.passCatchUpReleases(ctx)
-	gate, err := a.gateFor(ctx, tx, kind)
-	if err != nil {
-		return 0, nil, err
-	}
-	a.reportFlowWake(ctx, gate.flow)
-	defer func() {
-		if err == nil {
-			err = record.ClearFlowHoldsOutside(ctx, tx, a.project, slices.Collect(maps.Keys(gate.flow.held)))
-		}
-	}()
 	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
 	if err != nil {
 		return 0, nil, err
@@ -2014,6 +2004,16 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 	}
+	gate, err := a.gateFor(ctx, tx, kind)
+	if err != nil {
+		return 0, released, err
+	}
+	a.reportFlowWake(ctx, gate.flow)
+	defer func() {
+		if err == nil {
+			err = record.ClearFlowHoldsOutside(ctx, tx, a.project, slices.Collect(maps.Keys(gate.flow.held)))
+		}
+	}()
 	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys, gate.flow)
 	if err != nil {
 		return 0, released, err
