@@ -53,6 +53,10 @@ func withKeeperStepGuard(guard time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keeperStepGuard = setWait{span: guard} })
 }
 
+func withKeeperStepGuardUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keeperStepGuard = setWait{end: end} })
+}
+
 // WithStartHangGuard sets the start's hang guard of the client in place of startHangGuard: the
 // bound of each step of a start that waits on the cluster, which each open of a bucket on the
 // client's connection (EnsureKeyValue), each update of such a bucket's age (SetKeyValueMaxAge) and
@@ -71,10 +75,12 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 // WithStartHangGuardUntil is WithStartHangGuard with the guard ending at end: each step that arms
 // it takes the time left to end as the step starts, so a step that starts after the options were
 // read, as a bucket's open after the client's first read of the deployed subjects does, still ends
-// at end, and one that starts at end or later ends at once. A zero end sets nothing. A test's client
-// whose start the row needs answered sets the test's give-up (testwait.GiveUpAt) here; no deployment
-// sets it, and production keeps startHangGuard's 36 s. Of it and WithStartHangGuard, the later wins.
-func WithStartHangGuardUntil(end time.Time) ConnectOption {
+// at end, and one that starts at end or later ends at once. The zero Deadline sets nothing, and no
+// end at all, a test's under -timeout 0, has each step take noEnd. A test's client whose start the
+// row needs answered sets the test's give-up here (clock.DeadlineAt(testwait.GiveUpAt(t))); no
+// deployment sets it, and production keeps startHangGuard's 36 s. Of it and WithStartHangGuard,
+// the later wins.
+func WithStartHangGuardUntil(end clock.Deadline) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = setWait{end: end} })
 }
 

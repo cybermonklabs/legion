@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,10 +94,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 }
 
 // requestsUntilGiveUp is the client's request wait ending at the test's give-up
-// (WithRequestWaitUntil), and untilGiveUp's day under -timeout 0, where answered sets none.
+// (WithRequestWaitUntil), and with no end under -timeout 0, where answered sets none.
 func requestsUntilGiveUp(t *testing.T) ConnectOption {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return WithRequestWaitUntil(end)
-	}
-	return WithRequestWait(untilGiveUp(t))
+	return WithRequestWaitUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }

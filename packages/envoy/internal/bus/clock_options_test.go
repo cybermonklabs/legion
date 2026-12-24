@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -551,16 +552,17 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	if !bounded {
 		return options
 	}
-	return append([]ConnectOption{WithStartHangGuardUntil(end), WithRequestWaitUntil(end), WithStartDeadline(end)}, options...)
+	giveUp := clock.DeadlineAt(end, bounded)
+	return append([]ConnectOption{WithStartHangGuardUntil(giveUp), WithRequestWaitUntil(giveUp), WithStartDeadline(giveUp)}, options...)
 }
 
 // startDeadline is WithStartDeadline at the test's give-up (testwait.GiveUpAt), the start deadline
 // answered puts first, for a start the row needs connected whose other options it leaves alone: a
 // Dial, which takes no ConnectOption, and a client whose requests keep the bus's own waits. Under
-// -timeout 0 it names no deadline, and the start keeps its connectTries tries.
+// -timeout 0, where answered puts none first, it names no end, and the start tries until it
+// connects.
 func startDeadline(t testing.TB) DialOption {
-	end, _ := testwait.GiveUpAt(t)
-	return WithStartDeadline(end)
+	return WithStartDeadline(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
 // answeredOnTheWallClock is answered with the bound the bus arms itself, on the client's clock, for
@@ -574,7 +576,7 @@ func answeredOnTheWallClock(t *testing.T, options ...ConnectOption) []ConnectOpt
 	if !bounded {
 		return answered(t, options...)
 	}
-	return answered(t, append([]ConnectOption{WithBucketReadTimeoutUntil(end)}, options...)...)
+	return answered(t, append([]ConnectOption{WithBucketReadTimeoutUntil(clock.DeadlineAt(end, bounded))}, options...)...)
 }
 
 // acknowledgementsUntilTheGiveUp is the client's acknowledgement clock
