@@ -54,10 +54,6 @@ func dispatch() int {
 	}
 }
 
-// TestAStorePackageCallsNoExit: checkExitCodes parses every non-test package under
-// internal/cipher/secretstore and refuses an os.Exit there, naming its file, since a store's code
-// runs inside agent-secrets and cipherd alike and an exit code from it is none the error page
-// lists. A store package that calls none passes (the control).
 func TestAStorePackageCallsNoExit(t *testing.T) {
 	const cli = "package main\nfunc run() int { return 0 }\n"
 	for _, tc := range []struct{ name, store, want string }{
@@ -85,6 +81,38 @@ func TestAStorePackageCallsNoExit(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "os.Exit") {
 				t.Fatalf("got %v, want the os.Exit in %s refused", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAFileOnlyATagBuildCompilesIsNoPartOfTheCLI(t *testing.T) {
+	const cli = "package main\nfunc run() int { return 0 }\n"
+	for _, tc := range []struct{ name, constraint, want string }{
+		{"test tag", "//go:build cipher_test_backoff\n\n", ""},
+		{"one release platform", "//go:build darwin && !cgo\n\n", "exit code 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, cliDir), 0755); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{
+				"main.go": cli,
+				"hook.go": tc.constraint + "package main\nimport \"os\"\nfunc init() { os.Exit(2) }\n",
+			}
+			for name, text := range files {
+				if err := os.WriteFile(filepath.Join(root, cliDir, name), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkExitCodes(root, nil)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q refused", err, tc.want)
 			}
 		})
 	}

@@ -2,24 +2,25 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
 
-/**
- * The issue's Artifacts panel: the issue's document list, or the page of the one document the
- * route names. A document the issue read does not hold is a deleted one, whose page says who
- * deleted it and when and offers Restore (`DeletedDocumentRoute`), or one the issue never held.
- */
 export function ArtifactRoutePanel({
   active,
   artifact,
+  artifactFailure,
+  artifactPending,
   artifactRoute,
   children,
+  documentHasWords,
   isClosed,
   isPrimaryArtifactRoute,
   mounted,
@@ -30,8 +31,11 @@ export function ArtifactRoutePanel({
 }: {
   active: boolean;
   artifact: Artifact | undefined;
+  artifactFailure: { error: unknown; isFetching: boolean; refetch: () => unknown } | undefined;
+  artifactPending: boolean;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
+  documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
   mounted: boolean;
@@ -52,11 +56,24 @@ export function ArtifactRoutePanel({
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
-          artifact === undefined ? (
+          artifactPending ? (
+            <p className={textMutedOnCanvas} role="status">
+              Loading artifact…
+            </p>
+          ) : artifactFailure !== undefined ? (
+            <div {...{ elementtiming: "issue-panel-empty" }}>
+              <QueryError
+                error={artifactFailure.error}
+                message="Could not load this artifact."
+                onRetry={() => void artifactFailure.refetch()}
+                retrying={artifactFailure.isFetching}
+              />
+            </div>
+          ) : artifact === undefined ? (
             <DeletedDocumentRoute
               missing={
                 <section className="space-y-3">
-                  <p className={dangerText}>
+                  <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
                     No artifact {artifactRoute.slug} on {artifactRoute.key}.
                   </p>
                   <Link
@@ -65,6 +82,10 @@ export function ArtifactRoutePanel({
                   >
                     View artifacts
                   </Link>
+                  <KeptEditsNotFound
+                    owner={{ issue: artifactRoute.key }}
+                    slug={artifactRoute.slug}
+                  />
                 </section>
               }
               owner={{ issue: artifactRoute.key }}
@@ -76,6 +97,11 @@ export function ArtifactRoutePanel({
                 artifact={artifact}
                 highlight
                 isClosed={isClosed}
+                nameTiming={
+                  artifact.kind === "doc" && documentHasWords === false
+                    ? "issue-panel-content"
+                    : undefined
+                }
                 onShowDiffChange={onShowDiffChange}
                 showDiff={showDiff}
                 showVersionPicker
@@ -85,7 +111,11 @@ export function ArtifactRoutePanel({
                 {artifact.kind === "doc" ? (
                   children
                 ) : (
-                  <ArtifactBlobView artifact={artifact} version={artifactRoute.version} />
+                  <ArtifactBlobView
+                    artifact={artifact}
+                    elementTiming="issue-panel-content"
+                    version={artifactRoute.version}
+                  />
                 )}
               </ArtifactHeader>
               <ArtifactDetails artifact={artifact} />

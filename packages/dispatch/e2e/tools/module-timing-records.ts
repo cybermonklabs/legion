@@ -1,4 +1,3 @@
-/** Checksummed, complete-or-unknown observations; hook events are membership, never extra cost. */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -26,9 +25,6 @@ interface TimingInvocation {
   ci: CIIdentity;
   provenance: Provenance;
 }
-/** The process that observed an event, with its Playwright indexes at that event, and the event's
- *  place in that process's sequence. The invocation, CI identity and provenance each process
- *  observed equal the block's own, or the block is refused. */
 interface EventIdentity {
   role: "runner" | "worker";
   pid: number;
@@ -38,9 +34,6 @@ interface EventIdentity {
   seq: number;
 }
 type ProcessContext = Omit<EventIdentity, "seq">;
-/** Cumulative counters read just before `entryNs` or just after `exitNs`; `atNs`, read before the
- * counters, is on that same monotonic clock. CPU microseconds cover every thread of the process;
- * the event loop is the main thread's, null (unknown) before that loop starts. */
 interface ResourceSnapshot {
   atNs: string;
   cpuUserUs: number;
@@ -128,11 +121,6 @@ const prefix = "DISPATCH_E2E_MODULE_TIMING_";
 const frameKinds = ["BEGIN", "CONTEXT", "MANIFEST", "RECORD", "OBSERVATION", "END"] as const;
 type FrameKind = (typeof frameKinds)[number];
 type DefinitionKind = Exclude<FrameKind, "BEGIN" | "END">;
-/** A GitHub Actions log line is `<timestamp> <message>`; `gh run view --log` writes
- *  `<job>\t<step>\t<timestamp> <message>`. GitHub's log download starts some lines with one
- *  U+FEFF, so one U+FEFF is part of the envelope at a raw line's start or just before its
- *  timestamp; any other U+FEFF is message text. Only the one separating space is removed, so an
- *  indented message stays indented and is never a frame. */
 const envelope =
   /^(?:(?:[^\t]*\t[^\t]*\t)?\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z |\ufeff)/;
 function requireField(condition: unknown, field: string): asserts condition {
@@ -249,8 +237,6 @@ function readInvocation(value: unknown): TimingInvocation {
     provenance: item.provenance,
   };
 }
-/** A process context binds what one process observed of its invocation and CI identity to the
- *  block's header; a worker's inherited handoff is checked here, not assumed. */
 function readContext(value: unknown, invocation: TimingInvocation): [string, ProcessContext] {
   const item = object(value, "context");
   requireField(text(item.id), "context id");
@@ -285,8 +271,6 @@ function cacheEntry(value: unknown): CacheEntry {
   );
   return { path: item.path, sha256: item.sha256, valid: item.valid };
 }
-/** A manifest is one distinct transform-cache state, written once however many processes start
- *  in it; its id is the SHA-256 of its entries' JSON. */
 function readManifest(value: unknown): [string, CacheEntry[]] {
   const item = object(value, "cache manifest");
   requireField(Array.isArray(item.entries), "cache manifest entries");
@@ -369,15 +353,11 @@ function readRecord(
     BigInt(entry.atNs) <= BigInt(span.entryNs) && BigInt(item.exitNs) <= BigInt(exit.atNs),
     "resource snapshot placement"
   );
-  // CPU counts every thread of the process, so no wall-time ceiling applies to its delta.
-  // gVisor can move time between user and system; only their total must not decrease.
-  // Each part is a safe integer, but their sum may exceed Number.MAX_SAFE_INTEGER.
   requireField(
     BigInt(exit.cpuUserUs) + BigInt(exit.cpuSystemUs) >=
       BigInt(entry.cpuUserUs) + BigInt(entry.cpuSystemUs),
     "decreasing CPU counters"
   );
-  // An event loop that has started cannot become unknown again.
   requireField(
     entry.eventLoop === null ||
       (exit.eventLoop !== null &&
@@ -736,8 +716,6 @@ function frameOf(raw: string): { kind: FrameKind; payload: string } | undefined 
   requireField(space >= 0 && isFrameKind(kind), "unknown structured line");
   return { kind, payload: message.slice(space + 1) };
 }
-/** Reads every block of a whole log, raw or in a supported envelope. Missing, late, truncated,
- *  malformed or incomplete evidence anywhere in the log throws. Outside loads stay explicit. */
 export function readModuleTimingRecords(log: string): ModuleTimingBlock[] {
   const blocks: ModuleTimingBlock[] = [];
   let open: OpenBlock | undefined;

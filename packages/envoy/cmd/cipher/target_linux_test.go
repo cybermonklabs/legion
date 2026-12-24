@@ -19,32 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget drives the real broker (its handlers on
-// a real Postgres, through ciphertest's rig), a real helper and this binary, with the broker's own
-// GitHub App minter aimed at a stub GitHub installed on acme and ada, which answers a token
-// request as GitHub does: the permissions and repositories its body names. Every github-app
-// secret the broker serves is a profile's, so the agent-tier github-app secret APP_KEY is served
-// by the profile of its own name (policytest.AppProfile), and APP_KEY_PROOFS and APP_KEY_MISSING
-// are profiles of APP_KEY on one repository of ada's. A session key the machine enrolled reads
-// them: APP_KEY gives every account of its profile its own token, each minted with the profile's
-// permissions; APP_KEY_PROOFS gives ada's token alone, minted with the access_tokens body of that
-// profile; and APP_KEY_MISSING, on a repository GitHub refuses with 422, runs nothing, the broker
-// answering PROFILE_MINT_REFUSED naming it. --target narrows APP_KEY: Ada, which the client
-// lowercases before it signs it, gives ada's token alone, minted for ada's installation alone, and
-// Ada/proofs that token cut to the one repository, though a grant of the whole profile is live;
-// an account the profile does not name is refused 400 TARGET_REFUSED, nothing runs, and GitHub is
-// asked for no token.
 func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	t.Parallel()
 	type tokenRequest struct{ installation, body string }
 	var mu sync.Mutex
 	var asked []tokenRequest
-	// held is what each installation's account approved for the App, as GitHub's listing names it:
-	// every permission the profiles below ask for, most of them at write.
 	held := map[string]string{"actions": "write", "checks": "read", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -100,10 +83,11 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 		`{"name": "APP_KEY_PROOFS", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 		`{"name": "APP_KEY_MISSING", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/missing"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	)
-	rig := ciphertest.NewRig(t, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
-		policy.TypeGitHubApp: secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}.Mint,
-	}))
-	_, appKey := githubapptest.Key(t)
+	app := secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}
+	rig := ciphertest.NewRig(t, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(
+		map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
+	))
+	_, appKey := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": appKey})
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +210,6 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	}
 }
 
-// mintedRelease is one installation of a github-app release.
 type mintedRelease struct {
 	InstallationID int64  `json:"installation_id"`
 	Token          string `json:"token"`

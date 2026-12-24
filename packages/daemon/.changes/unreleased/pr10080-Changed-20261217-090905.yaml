@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Every role pushes once per round, tested first, as a required step.
+  Until a change is approved, the role runs the tests that the change reaches in its own pod or box, with the commands of the CI jobs that run them, and pushes only when they pass; a reached test that its machine cannot run, or that fails only there, runs in CI or on the deployment's heavy-run route at the pushed head, named in the pull request body.
+  A round is the whole change at its first push, or all the fixes that one return of findings or one red CI run needs: one push each, none for a return or a red run that needed no change, and none only to see CI; the empty commit that opens a pull request, or carries it onto a pushed commit, is no round's push.
+  The implementer's prompt no longer says to run the full check once at the end or that CI runs the suites.
+  Every role reads a `ci-ok` that names its head not tested as no red job that holds no approval.
+  The pass after the third round is stated once, in the part every issue role shares: the tester and the reviewer send each head's findings in one message, the implementer pushes their fixes together, and the pass ends on a head whose checks passed and where CI shows no red job.
+  A job that runs only under a label gets its run from a close and reopen, not from a push.
+time: 2026-12-17T09:09:05Z
+custom:
+    Issue: pr10080

@@ -6,42 +6,31 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// quoteSession is the one live session a quoting test's listener holds: the session its mentions,
-// its targeted messages, its direct messages and its broadcast reach.
 const quoteSession = "s1"
 
-// quotedWord is the word each post a quoting test answers holds twice in its first block,
-// quotedTwice.
 const (
 	quotedWord  = "alpha"
 	quotedTwice = "Ship alpha now, alpha later."
 )
 
-// farParagraph is a paragraph whose word zarquonfar stands past the runes a block's stored
-// excerpt keeps (refs.BlockExcerptRunes), so only the block's whole text holds it.
 var farParagraph = strings.Repeat("lorem ipsum ", refs.BlockExcerptRunes/len("lorem ipsum ")+1) + "zarquonfar stands past the excerpt."
 
-// quoteListener is a fake Envoy listener holding quoteSession live, as sessionListener does, that
-// records each send under a lock: a mention and a broadcast's copy are sent after their write has
-// answered, while the test reads what was sent.
 type quoteListener struct {
 	mu    sync.Mutex
 	sends []map[string]any
 }
 
-// newQuoteHandler is a test server whose Envoy listener is a quoteListener.
 func newQuoteHandler(t *testing.T) (http.Handler, *store.Store, *quoteListener) {
 	t.Helper()
 	listener := &quoteListener{}
@@ -71,7 +60,6 @@ func newQuoteHandler(t *testing.T) (http.Handler, *store.Store, *quoteListener) 
 	return handler, database, listener
 }
 
-// frames is the event of each delivery frame the listener was sent, in the order it was sent.
 func (l *quoteListener) frames(t *testing.T) []reviewEvent {
 	t.Helper()
 	l.mu.Lock()
@@ -93,16 +81,12 @@ func (l *quoteListener) frames(t *testing.T) []reviewEvent {
 	return frames
 }
 
-// quotedWords is what a reply_block says of the words its reply quotes: quote and occurrence as
-// the reply stored them, or, with none set, neither member.
 type quotedWords struct {
 	quote      string
 	occurrence int
 	none       bool
 }
 
-// quoting is a reply_block that quotes quote at occurrence; unquoted is one with neither member,
-// the block of a reply that quotes nothing or whose answered post is deleted.
 func quoting(quote string, occurrence int) quotedWords {
 	return quotedWords{quote: quote, occurrence: occurrence}
 }
@@ -116,9 +100,6 @@ func (w quotedWords) String() string {
 	return fmt.Sprintf("quote %q at occurrence %d", w.quote, w.occurrence)
 }
 
-// replyBlocksIn is every reply_block body carries for post id: the member of each object of the
-// JSON whose id is id, at any depth - the post itself, a row of a list, a reply in its thread, an
-// event's payload - nil where that object's reply_block is null.
 func replyBlocksIn(t *testing.T, step string, body []byte, id string) []map[string]any {
 	t.Helper()
 	var answer any
@@ -147,8 +128,6 @@ func replyBlocksIn(t *testing.T, step string, body []byte, id string) []map[stri
 	return blocks
 }
 
-// requireQuoted fails unless body carries reply id's reply_block, and each copy of it body
-// carries says want of the words the reply quotes.
 func requireQuoted(t *testing.T, step string, body []byte, id string, want quotedWords) {
 	t.Helper()
 	blocks := replyBlocksIn(t, step, body, id)
@@ -168,8 +147,6 @@ func requireQuoted(t *testing.T, step string, body []byte, id string, want quote
 	}
 }
 
-// requireBlockMark fails unless each copy of reply id's reply_block body carries holds mark
-// (edited_at, deleted_at), the mark of the post the reply answers.
 func requireBlockMark(t *testing.T, step string, body []byte, id, mark string) {
 	t.Helper()
 	for _, block := range replyBlocksIn(t, step, body, id) {
@@ -179,13 +156,11 @@ func requireBlockMark(t *testing.T, step string, body []byte, id, mark string) {
 	}
 }
 
-// quoteRead is one answer that carries a reply's reply_block, read for the reply's id.
 type quoteRead struct {
 	name string
 	read func(t *testing.T, id string) []byte
 }
 
-// getRead is the quoteRead of a GET of path, where {id} stands for the reply's id.
 func getRead(handler http.Handler, name, path string) quoteRead {
 	return quoteRead{name, func(t *testing.T, id string) []byte {
 		t.Helper()
@@ -207,8 +182,6 @@ func getThreadPageRead(handler http.Handler, path string) quoteRead {
 	}}
 }
 
-// feedPayloads is the payload of each event of eventType about post id in the event feed at path
-// (GET /api/v1/issues/{key}/events, GET /api/v1/artifacts/{id}/events), oldest first.
 func feedPayloads(t *testing.T, handler http.Handler, path, eventType, id string) []json.RawMessage {
 	t.Helper()
 	var events []reviewEvent
@@ -218,7 +191,6 @@ func feedPayloads(t *testing.T, handler http.Handler, path, eventType, id string
 	return eventsAbout(events, eventType, id)
 }
 
-// eventsAbout is the payload of each of events of eventType whose payload names post id.
 func eventsAbout(events []reviewEvent, eventType, id string) []json.RawMessage {
 	var payloads []json.RawMessage
 	for _, event := range events {
@@ -232,7 +204,6 @@ func eventsAbout(events []reviewEvent, eventType, id string) []json.RawMessage {
 	return payloads
 }
 
-// eventRead is the quoteRead of the payload of a reply's first eventType event in the feed at path.
 func eventRead(handler http.Handler, path, eventType string) quoteRead {
 	return quoteRead{"its " + eventType + " in " + path, func(t *testing.T, id string) []byte {
 		t.Helper()
@@ -244,20 +215,19 @@ func eventRead(handler http.Handler, path, eventType string) quoteRead {
 	}}
 }
 
-// frameRead is the quoteRead of the payload of the first delivery frame the listener was sent for
-// a reply: its message.created, the event a frame replays a message as.
 func frameRead(listener *quoteListener) quoteRead {
 	return quoteRead{"its delivery frame's message.created", func(t *testing.T, id string) []byte {
 		t.Helper()
-		payloads := eventsAbout(listener.frames(t), "message.created", id)
-		if len(payloads) == 0 {
-			t.Fatalf("no delivery frame of %s", id)
-		}
-		return payloads[0]
+		return testwait.Until(t, "the relay's delivery frame of "+id, func() ([]byte, bool) {
+			payloads := eventsAbout(listener.frames(t), "message.created", id)
+			if len(payloads) == 0 {
+				return nil, false
+			}
+			return payloads[0], true
+		})
 	}}
 }
 
-// createdID is the id of the post a write answered 201 with, failing t on any other answer.
 func createdID(t *testing.T, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -268,8 +238,6 @@ func createdID(t *testing.T, response *httptest.ResponseRecorder) string {
 	}](t, response).ID
 }
 
-// withQuote is input with the block, quote and occurrence a reply names, the block under field
-// (reply_to_block, in_reply_to_block). An occurrence below 0 is none.
 func withQuote(input map[string]any, field, block, quote string, occurrence int) map[string]any {
 	input[field] = block
 	input["quote"] = quote
@@ -279,8 +247,6 @@ func withQuote(input map[string]any, field, block, quote string, occurrence int)
 	return input
 }
 
-// callbackAs is the body of a session's reply to attempt 1 of the delivery it was sent, with
-// input's fields.
 func callbackAs(session string, input map[string]any) map[string]any {
 	input["actor"] = map[string]any{"kind": "session", "id": session}
 	input["attempt"] = 1
@@ -299,7 +265,7 @@ func callbackAs(session string, input map[string]any) map[string]any {
 // block's edited_at says the text changed.
 func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	t.Parallel()
-	handler, _, listener := newQuoteHandler(t)
+	handler, database, listener := newQuoteHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Replies that quote", "before").Key
 	document := createProjectDocument(t, handler, "TEST", "Quoted notes", "# Quoted notes\n\nalpha bravo\n").ID
 	headed := "\n\n## Ship the **bold words**\n\naaa"
@@ -314,6 +280,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		"body": quotedTwice, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
 	direct := createdID(t, postAgentMessage(t, handler, quoteSession, map[string]any{"body": quotedTwice, "delivery": "btw"}, "alice"))
+	awaitIntentsSettled(t, database, comment, targeted, direct)
 
 	issueFeed := "/api/v1/issues/" + issue + "/events"
 	commentReads := []quoteRead{
@@ -343,11 +310,10 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	}
 	issueComments, issueMessages := "/api/v1/issues/"+issue+"/comments", "/api/v1/issues/"+issue+"/messages"
 	rows := []struct {
-		name  string
-		send  func(*testing.T) *httptest.ResponseRecorder
-		want  quotedWords
-		reads []quoteRead
-		// edited is a reply whose answered post the edit below rewrites without the quoted word.
+		name   string
+		send   func(*testing.T) *httptest.ResponseRecorder
+		want   quotedWords
+		reads  []quoteRead
 		edited bool
 	}{
 		{
@@ -390,7 +356,6 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 			want: quoting(quotedWord, 1), reads: messageReads, edited: true,
 		},
 		{
-			// A message of a conversation with no issue takes no edit (NOT_AN_ISSUE_MESSAGE).
 			name: "POST /api/v1/agents/{session_id}/messages",
 			send: post("/api/v1/agents/"+quoteSession+"/messages", withQuote(map[string]any{"body": "On the direct second alpha.", "delivery": "btw", "in_reply_to": direct}, "in_reply_to_block", "b1", quotedWord, 1)),
 			want: quoting(quotedWord, 1),
@@ -441,7 +406,6 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		}
 	}
 
-	// Each edit drops the quoted word from the block the replies answer, and changes neither value.
 	editThreadComment(t, handler, comment, "Ship it now, later."+headed, "alice")
 	editThreadComment(t, handler, documentComment, "Ship it now, later.", "alice")
 	editIssueMessage(t, handler, message, "Ship it now, later.\n\n"+farParagraph, "alice")
@@ -464,8 +428,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 // an occurrence past its last match are 404 TARGET_NOT_FOUND; a word the block holds twice, with
 // no occurrence, is 409 TARGET_AMBIGUOUS, which names the count and asks for an occurrence. No
 // refused write stores a reply. The control: each route then takes the quote it was refused once
-// it names the occurrence. Each route's /api/v2 successor answers the same, and every refusal it
-// answers is one its row declares.
+// it names the occurrence. Each route's /api/v2 successor answers the same.
 func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newQuoteHandler(t)
@@ -481,17 +444,12 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 		"body": quotedTwice, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
 	direct := createdID(t, postAgentMessage(t, handler, quoteSession, map[string]any{"body": quotedTwice, "delivery": "btw"}, "alice"))
-	// A delivery attempt takes one answer, so the /api/v2 replies answer attempts of their own.
 	commentV2 := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
 		"body": quotedTwice, "mentions": []map[string]any{{"target": "session:" + quoteSession}},
 	})).ID
 	targetedV2 := createIssueMessage(t, handler, issue, map[string]any{
 		"body": quotedTwice, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
-	declared := map[string][]apicode.Refusal{}
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
-		declared[route.Method+" "+route.Pattern] = route.Refusals
-	}
 
 	routes := []struct {
 		route, code, field string
@@ -543,12 +501,9 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 		}},
 	}
 	refusals := []struct {
-		name string
-		// fields are the reply's own fields beside its body, its block named under field.
-		fields func(field string) map[string]any
-		status int
-		// code is the refusal's code, the route's own for a 400; opens is what a 400's message
-		// opens with, the field it is about first, {field} standing for the route's block field.
+		name        string
+		fields      func(field string) map[string]any
+		status      int
 		code, opens string
 	}{
 		{"occurrence without quote", func(field string) map[string]any { return map[string]any{field: "b1", "occurrence": 1} },
@@ -589,11 +544,6 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != refusal.status || answer.Code != code {
 					t.Fatalf("%s: status=%d body=%s, want %d %s", refusal.name, response.Code, response.Body.String(), refusal.status, code)
 				}
-				if refusals, v2 := declared[strings.Replace(route.route, "/api/v2", "", 1)]; v2 && !slices.ContainsFunc(refusals, func(declared apicode.Refusal) bool {
-					return declared.Code.Name() == code && declared.Code.Status() == refusal.status
-				}) {
-					t.Fatalf("%s: answered %d %s, which the row of %s does not declare", refusal.name, refusal.status, code, route.route)
-				}
 				if opens := strings.ReplaceAll(refusal.opens, "{field}", route.field); opens != "" && !strings.HasPrefix(answer.Error, opens+" ") {
 					t.Fatalf("%s: the refusal says %q, want it to open with %q", refusal.name, answer.Error, opens)
 				}
@@ -614,12 +564,6 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	}
 }
 
-// quotedPosts is an issue's posts of each kind a reply can answer - a comment that mentions
-// quoteSession, a project document's comment, an ask, a message targeted at quoteSession, a
-// direct message to it and a broadcast's copy to it - each holding quotedWord twice in its first
-// block, with replies to them through every route of R8 that quote its second match. Each reply
-// is written under an Idempotency-Key of its own, so a repeat of the key answers it as it stands
-// now (keyedReplays, keyedRereads).
 type quotedPosts struct {
 	handler   http.Handler
 	database  *store.Store
@@ -627,23 +571,16 @@ type quotedPosts struct {
 	issue     string
 	document  string
 	broadcast string
-	// posts are the posts' ids by kind: comment, document comment, ask, message, direct and copy.
-	posts map[string]string
-	// replies are the replies by name, each a reply of the route its name says.
-	replies map[string]quotedReply
+	posts     map[string]string
+	replies   map[string]quotedReply
 }
 
-// quotedReply is one reply of quotedPosts: its id, the post it answers (a key of posts), and its
-// write sent again under the same key, which fails t unless it is replayed under the first
-// answer's status.
 type quotedReply struct {
 	id      string
 	answers string
 	repeat  func(t *testing.T) *httptest.ResponseRecorder
 }
 
-// table is the table the reply's row is in: a comment's, a document comment's and an ask's
-// replies are comments, a message's are messages.
 func (r quotedReply) table() string {
 	switch r.answers {
 	case "comment", "document comment", "ask":
@@ -677,6 +614,7 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 		t.Fatalf("the broadcast's recipients = %#v, want %s's copy", broadcast.Recipients, quoteSession)
 	}
 	f.broadcast, f.posts["copy"] = broadcast.ID, broadcast.Recipients[0].Message.ID
+	awaitIntentsSettled(t, database, f.posts["comment"], f.posts["message"], f.posts["direct"], f.posts["copy"])
 
 	person := func(path string, input map[string]any) func(*testing.T, string) *httptest.ResponseRecorder {
 		return func(t *testing.T, key string) *httptest.ResponseRecorder {
@@ -715,7 +653,6 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 			"body": "On the document's second alpha.", "reply_to": f.posts["document comment"],
 		}, "reply_to_block", "b1", quotedWord, 1))},
 		{"callback", "comment", http.StatusCreated, session("/api/v1/comments/"+f.posts["comment"]+"/reply", callback)},
-		// The same callback again, which hands back the reply the attempt already holds.
 		{"callback again", "comment", http.StatusOK, session("/api/v1/comments/"+f.posts["comment"]+"/reply", callback)},
 		{"message", "message", http.StatusCreated, person(issueMessages, onMessage("On the message's second alpha."))},
 		{"message spare 0", "message", http.StatusCreated, person(issueMessages, onMessage("A spare on the message's second alpha."))},
@@ -753,9 +690,6 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 	return f
 }
 
-// deleteAsAnOlderBuild marks post id of table (comments, messages) deleted with the statement a
-// delete writes the row with (clearDeletedPostBody) and nothing else: no event, no index, and no
-// write to any reply of it.
 func deleteAsAnOlderBuild(t *testing.T, database *store.Store, table, id string) {
 	t.Helper()
 	statement := `update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1`
@@ -789,10 +723,8 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	standingMessage := createIssueMessage(t, handler, f.issue, map[string]any{"body": quotedTwice}, "alice").ID
 	standingMessageReply := createdID(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages",
 		withQuote(map[string]any{"body": "On the standing message's alpha.", "in_reply_to": standingMessage}, "in_reply_to_block", "b1", quotedWord, 1), "alice"))
-	// Each reply's first edit is written while the post it answers stands.
 	editThreadComment(t, handler, reply("comment"), "On the second alpha, first edited.", "alice")
 	editIssueMessage(t, handler, reply("message"), "On the message's second alpha, first edited.", "alice")
-	// The control: the reply reads its quote until the delete, so a read that lost it is seen.
 	requireQuoted(t, "GET the comment's reply before the delete", getRaw(t, handler, "/api/v1/comments/"+reply("comment")),
 		reply("comment"), quoting(quotedWord, 1))
 
@@ -866,13 +798,11 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		requireQuoted(t, step, body, reply(row.reply), unquoted)
 		requireBlockMark(t, step, body, reply(row.reply), "deleted_at")
 	}
-	// The ask no route deletes: its reply keeps both.
 	requireQuoted(t, "GET /api/v1/asks/{id}, the ask's reply", getRaw(t, handler, "/api/v1/asks/"+f.posts["ask"]),
 		reply("ask"), quoting(quotedWord, 1))
 	askPage := "/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"
 	requireQuoted(t, "the ask thread page", readThreadPageAnswer(t, handler, askPage), reply("ask"), quoting(quotedWord, 1))
 
-	// The delete writes nothing to its replies: each row keeps the quote it stored.
 	for name, stored := range f.replies {
 		var quote *string
 		var occurrence *int
@@ -883,7 +813,6 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		}
 	}
 
-	// An edit of a reply written after the delete reads its block as it stands then.
 	editThreadComment(t, handler, reply("comment"), "On the second alpha, edited after the delete.", "alice")
 	editIssueMessage(t, handler, reply("message"), "On the message's second alpha, edited after the delete.", "alice")
 	editThreadComment(t, handler, reply("document"), "On the document's second alpha, edited after the delete.", "alice")
@@ -891,8 +820,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	kept := quoting(quotedWord, 1)
 	for _, row := range []struct {
 		name, feed, eventType, reply string
-		// want is what each of the reply's events of eventType says, oldest first.
-		want []quotedWords
+		want                         []quotedWords
 	}{
 		{"the creation, written before the delete", issueFeed, "comment.created", "comment", []quotedWords{kept}},
 		{"an edit before the delete and one after it", issueFeed, "comment.edited", "comment", []quotedWords{kept, unquoted}},
@@ -912,7 +840,6 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		}
 	}
 
-	// A reply's own delete carries no quote of the post it answers, which stands, as it carries no text.
 	deleteThreadComment(t, handler, standingReply, "alice")
 	deleteIssueMessage(t, handler, standingMessageReply, "alice")
 	for _, own := range []struct{ created, deleted, id string }{

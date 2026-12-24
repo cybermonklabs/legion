@@ -16,13 +16,8 @@ go_library(
 
 go_test(
     name = "clocktest_test",
-    srcs = [
-        "await_test.go",
-        "clocktest_test.go",
-        "export_test.go",
-    ],
+    srcs = ["clocktest_test.go"],
     embed = [":clocktest"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/testwait",

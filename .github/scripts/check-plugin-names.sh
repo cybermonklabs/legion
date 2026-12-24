@@ -21,8 +21,9 @@
 # non-zero exits are hits (1) and a search that failed (2).
 #
 # Run from anywhere: .github/scripts/check-plugin-names.sh
-# CI runs it over the repository in ci.yaml's lint job, beside ci-job-lint.yaml's private-names job,
-# and its tests (check-plugin-names.test.sh) in ci.yaml's test job.
+# CI runs it over the repository as //.github/scripts:check_plugin_names, beside
+# //.github/scripts:check_private_names, and its tests as //.github/scripts:check_plugin_names_test,
+# each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

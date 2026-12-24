@@ -7,30 +7,21 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// HasCommit reads `GET /repos/{owner}/{repo}/commits/{sha}` for the smallest answer GitHub
-// sends and proves the repository holds no such commit from one answer alone: the 422 whose
-// message begins "No commit found for SHA". GitHub answers the same status for a validation
-// failure and for an endpoint it has throttled, so every other 422 is the error that says
-// Dispatch cannot tell, as a refusal, a rate limit, a repository the App cannot see and a
-// failure of GitHub's own are.
 func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		header map[string]string
-		body   string
-		// held is the answer HasCommit must give; errorText, unreadable and limited say which
-		// error must come with it, and an empty errorText with neither flag wants no error.
-		// errorEnd, when set, is the text that failed read's error must end with.
+		name       string
+		status     int
+		header     map[string]string
+		body       string
 		held       bool
 		unreadable bool
 		limited    bool
@@ -86,7 +77,6 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 			errorText: "status 500",
 		},
 		{
-			// StatusError's text ends at the status when GitHub answers no body (StatusText).
 			name:      "GitHub failed with no body",
 			status:    http.StatusInternalServerError,
 			errorText: "status 500",
@@ -140,21 +130,14 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 		})
 	}
 
-	// A deployment holding no App key has no client, and the read says so rather than that the
-	// repository does not hold the commit.
 	var none *Client
 	if held, err := none.HasCommit(context.Background(), "ghs_installation", "legion", "arch", mainCommit); held || !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("HasCommit without a client = %v, %v; want false and ErrNoAppKey", held, err)
 	}
 }
 
-// TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit: GitHub sends a comparison's
-// changed files on its first page alone, so the read asks for the second page, which holds the
-// status and no files. Against a read of the first page alone, each case fails with the client's
-// 1 MiB limit.
 func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T) {
 	const baseCommit = "1111111111111111111111111111111111111111"
-	// Three hundred files whose patches are 4 KiB each put page 1 over the client's 1 MiB limit.
 	file := `{"patch":"` + strings.Repeat("x", 4096) + `"},`
 	files := strings.TrimSuffix(strings.Repeat(file, 300), ",")
 	if len(files) <= responseLimit {
@@ -207,30 +190,15 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 	}
 }
 
-// TestCommitOnBranchTellsTheComparesNotFoundFromARefusal: GitHub's 404 on the compare, which it
-// answers for a pair it cannot compare as for a repository the installation cannot see, is
-// ErrCompareNotFound and ErrRepositoryUnreadable both; GitHub's 422 whose message begins `No commit
-// found` is ErrCompareNotFound and GitHub's 422 both; GitHub's 422 whose errors name the Comparison
-// `not_available` (testdata/compare-not-available.json) is no failure but the answer that the branch
-// does not hold the commit, false with no error; any other 422 (a validation failure, an endpoint
-// GitHub has throttled) is GitHub's 422 alone; a 403 that is no rate limit is
-// ErrRepositoryUnreadable alone; and a rate limit is none of them.
 func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
-	// The fixture holds GitHub's body alone, as it sent it for google/material-design-icons's
-	// compare 3.0.2...4.0.0 (page 2 of one commit), as every compare-*.json holds its body alone;
-	// the 422 GitHub sent it with is no part of the file, so the row sends it.
-	notAvailable, err := os.ReadFile(filepath.Join("testdata", "compare-not-available.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 	for _, tc := range []struct {
 		name                 string
 		status               int
 		header               http.Header
 		body                 string
 		notFound, unreadable bool
-		// answered is a row CommitOnBranch answers "does not hold": false with no error.
-		answered bool
+		answered             bool
 	}{
 		{name: "NotFound", status: http.StatusNotFound, body: `{"message":"Not Found"}`, notFound: true, unreadable: true},
 		{name: "Forbidden", status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, unreadable: true},
@@ -276,12 +244,6 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 	}
 }
 
-// TestTheCompareReadNeverAsksForPageOne: a deploy is attributed by whether its commit holds a
-// pull request's merge commit, read from GitHub's compare of the two.
-// Over the four answers GitHub gave for cybermonklabs/legion (testdata/compare-behind.json,
-// -identical, -ahead and -diverged, each captured as page 2 of one commit), behind and identical
-// hold the merge, ahead and diverged do not, and every request asks for page 2 with one commit, so
-// no answer carries page 1's files.
 func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 	for _, tc := range []struct {
 		fixture string
@@ -293,10 +255,7 @@ func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 		{"compare-diverged.json", false},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
-			answer, err := os.ReadFile(filepath.Join("testdata", tc.fixture))
-			if err != nil {
-				t.Fatal(err)
-			}
+			answer := githubtest.ReadFixture(t, tc.fixture)
 			var captured struct {
 				URL        string `json:"url"`
 				Status     string `json:"status"`

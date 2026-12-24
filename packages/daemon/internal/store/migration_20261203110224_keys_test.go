@@ -12,29 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// 20261203110224 records on a claim from before it, where no start the release before kept
-// (step_starts) names the agent that ran on it last, the agent the issue's plan rows give its name
-// last: the agent of the latest row of the name in record.Postgres.PlanStepsOf's order, leaving
-// out the owner's rows and rows that hold no name, `key:<key>` where that row names a key and
-// `step:<place>:<task>` where it names none. The rows here name keys as a release whose plans take
-// them writes them, which a roll forward finds: on LEGION-208, key a's generation 1 row and key
-// b's later generation 2 row both hold implementer, and the claim records key b. On LEGION-212, a
-// row with no key holds implementer and key e's later row holds it too: the claim records key e.
-// On LEGION-209, key c's row holds implementer and a later row with no key holds it too: with no
-// start kept to say which ran, the claim records that agent with no key, step 1's of generation
-// 2. The claim reviewer, a name only step 2's agent with no key held, records that agent.
-//
-// The migration writes no queued row: a daemon of the release before reads each one as that
-// release wrote it, whatever project it serves. For LEGION-213, whose start makes its claim, the
-// test checks the SQL function claim_agent_from_steps and store.ClaimAgentFromSteps give the agent
-// the steps give the claim's name, key f; a start of a claim that stands takes the session that
-// claim records.
-//
-// The controls, each left as it was: the tree's architect, whose owner's rows hold no name;
-// LEGION-210's tester, whose key's row holds no name, as the first form of 20261128145833 left
-// every row; LEGION-211's implementer, of an issue with no rows, since an agent is its issue's own;
-// and the suspend of LEGION-209's implementer, which is no start. The way back then drops the
-// column and takes the agent off each start, and the roll forward records each agent again.
 func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -69,8 +46,6 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	} {
 		exec(releaseBeforesClaim, c[0], c[1], c[2])
 	}
-	// The queued rows of the release before: a start whose claim the start itself makes,
-	// LEGION-213's, and starts and a suspend of claims that stand.
 	const keyStart = `{"op":"start","tree":"LEGION-213","role":"implementer","claim":"legion-legion-legion-213-implementer","generation":1,"phase":"implementing","entry":1,"task":"Build it."}`
 	for _, row := range [][2]string{
 		{"LEGION-213", keyStart},
@@ -114,10 +89,9 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	}
 	recorded("after the migration")
 
-	// A rollback past this migration runs the way back of each migration above it first, newest
-	// first: the legacy reviewer runs' (20261210084214), which deletes its version row alone, then
-	// the step runs' (20261207052831), which gives claim_agent_from_steps and step_starts back the
-	// shape this migration's own way back and its roll forward read.
+	exec(wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
+	exec(wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
+	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
 	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))
@@ -127,20 +101,6 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	recorded("after the roll forward")
 }
 
-// A new agent with no key that a later version gives the name of a claim from before the upgrade
-// starts in a session of its own, even where every row that named the claim's agent is gone. The
-// issue's generation 1, `implementer:a reviewer`, ran key a's agent on the claim implementer, and
-// its generation 2, `implementer reviewer`, gave the name implementer to the agent with no key of
-// step 1, which ran on that claim after key a's agent. After the upgrade a new owner's run deletes
-// both plans (workflow's passOverEarlierOwners), and a later version of its plan, `planner
-// implementer reviewer`, given after that deletion, is named from the rows that stand then
-// (workflow's versionRefusal reads PlanStepsOf), which hold no row of the name: it gives
-// implementer to a new agent with no key, the agent of step 2. (The run's first step,
-// planFirstStep, reads the rows before it deletes them, so its own steps would still find
-// generation 2's row; the test drives the later version.) That agent's start must find the
-// claim's session another agent's (supervise.Claim.SessionOfAnotherAgent), so it starts a
-// session of its own rather than the conversation the claim holds. The control: the agent of
-// generation 2's step 1, which the rows gave the name last, finds the session its own.
 func TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -193,24 +153,6 @@ func TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn
 	}
 }
 
-// A claim from before the upgrade records the agent that ran on it last, where the start the release
-// before kept for it (step_starts: the claim's token, the place, the moment and the start's record,
-// which names its generation) shows which, rather than the agent the plan's rows name last, which
-// may not have started. On each issue generation 1, `implementer:c`, ran key c's agent on the
-// claim implementer, and generation 2, `implementer`, gave the name implementer to the agent with
-// no key of step 1.
-//
-// On LEGION-301 that agent had not started at the upgrade: the claim's latest start is
-// generation 1's, so the claim records key c. Key c, named again by a later version, resumes its
-// own session, and the agent with no key starts a session of its own. The fault: the claim
-// recorded the agent with no key (`step:1:a`), so key c's return started a fresh session and the
-// agent with no key would have taken key c's conversation.
-//
-// The controls: on LEGION-302 the latest start is generation 2's, so the claim records the agent
-// with no key; on LEGION-303 no start was kept, so the claim records the agent the rows name last,
-// the agent with no key too; on LEGION-304 the claim's latest start is at a place whose row now
-// holds another name, so that start names no agent the rows still show, and the claim records the
-// agent the rows name last rather than an older start's.
 func TestTheSessionAgentMigrationRecordsTheAgentThatRanLastOnAClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

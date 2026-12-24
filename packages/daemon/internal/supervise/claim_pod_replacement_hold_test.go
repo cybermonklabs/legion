@@ -9,6 +9,7 @@ import (
 )
 
 func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"prepared", "aborted result persisted"} {
 		t.Run(stage, func(t *testing.T) {
 			h := newHarness(t)
@@ -38,14 +39,15 @@ func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
 			h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})
 			h.observeDisplaced(runtime.Gone)
 			h.relaunched()
-			if p := h.claim().Pending; p == nil || p.ID == "outbox:42" || !p.Interrupted {
-				t.Fatalf("after the displacement the task is %+v, want the interrupted task under a fresh id", p)
+			if p := h.claim().Pending; p == nil || p.ID != "outbox:42" || !p.Interrupted || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("after the displacement the task is %+v, want outbox:42 interrupted and unconfirmed", p)
 			}
 		})
 	}
 }
 
 func TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
@@ -70,7 +72,7 @@ func TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack(t *te
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "completed"})
 	c := h.claim()
 	if !c.PodReplacement.Matches(c.Locator) || c.Locator.Incarnation != ended.Incarnation ||
-		c.Pending == nil || c.Pending.ID == "outbox:42" || !c.Pending.Interrupted {
+		c.Pending == nil || c.Pending.ID != "outbox:42" || !c.Pending.Interrupted {
 		t.Fatalf("refused departure/restart lost the process-bound preparation or interrupted task: %+v", c)
 	}
 	h.wantPrompts(1)

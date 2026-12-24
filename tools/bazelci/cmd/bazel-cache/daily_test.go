@@ -10,16 +10,11 @@ import (
 	"testing"
 )
 
-// Bazel 8.9.0 gives these different configuration checksums to otherwise identical test
-// invocations when the second adds --nocache_test_results, --noremote_accept_cached and
-// --noremote_upload_local_results. Cache policy is not a cross-invocation test identity.
 const (
 	dailyCachedConfig = "c5c171101b26aaaa46afb6c1101587724450fc2447cb97ced43593e790c16a43"
 	dailyFreshConfig  = "000e0b2d561947cecb4882e825d751e50dbb738fb23353339c1a4e4cb9d80abf"
 )
 
-// Captured BEPs, not uploader manifests or execution logs, are the comparator's inputs.
-// Synthetic protocol edges below use the same event mutation helpers as native verdict tests.
 func dailyPass(t *testing.T) []byte {
 	t.Helper()
 	data, err := os.ReadFile(testdata(uploads, "build", "results", "bep.json"))
@@ -29,7 +24,6 @@ func dailyPass(t *testing.T) []byte {
 	return data
 }
 
-// Change only the invocation UUID so matching fixtures represent two independent runs.
 func dailyOtherInvocation(t *testing.T, data []byte) []byte {
 	t.Helper()
 	return alterNative(t, data, func(e map[string]any) bool {
@@ -40,7 +34,6 @@ func dailyOtherInvocation(t *testing.T, data []byte) []byte {
 	})
 }
 
-// Keep native parent/child identities consistent while changing only the policy checksum.
 func dailyFreshConfiguration(t *testing.T, data []byte) []byte {
 	t.Helper()
 	rewriteID := func(id map[string]any) {
@@ -89,6 +82,12 @@ func runDaily(t *testing.T, cached, fresh []byte, labels ...string) (result, str
 
 func dailyPair(t *testing.T, artifacts, label string, match bool) (dailyEvidence, dailyEvidence) {
 	t.Helper()
+	cached, fresh, _ := dailyRecord(t, artifacts, label, match)
+	return cached, fresh
+}
+
+func dailyRecord(t *testing.T, artifacts, label string, match bool) (dailyEvidence, dailyEvidence, dailyComparison) {
+	t.Helper()
 	rel, err := dailyTargetPath(label)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +107,9 @@ func dailyPair(t *testing.T, artifacts, label string, match bool) (dailyEvidence
 	if comparison.Match != match || comparison.Target != label || comparison.Suite != "daily-suite" || (len(comparison.Problems) == 0) != match {
 		t.Fatalf("comparison = %+v, want match %t for %s", comparison, match, label)
 	}
+	if match != (comparison.Result == dailySame) {
+		t.Fatalf("comparison result %q disagrees with match %t", comparison.Result, match)
+	}
 	if comparison.CachedConfiguration != cached.Configuration || comparison.FreshConfiguration != fresh.Configuration {
 		t.Fatalf("comparison lost native configuration identities: %+v", comparison)
 	}
@@ -116,7 +118,66 @@ func dailyPair(t *testing.T, artifacts, label string, match bool) (dailyEvidence
 			t.Fatalf("incomplete artifact envelope: %+v", e)
 		}
 	}
-	return cached, fresh
+	return cached, fresh, comparison
+}
+
+func TestDailyResultAndCachedOrigin(t *testing.T) {
+	t.Parallel()
+	pass := dailyPass(t)
+	served := func(e map[string]any) {
+		if nativeID(e, "testResult") != nil {
+			e["testResult"].(map[string]any)["executionInfo"].(map[string]any)["cachedRemotely"] = true
+		}
+	}
+	remote := alterNative(t, pass, func(e map[string]any) bool {
+		served(e)
+		return true
+	})
+	local := alterNative(t, pass, func(e map[string]any) bool {
+		if nativeID(e, "testResult") != nil {
+			e["testResult"].(map[string]any)["cachedLocally"] = true
+		}
+		return true
+	})
+	sharded := nativeFixture(t, "sharded")
+	first := true
+	mixed := alterNative(t, sharded, func(e map[string]any) bool {
+		if nativeID(e, "testResult") != nil && first {
+			served(e)
+			first = false
+		}
+		return true
+	})
+	for _, test := range []struct {
+		name, label           string
+		cached, fresh         []byte
+		status                int
+		result, origin        string
+		cachedStat, freshStat string
+	}{
+		{"served remotely, the same", "//:pass_test", remote, dailyOtherInvocation(t, pass), 0, dailySame, dailyFromCache, "PASSED", "PASSED"},
+		{"served locally, the same", "//:pass_test", local, dailyOtherInvocation(t, pass), 0, dailySame, dailyFromCache, "PASSED", "PASSED"},
+		{"both executed, the same", "//:pass_test", pass, dailyOtherInvocation(t, pass), 0, dailySame, dailyExecuted, "PASSED", "PASSED"},
+		{"some shards served", "//:sharded_test", mixed, dailyOtherInvocation(t, sharded), 0, dailySame, dailyMixed, "PASSED", "PASSED"},
+		{"served, then differs", "//:pass_test", remote, dailyStatus(t, dailyOtherInvocation(t, pass), "FAILED"), 1, dailyDiffers, dailyFromCache, "PASSED", "FAILED"},
+		{"equal failures, executed", "//:fail_test", nativeFixture(t, "failure"), dailyOtherInvocation(t, nativeFixture(t, "failure")), 0, dailySame, dailyExecuted, "FAILED", "FAILED"},
+		{"fresh reused: evidence, not a difference", "//:pass_test", pass, dailyOtherInvocation(t, remote), 1, dailyUnknown, dailyExecuted, "PASSED", "PASSED"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, artifacts := runDaily(t, test.cached, test.fresh, test.label)
+			r.require(t, test.status)
+			_, _, c := dailyRecord(t, artifacts, test.label, test.result == dailySame)
+			if c.Result != test.result || c.CachedOrigin != test.origin || c.CachedStatus != test.cachedStat || c.FreshStatus != test.freshStat {
+				t.Fatalf("comparison = %+v, want result %q, origin %q, statuses %q/%q", c, test.result, test.origin, test.cachedStat, test.freshStat)
+			}
+		})
+	}
+	r, artifacts := runDaily(t, pass, dailyOtherInvocation(t, pass), "//:pass_test", "//:missing_test")
+	r.require(t, 1)
+	_, _, c := dailyRecord(t, artifacts, "//:missing_test", false)
+	if c.Result != dailyUnknown || c.CachedOrigin != "" {
+		t.Fatalf("missing target comparison = %+v, want unknown with no origin", c)
+	}
 }
 
 func TestDailyAgreement(t *testing.T) {
@@ -223,7 +284,6 @@ func TestDailyCachePolicyConfigurations(t *testing.T) {
 			}
 		}
 	}
-	// A policy-dependent checksum must neither cause a difference nor hide one.
 	r, artifacts = runDaily(t, cachedData, dailyStatus(t, freshData, "FAILED"), "//:pass_test")
 	r.require(t, 1, "//:pass_test", dailyCachedConfig, dailyFreshConfig, `cached "PASSED", fresh "FAILED"`)
 	dailyPair(t, artifacts, "//:pass_test", false)
@@ -255,8 +315,6 @@ func TestDailyRejectsAmbiguousConfigurations(t *testing.T) {
 			}
 		}
 	}
-	// Keep a single invocation boundary and two otherwise complete configurations.
-	// Both sides with the same ambiguity must fail, not arbitrarily pair one of them.
 	var mixed bytes.Buffer
 	for line := range bytes.Lines(cachedData) {
 		var e map[string]any
@@ -322,7 +380,6 @@ func TestDailyDifferenceNamesTargetAndKeepsPair(t *testing.T) {
 	if cached.BEP.TestResults[0].Status != "PASSED" || fresh.BEP.TestResults[0].Status != "FAILED" || fresh.BEP.TestSummaries[0].OverallStatus != "FAILED" {
 		t.Fatal("a differing pair was not kept intact")
 	}
-	// The returned error itself names the target, not only the streamed comparison output.
 	var stdout, stderr bytes.Buffer
 	root := newRoot(&stdout, &stderr)
 	root.SetArgs([]string{"daily", "--cached-bep", cached.Source, "--fresh-bep", fresh.Source, "--suite", "suite", "--target", "//:pass_test", "--artifacts", t.TempDir()})
@@ -366,7 +423,6 @@ func TestDailyFreshReuseRejectedAndPairKept(t *testing.T) {
 			if len(fresh.BEP.TestResults) != 1 || len(fresh.BEP.TestSummaries) != 1 || len(fresh.Problems) == 0 {
 				t.Fatal("reuse discarded the evidence")
 			}
-			// Exactly the same evidence is allowed on the first side.
 			r, artifacts = runDaily(t, reused, dailyOtherInvocation(t, pass), "//:pass_test")
 			r.require(t, 0)
 			dailyPair(t, artifacts, "//:pass_test", true)
@@ -408,8 +464,6 @@ func TestDailyComparesEveryShardAndAttempt(t *testing.T) {
 
 func TestDailySummaryCountsRunsPerShard(t *testing.T) {
 	t.Parallel()
-	// In Bazel's summary attemptCount is the largest sum of attempts over runs in a
-	// shard, not the highest attempt number in a single run. Each run here has attempt 1.
 	data := nativeAttemptStream(t, nativeAttemptShape{
 		runs: 2, shards: 2, totalRuns: 4, attemptCount: 2,
 		cells: []nativeAttempts{
@@ -551,8 +605,6 @@ func TestDailyRejectsIncompleteAndMalformedEvidence(t *testing.T) {
 
 func TestDailyTestsOutsideTheListOnlyOnTheFirstSide(t *testing.T) {
 	t.Parallel()
-	// The captured cold invocation tests //:reports_test and @@ext+//:ext_test beside
-	// //:pass_test, as a normal CI invocation also tests a job's own steps target.
 	cold, pass := nativeFixture(t, "cold"), dailyPass(t)
 	projected := func(e dailyEvidence) {
 		t.Helper()
@@ -575,7 +627,6 @@ func TestDailyTestsOutsideTheListOnlyOnTheFirstSide(t *testing.T) {
 	_, fresh := dailyPair(t, artifacts, "//:pass_test", false)
 	projected(fresh)
 
-	// A configured test with no execution is outside the list too.
 	configured := alterNative(t, pass, func(e map[string]any) bool {
 		if id := nativeID(e, "targetConfigured"); id != nil && id["label"] == "//:gen" {
 			e["configured"].(map[string]any)["targetKind"] = "sh_test rule"
@@ -589,7 +640,6 @@ func TestDailyTestsOutsideTheListOnlyOnTheFirstSide(t *testing.T) {
 	r.require(t, 1, "difference //:pass_test", `unexpected test target "//:gen"`)
 	dailyPair(t, artifacts, "//:pass_test", false)
 
-	// The first side's extra tests never stand in for a listed target it lacks.
 	r, artifacts = runDaily(t, cold, pass, "//:pass_test", "//:missing_test")
 	r.require(t, 1, "same //:pass_test", "difference //:missing_test")
 	dailyPair(t, artifacts, "//:missing_test", false)

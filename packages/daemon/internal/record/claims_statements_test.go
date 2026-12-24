@@ -19,23 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// recordSeed is the rows the record's plan rows read beside pgplan.ClaimsFixture: the slot of
-// the first planned issue and a queued start of its merger, which no claim holds (the slot holders); a name
-// that issue's architect left behind, which claim_sessions holds (the left arm of SessionOfTree);
-// and the plans of three issues at their generation 0, whose steps name agents of the fixture's
-// claims, the claims each read of plan steps probes by token (pods.AgentRoleSQL). The first, filled
-// with its repository and its GitHub spelling, runs task a at its tester's step and task b at its
-// implementer's, whose handoff no pull request holds. The second, filled with its repository but not
-// its GitHub spelling, runs task b at its implementer's step, and its task a stopped at its
-// reviewer's. In both plans the implementer, the tester and the reviewer are keyed agents, each one
-// agent across both tasks, and the acceptance is the key owner's. The third, a queued root under
-// another issue and with no repository, runs task a at its keyed implementer's step, task b's step waits for
-// that implementer, and task c runs at the step of an implementer of its own, implementer-2, the
-// name NameAgents gives a second agent of the role. Each step whose start was delivered has its
-// open run, a stop ended its run, and each key holds its name, as PutPlan, StartRun and StopTask
-// write them.
-// recordSeed adds slot and session fixtures and kept rows held by a claim of another tree. The
-// kept rows make both ClaimKeptDecisions plans execute their claims lookup.
 const recordSeed = `insert into slots (issue, index, admitted_at) values ('LEGION-7', 0, now());
 insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('supervise', 'LEGION-7', '{"op": "start", "role": "merger"}', 0, now(), '');
@@ -44,41 +27,42 @@ insert into claim_sessions (project, kind, name, claim) values
 update issues set repo = 'sjawhar/legion', default_branch = 'main', github_repo = 'sjawhar/legion' where key = 'LEGION-7';
 update issues set repo = 'sjawhar/legion', default_branch = 'main' where key = 'LEGION-8';
 update issues set status = 'todo', handed_over = true, ancestry = '{LEGION-5}' where key = 'LEGION-41';
+update issues set generation = 1 where key in ('LEGION-7', 'LEGION-8', 'LEGION-41');
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-	select key, 0, 1, 'owner', 'doc-' || lower(key), 'legion-legion-' || lower(key) || '-architect', now()
+	select key, generation, 1, 'owner', 'doc-' || lower(key), 'legion-legion-' || lower(key) || '-architect', now()
 	from issues where key in ('LEGION-7', 'LEGION-8', 'LEGION-41');
 insert into plan_tasks (issue, generation, task, plan_version, block_text, state, stopped_reason, running_kind, position,
 	step_wait, step_wait_since) values
-	('LEGION-7', 0, 'a', 1, 'Build the widget.', 'running', '', 'step', 2, '', null),
-	('LEGION-7', 0, 'b', 1, 'Document the widget.', 'running', '', 'step', 1, '', null),
-	('LEGION-8', 0, 'a', 1, 'Build the gadget.', 'stopped', 'the operator stopped it', 'step', 3, '', null),
-	('LEGION-8', 0, 'b', 1, 'Document the gadget.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 0, 'a', 1, 'Build the part.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 0, 'b', 1, 'Test the part.', 'running', '', 'step', 1, 'agent', now()),
-	('LEGION-41', 0, 'c', 1, 'Ship the part.', 'running', '', 'step', 1, '', null);
+	('LEGION-7', 1, 'a', 1, 'Build the widget.', 'running', '', 'step', 2, '', null),
+	('LEGION-7', 1, 'b', 1, 'Document the widget.', 'running', '', 'step', 1, '', null),
+	('LEGION-8', 1, 'a', 1, 'Build the gadget.', 'stopped', 'the operator stopped it', 'step', 3, '', null),
+	('LEGION-8', 1, 'b', 1, 'Document the gadget.', 'running', '', 'step', 1, '', null),
+	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', '', 'step', 1, '', null),
+	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', '', 'step', 1, 'agent', now()),
+	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', '', 'step', 1, '', null);
 insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-	select t.issue, 0, t.task, s.position, s.role, s.type, s.agent_key, s.agent from plan_tasks t
+	select t.issue, t.generation, t.task, s.position, s.role, s.type, s.agent_key, s.agent from plan_tasks t
 	cross join (values (1, 'implementer', 'implementation', 'impl', 'implementer'), (2, 'tester', 'testing', 'test', 'tester'),
 		(3, 'reviewer', 'review', 'rev', 'reviewer'), (4, 'acceptance', 'review', 'owner', '')) s (position, role, type, agent_key, agent)
 	where t.issue in ('LEGION-7', 'LEGION-8');
 insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-	('LEGION-41', 0, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 0, 'a', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 0, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 0, 'b', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 0, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
-	('LEGION-41', 0, 'c', 2, 'acceptance', 'review', 'owner', '');
+	('LEGION-41', 1, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'a', 2, 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'b', 2, 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
+	('LEGION-41', 1, 'c', 2, 'acceptance', 'review', 'owner', '');
 insert into plan_key_names (issue, name, agent_key, generation)
 	select distinct issue, agent, agent_key, generation from plan_steps where agent_key not in ('', 'owner');
 insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
-	select r.issue, 0, r.task, 'step', r.place, 1, 'legion-legion-' || lower(r.issue) || '-' || r.agent,
-		timestamptz '2026-12-09T10:00:00Z', r.run, jsonb_build_object('task', r.task, 'kind', 'step', 'step', r.place, 'generation', 0),
-		0, 'legion/' || r.issue, step_run_role(r.issue, 0, r.task, 'step', r.place)
+	select r.issue, 1, r.task, 'step', r.place, 1, 'legion-legion-' || lower(r.issue) || '-' || r.agent,
+		timestamptz '2026-12-09T10:00:00Z', r.run, jsonb_build_object('task', r.task, 'kind', 'step', 'step', r.place, 'generation', 1),
+		0, 'legion/' || r.issue, step_run_role(r.issue, 1, r.task, 'step', r.place)
 	from (values ('LEGION-7', 'a', 2, 'tester', 'open'), ('LEGION-7', 'b', 1, 'implementer', 'open'),
 		('LEGION-8', 'a', 3, 'reviewer', 'ended'), ('LEGION-8', 'b', 1, 'implementer', 'open'),
 		('LEGION-41', 'a', 1, 'implementer', 'open'), ('LEGION-41', 'c', 1, 'implementer-2', 'open')) r (issue, task, place, agent, run);
-insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at, step_task, step_place) values
-	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', 0, '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
+insert into phases (issue, role, claim, handoff_commit, verdict, completed_at, step_task, step_place) values
+	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 	values ('legion-legion-legion-1-architect', 'plan-delivery', 'Continue.', now(), 0, '');
 insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
@@ -86,9 +70,9 @@ insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, he
 		'legion-legion-legion-1-architect', 'plan-delivery');
 insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
 	values ('LEGION-5', 'spec', '', 1, 2, 'legion-legion-legion-1-architect', 'plan-delivery');
+insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}');
 analyze`
 
-// recordFixture is a store over a sealed database of pgplan.ClaimsFixture and recordSeed.
 func recordFixture(t *testing.T) *store.Store {
 	t.Helper()
 	st := migratedStore(t)
@@ -101,8 +85,6 @@ func recordFixture(t *testing.T) *store.Store {
 	return st
 }
 
-// recordRow is one row of the record's plan rows: the inventory lines its call holds, in the order
-// it sends their statements, and the bound of each.
 type recordRow struct {
 	keys   []string
 	call   func(ctx context.Context, tx pgx.Tx) error
@@ -129,20 +111,20 @@ var (
 	treeScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: rows}
 	}
+	liveScan = func(rows int64) pgplan.Scan {
+		return pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: rows}
+	}
+	architectScan = func(rows int64) pgplan.Scan {
+		return pgplan.Scan{Index: "claims_architect", Key: []string{"tree"}, Rows: rows}
+	}
 )
 
-// agentTokens is the token kind's bound of a read of plan steps that resolves the own role of each
-// distinct named agent those steps name (pods.AgentRolesSQL, pods.AgentRoleSQL): claims_pkey, one
-// probe for each of the n distinct agent tokens, its loops summed, and one row for each. Every
-// agent token the fixture's plans name has its claim, so a read that probes a token again, for
-// another step that names it, reads that claim twice and exceeds the bound.
 func agentTokens(n int64) pgplan.Bound {
 	scan := tokenScan
 	scan.Rows = n
 	return scansOf(scan)
 }
 
-// recordInventory is the internal/record lines of claims-statements.txt.
 func recordInventory(t *testing.T) []string {
 	t.Helper()
 	file, err := os.Open("../store/testdata/claims-statements.txt")
@@ -171,14 +153,11 @@ func recordInventory(t *testing.T) []string {
 }
 
 const (
-	recordToken = claim.Token("legion-legion-legion-7-implementer")
-	// recordTreeClaims is the claims of the tree LEGION-5: its four issues' twenty live ones.
-	recordTreeClaims = 20
+	recordToken          = claim.Token("legion-legion-legion-7-implementer")
+	recordTreeClaims     = 20
+	recordTreeArchitects = 4
 )
 
-// Each named record statement reads claims through its kind's index, with an equality on the
-// index key and bounded rows in both generic and custom plans, on a fixture with 10,000 retired
-// claims. RecentClaimIssues is the exception: it reads the table once at boot.
 func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	st := recordFixture(t)
@@ -190,8 +169,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		t.Fatalf("read seeded outbox row: %v", err)
 	}
 	rows := []recordRow{
-		// A read that names the tree beside the session may read through claims_tree, which holds
-		// the tree's claims and no more, where PostgreSQL finds it as cheap as claims_session.
 		recordOne("internal/record Postgres.SessionClaimsTree 1", scansOf(sessionScan(1), treeScan(recordTreeClaims)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.SessionClaimsTree(ctx, tx, "LEGION-5", "ses-30")
 			return err
@@ -215,7 +192,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, _, err := s.ClaimSession(ctx, tx, recordToken)
 			return err
 		}),
-		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), treeScan(recordTreeClaims)),
+		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), architectScan(recordTreeArchitects)),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
 				return err
@@ -228,7 +205,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, _, err := s.ArchitectServed(ctx, tx, "legion", "LEGION-5")
 			return err
 		}),
-		// Separate calls exercise each update against the same seeded, nameable held row.
 		recordOne("internal/record Postgres.ClaimKeptDecisions 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
 			return s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{Decisions: []DecisionMark{{Ref: "r-1", At: keptAt}}}, outboxID)
 		}),
@@ -260,8 +236,9 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 		recordOne("internal/record Postgres.RecentClaimIssues 1",
-			pgplan.Bound{SeqRows: pgplan.FixtureLegion + pgplan.FixtureOther}, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", since)
+			scansOf(pgplan.Scan{Index: "claims_issue_lifecycle", Rows: pgplan.FixtureLegion},
+				pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.FixtureLegion}), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", since, time.Now().UTC())
 				return err
 			}),
 		recordOne("internal/record Postgres.RoleHolders 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
@@ -277,19 +254,16 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 				return readRoleClaims(ctx, tx, []string{string(recordToken), "legion-legion-legion-8-implementer"},
 					func(claim.Token, *RoleClaim) {})
 			}),
-		// The reads of plan steps resolve the own role of each distinct named agent of the steps
-		// they reach (pods.AgentRolesSQL), one probe of claims_pkey for each, on the plans of
-		// recordSeed among the fixture's 10,000 retired claims of other issues, each bounded by the
-		// distinct agent tokens those steps name (agentTokens). The running steps of an issue
-		// (pods.RunningColumn) are the first issue's tester and implementer, the second's implementer, and
-		// the third's implementer and implementer-2: its task b waits for its implementer, and so is
-		// no running step.
 		recordOne("internal/record Postgres.Issue 1", agentTokens(2), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.Issue(ctx, tx, "LEGION-7")
 			return err
 		}),
 		recordOne("internal/record Postgres.Issues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.Issues(ctx, tx)
+			return err
+		}),
+		recordOne("internal/record Postgres.ProjectIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.ProjectIssues(ctx, tx, "legion")
 			return err
 		}),
 		recordOne("internal/record Postgres.IssuesByKey 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
@@ -300,11 +274,12 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.IssuesOf(ctx, tx, "legion", []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// Each arm of the union reads the running steps in a scan of its own: the first those of the
-		// three planned issues, the second those of a done issue that holds a slot, of which there is
-		// none.
 		recordOne("internal/record Postgres.LiveIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.LiveIssues(ctx, tx, "legion")
+			return err
+		}),
+		recordOne("internal/record Postgres.PublicationIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.PublicationIssues(ctx, tx, "legion")
 			return err
 		}),
 		recordOne("internal/record Postgres.AncestorsOf 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
@@ -335,44 +310,52 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.RunningSteps(ctx, tx, Issue{Key: "LEGION-7"}, PhaseCopy{Phase: phase.Implementing})
 			return err
 		}),
-		// The step the second issue's stopped task a stands at is its reviewer's.
 		recordOne("internal/record Postgres.StoppedStep 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := s.StoppedStep(ctx, tx, Issue{Key: "LEGION-8"}, "a")
 			return err
 		}),
-		// The one step that waits for its agent is the third issue's task b's, its implementer's.
 		recordOne("internal/record Postgres.AgentWaiters 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.AgentWaiters(ctx, tx, "LEGION-41", 0)
+			_, err := s.AgentWaiters(ctx, tx, "LEGION-41", 1)
 			return err
 		}),
 		recordOne("internal/record Postgres.IssuesWithAgentWaiters 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.IssuesWithAgentWaiters(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// Each task at an act: the first issue's tester and implementer, the second's reviewer and implementer,
-		// and the third's implementer, the agent of tasks a and b, and implementer-2.
 		recordOne("internal/record Postgres.TaskActsOf 1", agentTokens(6), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.TaskActsOf(ctx, tx, "legion")
 			return err
 		}),
-		// Each distinct agent of a plan's steps but the owner's: the first issue's implementer, tester and
-		// reviewer, each the agent of a step of both its tasks, and the third's implementer, of
-		// tasks a and b, and implementer-2.
 		recordOne("internal/record Postgres.Plan 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.Plan(ctx, tx, "LEGION-7", 0)
+			_, err := s.Plan(ctx, tx, "LEGION-7", 1)
 			return err
 		}),
 		recordOne("internal/record Postgres.PlansOf 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.PlansOf(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// The record's running steps are the first issue's tester and implementer. Its handed-off task
-		// needs only its ordered roles and keys, so it reads no agent claim of its own.
 		recordOne("internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1", agentTokens(2),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
 				return err
 			}),
+		recordOne("internal/record Postgres.SuspendedClaims 1", scansOf(liveScan(pgplan.FixtureLive)), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.SuspendedClaims(ctx, tx, "legion", supervise.SuspendedByProjectRelease)
+			return err
+		}),
+		recordOne("internal/record Postgres.RecordLiveStartFailure 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.RecordLiveStartFailure(ctx, tx, recordToken, supervise.StartObligation{Project: "LEGION", Issue: "LEGION-7",
+				Generation: 1, Kind: "step", Subject: "LEGION-7/b/1/implementer/1", Episode: 1}, 1, "the launch failed")
+			return err
+		}),
+		recordOne("internal/record Postgres.EnqueueStart 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+				('supervise', 'LEGION-7', '{"op": "start", "role": "reviewer", "task": "the task", "phase": "reviewing", "generation": 1}', 0, now(), '')`); err != nil {
+				return err
+			}
+			return s.EnqueueStart(ctx, tx, OutboxRow{Issue: "LEGION-7", NextAt: since,
+				Payload: []byte(`{"op": "start", "role": "implementer", "task": "the task", "phase": "implementing", "generation": 1}`)})
+		}),
 	}
 	var keys []string
 	for _, row := range rows {
@@ -425,7 +408,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	}
 }
 
-// ProjectClaims reads all and only the requested project's claims of the requested issues.
 func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -468,7 +450,6 @@ func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
 	})
 }
 
-// A pending delivery holds a decision and approval only while its claim serves their tree.
 func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -532,10 +513,8 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 	})
 }
 
-// RecentClaimIssues sends one statement over the table, once a boot, and answers main's issues
-// across two claim projects: an issue of this project whose only qualifying claim was made under
-// another project's token (an operator's spawn) is among them.
 func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -556,7 +535,7 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	var issues []string
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
-		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour))
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now().UTC())
 		must(t, err)
 	})
 	if statements := meter.Statements(); len(statements) != 1 {
@@ -567,12 +546,87 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	}
 }
 
-// The record's reads of claims keep main's answers where a read names a rule of its own: the
-// root's architect answers for a session two architects of one tree record, the reading daemon's
-// own claim project's root architect answers ArchitectLaunches and ArchitectServed, and the lowest
-// token in "C" order where no claim is of its own project; StepAgentClaims answers the live
-// architect alone, and an architect an operator spawned under another claim project.
+func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
+			'retired', 0, 0, 0, 0, now() - interval '2 days' from generate_series(1, 2500) as n;
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at)
+		select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, 'OTHER-' || n, 'implementer', 0, '', '',
+			'idle', 0, 0, 0, 0, now() from generate_series(1, 3000) as n;
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at) values
+		('legion-other-legion-9000-implementer', 'other', 'LEGION-9000', 'LEGION-9000', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now()),
+		('legion-legion-legion-9001-implementer', 'legion', 'LEGION-9001', 'LEGION-9001', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('legion-legion-legion-9002-implementer', 'legion', 'LEGION-9002', 'LEGION-9002', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('legion-legion-legion-9003-implementer', 'legion', 'LEGION-9003', 'LEGION-9003', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now()),
+		('legion-other-legion-9004-implementer', 'other', 'LEGION-9004', 'LEGION-9004', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('open-retired', 'legion', 'LEGION-9005', 'LEGION-9005', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('slotted-retired', 'legion', 'LEGION-9006', 'LEGION-9006', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('carried-retired', 'legion', 'LEGION-9001', 'LEGION-9007', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('operator-retired', 'legion', 'LEGION-9008', 'LEGION-9008', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now());
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
+		('LEGION-9001', 'LEGION-9001', 'LEGION', 'ended', 'done', 0, 'done', '1', 0, now() - interval '1 hour'),
+		('LEGION-9002', 'LEGION-9002', 'LEGION', 'lingering', 'done', 0, 'done', '2', 0, now() + interval '1 hour'),
+		('LEGION-9004', 'LEGION-9004', 'LEGION', 'lingering', 'done', 0, 'done', '4', 0, now() + interval '1 hour'),
+		('LEGION-9005', 'LEGION-9005', 'LEGION', 'open', 'implementing', 0, 'in_progress', '5', 0, null),
+		('LEGION-9006', 'LEGION-9006', 'LEGION', 'slotted', 'done', 0, 'done', '6', 0, null),
+		('LEGION-9007', 'LEGION-9005', 'LEGION', 'carried', 'done', 0, 'done', '7', 0, null);
+		insert into slots (issue, index, admitted_at) values ('LEGION-9006', 0, now());
+		insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-9008', 1, 'operator');
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'closed', 'done', 0, 'done', n::text, 0
+		from generate_series(20000,24999) n;
+		analyze claims; analyze issues`); err != nil {
+		t.Fatal(err)
+	}
+	meter := pgplan.New(t, "claims")
+	var issues []string
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now().UTC())
+		must(t, err)
+	})
+	statements := meter.Statements()
+	if len(statements) != 1 || len(statements[0].Measured) != 2 {
+		t.Fatalf("RecentClaimIssues sent %d claims statements, want one with two plans", len(statements))
+	}
+	for _, measured := range statements[0].Measured {
+		for _, relation := range []string{"claims", "issues"} {
+			if scans := pgplan.SeqScans(t, measured.Plan, relation); len(scans) != 0 {
+				t.Errorf("%s plan scans %s sequentially: %v\n%s", measured.Form, relation, scans, pgplan.Outline(t, measured.Plan))
+			}
+		}
+		claimScans := pgplan.IndexScans(t, measured.Plan, "claims")
+		if len(claimScans) == 0 {
+			t.Errorf("%s plan has no claims index scan", measured.Form)
+		}
+		for _, scan := range claimScans {
+			if scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_issue" && scan.Index != "claims_tree" {
+				t.Errorf("%s plan reads claims through %s", measured.Form, scan.Index)
+			}
+		}
+		if measured.RowsRead > 10 || measured.HeapRowsFetched > 10 {
+			t.Errorf("%s plan read %d claims and fetched %d heap rows, want at most 10 for the eight matching claims",
+				measured.Form, measured.RowsRead, measured.HeapRowsFetched)
+		}
+	}
+	for _, key := range []string{"LEGION-9000", "LEGION-9002", "LEGION-9004", "LEGION-9005", "LEGION-9006", "LEGION-9007", "LEGION-9008"} {
+		if !slices.Contains(issues, key) {
+			t.Errorf("RecentClaimIssues omitted %s: %v", key, issues)
+		}
+	}
+	if slices.Contains(issues, "LEGION-9001") {
+		t.Errorf("RecentClaimIssues included the ended tree: %v", issues)
+	}
+}
+
 func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	insert := func(tx pgx.Tx, token, project, tree, issue, session, state string, generation int64, served int64) {
@@ -641,23 +695,8 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 	})
 }
 
-// The record's reads of claims keep the answers TestTheRecordsClaimReadsKeepTheirAnswers holds,
-// each answer whole, on the fixture (pgplan.ClaimsFixture): 10,000 retired claims of other issues
-// and trees, 204 live claims of LEGION-1 to LEGION-43 and 1,000 live claims of project other. The
-// test's architects record sessions that retired architects of the fixture's tree LEGION-1000
-// record too, under tokens that sort first; ArchitectLaunches answers the named root alone, and
-// none of the fixture's roots; neither it nor ArchitectServed takes a retired architect of another
-// issue of the tree, or one of the root's own issue under another tree; and StepAgentClaims takes
-// no live claim of another issue and no live architect of another tree. RoleHolders, IssueClaims,
-// HolderClaims and HolderClaimsOfIssue answer both live implementers of LEGION-41, and
-// HolderClaimsOfIssue answers HolderClaims' claims of that issue alone; SessionClaimsTree and
-// SessionOfTree answer as TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll
-// expects. So the test fails a read that drops one of its conditions on tree or issue:
-// ArchitectIssueOfSession's tree, ArchitectLaunches' issue or its tree = issue, ArchitectServed's
-// issue or its tree, the issue of StepAgentClaims' first arm or the tree of its second, the issue
-// of RoleHolders, of IssueClaims and of HolderClaimsOfIssue, HolderClaims' slot holders, the tree
-// of SessionClaimsTree, and the tree of either half of SessionOfTree.
 func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {
@@ -674,8 +713,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 	s := NewStore()
 	t.Run("the root's architect answers for a session two architects of its tree and a retired one of another tree record", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
-			// ses-r0 is the session of the fixture's retired root architect of LEGION-1000, whose token
-			// sorts before both of these.
 			insert(tx, "legion-legion-legion-501-architect", "legion", "LEGION-500", "LEGION-501", "ses-r0", "idle", 1, 0)
 			insert(tx, "legion-legion-legion-500-zarchitect", "legion", "LEGION-500", "LEGION-500", "ses-r0", "idle", 1, 0)
 			got, found, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-500", "ses-r0")
@@ -683,8 +720,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			if !found || got != "LEGION-500" {
 				t.Errorf("ArchitectIssueOfSession = %q, %t; want the root LEGION-500, not the root of another tree that records the session", got, found)
 			}
-			// ses-r5 is the session of the fixture's retired architect of LEGION-1001, a child in the
-			// tree LEGION-1000, whose token sorts before both of these.
 			insert(tx, "legion-legion-legion-513-architect", "legion", "LEGION-510", "LEGION-513", "ses-r5", "idle", 1, 0)
 			insert(tx, "legion-legion-legion-512-architect", "legion", "LEGION-510", "LEGION-512", "ses-r5", "idle", 1, 0)
 			got, found, err = s.ArchitectIssueOfSession(ctx, tx, "LEGION-510", "ses-r5")
@@ -707,12 +742,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			}
 			insert(tx, "legion-zeta-legion-610-architect", "zeta", "LEGION-610", "LEGION-610", "", "idle", 9, 90)
 			insert(tx, "legion-beta-legion-610-architect", "beta", "LEGION-610", "LEGION-610", "", "idle", 4, 40)
-			// Two retired architect claims of the reading daemon's own claim project, which a read that
-			// took them would answer before beta's: one of LEGION-611, another issue of the tree
-			// LEGION-610, and one of LEGION-610 made while it stood in the tree LEGION-608. The fixture
-			// holds no claim of either shape: its keys are LEGION-1 to LEGION-43 and LEGION-1000 up, and
-			// each of its claims stands at generation 0 and entry 0, the answer of a read that finds no
-			// claim.
 			insert(tx, "legion-legion-legion-611-architect", "legion", "LEGION-610", "LEGION-611", "", "retired", 5, 50)
 			insert(tx, "legion-legion-legion-610-architect", "legion", "LEGION-608", "LEGION-610", "", "retired", 6, 60)
 			launches, err = s.ArchitectLaunches(ctx, tx, "legion", []string{"LEGION-610"})
@@ -724,13 +753,15 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			}
 		})
 	})
-	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project, and no live claim of another issue or tree", func(t *testing.T) {
+	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project, and no retired architect of the tree or live claim of another issue or tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
-				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0)`)
+				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0),
+				('LEGION-702', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'c', 0)`)
 			must(t, err)
 			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "retired", 1, 0)
+			insert(tx, "legion-legion-legion-702-architect", "legion", "LEGION-700", "LEGION-702", "", "retired", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
 			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
 			must(t, err)
@@ -741,11 +772,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 	})
 	t.Run("the reads of LEGION-41's claims answer both of its implementers and no claim of another issue", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
-			// LEGION-41's two implementers hold their sessions, as a registration holds each, and so
-			// does LEGION-7's live architect: the fixture writes no claim_sessions row, and RoleHolders
-			// leaves out a claim that holds none, so without that hold no claim of another issue holds
-			// its role for a read that names no issue. LEGION-7 holds a slot beside LEGION-41, so
-			// HolderClaims answers the claims of a second issue, which HolderClaimsOfIssue leaves out.
 			_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values
 				('legion', 'session', 'ses-41a', 'legion-legion-legion-41-implementer'),
 				('legion', 'session', 'ses-41b', 'legion-legion-legion-41-implementer-2'),
@@ -799,15 +825,12 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 	})
 	t.Run("a session is of the tree whose claim records it or left it behind, and of no other tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
-			// left-30 is a name LEGION-7's live architect, of the tree LEGION-5, left behind; its
-			// current session is ses-30.
 			_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim) values
 				('legion', 'session', 'left-30', 'legion-legion-legion-7-architect')`)
 			must(t, err)
 			for _, tc := range []struct {
 				name, tree, session string
-				// inTree is SessionClaimsTree's answer, ofTree SessionOfTree's.
-				inTree, ofTree bool
+				inTree, ofTree      bool
 			}{
 				{name: "the current session of a claim of the tree", tree: "LEGION-5", session: "ses-30", inTree: true, ofTree: true},
 				{name: "a session a claim of the tree left behind", tree: "LEGION-5", session: "left-30", ofTree: true},

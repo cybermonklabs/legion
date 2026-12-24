@@ -1,9 +1,12 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:d2152c7203b2aa254802a6e891a3024c64e00607e93cf46cef6f65e38f03af64
+--
 -- 20261118011258_embeddings_window_unembedded.up.sql — the second of the two indexes the search
 -- coverage statement reads the window kinds through, built concurrently.
 --
--- Why it exists. The search coverage statement (internal/dispatch/embedqueue/coverage.go,
--- coverageQuery) counts every row of a window kind whose text has something to embed, and reads
+-- Why it exists. The search coverage statement (embedqueue's coverageQuery, since replaced by the
+-- counts 20261124011834 keeps; 20261124011838 drops this index) counted every row of a window
+-- kind whose text has something to embed, and read
 -- those rows in two halves that are each other's negation over them, content_hash being NOT
 -- NULL: embedded at its current text (20261118011208_embeddings_window_embedded, which says why
 -- the statement before them took 10 to 30 s in production) and not, this index. A row of this
@@ -36,23 +39,23 @@
 -- answer right and the statement reading every window's text again. Postgres evaluates the
 -- regexes at each insert and update of a row, not at each read, so the blank test stays exact.
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
--- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md), so the old pod has stopped before this build starts and the
--- build's time is downtime. TestCoverageStatementScale (embedqueue) drops both indexes and builds
--- them again with these files' own statements at each scale it measures, and logs each build's
--- time: in two runs of the builds Job scripts/coverage-scale.sh runs (8 CPUs, 16 GiB each, on
--- 2026-11-18), this build took 7.5 to 10.6 s and 20261118011208's 3.9 to 5.8 s on a synthetic
--- corpus of production's size (about 1,000,000 window rows), and 15.2 to 17.6 s and 7.3 to 8.4 s
--- on one of twice it. The time depends on the machine.
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- TestCoverageStatementScale (embedqueue)
+-- drops both indexes and builds them again with these files' own statements at each scale it
+-- measures, and logs each build's time: in two runs of the builds Job scripts/coverage-scale.sh
+-- runs (8 CPUs, 16 GiB each, on 2026-11-18), this build took 7.5 to 10.6 s and 20261118011208's
+-- 3.9 to 5.8 s on a synthetic corpus of production's size (about 1,000,000 window rows), and 15.2
+-- to 17.6 s and 7.3 to 8.4 s on one of twice it. The time depends on the machine.
 --
--- Why it is exempt from the census's size limit. A migration whose first line is
--- `-- pgmigrate:non-transactional` holding exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction and
--- is exempt from the size limit (pgmigrate/nontransactional.go, concurrentIndex, and
--- pgmigrate/census.go, Census). What the build takes on embeddings is SHARE UPDATE EXCLUSIVE,
+-- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
+-- runner's transaction (pgmigrate/nontransactional.go). The build takes SHARE UPDATE EXCLUSIVE,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
+-- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:41cab27ebd83d1ed573f7575fdd1100d79158f4f1d4f242802401dc32caf7d2f
+-- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:cf9c63db44fb9d5a14944c35301b4df898c425bfc9ce59d6dc162640a605a482
 --
 -- What a failed build leaves, which a transactional one cannot leave at all. CREATE INDEX
 -- CONCURRENTLY commits its catalog rows before it scans, so a build that fails, is cancelled or

@@ -13,14 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The catch-up a relaunched root architect's ready writes opens with the sentence of what the last
-// let-go of its process ended, which the ready carries while the claim's record of it is untold
-// (intake.ClaimReady.Relaunch, the daemon's applyTerminal): the first turn of such an architect
-// can be its catch-up's, and it reads that its subagent died before it reads its tree
-// (dispatch://INFRA-3276 R3). The rest of the catch-up is what it always was. A ready that carries
-// no sentence — the record told, or nothing recorded — composes the reason as before.
 func TestARelaunchSentenceOpensTheRootArchitectsCatchUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -45,7 +40,7 @@ func TestARelaunchSentenceOpensTheRootArchitectsCatchUp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("claim token: %v", err)
 		}
-		if _, err := intake.ApplyFact(context.Background(), pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
 			intake.ClaimReady{Issue: "LEGION-1", Role: claim.RoleArchitect, Launch: uint64(launch), Relaunch: relaunch}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the ready of launch %d: %v", launch, err)
 		}
@@ -62,11 +57,6 @@ func TestARelaunchSentenceOpensTheRootArchitectsCatchUp(t *testing.T) {
 	}
 }
 
-// A root architect that holds only the daemon's own delivery of a relaunch's sentence, not yet
-// taken, owes no work: that delivery carries no run, phase or entry and names no person's
-// decision, and the architect stays live through the wait to read it. So it holds neither the
-// root's wait on a person nor the telling of a person's act after the hand-back, where a task the
-// architect has not taken holds both (owed).
 func TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson(t *testing.T) {
 	t.Parallel()
 	relaunch := &supervise.Delivery{ID: "relaunch:WORD", Task: "Your previous process ended because its pod was replaced."}
@@ -97,11 +87,6 @@ func TestARelaunchSentenceDeliveryHoldsNoRootsWaitOnAPerson(t *testing.T) {
 	}
 }
 
-// The same rule over the store, as the awaiting pass reads the root's role run (the record
-// store's RoleRuns): the claim's pending delivery comes back with its id, which is all that says a
-// delivery is the daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch). A
-// read that left the id behind would hand owed every pending delivery as a task the architect had
-// not taken, so a root holding only the relaunch's sentence would never enter its wait.
 func TestARelaunchDeliveryHoldsNoRootsWaitOnAPersonOverTheStore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

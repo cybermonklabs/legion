@@ -1,15 +1,9 @@
 #!/usr/bin/env bun
-// Writes <content dir>/dispatch/reference/tools.md: one section per Dispatch spec
-// (packages/contracts/src/dispatch-tools.ts), each the command's description, its flags and its
-// example as a command line, all from packages/envoy-client/src/dispatch-command.ts, the code
-// `dispatch <command> --help` prints them with, so the page and the help cannot drift. Then one
-// section for each command no spec defines (`COMMANDS_OUTSIDE_THE_SPECS` in dispatch-command.ts:
-// `dispatch proxy` and `dispatch login`): its help, as `dispatch <command> --help` prints it.
-// Contract: scripts/generate.ts.
 import { dispatchToolSpecs } from "../../../packages/contracts/src/dispatch-tools.ts";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlagTable,
+  commandHelp,
   commandLine,
   commandName,
 } from "../../../packages/envoy-client/src/dispatch-command.ts";
@@ -18,11 +12,22 @@ import { fence, inline, writePage } from "./lib/markdown.ts";
 function render(): string {
   const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => `\`dispatch ${name}\``).join(", ");
   const lines = [
-    `Agents work in Dispatch through the \`dispatch\` command in their shell. It has ${dispatchToolSpecs.length + COMMANDS_OUTSIDE_THE_SPECS.length} commands, each with the flags and example \`dispatch <command> --help\` prints. A flag \`--<name>-file <path>\` reads the value from a file, and \`-\` reads stdin. Only one flag of a call may read stdin. The command refuses \`--<name> -\` for each text flag except \`dispatch artifact --path\`, whose value names a local file. A flag the command does not list is refused. A command that a spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing. \`dispatch issue blocker add\` and \`dispatch issue blocker remove\` also exit 1 when Dispatch answers without \`needs_change\` (a Dispatch older than the command), or when their write's answer is lost. It exits 2 on a usage error, such as flags it refused before any request, and on a session or configuration it cannot use. Each command that no spec defines (${outside}) gives its exit statuses in its help, below.`,
+    `Agents work in Dispatch through the \`dispatch\` command in their shell. It has ${dispatchToolSpecs.length + COMMANDS_OUTSIDE_THE_SPECS.length} commands, each with the flags and example \`dispatch <command> --help\` prints. A flag \`--<name>-file <path>\` reads the value from a file, and \`-\` reads stdin. Only one flag of a call may read stdin. The command refuses \`--<name> -\` for each text flag except \`dispatch artifact --path\`, whose value names a local file. A flag the command does not list is refused. A command that a spec defines exits 0 when it wrote or read. It exits 1 when Dispatch refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing. \`dispatch issue blocker add\` and \`dispatch issue blocker remove\` also exit 1 when Dispatch answers without \`needs_change\` (a Dispatch older than the command), or when their write's answer is lost. It exits 2 on a usage error, such as flags it refused before any request, and on a session or configuration it cannot use. Each command that no spec defines (${outside}) gives its exit statuses in its help, below.`,
     "",
   ];
   for (const spec of dispatchToolSpecs) {
     lines.push(`## dispatch ${commandName(spec.name)}`, "", inline(spec.description), "");
+    if (spec.name === "dispatch_config") {
+      lines.push(
+        "CLI usage and arguments:",
+        "",
+        "```text",
+        commandHelp(spec.name).trimEnd(),
+        "```",
+        ""
+      );
+      continue;
+    }
     lines.push("| Flag | What it sends |", "| --- | --- |");
     for (const row of commandFlagTable(spec.name)) {
       const text = inline(row.text, true).replace(/\s*\n\s*/g, " ");

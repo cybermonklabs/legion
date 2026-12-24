@@ -11,21 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 )
 
-// The launch's search for the session it resumes, and its carry of a session into the pane
-// user's own sessions directory, each wait on a helper of the pane user's, and each ends at its
-// op's bound whatever the launch's context: a helper the pane user stopped with SIGSTOP, and one
-// that writes a line with no end, each hold the launch only to that bound. The search or the
-// carry then fails naming the op and the bound, and the helper is gone. The launch's context is
-// the background one, as a launch's start context has no deadline of its own.
-//
-// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
+//nolint:paralleltest // each row gives its op a bound of its own (paneusertest.Bound).
 func TestTheSessionSearchAndCarryEndAtTheirBound(t *testing.T) {
 	acts := []struct {
-		name string
-		op   string
-		// first is what the helper writes before it stops or begins its endless line: the
-		// carry asks for the session's first part, which the daemon answers on the helper's
-		// input before the helper stops reading it.
+		name  string
+		op    string
 		first []string
 		act   func(t *testing.T, pane *paneuser.Deployment) error
 	}{

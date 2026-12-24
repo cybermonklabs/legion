@@ -1,0 +1,5 @@
+kind: Added
+body: "`DISPATCH_TEST_ENVOY_CALL_DEADLINE` ends each call a test process makes to the Envoy listener at an RFC 3339 moment, or never with `none`, instead of 5 seconds after the call starts. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment never sets it, so a deployment's listener calls keep their 5-second window."
+time: 2026-12-19T02:15:00Z
+custom:
+    Issue: INFRA-8087

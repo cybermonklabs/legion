@@ -16,20 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// seedAt writes issue standing at at in tx, through the record's own store (NewStore), and answers
-// the issue as the store reads it back, failing t where the rule refuses the seed. It follows
-// recordtest.SeedAt (internal/record/recordtest), the one rule a test follows to seed an issue at a
-// phase, for the tests of this package that need its unexported names: recordtest imports record,
-// so no test of package record can call it. Every other test seeds through recordtest itself, in
-// the external test package (record_test). The tests that call this copy, and the names of record
-// each needs: architect_wake_test.go (controllerOnlyNoticeKind, validNoticeKind),
-// clear_generation_test.go (validNoticeKinds, validDecisionKinds, queuedChanges, clearedIssue),
-// outbox_awaits_pod_test.go (queuedAgainMark; its queueWaitingChecker, which owed_lease_test.go of
-// record_test calls too, seeds here), pass_chain_test.go (chainOf, byKey, openBeneathIn),
-// root_ancestors_test.go (chainOf, byKey), running_steps_test.go (readStepRows, runningStepsSQL)
-// and verifying_beneath_test.go (retroHoldsOf, passChain). This copy holds
-// recordtest.SeedAt's rule, every branch and every refusal of it, statement for statement, and
-// that function's doc comment states the rule: change the two together.
 func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	t.Helper()
 	ctx := context.Background()
@@ -37,6 +23,11 @@ func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	s, err := seedStandingAt(issue, at)
 	if err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
+	}
+	if s.planned && issue.Generation == 0 {
+		t.Fatalf("seed %s at %s: it stands at generation 0, where no admission leaves an issue that stands on plan rows: "+
+			"admission records an issue at generation 1, and the store holds no run of generation 0 (step_starts_generation_check); "+
+			"seed it at generation 1 or more", issue.Key, at)
 	}
 	issue.OwnState, issue.Hold = s.own, s.hold
 	if issue, err = seedTasks(ctx, tx, records, issue, at, s); err != nil {
@@ -55,16 +46,6 @@ func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	return *written
 }
 
-// seedEntry writes entry, raised at raisedAt (now where it is zero), as the entry role of the issue
-// keyed key stands on, in tx, through the record's own store (NewStore), and answers that run as
-// the store reads it back, failing t where the rule refuses the seed. It follows
-// recordtest.SeedEntry, the one rule a test follows to seed a phase worker's entry, where the
-// raise of that entry writes it: on the run that raise starts (RunStart.Entry, workflow's enter),
-// never on the role's phases row, which holds no worker's entry (Store.PutPhase). The tests that
-// call this copy, and the names of record each needs: clear_generation_test.go (validNoticeKinds,
-// validDecisionKinds, queuedChanges, clearedIssue). This copy holds recordtest.SeedEntry's rule,
-// every branch and every refusal of it, statement for statement, and that function's doc comment
-// states the rule: change the two together.
 func seedEntry(t *testing.T, tx pgx.Tx, key string, role claim.Role, entry RunEntry, raisedAt time.Time) Run {
 	t.Helper()
 	run, err := seedEntryRun(context.Background(), tx, NewStore(), key, role, entry, raisedAt)
@@ -74,7 +55,6 @@ func seedEntry(t *testing.T, tx pgx.Tx, key string, role claim.Role, entry RunEn
 	return run
 }
 
-// seedEntryRun is seedEntry's rule (recordtest's SeedEntry).
 func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, role claim.Role, entry RunEntry, raisedAt time.Time) (Run, error) {
 	describe := fmt.Sprintf("seed entry %d of %s's %s", entry.Entry, key, role)
 	switch {
@@ -161,8 +141,6 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 	return ended, nil
 }
 
-// seedStartEntryRun opens the run of the stored task at place under token, raising entry at at,
-// with kept as the record its start keeps, under the workflow's id of that run (seedStepID).
 func seedStartEntryRun(ctx context.Context, tx pgx.Tx, records Store, task TaskID, place TaskPlace, token claim.Token,
 	kept StepRecord, entry RunEntry, at time.Time,
 ) (Run, error) {
@@ -173,8 +151,6 @@ func seedStartEntryRun(ctx context.Context, tx pgx.Tx, records Store, task TaskI
 		}})
 }
 
-// seedPlaceRun is the run of the place a seed puts a task at: none, open, or ended
-// (recordtest's placeRun).
 type seedPlaceRun int
 
 const (
@@ -183,10 +159,6 @@ const (
 	seedEndedRun
 )
 
-// seedStanding is where seedAt stands an issue at a phase (recordtest's standing): the phase whose
-// place its task stands at ("" for no act), the task's state and hold reason there, the run of
-// that place, the issue's own state, the hold of its copy, and whether a generation with no plan
-// rows takes the default plan.
 type seedStanding struct {
 	from    phase.Phase
 	state   TaskState
@@ -197,8 +169,6 @@ type seedStanding struct {
 	planned bool
 }
 
-// seedStandingAt is where issue stands at at (seedStanding), or why no rows put it there
-// (recordtest's standingAt).
 func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 	if issue.Awaiting != nil && at != phase.AwaitingPerson {
 		return seedStanding{}, errors.New("it waits on a person (Awaiting), which stands it in awaiting_person, and the record holds that wait in no other phase")
@@ -221,8 +191,6 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 			return seedStanding{}, errors.New("it names no hold (Hold)")
 		}
 		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == HoldTaskStopped {
-			// A task stopped before its first act stands stopped at no act, no step of it ran, and
-			// the issue keeps the state of its own its admission wrote.
 			return seedStanding{state: TaskStopped, run: seedNoRun, own: IssueAdmitted, hold: issue.Hold, planned: true}, nil
 		}
 		s = seedStanding{from: issue.Hold.From, state: TaskHeld, reason: issue.Hold.Reason, run: seedOpenRun, hold: issue.Hold, planned: true}
@@ -246,9 +214,6 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 	return s, nil
 }
 
-// seedTasks puts the tasks of issue's plan where s says, with their runs: the default plan written
-// first where the generation has none and s stands on plan rows, and answers issue with the owner of
-// its wait on the children named (recordtest's placeTasks, seedOwnedWait).
 func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at phase.Phase, s seedStanding) (Issue, error) {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -256,7 +221,7 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at ph
 	}
 	if stored == nil && s.planned {
 		if s.from == phase.Step {
-			return issue, errors.New("today's line holds no step of a role the deployment defines: write the plan whose step stands at step first, then seed the issue over it")
+			return issue, errors.New("today's line holds no step of a role the issue's plan defines: write the plan whose step stands at step first, then seed the issue over it")
 		}
 		if stored, err = seedDefaultPlan(ctx, tx, records, issue); err != nil {
 			return issue, err
@@ -288,8 +253,6 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at ph
 	return issue, err
 }
 
-// seedOwnedWait is issue with the owner of its wait on its open children named, or why no rows
-// hold that wait (recordtest's ownedWait).
 func seedOwnedWait(issue Issue, stored *StoredPlan, at phase.Phase) (Issue, error) {
 	wait := issue.ChildrenWait
 	switch {
@@ -313,8 +276,6 @@ func seedOwnedWait(issue Issue, stored *StoredPlan, at phase.Phase) (Issue, erro
 	return issue, nil
 }
 
-// seedTask puts the one task of stored, issue's plan, where s says, with its runs (recordtest's
-// placeTask).
 func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored *StoredPlan, s seedStanding) error {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
@@ -329,9 +290,6 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 		}
 	}
 	if task.Place == place && task.State == s.state && task.HoldReason == s.reason {
-		// A task that already stands there is left as it stands, but for each open run of the
-		// generation that s keeps none of: a wait on the children that holds the start of the place
-		// the task runs at ends the open run it had there, as the settle of the move does.
 		var keep StepPlace
 		if s.run == seedOpenRun {
 			keep = place.StepPlace(task.Task)
@@ -341,8 +299,6 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 	}
 	moved := s.state
 	if moved == TaskHeld || moved == TaskStopped {
-		// A held or stopped task was running at its place when the hold or the stop came, and a
-		// task stopped at no act was waiting there for its first step.
 		moved = TaskRunning
 		if !place.Started() {
 			moved = TaskWaiting
@@ -371,10 +327,6 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 	return seedRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s)
 }
 
-// seedRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
-// says: each open run of the generation ended but the open run of place where s keeps one, an
-// ended run of each place before place and of every place for a done task, an ended run of place
-// for a stop, and an open run of place where s opens one and none stands (recordtest's placeRuns).
 func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task TaskID, steps []PlanStep, merges bool,
 	place TaskPlace, s seedStanding,
 ) error {
@@ -421,8 +373,6 @@ func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task T
 	return nil
 }
 
-// seedEndOpenRuns ends each open run of issue's generation but one at keep (the zero StepPlace keeps
-// none), and answers whether it kept one (recordtest's endOpenRuns).
 func seedEndOpenRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, keep StepPlace) (bool, error) {
 	open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -444,8 +394,6 @@ func seedEndOpenRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue,
 	return kept, nil
 }
 
-// seedEndedRunAt writes an ended run of place of task (seedStartRun, then Store.EndRun) where the
-// place has no run at issue's generation (recordtest's endedRunAt).
 func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens string, task TaskID, steps []PlanStep,
 	place TaskPlace, started time.Time,
 ) error {
@@ -461,15 +409,6 @@ func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, 
 	return err
 }
 
-// seedStartRun opens the run of place of task, a task of issue whose steps are steps, as its start
-// opens it (Store.StartRun) at started, under the claim of the role that works the place
-// (PlaceRole) in the project whose claim token is tokens, with no entry, and with the record the
-// start keeps: the workflow's id of that run (seedStepID) and its identity, whose role is the step's
-// as the workflow's stepOfWalk names it: the plan step's role at a step place, so the owner's
-// acceptance records acceptance under the architect's claim, the implementer at the retro and the
-// merger at the merge. A run of the place still open, which can only be an earlier generation's
-// (seedRuns ends the generation's own first), is ended first, as a start settles the run of its own
-// place (workflow's settleStart): the store holds one open run of a place (recordtest's startRun).
 func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens string, task TaskID, steps []PlanStep,
 	place TaskPlace, started time.Time, latest *Run,
 ) (Run, error) {
@@ -503,10 +442,6 @@ func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, to
 		}})
 }
 
-// seedDefaultPlan writes issue's generation the plan of one task a run whose owner gave none walks,
-// as the first step of the run writes it (workflow's defaultRows): version 0 of the source default,
-// the task default waiting at no act, and today's steps (TodaysSteps), each named for its role
-// (NameAgents); and answers it as the store reads it (recordtest's putDefaultPlan).
 func seedDefaultPlan(ctx context.Context, tx pgx.Tx, records Store, issue Issue) (*StoredPlan, error) {
 	steps := slices.Clone(TodaysSteps)
 	for i := range steps {
@@ -522,13 +457,8 @@ func seedDefaultPlan(ctx context.Context, tx pgx.Tx, records Store, issue Issue)
 	return records.Plan(ctx, tx, issue.Key, issue.Generation)
 }
 
-// seedRecordNamespace is the namespace of every step record's id (workflow's stepRecordNamespace,
-// recordtest's stepRecordNamespace).
 var seedRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
 
-// seedStepID is the id of the record of one run of one step as the workflow writes it
-// (workflow.StepID, recordtest's stepID), so the record a seeded run keeps is the one the
-// workflow's end of that run writes.
 func seedStepID(issue string, generation uint64, place StepPlace, starts int64) string {
 	name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)
 	return uuid.NewSHA1(seedRecordNamespace, []byte(name)).String()

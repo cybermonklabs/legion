@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// daily compares only native test evidence from two different BEP invocations. The first may
-// read a cache and, as a normal CI invocation, may test targets outside the list; the second
-// must execute every requested test and nothing else. Neither the uploader's input keys and
-// index nor execution logs and downloaded test reports are inputs to this command.
 type dailyOptions struct {
 	cachedBEP string
 	freshBEP  string
@@ -78,8 +74,6 @@ func (o dailyOptions) validate() error {
 	return nil
 }
 
-// Package and target components are kept literal, never cleaned into a different label.
-// Restricting them also keeps different labels from sharing an artifact directory.
 func dailyPathComponent(s string) bool {
 	if s == "" || s == "." || s == ".." {
 		return false
@@ -113,9 +107,6 @@ func dailyTargetPath(label string) (string, error) {
 	return filepath.Join(filepath.FromSlash(pkg), target), nil
 }
 
-// The target-local stream retains the native identities, payloads, output references,
-// announcements and invocation boundaries used to establish completeness. It is evidence,
-// not a replacement verdict; matching FAILED, TIMEOUT or FLAKY results can compare equal.
 type dailyEvidence struct {
 	Suite         string      `json:"suite"`
 	Target        string      `json:"target"`
@@ -131,8 +122,21 @@ type dailyComparison struct {
 	CachedConfiguration string   `json:"cachedConfiguration"`
 	FreshConfiguration  string   `json:"freshConfiguration"`
 	Match               bool     `json:"match"`
+	Result              string   `json:"result"`
+	CachedOrigin        string   `json:"cachedOrigin"`
+	CachedStatus        string   `json:"cachedStatus"`
+	FreshStatus         string   `json:"freshStatus"`
 	Problems            []string `json:"problems"`
 }
+
+const (
+	dailySame      = "same"
+	dailyDiffers   = "differs"
+	dailyUnknown   = "unknown"
+	dailyFromCache = "cache"
+	dailyExecuted  = "executed"
+	dailyMixed     = "mixed"
+)
 
 func (o dailyOptions) compare(out io.Writer) error {
 	cached := readDailyBEP(o.cachedBEP, o.suite, o.targets, false)
@@ -140,12 +144,11 @@ func (o dailyOptions) compare(out io.Writer) error {
 	var failures []error
 	for _, label := range o.targets {
 		c := compareDailyTarget(cached[label], fresh[label])
-		rel, _ := dailyTargetPath(label) // validate has already checked every expected label.
+		rel, _ := dailyTargetPath(label)
 		dir := filepath.Join(o.artifacts, o.suite, rel)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			failures = append(failures, fmt.Errorf("%s artifacts: %w", label, err))
 		} else {
-			// Try all three writes even when one fails, and keep later targets too.
 			for _, file := range []struct {
 				name  string
 				value any
@@ -246,15 +249,11 @@ func readDailyBEP(path, suite string, labels []string, fresh bool) map[string]*d
 			unexpected[ts.Label] = true
 		}
 	}
-	// A normal CI invocation tests more than the suite, such as the job's own steps test, so
-	// the first side keeps only the listed targets. The second side runs only the list.
 	if fresh {
 		for _, label := range slices.Sorted(maps.Keys(unexpected)) {
 			problems = append(problems, fmt.Sprintf("unexpected test target %q outside the suite's --target list", label))
 		}
 	}
-	// Reuse the native verdict reader's identity, payload, announcement and coverage checks,
-	// but not its pass/fail policy: this command compares statuses rather than requiring a pass.
 	report := nativeVerdicts(s, readErr, labels, nativeTestCommand)
 	for _, target := range report.Targets {
 		e := evidence[target.Label]
@@ -275,9 +274,6 @@ func readDailyBEP(path, suite string, labels []string, fresh bool) map[string]*d
 			e.Problems = append(e.Problems, fmt.Sprintf("expected exactly one test configuration, got %d: %q", len(configs), configs))
 		}
 		for _, config := range target.Configurations {
-			// Target completeness includes configuration completeness, but its reasons
-			// are kept separately. Only incomplete configurations make these problems:
-			// complete FAILED or FLAKY evidence can still agree across the pair.
 			if !config.Complete {
 				for _, reason := range config.Reasons {
 					e.Problems = append(e.Problems, fmt.Sprintf("configuration %s: %s", config.Configuration, reason))
@@ -340,7 +336,13 @@ func readDailyBEP(path, suite string, labels []string, fresh bool) map[string]*d
 func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 	c := dailyComparison{
 		Suite: cached.Suite, Target: cached.Target, CachedConfiguration: cached.Configuration, FreshConfiguration: fresh.Configuration,
-		Problems: []string{},
+		Result: dailyUnknown, CachedOrigin: dailyOrigin(cached.BEP.TestResults), Problems: []string{},
+	}
+	for _, ts := range cached.BEP.TestSummaries {
+		c.CachedStatus = ts.OverallStatus
+	}
+	for _, ts := range fresh.BEP.TestSummaries {
+		c.FreshStatus = ts.OverallStatus
 	}
 	for _, side := range []struct {
 		name string
@@ -353,15 +355,11 @@ func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 	if a, b := cached.BEP.Started, fresh.BEP.Started; a != nil && b != nil && a.UUID != "" && a.UUID == b.UUID {
 		c.Problems = append(c.Problems, fmt.Sprintf("same BuildStarted UUID %q in cached and fresh BEPs; two different invocations are required", a.UUID))
 	}
-	// Cache-policy flags such as --nocache_test_results change Bazel's configuration
-	// checksum. Each side must have one unambiguous configuration, but those checksums
-	// need not agree. Keep them in the evidence and diagnostics, never in the pairing key.
 	if cached.Configuration == "" || fresh.Configuration == "" {
 		return c
 	}
 	type testID struct{ run, shard, attempt int32 }
 	results := map[testID][2]string{}
-	var summaries [2]string
 	for side, e := range []*dailyEvidence{cached, fresh} {
 		for _, r := range e.BEP.TestResults {
 			id := testID{run: r.ID.Run, shard: r.ID.Shard, attempt: r.ID.Attempt}
@@ -369,15 +367,12 @@ func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 			pair[side] = r.Status
 			results[id] = pair
 		}
-		for _, ts := range e.BEP.TestSummaries {
-			summaries[side] = ts.OverallStatus
-		}
 	}
-	if summaries[0] != summaries[1] {
-		c.Problems = append(c.Problems, fmt.Sprintf("summary (cached configuration %s, fresh configuration %s): cached %q, fresh %q", cached.Configuration, fresh.Configuration, summaries[0], summaries[1]))
+	differs := false
+	if c.CachedStatus != c.FreshStatus {
+		differs = true
+		c.Problems = append(c.Problems, fmt.Sprintf("summary (cached configuration %s, fresh configuration %s): cached %q, fresh %q", cached.Configuration, fresh.Configuration, c.CachedStatus, c.FreshStatus))
 	}
-	// Comparing every run, shard and attempt keeps an agreeing summary from hiding a
-	// different failed shard or retry.
 	ids := slices.Collect(maps.Keys(results))
 	slices.SortFunc(ids, func(a, b testID) int {
 		return cmp.Or(cmp.Compare(a.run, b.run), cmp.Compare(a.shard, b.shard), cmp.Compare(a.attempt, b.attempt))
@@ -385,9 +380,34 @@ func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 	for _, id := range ids {
 		pair := results[id]
 		if pair[0] != pair[1] {
+			differs = true
 			c.Problems = append(c.Problems, fmt.Sprintf("run %d shard %d attempt %d (cached configuration %s, fresh configuration %s): cached %q, fresh %q", id.run, id.shard, id.attempt, cached.Configuration, fresh.Configuration, pair[0], pair[1]))
 		}
 	}
 	c.Match = len(c.Problems) == 0
+	switch {
+	case differs:
+		c.Result = dailyDiffers
+	case c.Match:
+		c.Result = dailySame
+	}
 	return c
+}
+
+func dailyOrigin(results []bep.TestResult) string {
+	served := 0
+	for _, r := range results {
+		if r.CachedLocally || r.ExecutionInfo.CachedRemotely {
+			served++
+		}
+	}
+	switch {
+	case len(results) == 0:
+		return ""
+	case served == len(results):
+		return dailyFromCache
+	case served == 0:
+		return dailyExecuted
+	}
+	return dailyMixed
 }

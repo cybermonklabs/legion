@@ -52,13 +52,13 @@ go_library(
 
 go_test(
     name = "tlstimeout_test",
+    size = "small",
     srcs = [
         "record_test.go",
         "record_unix_test.go",
         "tlstimeout_test.go",
     ],
     embed = [":tlstimeout"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
