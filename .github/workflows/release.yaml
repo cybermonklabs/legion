@@ -48,6 +48,7 @@ env:
     --first-npm @sjawhar/pi-legion-envoy
     --patch-path skills/agent-secrets/
     --patch-path skills/asd-ste100/ --patch-path skills/asking-well/
+    --patch-path skills/dispatch-decision-support/
     --patch-path skills/dispatch-first/
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
     --patch-path skills/plain-words/ --patch-path skills/spec-statement-review/
@@ -58,6 +59,7 @@ env:
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
     skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
+    skills/dispatch-decision-support/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
     skills/plain-words/ skills/spec-statement-review/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
