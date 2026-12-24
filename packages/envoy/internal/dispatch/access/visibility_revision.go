@@ -15,6 +15,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// visibilityStateColumns is the state row's two columns as a read that left-joins the row scans
+// them, so a project with no state row answers ErrProjectVisibilityStateMissing.
+type visibilityStateColumns struct {
+	closing  *bool
+	revision *int64
+}
+
+func (c *visibilityStateColumns) targets() []any { return []any{&c.closing, &c.revision} }
+
+func (c visibilityStateColumns) into(key string, closing *bool, revision *int64) error {
+	if c.closing == nil || c.revision == nil {
+		return fmt.Errorf("%w: %s", ErrProjectVisibilityStateMissing, key)
+	}
+	*closing, *revision = *c.closing, *c.revision
+	return nil
+}
+
 // RaiseVisibilityRevision takes the project's owner lock before its state row, matching every
 // project writer's lock order.
 func RaiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above int64) (int64, error) {

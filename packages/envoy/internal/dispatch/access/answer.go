@@ -27,8 +27,7 @@ import (
 func Answer(ctx context.Context, q store.Queryer, key, person string) (model.AccessAnswer, error) {
 	login := model.CanonicalLogin(person)
 	answer := model.AccessAnswer{Person: login}
-	var closing *bool
-	var revision *int64
+	var state visibilityStateColumns
 	err := q.QueryRow(ctx, `
 		with person as (
 			select (select member_kind from people where email = $2) as member_kind
@@ -41,18 +40,17 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 		cross join person
 		left join project_visibility_states s on s.project_key = p.key
 		where p.key = $1
-	`, key, login).Scan(&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
-		&answer.SlackChannels, &answer.SlackChannelsChangedAt, &closing, &revision)
+	`, key, login).Scan(append([]any{&answer.Project, &answer.Visibility, &answer.Owner, &answer.MemberKind, &answer.Visible,
+		&answer.SlackChannels, &answer.SlackChannelsChangedAt}, state.targets()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.AccessAnswer{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	if err != nil {
 		return model.AccessAnswer{}, fmt.Errorf("read the membership answer of project %s: %w", key, err)
 	}
-	if closing == nil || revision == nil {
-		return model.AccessAnswer{}, fmt.Errorf("%w: %s", ErrProjectVisibilityStateMissing, key)
+	if err := state.into(key, &answer.Closing, &answer.VisibilityRevision); err != nil {
+		return model.AccessAnswer{}, err
 	}
-	answer.Closing, answer.VisibilityRevision = *closing, *revision
 	return answer, nil
 }
 

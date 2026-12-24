@@ -205,8 +205,7 @@ func readProjectWritten(ctx context.Context, q store.Queryer, key string) (model
 // and ErrProjectVisibilityStateMissing where the project has no state row.
 func readProject(ctx context.Context, q store.Queryer, key, where string, args ...any) (model.ProjectAccess, error) {
 	var access model.ProjectAccess
-	var closing *bool
-	var revision *int64
+	var state visibilityStateColumns
 	err := q.QueryRow(ctx, `
 		select p.key, coalesce(p.owner, ''), p.visibility,
 			array(select principal from project_access where project_key = p.key and principal_kind = 'person' order by principal collate "C"),
@@ -219,18 +218,17 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 			s.closing, s.visibility_revision
 		from projects p
 		left join project_visibility_states s on s.project_key = p.key
-		where `+where, args...).Scan(&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
-		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn, &closing, &revision)
+		where `+where, args...).Scan(append([]any{&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
+		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn}, state.targets()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	if err != nil {
 		return model.ProjectAccess{}, fmt.Errorf("read the access of project %s: %w", key, err)
 	}
-	if closing == nil || revision == nil {
-		return model.ProjectAccess{}, fmt.Errorf("%w: %s", ErrProjectVisibilityStateMissing, key)
+	if err := state.into(key, &access.Closing, &access.VisibilityRevision); err != nil {
+		return model.ProjectAccess{}, err
 	}
-	access.Closing, access.VisibilityRevision = *closing, *revision
 	return access, nil
 }
 
