@@ -20,9 +20,10 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
 	person := dispatch.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
-		name     string
-		run      func(r *ownerMoveRig)
-		recorded string
+		name      string
+		run       func(r *ownerMoveRig)
+		verifying func(r *ownerMoveRig)
+		recorded  string
 	}{
 		{name: "the echo of the daemon's testing arrives after its move to merging", recorded: "retro", run: func(r *ownerMoveRig) {
 			echo := r.dispatch.append(daemon, "testing").seq
@@ -30,6 +31,12 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 			r.dispatch.append(daemon, "retro")
 			r.catchUpThrough(echo)
 		}},
+		{name: "the echo of the daemon's retro arrives after its move to verifying", recorded: "retro", run: func(r *ownerMoveRig) {
+			r.dispatch.append(daemon, "testing")
+			r.catchUp()
+			r.movesToMerging()
+			r.dispatch.append(daemon, "retro")
+		}, verifying: func(r *ownerMoveRig) { r.catchUp() }},
 		{name: "control: the echo of the daemon's testing arrives before its move to merging", recorded: "retro", run: func(r *ownerMoveRig) {
 			r.dispatch.append(daemon, "testing")
 			r.catchUp()
@@ -48,7 +55,7 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 			r := newOwnerMoveRig(t)
 			tc.run(r)
 			recorded := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild).Status
-			r.mergesAndCloses()
+			r.mergesAndCloses(tc.verifying)
 			if shown := r.dispatch.last().status; shown != record.DoneStatus {
 				t.Fatalf("Dispatch ends with the merged child at %s after the daemon closed it, want done; its log is %+v", shown, r.dispatch.log)
 			}
@@ -89,7 +96,7 @@ func (r *ownerMoveRig) movesToMerging() {
 	}
 }
 
-func (r *ownerMoveRig) mergesAndCloses() {
+func (r *ownerMoveRig) mergesAndCloses(verifying func(r *ownerMoveRig)) {
 	r.t.Helper()
 	ctx := context.Background()
 	if _, err := intake.ApplyFact(ctx, r.pool, "github", "merged",
@@ -98,6 +105,9 @@ func (r *ownerMoveRig) mergesAndCloses() {
 	}
 	if child := storedIssueOf(r.t, ctx, r.pool, r.records, ownerMoveChild); child.Phase != phase.Verifying {
 		r.t.Fatalf("the merged child stands in %s, want verifying", child.Phase)
+	}
+	if verifying != nil {
+		verifying(r)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", "read", intake.CloseChecksRead{Issue: ownerMoveChild, Generation: 1, ReadAt: time.Now().Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild}}}, r.engine, r.admission); err != nil {
