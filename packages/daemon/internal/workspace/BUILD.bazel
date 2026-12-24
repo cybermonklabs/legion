@@ -103,6 +103,7 @@ go_test(
         "review_ancestry_test.go",
         "review_object_test.go",
         "review_prepare_test.go",
+        "review_sha256_test.go",
         "reviewclone_test.go",
         "role_overlay_test.go",
         "session_test.go",
