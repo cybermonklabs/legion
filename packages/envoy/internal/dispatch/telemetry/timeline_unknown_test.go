@@ -199,7 +199,7 @@ const unknownVersion = 20261222150227
 func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, unknownVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), schema, unknownVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", unknownVersion, err)
 	}
 	store.StartReader(t)
