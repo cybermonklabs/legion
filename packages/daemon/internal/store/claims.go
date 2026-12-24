@@ -130,11 +130,6 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 	return known, nil
 }
 
-// StampStop marks the stop of a claim that is already retired, where no stop marked it: a
-// retirement that was no stop wrote retired_at_write_mark 0 (upsertClaim), so this write takes the
-// number a stop's retirement takes, and a start its issue owes from before it is one the stop
-// outlived (admit's stopOutlivedStart). A retired claim already marked keeps its mark, and a claim
-// that is not retired is left alone. It answers whether it stamped.
 func (s *Store) StampStop(ctx context.Context, token claim.Token, mark int64) (bool, error) {
 	var stamped bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

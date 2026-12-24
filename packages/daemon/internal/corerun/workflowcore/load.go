@@ -311,14 +311,6 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
-	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
-	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
-		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
-		if err != nil {
-			return workflow.Task{}, err
-		}
-		t.JoinUnqueued = !queued
-	}
 	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
 	if err != nil {
 		return workflow.Task{}, err

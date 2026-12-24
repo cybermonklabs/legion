@@ -47,12 +47,11 @@ No process the run starts inherits an App credential: the two broker secrets and
   The issue carries a Verification document with one check after the merges, so its close waits for that check's pass.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
-- `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
+- `counter-control`: [the counter's controls on the live rig](daemon-writes.md#controls). The idle issue shows the difference between no observation and observed zero. A separate issue supplies a disposable pull request for the role and daemon review writes; a source without the daemon review route uses its branch creation on admission instead.
 
-The plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
-The design gate is off, so the architect's `register_gate` opens the issue's work at once.
-A run fails at once when the daemon gives up the architect's claim before it answers, and when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
-A run whose plan registers fails when the issue does not reach `done` within 90 minutes, or when the listener took none of the relay's deliveries.
+In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged. The design gate is off, so `register_gate` opens the issue's work at once.
+The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
+`two-merges` also fails if the architect's claim fails before its plan answer. When the plan registers, that scenario requires `done` within 90 minutes and at least one relay delivery the listener took.
 
 ## Inputs
 
