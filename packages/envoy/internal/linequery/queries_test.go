@@ -164,7 +164,7 @@ func recipientsCases() []queryCase {
 				dispatchA.durableAck(2, "10:10:06", "dispatch-ci-receipts", 10, "issue", "ack"),
 				dispatchA.durableAck(3, "10:10:07", "dispatch-ci-notifications", 10, "issue", "ack"),
 			), []linequery.StoredMessage{issue10}),
-			want: []string{recipientsRow("issue", "durable", 1, 1)},
+			want: []string{histogramRow("issue", 0, 1), recipientsRow("issue", "durable", 1, 1)},
 			controls: []control{
 				{"count the lines of every CI lane", []edit{{"AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts')", "AND false"}}},
 			},
@@ -350,7 +350,7 @@ func fanoutBytesCases() []queryCase {
 			controls: []control{
 				{"count the lines of every CI lane, with the copy and receipt lanes among the session recipients so that β_f shows them", []edit{
 					{"AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts')", "AND false"},
-					{"WHERE recipient_kind IN ('session', 'role')", "WHERE recipient_kind IN ('session', 'role') OR recipient IN ('dispatch-ci', 'dispatch-ci-receipts')"},
+					{"WHERE recipient_kind = 'session'", "WHERE recipient_kind = 'session' OR recipient IN ('dispatch-ci', 'dispatch-ci-receipts')"},
 				}},
 			},
 		},
