@@ -32,6 +32,8 @@ import (
 //     leaves standing, is the one the markers of the context's own mailbox the checker has seen
 //     decide (decided), on every step, so an activation fails as soon as a marker that arrives after
 //     it decides another point;
+//   - a registered context holds no capture of another pair than its position's, so the
+//     activation's capture lookup reads the same with or without its pair check;
 //   - no rig input is one catch-up and fan-out cannot produce: inputs that name two captured
 //     identities for one registration of a context (capture), or a registration marker stored
 //     under a restored identity where fan-out cannot store it, by the identity its registration
@@ -506,6 +508,9 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 		view, ok := v.m.View(id)
 		if !ok {
 			continue
+		}
+		if captured, of := nativeclient.ActivationCapture(v.m, id); view.Registered && captured != "" && of != (native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}) {
+			v.fail("invariant: registered context %s holds the capture %s of pair %d/%s, not of its position's pair %d/%s", id, captured, of.Seq, of.Stream, view.RegistrationSeq, view.RegistrationStream)
 		}
 		found, took := v.found[id]
 		reset := true

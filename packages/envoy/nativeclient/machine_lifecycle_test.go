@@ -10,8 +10,9 @@ import (
 )
 
 // The lifecycle cases of each path that writes a piece of a context's state: its activation's
-// restore boundary, the end of a catch-up attempt, the host calls it has outstanding, the tickets
-// that name them, the effects of the session's end and the attempts of a change the machine ends.
+// restore boundary and the identity its registration was captured under, the end of a catch-up
+// attempt, the host calls it has outstanding, the tickets that name them, the effects of the
+// session's end and the attempts of a change the machine ends.
 
 // restoredStart is a rig whose context starts unactivated under streamB, the identity a restore
 // made, at the position (0, 0) of registrationSeq's pair.
@@ -33,6 +34,22 @@ func (r *rig) readThroughTheRestore(id string, registration uint64) {
 	r.restoredMarker(id, rebuildMarkerHeader(streamB), 12, 11, true)
 	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 12 {
 		r.t.Fatalf("activation = %d, %t; want rebuild_complete 12", point, known)
+	}
+}
+
+// readPastTheRebuildToItsMarker reads the restored view of read id from 0 for the registration
+// whose record is at registration, captured under streamB after the restore, so fan-out stored its
+// marker above restored_through 10: the sibling's copy at 11 reaches the host, the
+// rebuild_complete marker at 12 activates nothing, the sibling's copy at 13 reaches the host, and
+// the registration's marker at 14 is the activation point.
+func (r *rig) readPastTheRebuildToItsMarker(id string, registration uint64) {
+	r.t.Helper()
+	r.restoredSibling(id, 11, 0)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 12, 11, false)
+	r.restoredSibling(id, 13, 12)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registration), 14, 13, true)
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 14 {
+		r.t.Fatalf("activation = %d, %t; want the registration's marker at 14", point, known)
 	}
 }
 
@@ -135,6 +152,74 @@ func TestAFirstWriteThatFindsARecordTakesTheStartsActivation(t *testing.T) {
 	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 0 || !r.view().Activated {
 		t.Fatalf("activation = %d, %t; want the start's activation at 0", point, known)
 	}
+}
+
+// A context with no record has its registration commit under streamB, the identity a restore
+// made, and its connect tail check names restored_through 10 and that registration's triple. Its
+// first write then meets a record of the same pair under streamB at (0, 0), which it takes in place
+// of its own (PositionFound). The registration's capture under streamB still holds for the found
+// record's pair, so the rebuild_complete marker at 12 activates nothing. Catches: a found record
+// that drops the identity its registration was captured under, so the rebuild_complete marker at
+// 12 activates and the sibling's copy at 13 is dropped as not in the view.
+func TestAFirstWriteThatFindsARecordOfTheSamePairKeepsItsCapture(t *testing.T) {
+	t.Parallel()
+	r, tail, w := startedWithNoRecord(t, false)
+	through := uint64(10)
+	none[nativeclient.SendCatchup](t, r.tailRestored(tail, streamB, 12, &through))
+	read := one[nativeclient.SendCatchup](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: r.foundRecord()})).Request.RequestID
+	r.readPastTheRebuildToItsMarker(read, registrationSeq)
+}
+
+// A context with no record has its registration commit under streamB, the identity a restore
+// made. Its connect tail check went before that commit and read the registration in force then, an
+// earlier pair captured under streamA; its answer, which names restored_through 10, comes after the
+// commit's. The earlier pair is not the position's, so its triple tells nothing of the position's
+// registration, whose marker fan-out stores above restored_through, and the rebuild_complete
+// marker at 12 activates nothing. Catches: a tail answer that takes the triple of another pair as
+// the capture of the position's registration, so the rebuild_complete marker at 12 activates and
+// the sibling's copy at 13 is dropped as not in the view.
+func TestATailAnswerOfAnotherPairKeepsThePositionsCapture(t *testing.T) {
+	t.Parallel()
+	r, tail, w := startedWithNoRecord(t, false)
+	through := uint64(10)
+	earlier := tailRegistrationOf(native.ContextRetirementPair{Seq: 1, Stream: registrationStream}, streamA, t0)
+	none[nativeclient.SendCatchup](t, r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: earlier},
+	}, RestoredThrough: &through}))
+	read := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request.RequestID
+	r.readPastTheRebuildToItsMarker(read, registrationSeq)
+}
+
+// A context starts unactivated under streamB, the identity a restore made, at (0, 0) of
+// registrationSeq's pair, which committed under streamB after the restore. Its connect tail check
+// meets a lost head before it names any triple; the host applies the report, and the registration
+// that acknowledges the head is answered with the registration in force: the same pair, under that
+// registration's change id and its triple, captured under streamB. The tail check the admission
+// sends names restored_through 10 and a later registration of another pair, which another instance
+// of the session committed, so it tells nothing of the position's registration. The answer's
+// capture under streamB decides, and the rebuild_complete marker at 12 activates nothing. Catches:
+// a same-pair admission that takes no capture from its answer, so the rebuild_complete marker at
+// 12 activates and the sibling's copy at 13 is dropped as not in the view.
+func TestASamePairRegistrationTakesTheCaptureItsAnswerNames(t *testing.T) {
+	t.Parallel()
+	r := restoredStart(t)
+	r.registrations[r.ctx] = tailRegistration(streamB, r.now)
+	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
+	report := oneAt[nativeclient.ReportGap](t, "the report of the lost head", r.challengeTail(r.ctx, r.subscribe(), head))
+	reg := oneAt[nativeclient.SendRegistration](t, "the registration that acknowledges the lost head", r.host(report.Ticket, nativeclient.HostApplied)).Request
+	equal := r.registrationOf(r.ctx)
+	commit := commitOf(reg, registrationSeq, equal.Watermark.Seq, equal.Watermark.At)
+	commit.Change = equal.Change
+	check := oneAt[nativeclient.SendTail](t, "the tail check of the admission", r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: equal.Watermark.MailboxStreamID}})).Request.RequestID
+	through := uint64(10)
+	later := tailRegistrationOf(native.ContextRetirementPair{Seq: 9, Stream: registrationStream}, streamB, r.now)
+	read := oneAt[nativeclient.SendCatchup](t, "the read the admission starts", r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: check,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 12, TailAt: r.now, Registration: later},
+	}, RestoredThrough: &through})).Request.RequestID
+	r.readPastTheRebuildToItsMarker(read, registrationSeq)
 }
 
 // moveToN moves the role rig's context O to N, whose registration answers; it returns O's
