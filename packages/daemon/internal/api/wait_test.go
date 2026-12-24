@@ -122,6 +122,36 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 	}
 }
 
+func TestLegacyWaitRefusesTypedFields(t *testing.T) {
+	t.Parallel()
+	h, _, worker := newWaitWorker(t)
+	const route = "/legion/v1/claims/wait"
+	req := WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret,
+		WaitingOn: "the check", WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
+	for _, tc := range []struct {
+		name string
+		set  func(*WaitRequest)
+	}{
+		{"waitId alone", func(w *WaitRequest) { w.WaitID = "typed-wait" }},
+		{"endsOn alone", func(w *WaitRequest) { w.EndsOn = []record.WaitPredicate{{Type: "work.obligation_opened"}} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typed := req
+			tc.set(&typed)
+			wantRefusal(t, h.request(http.MethodPost, route, typed, nil), http.StatusBadRequest,
+				"invalid request body: waitId and endsOn are only valid for A2 waits")
+			if run := storedWorkerRun(t, worker); run.Wait != nil {
+				t.Fatalf("typed fields recorded a legacy wait: %+v", run.Wait)
+			}
+			var timers int
+			if err := h.store.Pool().QueryRow(t.Context(), "select count(*) from outbox where kind = 'wait_due'").Scan(&timers); err != nil || timers != 0 {
+				t.Fatalf("typed fields queued %d legacy timers, error %v", timers, err)
+			}
+		})
+	}
+	declareWorkerWait(t, worker, req.WaitingOn)
+}
+
 func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -583,6 +613,16 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			Mode: "a2", Revision: 10, RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 10}); err != nil {
 			return err
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
+		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
+	refusedSaying(t, h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil), http.StatusConflict,
+		"WAIT_NOT_OPEN_PHASE", "the claim has no attempt in the current run; nothing was recorded")
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		attempt := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000001", Issue: issue, Role: "architect",
 			Revision: 10, RunEpoch: 1, ModeEpoch: 1, Claim: string(architect.token), IntentAt: at}
 		if _, _, err := record.WantSessionAttempt(ctx, tx, attempt); err != nil {
@@ -596,9 +636,6 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
-		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
-		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
 	foreign := req
 	foreign.SessionID = "unrelated-session"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", foreign, nil),
