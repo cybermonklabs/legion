@@ -73,10 +73,11 @@ noncomputable def modeSettledPrefix (merge : OpaqueMerge.State) : Prefix Origina
   WorkStop.appendReceipt .original p (.grant 3) (.grant (.committed ⟨0, 2⟩))
     (by intro id h; cases h) (by intro h; cases h) rfl rfl rfl rfl rfl
 
+private def clockView (s : RuleRunner.State) (sender : RuleRunner.SenderState) (n : Nat) : Cut :=
+  ⟨{ s with fleet := { s.fleet with now := s.fleet.now + n } }, sender⟩
+
 private noncomputable def view (merge : OpaqueMerge.State) (n : Nat) : Cut :=
-  let p := modeSettledPrefix merge
-  let s := p.state 33
-  ⟨{ s with fleet := { s.fleet with now := s.fleet.now + n } }, p.sender 33⟩
+  clockView ((modeSettledPrefix merge).state 33) ((modeSettledPrefix merge).sender 33) n
 
 private theorem allEnded (merge : OpaqueMerge.State) (n : Nat) : AttemptsEnded (view merge n).state.fleet := by
   intro id attempt found
@@ -267,9 +268,15 @@ private theorem clockInputs (merge : OpaqueMerge.State) (n : Nat) :
       s.native.pendingInput = none ∧ s.native.pendingRelease = none :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+private theorem clockViewSuccessor (s : RuleRunner.State) (sender : RuleRunner.SenderState) (n : Nat) :
+    (clockView s sender (n + 1)).state =
+      { (clockView s sender n).state with fleet := nextTick (clockView s sender n).state } ∧
+      (clockView s sender (n + 1)).sender = (clockView s sender n).sender := ⟨rfl, rfl⟩
+
 private theorem clockSuccessor (merge : OpaqueMerge.State) (n : Nat) :
     (view merge (n + 1)).state = { (view merge n).state with fleet := nextTick (view merge n).state } ∧
-      (view merge (n + 1)).sender = (view merge n).sender := ⟨rfl, rfl⟩
+      (view merge (n + 1)).sender = (view merge n).sender :=
+  clockViewSuccessor ((modeSettledPrefix merge).state 33) ((modeSettledPrefix merge).sender 33) n
 
 private theorem tick (merge : OpaqueMerge.State) (n : Nat) :
     ComposedStep Original (view merge n).state (view merge n).sender
@@ -425,12 +432,22 @@ private theorem prefixBoot (merge : OpaqueMerge.State) (r : Runner Original)
   rw [states]
   exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), sender, rfl⟩
 
+private theorem clockViewBase (s : RuleRunner.State) (sender : RuleRunner.SenderState) :
+    (clockView s sender 0).state = s ∧ (clockView s sender 0).sender = sender := ⟨rfl, rfl⟩
+
+private theorem modeBase (merge : OpaqueMerge.State) :
+    (view merge 0).state = (modeSettledPrefix merge).state 33 ∧
+    (view merge 0).sender = (modeSettledPrefix merge).sender 33 :=
+  clockViewBase ((modeSettledPrefix merge).state 33) ((modeSettledPrefix merge).sender 33)
+
 set_option maxHeartbeats 1000000 in
 private theorem witness (merge : OpaqueMerge.State) : Nonempty (Witness merge) := by
   let p := modeSettledPrefix merge
   have frame := releaseCarry merge
-  obtain ⟨r, _, fair, _, _, _, states, cut, tail, final⟩ := joinSettledPair p p
-    (modeTail merge) (modeTail merge) ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ frame frame
+  obtain ⟨r, _, fair, _, _, _, states, cut, tail, final⟩ :=
+    joinSettledPair (left := Original) (right := Original) (cut := 33)
+      (lview := view merge) (rview := view merge) p p
+    (modeTail merge) (modeTail merge) (modeBase merge) (modeBase merge) frame frame
   have labels (n : Nat) : r.event n = event n ∧ r.owner n = owner n ∧ r.senderEvent n = senderEvent n := by
     by_cases early : n < 33
     · have before := cut n early
