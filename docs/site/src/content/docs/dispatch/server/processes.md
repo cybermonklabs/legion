@@ -309,7 +309,7 @@ What the two processes share, and what each keeps to itself:
   [`streamPresence.follow`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/stream_presence.go) checks presence after connecting, after each connection change while connected, and on its recurring schedule while connected.
   The outbox retries unpublished events once the stream is available; Dispatch never repairs the stream itself.
   The shared listener owns the stream's byte limit.
-  [`retiredSettings`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings.go) defines the warning for retired stream configuration, whose value Dispatch ignores.
+  [`retiredSettings`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_retired.go) defines the warning for retired stream configuration, whose value Dispatch ignores.
   [`settings_nats.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_nats.go) declares the redelivery bucket's replica configuration.
   A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.

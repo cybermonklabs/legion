@@ -21,9 +21,8 @@ import (
 // not other constants or strings in the source that could mention a variable which no setting reads.
 // A row names its variable with a string literal or with a string constant that one of the same
 // settings_*.go files declares, the only Go files of cmd/dispatch in this test's Bazel data.
-func dispatchServerSettingNames(t *testing.T) map[string]bool {
+func dispatchServerSettingNames(t *testing.T, files []*ast.File) map[string]bool {
 	t.Helper()
-	files := dispatchSettingsSources(t)
 	return dispatchSettingRowNames(t, files, dispatchSettingConstants(t, files))
 }
 
@@ -162,7 +161,7 @@ func settingRowVariable(t *testing.T, row *ast.CompositeLit, constants map[strin
 
 func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 	t.Parallel()
-	names := dispatchServerSettingNames(t)
+	names := dispatchServerSettingNames(t, dispatchSettingsSources(t))
 	for _, row := range []struct {
 		name string
 		args func() *gcp.DispatchArgs
@@ -254,7 +253,7 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 func TestTheLegacyChatBranchRendersOnlyServerSettingsOrRetiredOnes(t *testing.T) {
 	t.Parallel()
 	files := dispatchSettingsSources(t)
-	known := dispatchSettingRowNames(t, files, dispatchSettingConstants(t, files))
+	known := dispatchServerSettingNames(t, files)
 	for name := range dispatchRetiredSettingNames(t, files) {
 		known[name] = true
 	}
@@ -323,8 +322,10 @@ func dispatchRetiredSettingNames(t *testing.T, files []*ast.File) map[string]boo
 		}
 	}
 	require.NotNil(t, list, "a cmd/dispatch/settings_*.go file declares retiredSettings")
-	row, ok := list.Type.(*ast.ArrayType).Elt.(*ast.StructType)
-	require.True(t, ok, "retiredSettings is a slice of an inline struct, whose Name field this census reads")
+	slice, ok := list.Type.(*ast.ArrayType)
+	require.True(t, ok, "retiredSettings is a slice literal, which this census reads, not %T", list.Type)
+	row, ok := slice.Elt.(*ast.StructType)
+	require.True(t, ok, "retiredSettings is a slice of an inline struct, whose Name field this census reads, not %T", slice.Elt)
 	position := -1
 	index := 0
 	for _, field := range row.Fields.List {
@@ -339,10 +340,12 @@ func dispatchRetiredSettingNames(t *testing.T, files []*ast.File) map[string]boo
 	names := map[string]bool{}
 	for _, element := range list.Elts {
 		var value ast.Expr
-		for i, field := range element.(*ast.CompositeLit).Elts {
+		entry, ok := element.(*ast.CompositeLit)
+		require.True(t, ok, "a retiredSettings row is a composite literal, which this census reads, not %T", element)
+		for i, field := range entry.Elts {
 			switch field := field.(type) {
 			case *ast.KeyValueExpr:
-				if field.Key.(*ast.Ident).Name == "Name" {
+				if key, ok := field.Key.(*ast.Ident); ok && key.Name == "Name" {
 					value = field.Value
 				}
 			default:
