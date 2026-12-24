@@ -79,8 +79,15 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 func podMadeList(waiters []podWaiter) string {
 	var slotMissing []string
 	var roleOnly, reviews []claim.Role
+	var checkouts []string
 	unnamed := false
 	for _, w := range waiters {
+		if w.checkout != "" {
+			if !slices.Contains(checkouts, w.checkout) {
+				checkouts = append(checkouts, w.checkout)
+			}
+			continue
+		}
 		if w.reviewCommits {
 			if !slices.Contains(reviews, w.role) {
 				reviews = append(reviews, w.role)
@@ -110,6 +117,9 @@ func podMadeList(waiters []podWaiter) string {
 	}
 	if len(reviews) > 0 {
 		made = append(made, "before it could prepare the recorded review commits of "+runtime.JoinRoles(reviews))
+	}
+	if len(checkouts) > 0 {
+		made = append(made, "as a clone of another repository than a waiting checkout names ("+strings.Join(checkouts, "; ")+")")
 	}
 	if unnamed {
 		made = append(made, "without a slot or a role this start needs")

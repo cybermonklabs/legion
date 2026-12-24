@@ -66,6 +66,7 @@ func (r *Runtime) forget(token claim.Token) {
 	r.mu.Lock()
 	delete(r.watch, token)
 	delete(r.sessions, token)
+	delete(r.checkoutWaits, token)
 	delete(r.dispatchTokenUnread, token)
 	live, moved := r.keepDispatchToken(token, "", false)
 	r.mu.Unlock()

@@ -145,7 +145,7 @@ func (told podWaitHeld) marks(holder podWaitHeld) bool {
 }
 
 func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, declined pods.IdleDecline) {
-	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, s.waitingRoles(issue, pod, group, waiting, plans, holds),
+	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, s.waitingRoles(ctx, issue, pod, group, waiting, plans, holds),
 		func(waiters []podWaiter) string {
 			return podWaitDeclinedRoundWords(issue, pod, waiters, declinedHold(declined))
 		},
@@ -164,11 +164,12 @@ type podWaiter struct {
 	reviewCommits bool
 	held          bool
 	unasked       bool
+	checkout      string
 }
 
 func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot} }
 
-func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds) []podWaiter {
+func (s *supervision) waitingRoles(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds) []podWaiter {
 	var waiters []podWaiter
 	named := func(key podWaitKey) bool {
 		return slices.ContainsFunc(waiters, func(w podWaiter) bool { return w.key() == key })
@@ -187,6 +188,14 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, c := range group {
+		if c.Locator != nil || podOf(c.AwaitsPod) != pod || named(podWaitKey{role: c.Role, slot: c.Slot()}) {
+			continue
+		}
+		if reason, waits := checkoutWait(ctx, s.runtime, c); waits {
+			waiters = append(waiters, podWaiter{role: c.Role, slot: c.Slot(), checkout: reason})
+		}
+	}
+	for _, c := range group {
 		slot := c.Slot()
 		if named(podWaitKey{role: c.Role, slot: slot}) || podOf(podLocator(c)) != pod {
 			continue
@@ -199,6 +208,22 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		}
 	}
 	return waiters
+}
+
+func checkoutWait(ctx context.Context, rt runtime.Runtime, c supervise.Claim) (string, bool) {
+	if rt == nil {
+		return "", false
+	}
+	drift, err := rt.PodDrift(ctx, runtime.Known{Claim: c.Token, Locator: c.AwaitsPod})
+	if err != nil {
+		return "", false
+	}
+	for _, reason := range drift {
+		if reason.Kind == runtime.DriftCheckoutRepository {
+			return reason.Text, true
+		}
+	}
+	return "", false
 }
 
 type awaitingPodClaim struct {
@@ -275,7 +300,7 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 }
 
 func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, reviewHolds reviewHolds, holds podHolds) {
-	waiters := s.waitingRoles(issue, pod, group, waiting, plans, reviewHolds)
+	waiters := s.waitingRoles(ctx, issue, pod, group, waiting, plans, reviewHolds)
 	standing := slices.IndexFunc(holds, func(h store.PausePodHold) bool { return h.EndedAt.IsZero() })
 	if len(waiters) == 0 || standing < 0 {
 		return
@@ -306,7 +331,7 @@ func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string
 func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, limit podUpdateLimit, number int, now time.Time) {
 	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
 		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, holds)}
-	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, plans, holds),
+	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(ctx, issue, pod, group, waiting, plans, holds),
 		func(waiters []podWaiter) string {
 			return podWaitLimitHeldWords(issue, pod, waiters, limit, number)
 		},

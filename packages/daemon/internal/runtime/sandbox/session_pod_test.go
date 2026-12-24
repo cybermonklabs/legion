@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -105,6 +107,46 @@ func TestPodKeyFallsBackForKeptIssueVolume(t *testing.T) {
 	}
 	if l.name != SandboxName(spec.Claim) || l.podKey != "test" {
 		t.Fatalf("kept issue volume did not fall back to the issue pod and retain the requested key: %q, %q", l.name, l.podKey)
+	}
+}
+
+func TestAKeyedPodIsReadAndReplacedByItsIssueUnderItsOwnName(t *testing.T) {
+	t.Parallel()
+	tester := workerSpec(t)
+	work, start := checkoutSessionWork(t, tester.Issue, tester.Repository, "review")
+	g := newRig(t, nil, withOptions(func(o *Options) { o.SessionWork = work }))
+	shared := g.spawn(tester)
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewer.Session = start
+	g.placeIn(reviewer.Claim, keyedPodName(reviewer.Claim, "review"))
+	keyed := g.spawn(reviewer)
+	if keyed.Sandbox.Name == shared.Sandbox.Name || keyed.Sandbox.PodUID == shared.Sandbox.PodUID {
+		t.Fatalf("the keyed reviewer runs in %s pod %s, the shared tester in %s pod %s, want two pods",
+			keyed.Sandbox.Name, keyed.Sandbox.PodUID, shared.Sandbox.Name, shared.Sandbox.PodUID)
+	}
+	roles := []claim.Role{claim.RoleReviewer}
+	if _, err := g.r.IssuePodDrift(g.ctx, tester.Issue, keyed.Sandbox.PodUID, roles); err != nil {
+		t.Fatalf("the drift read by the issue of its keyed pod %s = %v, want the read of the Sandbox %s that holds it", keyed.Sandbox.PodUID, err, keyed.Sandbox.Name)
+	}
+	if _, err := g.r.IssuePodDrift(g.ctx, tester.Issue, "uid-pod-of-no-sandbox", roles); !errors.Is(err, runtime.ErrPodGone) {
+		t.Errorf("the drift read by the issue of a pod no Sandbox holds = %v, want %v", err, runtime.ErrPodGone)
+	}
+	asked := 0
+	if err := g.r.ReplaceIssuePod(g.ctx, tester.Issue, keyed.Sandbox.PodUID, func(context.Context) error {
+		asked++
+		return nil
+	}); err != nil {
+		t.Fatalf("the replacement by the issue of its keyed pod: %v", err)
+	}
+	if asked != 1 {
+		t.Fatalf("the replacement by the issue of its keyed pod asked %d times whether it was due, want once", asked)
+	}
+	if mode := g.sandbox(keyed.Sandbox.Name).mode(); mode != modeSuspended {
+		t.Errorf("the keyed Sandbox %s is %s after its replacement, want %s", keyed.Sandbox.Name, mode, modeSuspended)
+	}
+	if s, pod := g.sandbox(shared.Sandbox.Name), g.pod(shared.Sandbox.Name); s.mode() == modeSuspended || pod == nil || string(pod.UID) != shared.Sandbox.PodUID {
+		t.Errorf("the shared Sandbox %s after the keyed pod's replacement is %s with pod %v, want it running pod %s",
+			shared.Sandbox.Name, s.mode(), pod, shared.Sandbox.PodUID)
 	}
 }
 

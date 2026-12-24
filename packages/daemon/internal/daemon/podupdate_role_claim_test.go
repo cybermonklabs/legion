@@ -794,7 +794,7 @@ func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 	rt := &replacedPodRuntime{Runtime: fake.NewRuntime()}
 	s := &supervision{runtime: rt, log: quietLogger()}
 	checker := waitingOn(t, checkerRole, podUpdatePod, "", true)
-	waiters := s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{checker}, nil, podPlanRoles{}, nil)
+	waiters := s.waitingRoles(t.Context(), podUpdateIssue, podUpdatePod, []supervise.Claim{checker}, nil, podPlanRoles{}, nil)
 	want := []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: runtime.PodLack{Role: true}}}
 	if !slices.Equal(waiters, want) {
 		t.Errorf("waitingRoles = %+v, want %+v: the checker's claim, with the role the read that took it found the pod lacks", waiters, want)
@@ -834,13 +834,13 @@ func TestAPodWaitNoticeSaysNoPlanNamedARoleItsReadingDidNotAsk(t *testing.T) {
 	}{
 		{name: "a claim of prober in the implementer's slot", role: prober, slot: implementer, want: unasked,
 			waiters: func(t *testing.T) []podWaiter {
-				return s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{keyedClaim(t, prober)}, nil, podPlanRoles{}, nil)
+				return s.waitingRoles(t.Context(), podUpdateIssue, podUpdatePod, []supervise.Claim{keyedClaim(t, prober)}, nil, podPlanRoles{}, nil)
 			}},
 		{name: "the idle release's start of prober in the implementer's slot", role: prober, slot: implementer, want: unasked,
 			waiters: unowned(prober, implementer)},
 		{name: "the control: a claim of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: planNamed,
 			waiters: func(t *testing.T) []podWaiter {
-				return s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{waitingOn(t, checkerRole, podUpdatePod, "", true)}, nil, podPlanRoles{}, nil)
+				return s.waitingRoles(t.Context(), podUpdateIssue, podUpdatePod, []supervise.Claim{waitingOn(t, checkerRole, podUpdatePod, "", true)}, nil, podPlanRoles{}, nil)
 			}},
 		{name: "the control: the idle release's start of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: planNamed,
 			waiters: unowned(checkerRole, claim.Agent(checkerRole))},
@@ -856,7 +856,7 @@ func TestAPodWaitNoticeSaysNoPlanNamedARoleItsReadingDidNotAsk(t *testing.T) {
 				if plans.err() != nil || !slices.Equal(asked, []claim.Role{checkerRole}) {
 					t.Fatalf("the walk's reading asked the plan for %v and failed with %v, want one read of the checker, which answers", asked, plans.err())
 				}
-				return s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, plans, nil)
+				return s.waitingRoles(t.Context(), podUpdateIssue, podUpdatePod, nil, waiting, plans, nil)
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

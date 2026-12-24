@@ -157,6 +157,7 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		absent     []string
 		initFailed bool
 		displaced  bool
+		mismatch   bool
 		podEnd     string
 	}{
 		{row: "2 sandbox absent", want: runtime.Gone, detail: []string{"sandbox legion/" + name + " is absent"}},
@@ -374,7 +375,7 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			row:      "8 checkout mismatch in a running pod prevents the shim from starting",
 			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
 			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitCheckoutMismatch}},
-			want:     runtime.Gone, detail: []string{"generation 1 refused its requested checkout before the shim started"},
+			want:     runtime.Gone, mismatch: true, detail: []string{"generation 1 refused its requested checkout before the shim started"},
 		},
 		{
 			row:     "8 the pod's one container terminated with no launcher connected",
@@ -513,6 +514,9 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			}
 			if obs.Displaced != tc.displaced {
 				t.Errorf("Displaced = %t, want %t (detail: %s)", obs.Displaced, tc.displaced, obs.Detail)
+			}
+			if obs.CheckoutMismatch != tc.mismatch {
+				t.Errorf("CheckoutMismatch = %t, want %t (detail: %s)", obs.CheckoutMismatch, tc.mismatch, obs.Detail)
 			}
 			if obs.PodEnd != tc.podEnd {
 				t.Errorf("PodEnd = %q, want %q (detail: %s)", obs.PodEnd, tc.podEnd, obs.Detail)

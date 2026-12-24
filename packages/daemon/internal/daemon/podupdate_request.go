@@ -64,6 +64,12 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 				"the update round %s of %s has ended, and a claim of the issue records it until that claim's machine takes the end; a sweep then reads the issue afresh. Nothing was opened; ask again then", ended, issue)
 		}
 	}
+	scopes := s.podScopes(issue, group)
+	if open := openPodRound(group); open != "" && scopeOfRound(scopes, open) != 0 {
+		return refusePodUpdate(api.PodUpdatePodChanging,
+			"the update round %s of %s is over the pod of a session with a pod key, and the issue runs one update round at a time. Nothing was opened; ask again once that round ends", open, issue)
+	}
+	group = scopes[0].claims
 	pod, split := groupPod(group)
 	open := openPodRound(group)
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {

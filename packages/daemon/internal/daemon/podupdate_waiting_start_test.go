@@ -362,7 +362,7 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 			start.Since = since
 			waiting := []record.WaitingStart{start}
 			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
-			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
+			named := s.waitingRoles(t.Context(), podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
 			if !tc.want.Any() {
 				if !dated.IsZero() || len(named) != 0 {
 					t.Errorf("waitBegan = %s and waitingRoles = %+v, want neither to read a wait: the pod lacks nothing of %+v", dated, named, start)
@@ -569,7 +569,7 @@ func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
 		t.Errorf("the held delivery's wait began at %s, want %s", got, heldAt)
 	}
 	want := []podWaiter{{role: critic.Role, slot: critic.Slot(), reviewCommits: true, held: true}}
-	if waiters := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, group, nil, plans, holds); !slices.Equal(waiters, want) {
+	if waiters := rig.s.waitingRoles(rig.ctx, podUpdateIssue, podUpdatePod, group, nil, plans, holds); !slices.Equal(waiters, want) {
 		t.Errorf("the waits named = %+v, want %+v", waiters, want)
 	}
 	rig.sweepsSettled(1)

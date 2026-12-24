@@ -155,6 +155,7 @@ type Runtime struct {
 	watch                    map[claim.Token]runtime.Locator
 	observer                 *observer
 	sessions                 map[claim.Token]launchedSession
+	checkoutWaits            map[claim.Token]checkoutWait
 	dispatchTokenClaims      map[claim.Token]string
 	dispatchTokenUnread      map[claim.Token]string
 	dispatchTokensReconciled bool
@@ -394,7 +395,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
-		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, checkoutWaits: map[claim.Token]checkoutWait{}, dispatchTokenClaims: map[claim.Token]string{},
 		dispatchTokenUnread: map[claim.Token]string{},
 		slotFences:          map[slotKey]*slotFence{},
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),

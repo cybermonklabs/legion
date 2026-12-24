@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
@@ -134,19 +135,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	notLive := "the pod was not live"
 	beforeRoleLaunch := live && beforeLaunchers(pod)
+	var checkoutFrom ghrepo.Repository
 	if live && (l.checkout.Ref != "" || beforeRoleLaunch) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
-			warning := "sandbox runtime: the pod has a different repository from the launch"
 			if beforeRoleLaunch {
-				warning = "sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's"
-			}
-			r.log.Warn(warning,
-				"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
-			live = false
-			if beforeRoleLaunch {
+				r.log.Warn("sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's",
+					"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
+				live = false
 				notLive = "the pod has not started its launchers and fills a clone of " + from.String() + ", where the issue's repository is now " + l.spec.Repository.String()
 			} else {
-				notLive = "the pod has a clone of " + from.String() + ", but the launch requests " + l.spec.Repository.String()
+				checkoutFrom = from
 			}
 		}
 	}
@@ -231,6 +229,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
 				runtime.AwaitsPodUpdate(r.locatorForPod(l, pod.UID), spec.Issue, lacks.Names(slot, spec.Role)))
+		}
+		if !checkoutFrom.IsZero() {
+			return runtime.Locator{}, r.checkoutRepositoryWait(l, pod, checkoutFrom)
 		}
 		kept, readable := r.keptBy(s, string(pod.UID), l)
 		if !readable {
@@ -782,6 +783,32 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		Pod:    r.locatorForPod(l, pod.UID),
 		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
 	})
+}
+
+type checkoutWait struct {
+	pod    string
+	reason runtime.DriftReason
+}
+
+func (r *Runtime) checkoutRepositoryWait(l launch, pod *corev1.Pod, from ghrepo.Repository) error {
+	reason := runtime.DriftReason{Kind: runtime.DriftCheckoutRepository,
+		Text: "checkout of " + l.spec.Repository.String() + " by " + string(l.spec.Claim) + " waits for pod " + string(pod.UID) + ", a clone of " + from.String()}
+	r.mu.Lock()
+	r.checkoutWaits[l.spec.Claim] = checkoutWait{pod: string(pod.UID), reason: reason}
+	r.mu.Unlock()
+	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
+		Pod:    r.locatorForPod(l, pod.UID),
+		Reason: reason.Text + "; its update round replaces the pod",
+	})
+}
+
+func (r *Runtime) checkoutDrift(token claim.Token, podUID string) runtime.DriftReasons {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if wait, ok := r.checkoutWaits[token]; ok && wait.pod == podUID {
+		return runtime.DriftReasons{wait.reason}
+	}
+	return nil
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {

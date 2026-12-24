@@ -197,7 +197,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Under Kubernetes, an issue normally shares one pod, with its roles in one container under one memory limit.
   Sessions with the same pod key share a separate pod unless the issue needs a kept volume or a virtual workspace.
-  A launch that uses the shared pod instead records the requested key and the placement.
+  A launch that uses the shared pod instead logs the requested key and the placement.
+  A keyed pod gets its own drift check and update round, and its sessions hold no round over the shared pod.
+  A launch whose checkout names another repository than the running pod's clone waits for that pod's update round, which replaces the pod under the usual fences; only a pod still in workspace-init is replaced at once.
   Near the memory limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   The pod's launcher runs watchman as jj's file monitor for the issue's workspace, for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
