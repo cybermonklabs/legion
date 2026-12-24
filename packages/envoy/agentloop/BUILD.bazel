@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags harnesslive
 # gazelle:build_tags modellive
-# gazelle:exclude gateway_live_test.go
 
 go_library(
     name = "agentloop",
@@ -45,6 +44,7 @@ go_test(
         "call_test.go",
         "convert_test.go",
         "decide_test.go",
+        "gateway_live_test.go",
         "gateway_test.go",
         "kinds_test.go",
         "partial_test.go",

@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
 # gazelle:build_tags harnesslive
-# gazelle:exclude smoke_live_test.go
 
 # keep
 E2E_PARTS = {
@@ -113,6 +112,7 @@ go_test(
         "model_test.go",
         "recovery_test.go",
         "rig_test.go",
+        "smoke_live_test.go",
         "smoke_test.go",
         "steps_long_test.go",
         "tooluser_test.go",
