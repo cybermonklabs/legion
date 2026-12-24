@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Coverage } from "../../../shared/contract";
 import {
   markersSchema,
   rolesSchema,
@@ -9,6 +10,7 @@ import {
   transcriptSchema,
   workTimeClassification,
 } from "../../../shared/timeline";
+import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/present";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import { TranscriptObservationError } from "../../sources";
@@ -455,8 +457,8 @@ test("reports missing model coverage, clips partial windows, and serves the last
 test("clips work to the verified session frontier rather than the host interval frontier", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
-  // Host "good" has a member session with activity but no classified interval, so its work is
-  // not counted and the host stays partial; the certified session's work is still measured.
+  // Host "good" also runs ELSE-1's session "exclusive": certified, but no interval was read. It is
+  // outside DEMO-1, so DEMO-1's receipt for "good" stays complete.
   sources.intervalRevisions = async function* () {
     yield { host: "good", sessionId: "same", revision: "1", certified: true };
     yield { host: "good", sessionId: "exclusive", revision: "1", certified: true };
@@ -502,12 +504,16 @@ test("clips work to the verified session frontier rather than the host interval 
         expect.objectContaining({
           source: "intervals",
           host: "good",
-          state: "partial",
-          detail: expect.stringMatching(
-            /^Member sessions whose work is not counted: 1 pending, 0 refused\./
-          ),
+          state: "complete",
+          detail: `Classifier versions in this generation: ${classifierVersion}.`,
         }),
-        expect.objectContaining({ source: "intervals", host: "lag", state: "partial" }),
+        expect.objectContaining({
+          source: "intervals",
+          host: "lag",
+          state: "partial",
+          detail:
+            "1 session waiting for the classifier. One session has not finished classification.",
+        }),
       ])
     );
     const latest = await handle(
@@ -520,6 +526,196 @@ test("clips work to the verified session frontier rather than the host interval 
       model: 60017,
       stalled: 59996,
     });
+  } finally {
+    model.close();
+  }
+});
+
+// One host. Each entry: issue or experiment, session, classifier result, revision of the intervals read.
+const hostCountSessions = [
+  { group: "DEMO-9", session: "measured", result: "certified", read: "1" },
+  { group: "DEMO-1", session: "counted", result: "certified", read: "1" },
+  { group: "DEMO-1", session: "stale", result: "uncertified", read: "1" },
+  { group: "DEMO-1", session: "unclassified", result: null, read: null },
+  { group: "DEMO-1", session: "refused", result: "refused", read: null },
+  { group: "DEMO-1", session: "raced", result: "certified", read: "2" },
+  { group: "DEMO-1", session: "unread", result: "certified", read: null },
+  { group: "DEMO-1", session: "quiet", result: "uncertified", read: null },
+  { group: "ELSE-1", session: "elsewhere", result: "uncertified", read: null },
+  { group: "trial", session: "run", result: "uncertified", read: null },
+] as const;
+
+function hostCountSources(): Sources {
+  const member = (session: string) => ({
+    host: "shared",
+    sessionId: session,
+    title: null,
+    role: "worker",
+    startedAt: t,
+    endedAt: span.to,
+  });
+  return {
+    ...fixture(),
+    async *issues() {
+      for (const key of ["DEMO-1", "DEMO-9", "ELSE-1"])
+        yield { key, project: key.split("-")[0] ?? key, title: null, status: null, ancestors: [] };
+    },
+    async *memberships() {
+      for (const { group, session } of hostCountSessions)
+        if (group !== "trial") yield { ...member(session), issueKey: group, evidence: ["title"] };
+    },
+    experimentHosts: { modern: "shared", legacy: null },
+    async *experiments() {
+      for (const { group, session } of hostCountSessions)
+        if (group === "trial")
+          yield { ...member(session), experimentId: group, evidence: "experiment_path" };
+    },
+    async *activity() {
+      for (const { session } of hostCountSessions)
+        yield {
+          host: "shared",
+          sessionId: session,
+          at: session === "quiet" ? t + 1_000 : t + 2 * minute,
+          count: 1,
+        };
+    },
+    async *intervalRevisions() {
+      for (const { session, result } of hostCountSessions)
+        if (result !== null)
+          yield {
+            host: "shared",
+            sessionId: session,
+            revision: "1",
+            certified: result === "certified",
+            refused: result === "refused",
+          };
+    },
+    async *intervals() {
+      for (const { session, read } of hostCountSessions)
+        if (read !== null)
+          yield {
+            host: "shared",
+            sessionId: session,
+            classified: { from: t, to: span.to },
+            intervals: [
+              {
+                from: t,
+                to: t + 2 * minute,
+                state: "model",
+                classifier: classifierVersion,
+                revision: read,
+              },
+              {
+                from: t + 2 * minute,
+                to: span.to,
+                state: "message_wait",
+                classifier: classifierVersion,
+                revision: read,
+              },
+            ],
+          };
+    },
+    async *markers() {},
+    async coverage() {
+      return [
+        {
+          source: "transcripts",
+          host: "shared",
+          through: span.to,
+          state: "complete",
+          detail: null,
+        },
+        { source: "intervals", host: "shared", through: span.to, state: "complete", detail: null },
+      ];
+    },
+  };
+}
+
+async function hostCountReceipt(selection: string) {
+  const model = openModel(":memory:", migrations);
+  try {
+    await model.refresh(hostCountSources(), span, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources: hostCountSources() }));
+    const response = await handle(
+      new Request(`http://localhost/api/timeline/summary?${selection}&${window}`, {
+        headers: header,
+      })
+    );
+    expect(response.status).toBe(200);
+    const { receipt, totals } = summarySchema.parse(await response.json());
+    return {
+      totals,
+      coverage: receipt.coverage,
+      intervals: receipt.coverage.find(
+        ({ source, host }) => source === "intervals" && host === "shared"
+      ),
+    };
+  } finally {
+    model.close();
+  }
+}
+
+const versions = `Classifier versions in this generation: ${classifierVersion}.`;
+
+test("a host receipt ignores uncounted sessions outside its own scope", async () => {
+  const measured = await hostCountReceipt("root=DEMO-9");
+  expect(measured.intervals).toEqual({
+    source: "intervals",
+    host: "shared",
+    through: new Date(span.to).toISOString(),
+    state: "complete",
+    detail: versions,
+    classifierVersions: [classifierVersion],
+  });
+  expect(measured.totals.partialWorkSessions).toBe(0);
+  expect(classifiedWaitingLabel(measured.totals, measured.coverage)).toBe("<0.1 h");
+  expect((await hostCountReceipt("root=ELSE-1")).intervals).toMatchObject({
+    state: "partial",
+    detail: `1 session waiting for the classifier. ${versions}`,
+  });
+});
+
+test("a host receipt names its own uncounted sessions by cause, experiment members included", async () => {
+  expect((await hostCountReceipt("root=DEMO-1")).intervals).toMatchObject({
+    state: "partial",
+    detail: `2 sessions waiting for the classifier. 1 session refused by the classifier. 2 sessions classified but not measured. ${versions}`,
+  });
+  expect((await hostCountReceipt("experiment=trial")).intervals).toMatchObject({
+    state: "partial",
+    detail: `1 session waiting for the classifier. ${versions}`,
+  });
+});
+
+test("every Timeline receipt states the work time rule", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`;
+    for (const path of [
+      `timeline/summary?root=DEMO-1&${window}`,
+      `timeline?root=DEMO-1&${window}`,
+      `timeline/roles?${detail}`,
+      `timeline/sessions?${detail}&role=worker`,
+      `timeline/markers?${detail}`,
+    ]) {
+      const response = await handle(
+        new Request(`http://localhost/api/${path}`, { headers: header })
+      );
+      expect(response.status).toBe(200);
+      const { receipt } = (await response.json()) as { receipt: { coverage: Coverage[] } };
+      expect(receipt.coverage.filter(({ source }) => source === "work time")).toEqual([
+        {
+          source: "work time",
+          host: null,
+          through: null,
+          state: "complete",
+          detail:
+            "Work counts while a session is tied to the selected issue, experiment or project; a tie from a claim alone lasts the claim, other evidence ties the whole session.",
+        },
+      ]);
+    }
   } finally {
     model.close();
   }

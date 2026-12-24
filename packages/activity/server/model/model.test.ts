@@ -491,6 +491,70 @@ test("records each host-qualified interval proof only if that version was read",
   }
 });
 
+test("publishes the member sessions whose work is not counted and leaves the host interval receipt to the source", async () => {
+  const model = openModel(":memory:");
+  const member = (sessionId: string) => ({
+    host: "h",
+    sessionId,
+    title: null,
+    role: null,
+    startedAt: 0,
+    endedAt: 100,
+  });
+  const data: Sources = {
+    ...source(),
+    async *memberships() {
+      for (const sessionId of ["counted", "unmeasured", "waiting", "refused"])
+        yield { ...member(sessionId), issueKey: "DEMO-1", evidence: ["title"] };
+    },
+    experimentHosts: { modern: "h", legacy: null },
+    async *experiments() {
+      yield { ...member("run"), experimentId: "trial", evidence: "experiment_path" };
+    },
+    async *intervalRevisions() {
+      yield { host: "h", sessionId: "counted", revision: "3", certified: true };
+      yield { host: "h", sessionId: "unmeasured", revision: "3", certified: true };
+      yield { host: "h", sessionId: "waiting", revision: "2", certified: false };
+      yield { host: "h", sessionId: "refused", revision: "1", certified: false, refused: true };
+    },
+    async *intervals() {
+      yield {
+        host: "h",
+        sessionId: "counted",
+        classified: { from: 10, to: 30 },
+        intervals: [{ from: 10, to: 30, state: "model", classifier: "r1", revision: "3" }],
+      };
+    },
+    async coverage() {
+      return [
+        { source: "transcripts", host: "h", through: 100, state: "complete", detail: null },
+        { source: "intervals", host: "h", through: 100, state: "complete", detail: null },
+      ];
+    },
+  };
+  try {
+    const { id } = await model.refresh(data, first, signal());
+    expect(
+      model.db.query("SELECT host, session_id, cause FROM uncounted_work ORDER BY session_id").all()
+    ).toEqual([
+      { host: "h", session_id: "refused", cause: "refused" },
+      { host: "h", session_id: "run", cause: "waiting" },
+      { host: "h", session_id: "unmeasured", cause: "unmeasured" },
+      { host: "h", session_id: "waiting", cause: "waiting" },
+    ]);
+    expect(
+      model.db.query("SELECT uncounted_work_generation_id AS id FROM generation").get()
+    ).toEqual({ id });
+    expect(
+      model.db
+        .query("SELECT state, detail, complete_through FROM coverage WHERE source = 'intervals'")
+        .all()
+    ).toEqual([{ state: "complete", detail: null, complete_through: 100 }]);
+  } finally {
+    model.close();
+  }
+});
+
 test("an incremental publish rechecks changed sessions and drops a withdrawn proof", async () => {
   const model = openModel(":memory:");
   const keys = ["stable", "changed", "newly-certified", "no-longer-certified"];

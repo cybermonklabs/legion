@@ -49,7 +49,15 @@ type Job = {
 };
 type Reader = { process: ReadProcess; ready: boolean; stopping: boolean; job?: Job };
 
-const respawnDelayMs = 1_000;
+const firstRestartMs = 1_000;
+const longestRestartMs = 30_000;
+
+/** The wait before the next start after `failures` workers in a row stopped before they loaded,
+ * so a database that cannot open logs a few lines a minute, not one a second. */
+export function restartDelayMs(failures: number): number {
+  return Math.min(firstRestartMs * 2 ** (failures - 1), longestRestartMs);
+}
+
 // A worker aborts its own request at the deadline and answers within this time unless a
 // synchronous read blocks it.
 const killGraceMs = 100;
@@ -67,6 +75,8 @@ export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<R
   let closing = false;
   let operations: readonly RouteOperation[] = [];
   let nextId = 0;
+  // Workers in a row that stopped before they loaded the read model.
+  let loadFailures = 0;
 
   function launch() {
     const reader: Reader = {
@@ -82,6 +92,7 @@ export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<R
     if (message.type === "ready") {
       if (reader.ready) return;
       reader.ready = true;
+      loadFailures = 0;
       if (starting > 0) {
         operations = message.operations;
         if (--starting === 0) started.resolve();
@@ -138,18 +149,24 @@ export async function startReadPool({ size, spawn }: ReadPoolOptions): Promise<R
       );
     }
     if (!reader.stopping && !closing) {
-      console.error("An Activity read worker stopped.", code);
       if (starting > 0) {
+        console.error("An Activity read worker stopped.", code);
         started.reject(
           new Error("An Activity read worker stopped before it loaded the read model.")
         );
       } else if (reader.ready) {
+        console.error("An Activity read worker stopped.", code);
         launch();
       } else {
+        const restartInMs = restartDelayMs(++loadFailures);
+        console.error("An Activity read worker stopped before it loaded the read model.", {
+          code,
+          restartInMs,
+        });
         const respawn = setTimeout(() => {
           respawns.delete(respawn);
           launch();
-        }, respawnDelayMs);
+        }, restartInMs);
         respawns.add(respawn);
       }
     }

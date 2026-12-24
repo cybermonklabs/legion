@@ -17,17 +17,22 @@ function block(ms: number): number {
   return spins;
 }
 
-export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
-  const scratch = new Database(":memory:");
-  const model = database === undefined ? undefined : openReadModel(database);
+/** Counts its own calls, so a caller can tell whether every request reaches one process. */
+export function fixtureMainRoutes(): Route[] {
   let calls = 0;
   return [
     defineRoute({
       path: "/api/fixture/main",
-      process: "main",
       schema: z.strictObject({ pid: z.int(), calls: z.int() }),
       handle: () => ({ pid: process.pid, calls: ++calls }),
     }),
+  ];
+}
+
+export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
+  const scratch = new Database(":memory:");
+  const model = database === undefined ? undefined : openReadModel(database);
+  return [
     defineRoute({
       path: "/api/fixture/slow",
       schema: z.strictObject({ pid: z.int() }),
@@ -101,13 +106,13 @@ if (import.meta.main) {
   const config: FixtureConfig = JSON.parse(raw ?? "{}");
   if (mode === "read") {
     block(config.startupMs ?? 0);
-    serveReads(fixtureRoutes(config).filter((route) => route.process !== "main"));
+    serveReads(fixtureRoutes(config));
   } else {
     const routes =
       mode === "inline"
-        ? fixtureRoutes(config)
+        ? [...fixtureMainRoutes(), ...fixtureRoutes(config)]
         : [
-            routeRunner(fixtureRoutes(config).filter((route) => route.process === "main")),
+            routeRunner(fixtureMainRoutes()),
             await startReadPool({ size: 2, spawn: fixtureReader(config) }),
           ];
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createHandler(routes) });

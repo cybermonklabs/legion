@@ -13,13 +13,16 @@ A caller's scope is a filter within that identity's data, not a grant to use a d
 All preview callers must be authorized for the team reader's visibility.
 
 The SQLite read model separates source latency from user requests.
-The service runs each surface route handler in a read worker process with its own read-only connection.
+The service runs each surface's `routes` handlers in a read worker process with its own read-only connection.
 The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
 `ACTIVITY_READ_WORKERS` reads run at the same time; other requests wait in a queue, and the wait counts against their deadline.
 At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement, and an idle loaded worker takes the next request.
-A worker handler must not write to SQLite or keep state that another request needs, because each worker has its own memory.
-A route that keeps state between requests sets `process: "main"` and runs in the main process.
-There it gets a read model, sources and store that throw on use, because any read there blocks every request; it starts a child process for its reads.
+A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
+It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
+A deadline kill rolls back the worker's open write transaction.
+A surface's `mainRoutes` handlers run in the main process and may keep state between requests, such as a job.
+They get no read model, sources or store, because a read on the main event loop delays every request.
+A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
 One writer publishes a generation only after its core and surface updates succeed.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
@@ -31,9 +34,13 @@ They carry the generation ID so a rollback writer cannot leave stale indexes act
 The reader uses the raw activity rows until the writer prepares indexes for the saved generation.
 At startup each read worker loads the saved generation's compact activity timestamps before the service listens.
 After a new generation publishes, it reads the new timestamp arrays from SQLite.
-The Timeline surface prepares issue bucket counts and state totals for exact one-day and seven-day windows at publish time.
-It prepares state totals per issue, per project and for all projects, each over distinct sessions.
-Other windows use the indexed points without changing the requested bucket boundaries, and read state totals from the hour sums.
+The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
+Other windows use the indexed points without changing the requested bucket boundaries.
+A session's work counts toward an issue, experiment, project or all projects only while the session is tied to it, and once per target.
+A tie whose only evidence is a claim lasts the claim's period; title, folder, parent and experiment evidence tie the whole session.
+At publish, Timeline stores each target's state totals per UTC hour, with each tie clipped exactly to its period and to the session's measured frontier.
+A read sums the whole hours of any window and decodes only the two partial hours from each tied session's hour changes, so no window is rounded.
+A root set or a role reads its sessions' tied periods directly.
 The scope density counts distinct sessions and does not sum issue rows.
 
 The session key is `(host, session ID)`.
@@ -59,7 +66,8 @@ A generation from an earlier artifact has no work sums, so the next refresh rebu
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-A host's interval receipt counts its member sessions with activity in the generation whose work is not counted, with refused results named apart.
+A host's interval receipt counts the receipt's own member sessions with activity in the window whose work is not counted: waiting for the classifier, refused by it, or classified but not measured.
+The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
 A session's work is counted once a certified classifier result and the intervals read for it agree on one revision.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
 Rows and totals report how many linked sessions have incomplete interval coverage.
@@ -105,7 +113,18 @@ On a narrow screen, the inspector opens as a dialog so the selected issue stays 
    The writer runs that function in the transaction that publishes the core generation.
    Do not call a source or retain the writer connection in that function.
 
-A surface does not edit a shared list to register any of its four entry points.
+5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
+   The service builds them once, in its main process, and calls `routes(deps)` only in read workers.
+   `deps` holds `dispatchOrigin` and `spawnSurface`, and no read model, sources or store.
+
+6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
+   A main route starts it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild`.
+   The service starts the child from its own entry file with `--surface <name>`, with its own read model, sources and store.
+   The child and the main process exchange structured-clone messages over the channel.
+   Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
+   The child exits when the service stops.
+
+A surface does not edit a shared list to register any of its six entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
 
 ## Requests
@@ -119,9 +138,9 @@ The server binds the scope and verifies detail membership before a live transcri
 The request signal carries cancellation and the request deadline to the reader.
 The reader limits each live store query to the whole seconds left in the request.
 When less than one second is left, it refuses to send a query.
-Derive the full participating host set in the selection transaction.
-Use `readHostCoverage` from `server/selection.ts` for transcript and interval receipts for those hosts.
-The helper reports unknown for a participating host without a source receipt.
+Pass `readHostCoverage` from `server/selection.ts` the query for the receipt's member sessions in the selection transaction.
+It returns transcript and interval receipts for every host of those sessions and counts their uncounted work.
+It reports unknown for a host without a source receipt.
 Filter a surface's own rows with `scopeFilter` from `server/selection.ts` so every surface applies one scope rule.
 Name the row's own project column when the row can name an issue that has no snapshot in the read model.
 A keyset continuation is tied to its route, scope, window selector, detail identifiers and generation.

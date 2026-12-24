@@ -238,47 +238,49 @@ export const verifiedWorkCoverage = `verified_work_coverage AS (
   WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
 )`;
 
-// A refresh step runs inside the publish transaction, before the generation is stamped.
-export const publishingWorkCoverage = `verified_work_coverage AS (
-  SELECT host, session_id, complete_through FROM session_work_coverage
-)`;
-
-// Whole hours inside the window are summed in SQLite. Only the hour at each edge is
-// decoded, so a window needs no rounding. CROSS JOIN keeps the selected sessions as the outer
+// A population row may carry the period its session is tied to the row (`from_at`, `to_at`;
+// NULL is unbounded). Overlapping periods of one session in one row merge, so a session counts
+// once per row. Whole hours inside a period are summed in SQLite; only the hour at each period
+// edge is decoded, so no bound is rounded. CROSS JOIN keeps the selected sessions as the outer
 // loop: SQLite otherwise scans work_hours_hour from the window start across every session.
-const hourRowsWith = (coverage: string) => `, ${coverage},
-  work_measured AS MATERIALIZED (
-    SELECT p.rowKey, p.host, p.session_id, min($to, c.complete_through) AS measured_to
+export const workHourRows = `, ${verifiedWorkCoverage},
+  work_spans AS (
+    SELECT p.rowKey, p.host, p.session_id, max($from, coalesce(p.from_at, $from)) AS lo,
+      min($to, c.complete_through, coalesce(p.to_at, $to)) AS hi
     FROM population p JOIN verified_work_coverage c USING (host, session_id)
-    WHERE min($to, c.complete_through) > $from
+  ), work_reach AS (
+    SELECT *, max(hi) OVER (
+      PARTITION BY rowKey, host, session_id ORDER BY lo, hi ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+    ) AS reach
+    FROM work_spans WHERE hi > lo
+  ), work_islands AS (
+    SELECT *, sum(reach IS NULL OR reach < lo) OVER (
+      PARTITION BY rowKey, host, session_id ORDER BY lo, hi ROWS UNBOUNDED PRECEDING
+    ) AS island
+    FROM work_reach
+  ), work_measured AS MATERIALIZED (
+    SELECT rowKey, host, session_id, min(lo) AS lo, max(hi) AS hi
+    FROM work_islands GROUP BY rowKey, host, session_id, island
   )
   SELECT p.rowKey, w.state, w.classifier_tag AS tag, sum(w.ms) AS ms,
     NULL AS hour, NULL AS slope, NULL AS edges, NULL AS lo, NULL AS hi
   FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
-    AND w.hour >= $workWholeFrom AND w.hour <= p.measured_to - ${workHourMs}
+    AND w.hour >= (p.lo + ${workHourMs - 1}) / ${workHourMs} * ${workHourMs}
+    AND w.hour <= p.hi - ${workHourMs}
   GROUP BY p.rowKey, w.state, w.classifier_tag
   UNION ALL
   SELECT p.rowKey, w.state, w.classifier_tag, w.ms, w.hour, w.slope, w.edges,
-    max($from, w.hour), min(p.measured_to, w.hour + ${workHourMs})
+    max(p.lo, w.hour), min(p.hi, w.hour + ${workHourMs})
   FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
-    AND w.hour > $from - ${workHourMs} AND w.hour < p.measured_to
-    AND (w.hour < $from OR w.hour > p.measured_to - ${workHourMs})
+    AND w.hour > p.lo - ${workHourMs} AND w.hour < p.hi
+    AND (w.hour < p.lo OR w.hour > p.hi - ${workHourMs})
 `;
-export const workHourRows = hourRowsWith(verifiedWorkCoverage);
 
-export function readWork(
-  db: Database,
-  base: string,
-  bindings: Bindings,
-  coverage = verifiedWorkCoverage
-): Work[] {
-  const from = bindings.from;
-  if (typeof from !== "number") throw new Error("A work read needs a numeric window start.");
+export function readWork(db: Database, base: string, bindings: Bindings): Work[] {
+  if (typeof bindings.from !== "number" || typeof bindings.to !== "number")
+    throw new Error("A work read needs a numeric window.");
   const totals = new Map<string, Work>();
-  for (const row of db.query<HourRow, Bindings>(base + hourRowsWith(coverage)).all({
-    ...bindings,
-    workWholeFrom: Math.ceil(from / workHourMs) * workHourMs,
-  })) {
+  for (const row of db.query<HourRow, Bindings>(base + workHourRows).all(bindings)) {
     let ms = row.ms;
     if (row.hour !== null) {
       const slope = row.slope ?? 0;

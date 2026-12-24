@@ -43,7 +43,7 @@ A transcript host without a held load certifies imports through its last committ
 The host interval receipt reports the earlier of its last observed load and the published classifier cut.
 The source reads held loads and imports and invalidations above the published global cuts per host.
 It does not read the store's lag view, whose global aggregation exceeds the per-query memory cap.
-The writer adds the host's member sessions with activity whose work it could not count, with refused results counted apart.
+Each receipt adds its own member sessions with activity in the window whose work is not counted, by cause.
 That host boundary is complete only without held loads, such sessions, and inputs above the cut.
 Work time uses per-session interval certification, not the host interval receipt.
 At least one committed load for the session must predate the generation observation. Block zero is valid.

@@ -3,17 +3,25 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { z } from "zod";
-import { createHandler, defineRoute, routeRunner } from "./http";
-import { mainProcessRoutes, start } from "./index";
+import { createHandler, routeRunner } from "./http";
+import { start } from "./index";
 import { openModel } from "./model";
-import { startReadPool } from "./read-pool";
-import { type FixtureConfig, fixtureReader, fixtureRoutes } from "./read-pool.fixture";
+import { restartDelayMs, startReadPool } from "./read-pool";
+import {
+  type FixtureConfig,
+  fixtureMainRoutes,
+  fixtureReader,
+  fixtureRoutes,
+} from "./read-pool.fixture";
+import { serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { createReader } from "./sources/store";
 import type { Sources } from "./sources/types";
-import { loadSurfaceModules, type SurfaceModule } from "./surface-modules";
+import {
+  loadSurfaceModules,
+  type MainRouteDependencies,
+  type SurfaceModule,
+} from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
-import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-read-pool");
 const headers = { "Tailscale-User-Login": "operator@example.com" };
@@ -118,54 +126,58 @@ test("a route that keeps state runs in the service's main process, so every requ
   }
 }, 20_000);
 
-test("a main-process route gets no read model, sources or store, and the workers keep the rest", async () => {
-  const used: string[] = [];
-  const probe = {
-    routes: ({ model, sources, store }: Parameters<SurfaceModule["routes"]>[0]) => [
-      defineRoute({
-        path: "/api/probe/model",
-        process: "main",
-        schema: z.string(),
-        handle: () => model.current()?.id ?? "none",
-      }),
-      defineRoute({
-        path: "/api/probe/store",
-        process: "main",
-        schema: z.string(),
-        handle: async () => {
-          await sources.coverage(
-            { from: 0, to: 1, observedAt: 1, previous: null },
-            new AbortController().signal
-          );
-          return "read";
-        },
-      }),
-      defineRoute({
-        path: "/api/probe/state",
-        process: "main",
-        schema: z.int(),
-        handle: () => used.push("state"),
-      }),
-      defineRoute({ path: "/api/probe/worker", schema: z.string(), handle: () => typeof store }),
-    ],
+test("main routes take no read model, sources or store in their dependency type", () => {
+  const deps: MainRouteDependencies = {
+    spawnSurface() {
+      throw new Error("Not used");
+    },
   };
-  const main = mainProcessRoutes([probe, timeline]);
-  expect(main.operations.map(({ path }) => path)).toEqual([
-    "/api/probe/model",
-    "/api/probe/store",
-    "/api/probe/state",
-  ]);
-  const handle = createHandler([main]);
-  const get = (path: string) => handle(new Request(`http://localhost${path}`, { headers }));
-  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  // @ts-expect-error A main route gets no read model.
+  expect(deps.model).toBeUndefined();
+  // @ts-expect-error A main route gets no transcript sources.
+  expect(deps.sources).toBeUndefined();
+  // @ts-expect-error A main route gets no store.
+  expect(deps.store).toBeUndefined();
+});
+
+test("the service serves main routes from its own process with only the Dispatch origin and spawnSurface", async () => {
+  const service = await startService(temp());
   try {
-    expect((await get("/api/probe/model")).status).toBe(500);
-    expect((await get("/api/probe/store")).status).toBe(500);
-    expect(errors).toHaveBeenCalledTimes(2);
+    const main = await service.get("/api/probe/main");
+    expect(await main.json()).toEqual({
+      pid: process.pid,
+      dependencies: ["dispatchOrigin", "spawnSurface"],
+    });
   } finally {
-    errors.mockRestore();
+    await service.stop();
   }
-  expect(await (await get("/api/probe/state")).json()).toBe(1);
+}, 20_000);
+
+test("a surface that reads its read model while it builds routes leaves the service starting and serving", async () => {
+  const service = await startService(temp());
+  try {
+    const eager = await service.get("/api/eager");
+    expect(eager.status).toBe(200);
+    expect(await eager.json()).toBe(1);
+  } finally {
+    await service.stop();
+  }
+}, 20_000);
+
+test("main routes that fail to build stop the start before any read worker starts", async () => {
+  const entry = await serviceEntry();
+  const failing: SurfaceModule = {
+    routes: () => [],
+    mainRoutes() {
+      throw new Error("The probe main routes failed.");
+    },
+  };
+  const settings = await serviceSettings(temp(), new URL("http://127.0.0.1:9/"));
+  await expect(
+    start(settings, { ...entry, surfaces: [...entry.surfaces, failing] })
+  ).rejects.toThrow("The probe main routes failed.");
+  const workers = Bun.spawnSync(["pgrep", "-P", String(process.pid), "-f", `${entry.path} --read`]);
+  expect(workers.stdout.toString()).toBe("");
 }, 20_000);
 
 async function recordedPool(size: number, config: FixtureConfig) {
@@ -211,6 +223,87 @@ test("a read past its deadline gets 504, its worker process is killed, and a war
     await pool.close();
   }
   expect(spawned.every(({ killed }) => killed)).toBe(true);
+}, 20_000);
+
+test("the wait before restarting a worker that stopped before it loaded doubles from 1 s to at most 30 s", () => {
+  expect([1, 2, 3, 4, 5, 6, 7, 40].map(restartDelayMs)).toEqual([
+    1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000,
+  ]);
+});
+
+test("a worker that keeps stopping before it loads starts again after a doubling delay, each stop logged, and a loaded worker resets the delay", async () => {
+  const fixture = fixtureReader({ directory: temp() });
+  // After the two warm workers, each start follows this plan.
+  const plan = ["fails", "fails", "loads", "fails", "loads"];
+  const starts: { at: number; kind: string; pid: number }[] = [];
+  const ready: number[] = [];
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const pool = await startReadPool({
+    size: 1,
+    spawn(receive) {
+      const kind = starts.length < 2 ? "warm" : (plan.shift() ?? "loads");
+      const reader =
+        kind === "fails"
+          ? Bun.spawn({
+              cmd: [process.execPath, "-e", "process.exit(3)"],
+              stdio: ["ignore", "ignore", "ignore"],
+              ipc: () => undefined,
+            })
+          : fixture((message) => {
+              if (
+                typeof message === "object" &&
+                message !== null &&
+                "type" in message &&
+                message.type === "ready"
+              )
+                ready.push(reader.pid);
+              receive(message);
+            });
+      starts.push({ at: performance.now(), kind, pid: reader.pid });
+      return reader;
+    },
+  });
+  const loaded = (index: number) => {
+    const start = starts[index];
+    return start !== undefined && ready.includes(start.pid);
+  };
+  const gap = (index: number) => (starts[index]?.at ?? Infinity) - (starts[index - 1]?.at ?? 0);
+  try {
+    process.kill(starts[0]?.pid ?? 0, "SIGKILL");
+    await until("the second failed start", () => starts.length > 3);
+    await until("the planned worker to load after two failures", () => loaded(4));
+    process.kill(starts[4]?.pid ?? 0, "SIGKILL");
+    await until("the last planned worker to load", () => loaded(6));
+    expect(starts.map(({ kind }) => kind)).toEqual([
+      "warm",
+      "warm",
+      "fails",
+      "fails",
+      "loads",
+      "fails",
+      "loads",
+    ]);
+    expect(gap(3)).toBeGreaterThanOrEqual(1_000);
+    expect(gap(3)).toBeLessThan(1_700);
+    expect(gap(4)).toBeGreaterThanOrEqual(2_000);
+    expect(gap(4)).toBeLessThan(2_700);
+    expect(gap(6)).toBeGreaterThanOrEqual(1_000);
+    expect(gap(6)).toBeLessThan(1_700);
+    expect(
+      errors.mock.calls.filter(
+        ([message]) =>
+          message === "An Activity read worker stopped before it loaded the read model."
+      )
+    ).toEqual(
+      [1_000, 2_000, 1_000].map((restartInMs) => [
+        "An Activity read worker stopped before it loaded the read model.",
+        { code: 3, restartInMs },
+      ])
+    );
+  } finally {
+    errors.mockRestore();
+    await pool.close();
+  }
 }, 20_000);
 
 test("a read waits in the queue while every worker is busy, and the wait counts against its deadline", async () => {
@@ -268,11 +361,8 @@ test("a worker receives the request body and headers and returns the response th
       new Request("http://localhost/api/fixture/fast?unknown=1", { headers }),
       new Request("http://localhost/api/openapi.json", { headers }),
     ];
-    const viaPool = createHandler([
-      routeRunner(fixtureRoutes(config).filter((route) => route.process === "main")),
-      pool,
-    ]);
-    const inProcess = createHandler(fixtureRoutes(config));
+    const viaPool = createHandler([routeRunner(fixtureMainRoutes()), pool]);
+    const inProcess = createHandler([...fixtureMainRoutes(), ...fixtureRoutes(config)]);
     const expected = requests();
     for (const [index, request] of requests().entries()) {
       const [actual, wanted] = [

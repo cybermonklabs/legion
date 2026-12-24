@@ -8,7 +8,8 @@ import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
-import { loadSurfaceModules, type SurfaceModule } from "./surface-modules";
+import { spawnSurfaceChild } from "./surface-child";
+import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import { superviseWriter } from "./writer-process";
 
@@ -28,38 +29,20 @@ const config = z.object({
   ACTIVITY_READ_WORKERS: positiveInteger.default(2),
 });
 
-// Any use throws, including a call or a property read.
-function unavailable<T>(name: string): T {
-  const refuse = () => {
-    throw new Error(
-      `A main-process route cannot use the ${name}; read it in a worker or a child process.`
-    );
-  };
-  return new Proxy(refuse, { get: refuse, apply: refuse, has: refuse }) as T;
-}
+/** The file that the service's child processes run, and the surfaces that every process serves. */
+export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
 
-/** Routes that keep state between requests run on the event loop every request shares, so they
- * get no read model or store: their reads belong in a worker or a child process. */
-export function mainProcessRoutes(surfaces: readonly SurfaceModule[], dispatchOrigin?: string) {
-  return routeRunner(
-    registerSurfaces(surfaces, unavailable("transcript store"))
-      .routes({
-        model: unavailable("read model"),
-        sources: unavailable("transcript store"),
-        dispatchOrigin,
-      })
-      .filter((route) => route.process === "main")
-  );
-}
-
-export async function start(env: NodeJS.ProcessEnv = process.env) {
+export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
   const settings = config.parse(env);
   const web = resolve(settings.ACTIVITY_WEB_DIST);
   if (!(await Bun.file(resolve(web, "index.html")).exists()))
     throw new Error("Build the Activity web app before starting the service.");
   const dbPath = resolve(settings.ACTIVITY_DB_PATH);
   await mkdir(dirname(dbPath), { recursive: true, mode: 0o700 });
-  const surfaces = await loadSurfaceModules();
+  const { path: entryPath, surfaces } = entry ?? {
+    path: import.meta.path,
+    surfaces: await loadSurfaceModules(),
+  };
   const registry = registerSurfaces(surfaces, createReader(env));
   try {
     await (await open(dbPath, "wx", 0o600)).close();
@@ -68,19 +51,33 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
   }
   registry.openWriter(dbPath).close();
 
+  const lifetime = new AbortController();
+  const children = new Set<SurfaceChild>();
+  const main = routeRunner(
+    registry.mainRoutes({
+      dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+      spawnSurface(name, receive) {
+        registry.surfaceProcess(name);
+        if (lifetime.signal.aborted) throw new Error("The Activity service is stopping.");
+        const child = spawnSurfaceChild(entryPath, env, name, receive);
+        children.add(child);
+        void child.exited.then(() => children.delete(child));
+        return child;
+      },
+    })
+  );
   // A synchronous SQLite read in a worker process cannot block the HTTP event loop.
   const reads = await startReadPool({
     size: settings.ACTIVITY_READ_WORKERS,
     spawn: (receive) =>
       Bun.spawn({
-        cmd: [process.execPath, import.meta.path, "--read"],
+        cmd: [process.execPath, entryPath, "--read"],
         env,
         serialization: "advanced",
         stdio: ["ignore", "inherit", "inherit"],
         ipc: (message) => receive(message),
       }),
   });
-  const main = mainProcessRoutes(surfaces, settings.ACTIVITY_DISPATCH_URL);
   const assets = serveAssets(web);
   const fetch = createHandler([main, reads], {
     revision: settings.ACTIVITY_REVISION,
@@ -95,14 +92,13 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
   }
 
   // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event loop.
-  const lifetime = new AbortController();
   const writer = superviseWriter(
     {
       database: dbPath,
       retryMs: settings.ACTIVITY_REFRESH_SECONDS * 1000,
       spawn: () =>
         Bun.spawn({
-          cmd: [process.execPath, import.meta.path, "--refresh"],
+          cmd: [process.execPath, entryPath, "--refresh"],
           env,
           stdio: ["ignore", "inherit", "inherit"],
           // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
@@ -115,17 +111,23 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
   async function close() {
     lifetime.abort();
     await server.stop(true);
+    await Promise.all(
+      [...children].map((child) => {
+        child.kill("SIGKILL");
+        return child.exited;
+      })
+    );
     await writer;
     await reads.close();
   }
   return { server, stop: () => (closing ??= close()) };
 }
 
-async function refresh(env: NodeJS.ProcessEnv) {
+async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
   const store = createReader(env);
   const sources = createSources(env, store);
-  const registry = registerSurfaces(await loadSurfaceModules(), store);
+  const registry = registerSurfaces(surfaces, store);
   const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
@@ -190,28 +192,57 @@ async function refresh(env: NodeJS.ProcessEnv) {
   }
 }
 
-async function read(env: NodeJS.ProcessEnv) {
+async function read(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
   const store = createReader(env);
-  const registry = registerSurfaces(await loadSurfaceModules(), store);
+  const registry = registerSurfaces(surfaces, store);
   serveReads(
-    registry
-      .routes({
-        model: openReadModel(resolve(settings.ACTIVITY_DB_PATH)),
-        sources: createSources(env, store),
-        dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
-      })
-      .filter((route) => route.process !== "main")
+    registry.routes({
+      model: openReadModel(resolve(settings.ACTIVITY_DB_PATH)),
+      sources: createSources(env, store),
+      dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+    })
   );
 }
 
-if (import.meta.main) {
-  if (process.argv[2] === "--refresh") {
-    await refresh(process.env);
-  } else if (process.argv[2] === "--read") {
-    await read(process.env);
+async function surfaceChild(
+  env: NodeJS.ProcessEnv,
+  surfaces: readonly SurfaceModule[],
+  name: string
+) {
+  const send = process.send?.bind(process);
+  if (!send) throw new Error("Start an Activity surface process from the service.");
+  const settings = config.parse(env);
+  const store = createReader(env);
+  const surface = registerSurfaces(surfaces, store).surfaceProcess(name);
+  // The channel closes when the service exits, even by SIGKILL, so this child stops too.
+  process.once("disconnect", () => process.exit(0));
+  await surface.run(
+    {
+      model: openReadModel(resolve(settings.ACTIVITY_DB_PATH)),
+      sources: createSources(env, store),
+      store,
+      dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+    },
+    { send, receive: (handler) => process.on("message", handler) }
+  );
+}
+
+/** Runs the process mode that `argv` names: the service, its writer, a read worker or a surface
+ * process. */
+export async function runService(
+  entry: ServiceEntry,
+  argv: readonly string[] = process.argv,
+  env: NodeJS.ProcessEnv = process.env
+) {
+  if (argv[2] === "--refresh") {
+    await refresh(env, entry.surfaces);
+  } else if (argv[2] === "--read") {
+    await read(env, entry.surfaces);
+  } else if (argv[2] === "--surface") {
+    await surfaceChild(env, entry.surfaces, argv[3] ?? "");
   } else {
-    const { server, stop } = await start();
+    const { server, stop } = await start(env, entry);
     const onSignal = () => {
       void stop();
     };
@@ -219,4 +250,8 @@ if (import.meta.main) {
     process.once("SIGTERM", onSignal);
     console.info(`Activity listening at ${server.url}`);
   }
+}
+
+if (import.meta.main) {
+  await runService({ path: import.meta.path, surfaces: await loadSurfaceModules() });
 }

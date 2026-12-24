@@ -742,21 +742,23 @@ export async function runSqlWorkload(read: ReadSql) {
     );
 
     const coverage = await sources.coverage({ ...sqlCut, previous: null }, signal);
-    // The source reports only host inputs; the writer adds the member sessions it could not certify.
+    // The source reports only host inputs; each receipt adds its own uncounted member sessions.
     const host = coverage.find((row) => row.source === "intervals" && row.host === h);
     assert.equal(host?.completeThrough, at + 125_000);
-    assert.match(host.detail ?? "", /^0 imports and 0 invalidations above the classifier cut\.$/);
-    const published = model.db
-      .query<{ state: string; complete_through: number | null; detail: string }, [string]>(
-        "SELECT state, complete_through, detail FROM coverage WHERE source = 'intervals' AND host = ?"
-      )
-      .get(h);
-    assert.equal(published?.state, "partial");
-    assert.equal(published.complete_through, null);
-    assert.match(
-      published.detail,
-      /^Member sessions whose work is not counted: [1-9]\d* pending, 0 refused\./
+    assert.equal(host.detail, null);
+    assert.deepEqual(
+      model.db
+        .query(
+          "SELECT state, complete_through, detail FROM coverage WHERE source = 'intervals' AND host = ?"
+        )
+        .get(h),
+      { state: "complete", complete_through: at + 125_000, detail: null }
     );
+    const receipt = timeline.receipt.coverage.find(
+      (row) => row.source === "intervals" && row.host === h
+    );
+    assert.equal(receipt?.state, "partial");
+    assert.equal(receipt.detail, "1 session waiting for the classifier.");
     for (const source of ["transcripts", "intervals"]) {
       const clean = coverage.find((row) => row.source === source && row.host === "fixture-clean");
       assert.equal(clean?.state, "partial");

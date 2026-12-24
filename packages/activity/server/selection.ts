@@ -41,20 +41,75 @@ function coverageAt(
   };
 }
 
-export function readHostCoverage(db: Database, to: number, hosts: readonly string[]): Coverage[] {
-  if (hosts.length === 0) return [];
+// The causes in `uncounted_work`. "Unmeasured" waits for no classifier result: the result is
+// certified, but the refresh read no intervals of that revision, because the result changed
+// during the read or no interval was read.
+const uncountedWork = [
+  ["waiting", "waiting for the classifier"],
+  ["refused", "refused by the classifier"],
+  ["unmeasured", "classified but not measured"],
+] as const;
+type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
+
+/**
+ * Reads transcript and interval receipts for every host of the receipt's member sessions.
+ * `members.sql` selects those sessions as `host, session_id` rows and may begin with WITH.
+ * The window binds `$from` and `$to`.
+ */
+export function readHostCoverage(
+  db: Database,
+  window: { from: number; to: number },
+  members: { sql: string; bindings: Bindings }
+): Coverage[] {
   return db
-    .query<CoverageRow, [string]>(`
-    WITH host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
-    SELECT s.source, h.value AS host, c.through,
-      coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions
-    FROM json_each(?) h CROSS JOIN host_sources s
-    LEFT JOIN coverage c ON c.source = s.source AND c.host = h.value
+    .query<CoverageRow & UncountedWork & { known: number }, Bindings>(`
+    WITH member_hosts AS MATERIALIZED (
+      SELECT DISTINCT m.host, u.session_id FROM (${members.sql}) m
+      LEFT JOIN uncounted_work u USING (host, session_id)
+    ),
+    uncounted AS (
+      SELECT m.host,
+        count(*) FILTER (WHERE u.cause = 'waiting') AS waiting,
+        count(*) FILTER (WHERE u.cause = 'refused') AS refused,
+        count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured
+      FROM member_hosts m JOIN uncounted_work u USING (host, session_id)
+      WHERE EXISTS (
+        SELECT 1 FROM activity a
+        WHERE a.host = m.host AND a.session_id = m.session_id AND a.at >= $from AND a.at < $to
+      )
+      GROUP BY m.host
+    ),
+    host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
+    SELECT s.source, h.host, c.through,
+      coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions,
+      coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
+      coalesce(u.unmeasured, 0) AS unmeasured,
+      s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known
+    FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
+    LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
     LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
-    ORDER BY s.source, h.value
+    LEFT JOIN uncounted u ON s.source = 'intervals' AND u.host = h.host
+    ORDER BY s.source, h.host
   `)
-    .all(JSON.stringify(hosts))
-    .map((row) => coverageAt(row, to));
+    .all({ ...members.bindings, from: window.from, to: window.to })
+    .map(({ waiting, refused, unmeasured, known, ...row }) => {
+      const coverage = coverageAt(row, window.to);
+      const counts: UncountedWork = { waiting, refused, unmeasured };
+      const named =
+        known === 1
+          ? uncountedWork.flatMap(([cause, label]) =>
+              counts[cause] === 0
+                ? []
+                : [`${counts[cause]} session${counts[cause] === 1 ? "" : "s"} ${label}.`]
+            )
+          : ["Sessions without counted work are not known for this generation."];
+      if (named.length === 0) return coverage;
+      return {
+        ...coverage,
+        state: coverage.state === "unknown" ? "unknown" : "partial",
+        detail: [...named, ...(coverage.detail === null ? [] : [coverage.detail])].join(" "),
+      };
+    });
 }
 
 export function iso(ms: number): string {

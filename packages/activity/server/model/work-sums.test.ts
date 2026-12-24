@@ -10,11 +10,14 @@ const H = workHourMs;
 const origin = Date.UTC(2026, 11, 23);
 const signal = () => new AbortController().signal;
 const temp = temporaryDirectories("activity-work-sums");
-const population = `WITH RECURSIVE population(rowKey, host, session_id) AS (
-  SELECT DISTINCT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]')
+const population = `WITH RECURSIVE population(rowKey, host, session_id, from_at, to_at) AS (
+  SELECT DISTINCT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
+    json_extract(value, '$[3]'), json_extract(value, '$[4]')
   FROM json_each($rows)
 )`;
-type Member = [rowKey: string, host: string, sessionId: string];
+type Member =
+  | [rowKey: string, host: string, sessionId: string]
+  | [rowKey: string, host: string, sessionId: string, from: number, to: number | null];
 type Totals = Record<string, number>;
 type Gap = { host: string; sessionId: string; from: number; to: number; state: string };
 
@@ -192,17 +195,34 @@ function bruteForce(
     ),
     ...gaps.map((g) => ({ ...g, tag: "" })),
   ];
-  const seen = new Set<string>();
-  for (const [rowKey, host, sessionId] of members) {
+  // One session's periods in one row merge, so overlapping periods count once.
+  const periods = new Map<
+    string,
+    { rowKey: string; host: string; sessionId: string; spans: number[][] }
+  >();
+  for (const [rowKey, host, sessionId, start, end] of members) {
+    if (!certified.has(`${host}\u0000${sessionId}`)) continue;
     const member = `${rowKey}\u0000${host}\u0000${sessionId}`;
-    if (seen.has(member) || !certified.has(`${host}\u0000${sessionId}`)) continue;
-    seen.add(member);
+    const entry = periods.get(member) ?? { rowKey, host, sessionId, spans: [] };
+    entry.spans.push([start ?? Number.NEGATIVE_INFINITY, end ?? Number.POSITIVE_INFINITY]);
+    periods.set(member, entry);
+  }
+  for (const { rowKey, host, sessionId, spans } of periods.values()) {
+    spans.sort((a, b) => (a[0] as number) - (b[0] as number));
+    const merged: number[][] = [];
+    for (const [a, b] of spans as [number, number][]) {
+      const last = merged.at(-1);
+      if (last && a <= (last[1] as number)) last[1] = Math.max(last[1] as number, b);
+      else merged.push([a, b]);
+    }
     for (const i of raw) {
       if (i.host !== host || i.sessionId !== sessionId) continue;
-      const ms = Math.min(i.to, measuredTo) - Math.max(i.from, refresh.from, from);
-      if (ms <= 0) continue;
-      const key = `${rowKey}|${i.state}|${i.tag}`;
-      totals[key] = (totals[key] ?? 0) + ms;
+      for (const [a, b] of merged as [number, number][]) {
+        const ms = Math.min(i.to, measuredTo, b) - Math.max(i.from, refresh.from, from, a);
+        if (ms <= 0) continue;
+        const key = `${rowKey}|${i.state}|${i.tag}`;
+        totals[key] = (totals[key] ?? 0) + ms;
+      }
     }
   }
   return totals;
@@ -243,11 +263,21 @@ function scenario(seed: number) {
         spans.push({ host, sessionId, from: lo + draw(0, 3) * draw(0, 3 * H), to: hi });
       }
     }
+  const periodStart = () => origin + draw(-3 * H, 26 * H);
   const members: Member[] = [
     ...groups.map(({ host, sessionId }): Member => ["all", host, sessionId]),
     ["host-a only", "host-a", "session-1"],
     ["host-a only", "host-a", "session-1"],
     ["host-a only", "host-a", "session-2"],
+    // Tied periods, some overlapping in one session and one open-ended, must count once.
+    ...groups.flatMap(({ host, sessionId }): Member[] => {
+      const start = periodStart();
+      const second = start + draw(-2 * H, 4 * H);
+      return [
+        ["tied", host, sessionId, start, start + draw(1, 6 * H)],
+        ["tied", host, sessionId, second, draw(0, 3) === 0 ? null : second + draw(1, 3 * H)],
+      ];
+    }),
   ];
   return { draw, groups, spans, members };
 }
@@ -555,12 +585,13 @@ test("the work read seeks each selected session's hours instead of scanning by h
   try {
     // A population drawn from memberships, as Timeline's is, made SQLite prefer the hour index.
     const base = `WITH RECURSIVE scoped AS (SELECT issue_key FROM issues WHERE project = $project),
-      population AS (SELECT m.issue_key AS rowKey, host, session_id FROM memberships m JOIN scoped USING (issue_key))`;
+      population AS (SELECT m.issue_key AS rowKey, host, session_id, started_at AS from_at,
+        ended_at AS to_at FROM memberships m JOIN scoped USING (issue_key))`;
     const reads = model.db
       .query<{ detail: string }, Record<string, number | string>>(
         `EXPLAIN QUERY PLAN ${base}${workHourRows}`
       )
-      .all({ from: origin, to: origin + H, project: "DEMO", workWholeFrom: origin })
+      .all({ from: origin, to: origin + H, project: "DEMO" })
       .map(({ detail }) => detail)
       .filter((detail) => /\bw\b/.test(detail));
     expect(reads).toHaveLength(2);

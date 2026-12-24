@@ -391,7 +391,17 @@ export function createSources(
           detail:
             through === null
               ? "No classifier coverage for this host."
-              : `${row.aboveCut} imports and ${row.invalidations} invalidations above the classifier cut.${row.heldSince === null ? "" : " A transcript load has not committed."}`,
+              : [
+                  row.aboveCut === 0
+                    ? ""
+                    : `${row.aboveCut} import${row.aboveCut === 1 ? "" : "s"} above the classifier cut.`,
+                  row.invalidations === 0
+                    ? ""
+                    : `${row.invalidations} invalidation${row.invalidations === 1 ? "" : "s"} above the classifier cut.`,
+                  row.heldSince === null ? "" : "A transcript load has not committed.",
+                ]
+                  .filter((part) => part !== "")
+                  .join(" ") || null,
         });
       }
       if (result.length === 0) {

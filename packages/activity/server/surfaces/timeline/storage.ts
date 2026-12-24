@@ -1,6 +1,6 @@
 import type { Migration, RefreshStep } from "../../model";
 import { preparedDensityMigrationSql, publishIssueDensity } from "./prepared-density";
-import { preparedWorkMigrationSql, publishPreparedWork } from "./prepared-work";
+import { publishTargetWork, targetWorkMigrationSql } from "./target-work";
 
 export const migrations: readonly Migration[] = [
   {
@@ -22,7 +22,20 @@ export const migrations: readonly Migration[] = [
         (issue_key, host, session_id, started_at, ended_at);
     `,
   },
-  { id: "timeline.003", sql: preparedWorkMigrationSql },
+  {
+    id: "timeline.003",
+    sql: `
+      CREATE TABLE timeline_work_windows (
+        from_at INTEGER PRIMARY KEY, to_at INTEGER NOT NULL, generation_id TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE timeline_prepared_work (
+        from_at INTEGER NOT NULL, target TEXT NOT NULL, row_key TEXT NOT NULL,
+        state TEXT NOT NULL, classifier_tag TEXT NOT NULL, ms INTEGER NOT NULL,
+        PRIMARY KEY (from_at, target, row_key, state, classifier_tag)
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
+  { id: "timeline.004", sql: targetWorkMigrationSql },
 ];
 
 export function refresh(): readonly RefreshStep[] {
@@ -41,7 +54,7 @@ export function refresh(): readonly RefreshStep[] {
             SELECT issue_key, coalesce(activity_rank, 0), coalesce(session_rank, 0)
             FROM issues LEFT JOIN scored USING (issue_key)`);
           publishIssueDensity(db, generation, from, to);
-          publishPreparedWork(db, generation, from, to);
+          publishTargetWork(db, generation, from, to);
           return undefined;
         };
       },

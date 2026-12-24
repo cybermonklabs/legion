@@ -128,7 +128,8 @@ export function readIndexedActivity(
         WHERE a.origin < $to AND a.last_at >= $from`
         )
         .iterate(bindings);
-  const rows = new Map<string, Map<number, number>>();
+  const buckets = Math.ceil((to - from) / bucket);
+  const rows = new Map<string, Uint32Array>();
   for (const row of selected) {
     const data = "points" in row ? row : cache?.get(row.host)?.get(row.session_id);
     if (!data || data.origin >= to || data.last_at < from) continue;
@@ -141,33 +142,35 @@ export function readIndexedActivity(
       size === 4
         ? (i: number) => origin + view.getUint32(i * 4, true)
         : (i: number) => view.getFloat64(i * 8, true);
-    let lo = 0;
-    let hi = length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (at(mid) < from) lo = mid + 1;
-      else hi = mid;
-    }
+    const firstAtLeast = (value: number, start: number) => {
+      let lo = start;
+      let hi = length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (at(mid) < value) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
     let counts = rows.get(rowKey);
-    let previous = -1;
-    for (let i = lo; i < length; i++) {
+    // A session counts once per bucket, so jump past the rest of each bucket's points.
+    for (let i = firstAtLeast(from, 0); i < length; ) {
       const point = at(i);
       if (point >= to) break;
       const index = Math.floor((point - from) / bucket);
-      if (index === previous) continue;
       if (!counts) {
-        counts = new Map();
+        counts = new Uint32Array(buckets);
         rows.set(rowKey, counts);
       }
-      counts.set(index, (counts.get(index) ?? 0) + 1);
-      previous = index;
+      counts[index] = (counts[index] ?? 0) + 1;
+      i = firstAtLeast(from + (index + 1) * bucket, i + 1);
     }
   }
   const result: ActivityBucket[] = [];
   for (const [rowKey, counts] of [...rows].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    for (const [index, count] of [...counts].sort(([a], [b]) => a - b)) {
-      result.push({ rowKey, bucket: index, count });
-    }
+    counts.forEach((count, index) => {
+      if (count > 0) result.push({ rowKey, bucket: index, count });
+    });
   }
   return result;
 }

@@ -161,6 +161,18 @@ const workSums: Migration = {
     ${rawWorkTables.map((table) => `DELETE FROM ${table};`).join("\n")}
   `,
 };
+// A rolled-back writer publishes generations without refreshing `uncounted_work`; the stamp
+// tells a reader whether those rows describe the current generation.
+const uncountedWork: Migration = {
+  id: "core.013",
+  sql: `
+    CREATE TABLE uncounted_work (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, cause TEXT NOT NULL,
+      PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT;
+    ALTER TABLE generation ADD COLUMN uncounted_work_generation_id TEXT;
+  `,
+};
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
@@ -174,6 +186,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     versionedWorkIndexes,
     terminalWorkIndexes,
     workSums,
+    uncountedWork,
     ...migrations,
   ];
   const ids = new Set<string>();

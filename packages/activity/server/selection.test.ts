@@ -4,11 +4,17 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
-import { pageSize, type Selection } from "../shared/contract";
+import { type Coverage, pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel } from "./model";
 import { experimentMembershipMigrationSql } from "./model/experiments";
 import { withPage } from "./pages";
-import { experimentScopeSql, type SelectionRead, scopeFilter, withSelection } from "./selection";
+import {
+  experimentScopeSql,
+  readHostCoverage,
+  type SelectionRead,
+  scopeFilter,
+  withSelection,
+} from "./selection";
 import { TimelineRead } from "./surfaces/timeline/read";
 
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
@@ -27,7 +33,8 @@ async function fixture(fileBacked = false) {
   const path = fileBacked ? join(await temp(), "activity.sqlite") : ":memory:";
   const writer = openModel(path);
   writer.db.exec(`
-    UPDATE generation SET id = 'first', start_at = 0, end_at = 100, observed_at = 100, published_at = 100;
+    UPDATE generation SET id = 'first', start_at = 0, end_at = 100, observed_at = 100, published_at = 100,
+      uncounted_work_generation_id = 'first';
     INSERT INTO coverage VALUES ('intervals', 'worker', 100, 'complete', 'First coverage.', 100);
     INSERT INTO classifier_coverage VALUES ('worker', 'v2, v1');
     INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Root', NULL),
@@ -60,7 +67,7 @@ for (const kind of ["selection", "page"]) {
           const generation = reader.current();
           writer.db.transaction(() => {
             writer.db.exec(`
-              UPDATE generation SET id = 'second';
+              UPDATE generation SET id = 'second', uncounted_work_generation_id = 'second';
               UPDATE coverage SET detail = 'Second coverage.';
               UPDATE classifier_coverage SET versions = 'v3';
               UPDATE issues SET title = 'After publish' WHERE issue_key = 'DEMO-2';
@@ -184,6 +191,84 @@ test("a selection callback cannot hand back a promise", async () => {
     expect(reader.db.inTransaction).toBe(false);
   } finally {
     close();
+  }
+});
+
+test("a host interval receipt counts each member session once, by cause, with activity in the window", () => {
+  const model = openModel(":memory:");
+  try {
+    model.db.exec(`
+      UPDATE generation SET id = 'g', uncounted_work_generation_id = 'g';
+      INSERT INTO coverage VALUES ('intervals', 'covered', 100, 'complete', NULL, 100),
+        ('transcripts', 'covered', 100, 'complete', NULL, 100);
+      INSERT INTO uncounted_work VALUES ('covered', 'waiting', 'waiting'),
+        ('covered', 'refused', 'refused'), ('covered', 'unmeasured', 'unmeasured'),
+        ('covered', 'quiet', 'waiting'), ('bare', 'waiting', 'waiting');
+      INSERT INTO activity VALUES ('covered', 'measured', 50, 1), ('covered', 'refused', 50, 1),
+        ('covered', 'unmeasured', 50, 1), ('covered', 'waiting', 50, 1), ('covered', 'quiet', 5, 1),
+        ('bare', 'waiting', 89, 1);
+    `);
+    const sessions = [
+      ["covered", "measured"],
+      ["covered", "refused"],
+      ["covered", "unmeasured"],
+      ["covered", "waiting"],
+      ["covered", "waiting"],
+      ["covered", "quiet"],
+      ["bare", "waiting"],
+    ];
+    const read = () =>
+      readHostCoverage(
+        model.db,
+        { from: 10, to: 90 },
+        {
+          sql: "SELECT value ->> 0 AS host, value ->> 1 AS session_id FROM json_each($sessions)",
+          bindings: { sessions: JSON.stringify(sessions) },
+        }
+      );
+    const transcripts: Coverage[] = [
+      { source: "transcripts", host: "bare", through: null, state: "unknown", detail: null },
+      {
+        source: "transcripts",
+        host: "covered",
+        through: new Date(100).toISOString(),
+        state: "complete",
+        detail: null,
+      },
+    ];
+    expect(read()).toEqual([
+      {
+        source: "intervals",
+        host: "bare",
+        through: null,
+        state: "unknown",
+        detail: "1 session waiting for the classifier.",
+      },
+      {
+        source: "intervals",
+        host: "covered",
+        through: new Date(100).toISOString(),
+        state: "partial",
+        detail:
+          "1 session waiting for the classifier. 1 session refused by the classifier. 1 session classified but not measured.",
+      },
+      ...transcripts,
+    ]);
+    model.db.run("UPDATE generation SET id = 'from-a-rolled-back-writer'");
+    const unknown = "Sessions without counted work are not known for this generation.";
+    expect(read()).toEqual([
+      { source: "intervals", host: "bare", through: null, state: "unknown", detail: unknown },
+      {
+        source: "intervals",
+        host: "covered",
+        through: new Date(100).toISOString(),
+        state: "partial",
+        detail: unknown,
+      },
+      ...transcripts,
+    ]);
+  } finally {
+    model.close();
   }
 });
 

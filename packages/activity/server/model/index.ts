@@ -187,31 +187,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     ) GROUP BY r.host, r.session_id`);
   const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
-  // A host is caught up only when every member session with activity in this generation has its
-  // work counted. Refused results never certify, so name them apart from the pending ones.
-  const certificationCoverage = db.query(`WITH counts AS (
-      SELECT m.host, count(*) FILTER (WHERE r.refused = 1) AS refused,
-        count(*) FILTER (WHERE r.refused IS NOT 1) AS pending
-      FROM (SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships) m
-      LEFT JOIN stage_interval_revisions r USING (host, session_id)
-      WHERE EXISTS (SELECT 1 FROM activity a WHERE a.host = m.host AND a.session_id = m.session_id)
-        AND NOT EXISTS (
-          SELECT 1 FROM session_work_coverage w WHERE w.host = m.host AND w.session_id = m.session_id
-        )
-      GROUP BY m.host
-    )
-    UPDATE coverage SET
-      state = CASE WHEN state = 'complete' AND coalesce(
-        (SELECT pending + refused FROM counts WHERE counts.host = coverage.host), 0) > 0
-        THEN 'partial' ELSE state END,
-      complete_through = CASE WHEN coalesce(
-        (SELECT pending + refused FROM counts WHERE counts.host = coverage.host), 0) > 0
-        THEN NULL ELSE complete_through END,
-      detail = printf('Member sessions whose work is not counted: %d pending, %d refused.',
-        coalesce((SELECT pending FROM counts WHERE counts.host = coverage.host), 0),
-        coalesce((SELECT refused FROM counts WHERE counts.host = coverage.host), 0))
-        || coalesce(' ' || detail, '')
-    WHERE source = 'intervals' AND host IS NOT NULL`);
+  // Readers count these per selection. The causes are the keys of `uncountedWork` in selection.ts.
+  const clearUncountedWork = db.query("DELETE FROM uncounted_work");
+  const uncountedWork = db.query(`INSERT INTO uncounted_work
+    SELECT m.host, m.session_id, CASE
+      WHEN r.refused = 1 THEN 'refused' WHEN r.certified = 1 THEN 'unmeasured' ELSE 'waiting' END
+    FROM (SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships) m
+    LEFT JOIN stage_interval_revisions r USING (host, session_id)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM session_work_coverage w WHERE w.host = m.host AND w.session_id = m.session_id
+    )`);
+  const stampUncountedWork = db.query("UPDATE generation SET uncounted_work_generation_id = ?");
   let refreshing = false;
   let publishMs: number | null = null;
 
@@ -254,8 +240,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     }
     publishWorkSums(db, !incremental, cut.from);
     if (!incremental) for (const table of rawWorkTables) db.run(`DELETE FROM ${table}`);
-    certificationCoverage.run();
+    clearUncountedWork.run();
+    uncountedWork.run();
     const id = crypto.randomUUID();
+    stampUncountedWork.run(id);
     const rebuildIndexes = !incremental || !previous || !reader.hasTimelineIndexes(previous.id);
     prepareTimelineIndexes(id, rebuildIndexes);
     for (const write of apply) {

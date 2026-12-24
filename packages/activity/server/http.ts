@@ -56,9 +56,6 @@ export type Route<T = unknown> = {
   summary?: string;
   experiments?: true;
   parameters?: readonly Parameter[];
-  // A route that keeps state between requests runs in the service's main process, which has one
-  // memory. There its read model and store throw on use: a read on that event loop blocks every request.
-  process?: "main";
 };
 
 export function defineRoute<T>(route: Route<T>): Route<T> {
