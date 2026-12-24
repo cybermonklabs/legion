@@ -148,9 +148,8 @@ type releaseOneArrival struct {
 // answered, and a held send whose caller goes away is never answered and never recorded: a send a
 // killed process made is one no session took.
 type releaseOneListener struct {
-	js      natsgo.JetStreamContext
-	fronts  map[string]string
-	arrived chan releaseOneArrival
+	js     natsgo.JetStreamContext
+	fronts map[string]string
 
 	mu       sync.Mutex
 	gone     map[string]bool
@@ -158,6 +157,10 @@ type releaseOneListener struct {
 	answered []releaseOneSend
 	holds    []*releaseOneHold
 	failing  []*releaseOneHold
+	// arrivals is every send that reached the stand-in, in order, and arrival is closed and
+	// replaced at each one, so a wait for one send never takes another off the record.
+	arrivals []releaseOneArrival
+	arrival  chan struct{}
 }
 
 // releaseOneHold keeps every send whose key matches unanswered until it is released.
@@ -175,7 +178,7 @@ func (h *releaseOneHold) Release() { h.once.Do(func() { close(h.release) }) }
 func startReleaseOneListener(t *testing.T, js natsgo.JetStreamContext, senders ...string) *releaseOneListener {
 	t.Helper()
 	l := &releaseOneListener{
-		js: js, fronts: map[string]string{}, arrived: make(chan releaseOneArrival, 256),
+		js: js, fronts: map[string]string{}, arrival: make(chan struct{}),
 		gone: map[string]bool{}, roles: map[string]string{},
 	}
 	for _, sender := range senders {
@@ -236,18 +239,27 @@ func (l *releaseOneListener) hold(matches func(sender, key string) bool) *releas
 	return hold
 }
 
-// awaitArrival waits for a send matches takes to reach the stand-in, held or not.
+// awaitArrival waits for a send matches takes to reach the stand-in, held or not, at any time
+// since the stand-in started.
 func (l *releaseOneListener) awaitArrival(t *testing.T, within time.Duration, what string, matches func(releaseOneArrival) bool) releaseOneArrival {
 	t.Helper()
 	deadline := time.After(within)
 	for {
+		l.mu.Lock()
+		at := slices.IndexFunc(l.arrivals, matches)
+		var arrived releaseOneArrival
+		if at >= 0 {
+			arrived = l.arrivals[at]
+		}
+		next, seen := l.arrival, len(l.arrivals)
+		l.mu.Unlock()
+		if at >= 0 {
+			return arrived
+		}
 		select {
-		case arrival := <-l.arrived:
-			if matches(arrival) {
-				return arrival
-			}
+		case <-next:
 		case <-deadline:
-			t.Fatalf("%s: no such send reached the listener within %v", what, within)
+			t.Fatalf("%s: no such send reached the listener within %v (%d sends reached it)", what, within, seen)
 		}
 	}
 }
@@ -440,11 +452,10 @@ func (l *releaseOneListener) noLiveSession(w http.ResponseWriter, session string
 // await keeps a send unanswered while a hold that takes it stands, and reports whether it is still
 // to be answered: false when its caller went away first.
 func (l *releaseOneListener) await(sender, key string, r *http.Request) bool {
-	select {
-	case l.arrived <- releaseOneArrival{sender: sender, key: key, gone: r.Context().Done()}:
-	default:
-	}
 	l.mu.Lock()
+	l.arrivals = append(l.arrivals, releaseOneArrival{sender: sender, key: key, gone: r.Context().Done()})
+	close(l.arrival)
+	l.arrival = make(chan struct{})
 	var holding []*releaseOneHold
 	for _, hold := range l.holds {
 		if hold.matches(sender, key) {
@@ -633,6 +644,31 @@ func releaseOneCall(t *testing.T, p *dispatchProcess, method, path string, body 
 		header.Set("Content-Type", "application/json")
 	}
 	return p.send(t, method, path, text, header)
+}
+
+// releaseOneCallClosing is releaseOneCall that also answers whether the server asked to close the
+// connection: net/http's client takes a Connection: close out of the answer's header and reports
+// it as response.Close (shouldClose in net/http/transfer.go).
+func releaseOneCallClosing(t *testing.T, p *dispatchProcess, method, path string, body any, header http.Header) (httpAnswer, bool) {
+	t.Helper()
+	request, err := http.NewRequest(method, p.url(path), strings.NewReader(jsonBody(t, body)))
+	if err != nil {
+		t.Fatalf("make the request %s %s: %v", method, path, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	for name, values := range header {
+		request.Header[name] = values
+	}
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer response.Body.Close()
+	read, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the answer to %s %s: %v", method, path, err)
+	}
+	return httpAnswer{status: response.StatusCode, header: response.Header, body: read}, response.Close
 }
 
 // asReleaseOnePerson is the test's person, alice, under header identity: the person scope.

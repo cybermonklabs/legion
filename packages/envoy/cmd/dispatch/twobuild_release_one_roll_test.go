@@ -168,9 +168,9 @@ func (r *releaseOneRoll) startBase(t *testing.T, more ...map[string]string) *dis
 	return r.logOnFailure(t, "the base", r.startPrevious(t, r.baseEnv(more...)))
 }
 
-// logOnFailure has the test log, once it has failed, the last WARN and ERROR lines p logged and its
-// embedding queue's lines, so a row that gave up waiting on a pass of p shows what p refused or
-// left, and answers p.
+// logOnFailure has the test log, once it has failed, the last WARN and ERROR lines p logged, its
+// embedding queue's lines and its block index's passes, so a row that gave up waiting on a pass of
+// p shows what p refused, left or skipped, and answers p.
 func (r *releaseOneRoll) logOnFailure(t *testing.T, name string, p *dispatchProcess) *dispatchProcess {
 	t.Cleanup(func() {
 		if !t.Failed() {
@@ -178,11 +178,12 @@ func (r *releaseOneRoll) logOnFailure(t *testing.T, name string, p *dispatchProc
 		}
 		var lines []string
 		for line := range strings.Lines(p.Output.String()) {
-			if strings.Contains(line, "level=ERROR") || strings.Contains(line, "level=WARN") || strings.Contains(line, "embed") {
+			if strings.Contains(line, "level=ERROR") || strings.Contains(line, "level=WARN") || strings.Contains(line, "embed") ||
+				strings.Contains(line, "block index") || strings.Contains(line, "lease=block-index") {
 				lines = append(lines, strings.TrimSpace(line))
 			}
 		}
-		t.Logf("%s's last WARN and ERROR lines (%d in all):\n%s", name, len(lines), strings.Join(lines[max(0, len(lines)-40):], "\n"))
+		t.Logf("%s's last WARN, ERROR, embedding and block index lines (%d in all):\n%s", name, len(lines), strings.Join(lines[max(0, len(lines)-40):], "\n"))
 	})
 	return p
 }
@@ -365,8 +366,8 @@ func awaitReleaseOneCopyDone(t *testing.T, database *store.Store) {
 // forgetReleaseOnePasses deletes every period a leased loop recorded as served (duty_passes): a
 // process of either build started next makes each loop's first pass at its start, where a period a
 // pass already served would have it skip that pass and wait a full interval (30 s for the block
-// index, whose lease both builds share). A running process's loop goes on by its own timer, and a
-// second pass in one period does only the work still owed.
+// index, whose lease both builds share). A row calls it only while no process of either build
+// runs, and only where its claim needs no served period to hold a pass back.
 func forgetReleaseOnePasses(t *testing.T, database *store.Store) {
 	t.Helper()
 	releaseOneExec(t, database, "forget the periods the leased loops served", `delete from duty_passes`)
@@ -431,6 +432,19 @@ func requireReleaseOneTablesUnchanged(t *testing.T, database *store.Store, befor
 	}
 }
 
+// releaseOnePostRows is every row post holds on both sides and in delivery_intents, as text, so a
+// comparison sees a write of that post and none of a serving process's own writes elsewhere.
+func releaseOnePostRows(t *testing.T, database *store.Store, post string) string {
+	t.Helper()
+	return strings.Join(releaseOneStrings(t, database, "read the rows of "+post, `
+		select 'comments ' || row_to_json(c)::text from comments c where c.id = $1::uuid
+		union all select 'comment_deliveries ' || row_to_json(d)::text from comment_deliveries d where d.comment_id = $1::uuid
+		union all select 'messages ' || row_to_json(m)::text from messages m where m.id = $1::uuid
+		union all select 'message_deliveries ' || row_to_json(d)::text from message_deliveries d where d.message_id = $1::uuid
+		union all select 'delivery_intents ' || row_to_json(i)::text from delivery_intents i where i.post_id = $1::uuid
+		order by 1`, post), "\n")
+}
+
 // releaseOneMovedPost is the comment of the message id: the copy and the mirror keep the id.
 func releaseOneMovedPost(t *testing.T, database *store.Store, id string) bool {
 	t.Helper()
@@ -455,6 +469,88 @@ const releaseOneBound = model.IntentMaxRetryAge
 // twin, each twin with no message-side row, and each compared column by its rule. It answers one
 // line for each difference, naming the pair, the key and the column.
 func releaseOneMovedDiffs(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	return releaseOneMovedDiffsAllowing(t, database, nil)
+}
+
+// releaseOneWindowMarkSQL is what a write of a window row changes: its text's hash, its embedded
+// hash and when it was embedded.
+const releaseOneWindowMarkSQL = `content_hash || ' ' || coalesce(embedded_hash, '') || ' ' || coalesce(embedded_at::text, '')`
+
+// releaseOneEmbeddedWindows is each message_block window holding a vector on database, by id, with
+// its releaseOneWindowMarkSQL, as a row reads them right before release 1's migrations.
+func releaseOneEmbeddedWindows(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	windows := map[string]string{}
+	for _, row := range releaseOneStrings(t, database, "read the embedded message_block windows", `
+		select id || ' ' || `+releaseOneWindowMarkSQL+` from embeddings where kind = 'message_block' and embedding is not null`) {
+		id, mark, _ := strings.Cut(row, " ")
+		windows[id] = mark
+	}
+	return windows
+}
+
+// releaseOneUncopiedWindow reports whether a message_block window with no comment twin is one spec
+// v37's "A moved post's index" leaves so until the vector copy reaches it: it existed and held a
+// vector right before release 1's migrations (before, from releaseOneEmbeddedWindows), no build has
+// written it since, and the copy, not ended, has not reached it. The copy lists windows by id and
+// its cursor is the last window it copied (embeddings_copy.cursor), which can stand inside a post,
+// so the window's own id is compared with the cursor. Every other window with no twin is a
+// difference.
+func releaseOneUncopiedWindow(t *testing.T, database *store.Store, before map[string]string) func(storetest.MovedPair, []string) bool {
+	return func(pair storetest.MovedPair, key []string) bool {
+		if pair.MessageTable != "embeddings" || len(key) != 1 {
+			return false
+		}
+		id := "message/" + key[0]
+		mark, held := before[id]
+		if !held {
+			return false
+		}
+		var now string
+		var unreached bool
+		releaseOneScan(t, database, "read the window "+id+" and the vector copy's progress", `
+			select coalesce((select `+releaseOneWindowMarkSQL+` from embeddings where kind = 'message_block' and id = $1), ''),
+			       not c.ended and (c.cursor is null or $1::text > c.cursor)
+			from embeddings_copy c where c.singleton`, []any{id}, &now, &unreached)
+		return now == mark && unreached
+	}
+}
+
+// releaseOneCopyOneBatch runs one batch of the vector copy (docs.CopyMovedEmbeddingsBatch) from the
+// test and commits it, requiring that the batch copied rows (its cursor moved: a batch another
+// writer held leaves it where it was) and that the copy has not ended, with an embedded
+// message_block window still past the cursor.
+func releaseOneCopyOneBatch(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var before string
+	releaseOneScan(t, database, "read the vector copy's cursor", `select coalesce(cursor, '') from embeddings_copy where singleton`, nil, &before)
+	batch, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a batch of the vector copy: %v", err)
+	}
+	defer func() { _ = batch.Rollback(context.Background()) }()
+	if done, err := docs.CopyMovedEmbeddingsBatch(ctx, batch); err != nil || done {
+		t.Fatalf("a batch of the vector copy answered done=%v err=%v, want rows copied and the copy not done", done, err)
+	}
+	if err := batch.Commit(ctx); err != nil {
+		t.Fatalf("commit a batch of the vector copy: %v", err)
+	}
+	var after string
+	var ended, left bool
+	releaseOneScan(t, database, "read the vector copy's progress after the batch", `
+		select coalesce(c.cursor, ''), c.ended,
+		       exists (select 1 from embeddings e where e.kind = 'message_block' and e.embedding is not null and e.id > c.cursor)
+		from embeddings_copy c where c.singleton`, nil, &after, &ended, &left)
+	if after == before || ended || !left {
+		t.Fatalf("the vector copy's batch left its cursor at %q (it was %q), ended=%v, a window past it=%v; want the cursor moved past at least one window and short of the last", after, before, ended, left)
+	}
+}
+
+// releaseOneMovedDiffsAllowing is releaseOneMovedDiffs, leaving out each message-side row with no
+// comment-side twin that allow takes.
+func releaseOneMovedDiffsAllowing(t *testing.T, database *store.Store, allow func(storetest.MovedPair, []string) bool) []string {
 	t.Helper()
 	var diffs []string
 	for _, pair := range storetest.MovedPairs {
@@ -518,7 +614,9 @@ func releaseOneMovedDiffs(t *testing.T, database *store.Store) []string {
 			}
 			switch {
 			case !comment:
-				diffs = append(diffs, fmt.Sprintf("%s: %s has no twin of the row keyed %v", pair.Name(), pair.CommentTable, key))
+				if allow == nil || !allow(pair, key) {
+					diffs = append(diffs, fmt.Sprintf("%s: %s has no twin of the row keyed %v", pair.Name(), pair.CommentTable, key))
+				}
 				continue
 			case !message:
 				diffs = append(diffs, fmt.Sprintf("%s: %s holds a row keyed %v that no %s row is the twin of", pair.Name(), pair.CommentTable, key, pair.MessageTable))
