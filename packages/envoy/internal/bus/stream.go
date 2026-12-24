@@ -1181,6 +1181,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		_, err := sentAgain(ctx, logger, step, func() (struct{}, error) {
 			return struct{}{}, write()
 		})
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("%s %s: %w", step, Stream, err)
+		}
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
