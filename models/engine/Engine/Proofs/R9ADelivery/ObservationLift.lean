@@ -1,4 +1,4 @@
-import Engine.Contracts
+import Engine.Proofs.R9ADelivery.ReceiptHistory
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -29,13 +29,20 @@ theorem departedDutyFromLaterObservation {rules : Rules} (r : Runner rules) (b :
     by_cases early : k < later
     · exact unread k lower early
     · exact unreadFrom k (Nat.le_of_not_gt early) upper
-  · rcases rest with immediate | deferred
+  · rcases rest with immediate | deferred | installed
     · exact Or.inl immediate
     · obtain ⟨accepted, waits, ask, res, label, empty, registered, unanswered, keyMatch, slots, debt, cleared, service⟩ := deferred
-      refine Or.inr ⟨accepted, waits, ask, res, label, empty, registered, unanswered, keyMatch, slots, ?_, cleared, service⟩
+      refine Or.inr (Or.inl ⟨accepted, waits, ask, res, label, empty, registered, unanswered, keyMatch, slots, ?_, cleared, service⟩)
       intro k lower upper
       obtain ⟨current, openAt, originalClock⟩ := debt k lower upper
       exact ⟨current, openAt, originalClock.trans clock.symm⟩
+    · obtain ⟨fence, settled, old, res, owner, target, abort, inside, before, fenced, slot, window,
+        cutover, toNative, newRun, debt, owed⟩ := installed
+      refine Or.inr (Or.inr ⟨fence, settled, old, res, owner, target, abort, inside, before, fenced, slot, window,
+        cutover, toNative, newRun, ?_, owed⟩)
+      intro k lower upper
+      obtain ⟨openAt, originalClock⟩ := debt k lower upper
+      exact ⟨openAt, originalClock.trans clock.symm⟩
 
 private theorem actualIntakeGuard {s t : RuleRunner.State} {p : Part} {duty : NativeDuties.Duty}
     {id : SessionId} (step : RuleRunner.Step Original s p (.dutyInput duty id) t) :
@@ -88,6 +95,41 @@ theorem reverseDrainHasNoWorkOrRefusalRead (r : Runner Original) (input : InputT
 
 #print axioms reverseDrainHasNoTypedReceipt
 #print axioms reverseDrainHasNoWorkOrRefusalRead
+
+/-- The exact reader guard also excludes the separate timed marker for
+a parent receipt. A reverse drain has neither permitted reader mode. -/
+theorem reverseDrainHasNoRead (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {cut : Nat} {key : EscalationKey} {duty : DutyId} {id : SessionId}
+    (phase : IssueDrainPhase (r.state cut) key.issue .a1 .a2) :
+    ¬ ReadDuty r (project r input) cut duty key id := by
+  intro read
+  rcases configuredReadRequiresExactReader r input boot configured cut duty key id read with
+    active | ⟨target, epoch, debt, draining, _⟩
+  · obtain ⟨_, _, _, _, native, _⟩ := active.1
+    cases phase.symm.trans native
+  · cases (OpaqueModeDrain.Phase.draining.inj (phase.symm.trans draining)).1
+
+#print axioms reverseDrainHasNoRead
+
+/-- An untabled duty cannot use the passive reader exception in an A2 drain. -/
+theorem nativeDrainWithoutSnapshotHasNoRead (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {cut old : Nat} {key : EscalationKey} {duty : DutyId} {id : SessionId} {target : OpaqueModeDrain.Mode}
+    (phase : IssueDrainPhase (r.state cut) key.issue .a2 target)
+    (generation : ((r.state cut).native.drain.ledger (timed (r.state cut)) key.issue).epoch = old + 1)
+    (empty : (r.state cut).native.dutyDrain.snapshots (key.issue, old, duty.native) = none) :
+    ¬ ReadDuty r (project r input) cut duty key id := by
+  intro read
+  rcases configuredReadRequiresExactReader r input boot configured cut duty key id read with
+    active | ⟨_, epoch, snapshot, _, stamped, _, stored, _⟩
+  · obtain ⟨_, _, _, _, native, _⟩ := active.1
+    cases phase.symm.trans native
+  · have same := Nat.succ.inj (stamped.symm.trans generation)
+    subst epoch
+    cases empty.symm.trans stored
+
+#print axioms nativeDrainWithoutSnapshotHasNoRead
 
 #print axioms dutyModeDispositionFromLaterObservation
 #print axioms departedDutyFromLaterObservation

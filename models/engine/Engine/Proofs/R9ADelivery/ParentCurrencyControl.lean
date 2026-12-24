@@ -317,7 +317,7 @@ private theorem parentQueuedEdge (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, id⟩ _ captured; cases kind <;> cases captured
     · rintro _ ⟨kind, id⟩ captured; cases kind <;> cases captured
 
-private def parentRecorded (merge : OpaqueMerge.State) : RuleRunner.State :=
+def parentRecorded (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := parentQueued merge
   parentBase s (.engine (.commit overdue)) {s.fleet.fleet.engine with
     owed := put s.fleet.fleet.engine.owed overdue (some parentNotice)}
@@ -478,10 +478,10 @@ private theorem bootedParentOldRows (merge : OpaqueMerge.State) :
     _ = rows (currentRoot merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 1))
     _ = _ := rfl
 
-private def completeParentOldEffect (s : RuleRunner.State) (address : NativeDrain.Addr) : RuleRunner.State :=
+def completeParentOldEffect (s : RuleRunner.State) (address : NativeDrain.Addr) : RuleRunner.State :=
   {s with native := {s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose address .completed)}}
 
-private theorem completeParentOldEffectEdge (s : RuleRunner.State) (address : NativeDrain.Addr)
+theorem completeParentOldEffectEdge (s : RuleRunner.State) (address : NativeDrain.Addr)
     (effect : OpaqueModeDrain.Effect) (gap : s.gap = none) (unattached : s.modeIssue = none)
     (draining : NativeDrain.InDrain s.native.drain s.fleet 0)
     (openRow : NativeDrain.Open s.native.drain 0 address effect)
@@ -1063,6 +1063,25 @@ private def parentReopeningPrefix (merge : OpaqueMerge.State) : FairContinuation
   sender _ := {}
   senderEvent _ := none
   valid := parentReopeningTapeStep merge
+
+/-- The shared boot prefix ends just after the parent duty is written,
+before any action can change its eligibility. -/
+def parentRecordedPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 24 where
+  state := parentReopeningState merge
+  owner := parentReopeningOwner
+  event := parentReopeningEvent
+  sender _ := {}
+  senderEvent _ := none
+  valid n early := parentReopeningTapeStep merge n (by omega)
+
+theorem parentRecordedPrefixEndsAt (merge : OpaqueMerge.State) :
+    (parentRecordedPrefix merge).state 24 = parentRecorded merge := rfl
+
+#print axioms parentRecorded
+#print axioms completeParentOldEffect
+#print axioms completeParentOldEffectEdge
+#print axioms parentRecordedPrefix
+#print axioms parentRecordedPrefixEndsAt
 
 private theorem parentA1HasNoRunningWorker (merge : OpaqueMerge.State) :
     ∀ id key, (world (concludeBootedParent merge false)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
