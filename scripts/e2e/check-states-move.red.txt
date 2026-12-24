@@ -10,8 +10,8 @@
 # names its case group's file first, then each e2e file of the live proof it needs from the head.
 # What the lines read from the run's environment: a go line whose test opens a database needs
 # LEGION_TEST_PG_DSN, and without it the test skips and the line reads NO-TEST. An e2e line needs
-# what check-states.sh needs (.github/e2e-scripts.json), and its two case groups start the tester
-# pane, whose testers are Oh My Pi processes.
+# what check-states.sh needs (scripts/e2e/docs/check-states.md), and its two case groups start the
+# tester pane, whose testers are Oh My Pi processes.
 # Guard, with no line: TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead
 # (internal/record/check_states_test.go) passes at the merge base by design. It guards that the
 # daemon keeps the newest state and the newest set of checks of each head and passes over a late
