@@ -93,7 +93,7 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 		w := &workflowRuntime{pool: pool, dispatchProject: project, engineFeed: consumer, engineEvents: reader, log: quietLogger()}
 		running, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts)) }()
+		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts), make(chan struct{})) }()
 		stop := sync.OnceFunc(func() {
 			cancel()
 			if err := <-done; err != nil {

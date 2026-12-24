@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/engineevent"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,6 +20,8 @@ import (
 )
 
 const engineFeedStream = "ENVOY_NOTIFICATIONS"
+
+const engineFeedApplyTimeout = 25 * time.Second
 
 type engineEventReader interface {
 	EngineEventsAfter(context.Context, string, int64) (engineevent.EngineEventsPage, error)
@@ -35,7 +38,27 @@ func openEngineFeed(ctx context.Context, js jetstream.JetStream, project string)
 	})
 }
 
-func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
+func (w *workflowRuntime) runEngineFeed(ctx context.Context, replayed chan<- struct{}) error {
+	for failures := 1; ctx.Err() == nil; failures++ {
+		work, cancel := context.WithTimeout(ctx, engineFeedApplyTimeout)
+		err := w.replayEngineJournal(work, 0)
+		cancel()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		w.log.Error("could not replay Dispatch engine journal on startup", "error", err)
+		if backoff.Sleep(ctx, backoff.Wait(time.Second, failures)) != nil {
+			return nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	close(replayed)
+
 	messages, err := w.engineFeed.Messages(jetstream.PullMaxMessages(1))
 	if err != nil {
 		return fmt.Errorf("start engine feed: %w", err)
@@ -51,7 +74,7 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 			}
 			return fmt.Errorf("read engine feed: %w", err)
 		}
-		work, cancel := context.WithTimeout(ctx, 25*time.Second)
+		work, cancel := context.WithTimeout(ctx, engineFeedApplyTimeout)
 		err = w.applyEngineDelivery(work, message.Data())
 		cancel()
 		var deliveryErr error
@@ -80,6 +103,10 @@ func (w *workflowRuntime) applyEngineDelivery(ctx context.Context, wire []byte) 
 	if hint.Project == w.dispatchProject {
 		target = hint.EventSeq
 	}
+	return w.replayEngineJournal(ctx, target)
+}
+
+func (w *workflowRuntime) replayEngineJournal(ctx context.Context, target int64) error {
 	if w.engineEvents == nil {
 		return errors.New("Dispatch engine replay has no reader")
 	}
@@ -168,7 +195,8 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 	case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine,
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
-		*engineevent.WorkObligationCancelledEngine:
+		*engineevent.WorkObligationCancelledEngine, *engineevent.WorkReportRecordedEngine,
+		*engineevent.WorkSessionCancelledEngine:
 	default:
 		return event, nil
 	}
@@ -196,6 +224,16 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 	case *engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine:
 		_, err := record.ApplyEngineIssueIdentity(ctx, tx, issue)
 		return err
+	case *engineevent.WorkReportRecordedEngine:
+		if event.Mode != "a2" || fact.Payload.Late {
+			return nil
+		}
+		return record.SettleUnstartedEngineRequest(ctx, tx, event.IssueKey, fact.Payload.RequestID, event.RunEpoch, event.ModeEpoch, "reported")
+	case *engineevent.WorkSessionCancelledEngine:
+		if event.Mode != "a2" {
+			return nil
+		}
+		return record.SettleUnstartedEngineRequest(ctx, tx, event.IssueKey, fact.Payload.RequestID, event.RunEpoch, event.ModeEpoch, "cancelled")
 	case *engineevent.WorkObligationOpenedEngine:
 		owed, err := time.Parse(time.RFC3339Nano, fact.Payload.OwedSince)
 		if err != nil {

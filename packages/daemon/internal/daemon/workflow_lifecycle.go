@@ -153,14 +153,20 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	if w.engineFeed != nil {
+		replayed := make(chan struct{})
 		group.Go(func() error {
-			return w.runEngineFeed(pg.Worker(running, pg.ClassFacts))
+			return w.runEngineFeed(pg.Worker(running, pg.ClassFacts), replayed)
 		})
 		group.Go(func() error {
 			w.runEngineWaits(pg.Worker(running, pg.ClassFacts))
 			return nil
 		})
 		group.Go(func() error {
+			select {
+			case <-replayed:
+			case <-running.Done():
+				return nil
+			}
 			w.runEngineRequestedStarts(pg.Worker(running, pg.ClassSupervise))
 			return nil
 		})
