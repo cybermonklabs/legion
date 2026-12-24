@@ -71,7 +71,7 @@ packages/envoy:
 )
 
 func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	m := manifest.Manifest{
 		ID: "20261207120000-envoy-redact", Kind: manifest.FileRename,
 		Sources:      []string{"packages/envoy/internal/redact", "packages/envoy/internal/clock"},

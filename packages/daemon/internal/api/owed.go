@@ -34,26 +34,9 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	) {
 		return
 	}
-	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
+	_, c, ok := s.askingClaim(w, r, req.ClaimToken, req.SessionID, req.Secret, AnswerOwed, OwedResponse{},
+		"an owed request", "the owed request")
 	if !ok {
-		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request", true)
-		if !read {
-			return
-		}
-		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
-		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(req.SessionID)
-		if (failed || ended) && provesTerminalClaim(c, req.Secret) {
-			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
-			return
-		}
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if c.Session != "" && !c.HoldsSession(req.SessionID) {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, c) {
 		return
 	}
 	architect := c.Role == claim.RoleArchitect
@@ -65,12 +48,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	var openedAt *time.Time
-	if look := c.ServingCheck(); look.Look > 0 {
-		openedAt = &look.OpenedAt
-	}
-	var held supervise.Claim
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, &held, true)
+	position, err := s.claimPosition(r.Context(), c)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -85,24 +63,73 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer := owedBy(c, position, owner)
-	if position.issue != nil && !architect {
-		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			run, found, err := s.records.RunOfClaim(ctx, tx, c.Issue, position.issue.Generation, c.Token)
-			if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
-				return err
-			}
-			cause, err := record.WaitEndCause(ctx, s.records, tx, *position.issue, run)
-			if err == nil && cause == "" {
-				answer.Wait = WaitViewOf(run)
-			}
-			return err
-		})
+	if position.issue != nil {
+		run, standing, err := s.claimRun(r.Context(), c, *position.issue)
 		if err != nil {
 			s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's wait")
 			return
 		}
+		if standing {
+			answer.Wait = WaitViewOf(*run)
+		}
 	}
 	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, answer)
+}
+
+func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string, answer AnswerID, nothing any,
+	one, the string,
+) (*supervise.Machine, supervise.Claim, bool) {
+	m, c, ok := s.authenticated(token, secret)
+	if !ok {
+		c, held, found, read := s.claimWithoutSecret(w, r, token, one, the, true)
+		if !read {
+			return nil, supervise.Claim{}, false
+		}
+		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(session))
+		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(session)
+		if (failed || ended) && provesTerminalClaim(c, secret) {
+			s.writeAnswer(w, r, answer, http.StatusOK, nothing)
+			return nil, supervise.Claim{}, false
+		}
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		return nil, supervise.Claim{}, false
+	}
+	if c.Session != "" && !c.HoldsSession(session) {
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		return nil, supervise.Claim{}, false
+	}
+	if s.refuseIfStaleClaim(w, r, c) {
+		return nil, supervise.Claim{}, false
+	}
+	return m, c, true
+}
+
+func (s *server) claimPosition(ctx context.Context, c supervise.Claim) (completionPosition, error) {
+	var openedAt *time.Time
+	if look := c.ServingCheck(); look.Look > 0 {
+		openedAt = &look.OpenedAt
+	}
+	var held supervise.Claim
+	return s.handoffPosition(ctx, c.Issue, c.Role, c.Token, openedAt, &held, true)
+}
+
+func (s *server) claimRun(ctx context.Context, c supervise.Claim, issue record.Issue) (*record.Run, bool, error) {
+	var held *record.Run
+	standing := false
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := s.records.RunOfClaim(ctx, tx, c.Issue, issue.Generation, c.Token)
+		if err != nil || !found {
+			return err
+		}
+		held = &run
+		if run.Wait == nil || run.Wait.EndedAt != nil {
+			return nil
+		}
+		cause, err := record.WaitEndCause(ctx, s.records, tx, issue, run)
+		standing = err == nil && cause == ""
+		return err
+	})
+	return held, standing, err
 }
 
 func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim.Token, error) {
@@ -119,42 +146,56 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 }
 
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
+	answer, _ := owedOf(c, position, owner)
+	return answer
+}
+
+type owedKind int
+
+const (
+	owedNone owedKind = iota
+	owedLook
+	owedRetro
+	owedPhase
+)
+
+func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (OwedResponse, owedKind) {
 	issue := position.issue
 	if issue == nil {
-		return OwedResponse{}
+		return OwedResponse{}, owedNone
 	}
 	nothing := OwedResponse{Architect: owner}
 	if look := c.ServingCheck(); look.Look > 0 {
 		if check := position.check; check != nil && check.Open() && check.LookOpen && check.Looks == look.Look &&
 			check.NamedBy(look.OpenedAt) && check.IsReportRole(c.Role) {
-			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}
+			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}, owedLook
 		}
 	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
+			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}, owedRetro
 		}
 	}
 	at := position.phase
 	role := position.stepRole(c.Role)
 	if role == claim.RoleArchitect {
-		return nothing
+		return nothing, owedNone
 	}
 	works := issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
 	if position.lingers || !works || notTheStepsWorker {
-		return nothing
+		return nothing, owedNone
 	}
 	entered := position.roleEntry(role).Entry.Entry
 	if !position.stands(role, entered) {
-		return nothing
+		return nothing, owedNone
 	}
 	serving, entry, _ := position.claimServes(c, role, entered)
 	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role),
 		record.MergedInMerging(position.pullRequest, at)) {
-		return nothing
+		return nothing, owedNone
 	}
-	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}
+	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}, owedPhase
 }

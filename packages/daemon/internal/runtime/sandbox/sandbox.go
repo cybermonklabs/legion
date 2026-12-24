@@ -165,6 +165,7 @@ type Runtime struct {
 	taken                    map[string]sandboxTaken
 	occupiedCaches           map[string]bool
 	cacheSweepAfter          string
+	cacheRequests            map[string]ghrepo.Repository
 	cacheHealth              map[string]cacheHealthRead
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
