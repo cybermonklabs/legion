@@ -259,6 +259,15 @@ bun_toolchain(
     version_file = "//:.bun-version",
 )
 
+carry_typescript = use_repo_rule("//tools/moves/internal/tsbridge:dependencies.bzl", "carry_typescript")
+
+carry_typescript(
+    name = "carry_typescript",
+    bun = "@bun//:bun",
+    lock = "//tools/moves/internal/tsbridge:bun.lock",
+    manifest = "//tools/moves/internal/tsbridge:package.json",
+)
+
 bun_install = use_repo_rule("//bazel/bun:repositories.bzl", "bun_install")
 
 bun_install(
@@ -415,6 +424,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/commitid/",
+        "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/httpoutage/",
@@ -422,6 +432,7 @@ change_base(
         "packages/envoy/internal/cipher/oauthwire/",
         "packages/envoy/internal/contracts/",
         "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/blockwire/",
         "packages/envoy/internal/dispatch/bytelru/",
         "packages/envoy/internal/dispatch/memorybudget/",
         "packages/envoy/internal/dispatch/model/",
@@ -531,7 +542,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
-    commit = "fa07281157b8051b3146d7c3017db74ee8cdcd89",
+    commit = "19b8b24d8406cd015eec9dcdcb704413f36a697a",
     include_pi_shared = True,
 )
 use_repo(

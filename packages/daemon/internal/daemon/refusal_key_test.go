@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // listenerAnswer is one answer the Envoy listener gives a publish: a status and a body, a body cut
@@ -263,7 +264,6 @@ var refusalRows = []refusalRow{
 	{name: "an architect's notice", kind: record.OutboxKindNotice, queue: queueWorkingArchitectsNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a controller's notice", kind: record.OutboxKindControllerNotice, queue: queueControllerNotice},
 	{name: "the merger's message that its pull request left the merge queue", kind: record.OutboxKindMergeQueueRemoval, queue: queueMergeQueueRemoval, heldMessage: true},
-	{name: "a merge forward's ask to the merger", kind: record.OutboxKindMergeForward, queue: queueMergeForward, heldMessage: true},
 	{name: "a role message", kind: record.OutboxKindRoleMessage, queue: queueRoleMessage, ends: []listenerAnswer{refusedUnclaimed, refusedGone, refusedCapability, refusedDenied}},
 	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a role message a wake still owes its role", kind: record.OutboxKindRoleMessage, queue: queueWokenRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
@@ -391,6 +391,21 @@ func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
 	}
 	if got := launchSession(t, runner, role); got != session {
 		t.Fatalf("UNKNOWN: %s's launch %d records session %s, want %s", token, generation, got, session)
+	}
+}
+
+func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
+	bound := testwait.Context(t)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		machine.Wait()
+	}()
+	select {
+	case <-ended:
+		return nil
+	case <-bound.Done():
+		return fmt.Errorf("gave up waiting for the machine's decisions in flight to end: %w", bound.Err())
 	}
 }
 

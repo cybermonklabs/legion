@@ -81,7 +81,7 @@ func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 				continue
 			}
 			modules[note.ID] = len(s.Modules)
-			s.Modules = append(s.Modules, Module{ID: id, DependsOn: note.DependsOn})
+			s.Modules = append(s.Modules, Module{ID: id, DependsOn: buildDependencies(note.DependsOn)})
 		}
 	}
 
@@ -207,4 +207,14 @@ func (c claim) rank() int {
 
 func claimConflict(name, first, second string) error {
 	return fmt.Errorf("%q is claimed by both %s.md and %s.md", name, first, second)
+}
+
+func buildDependencies(dependencies []notes.Dependency) []string {
+	var ids []string
+	for _, dependency := range dependencies {
+		if dependency.Kind == notes.Build {
+			ids = append(ids, dependency.ID)
+		}
+	}
+	return ids
 }

@@ -101,9 +101,9 @@ type outbox struct {
 	pauseStopViews          func(issue string) stopViews
 	readPullRequest         func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
 	followHead              func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest) (record.PullRequest, error)
-	applyMergeability       func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
+	applyMergeability       func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
 	readMergeabilityAnswer  func(context.Context, record.PullRequest, githubPullRequest, time.Time) (githubPullRequest, time.Time)
-	applyMergeabilityAnswer func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
+	applyMergeabilityAnswer func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
 	mergeStateWait          func() time.Duration
 	queueMergeStateFollow   func(follow *record.PullRequest)
 	readLinkedPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
@@ -134,7 +134,6 @@ type outbox struct {
 	refreshPause            func(context.Context) error
 	unheldWarned            sync.Map
 	controllerLaunched      bool
-	beforeUndeliveredEnd    func(record.OutboxRow)
 	marks                   runtime.GatewayClassWriter
 	runs                    func(record.OutboxLane) bool
 	mu                      sync.Mutex
@@ -388,6 +387,11 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err != nil {
+		var leftAdmitted designGateReminderLeftAdmitted
+		if errors.As(err, &leftAdmitted) {
+			r.dropDesignGateReminder(ctx, row, leftAdmitted.generation)
+			return
+		}
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
 		permanent := permanentRefusal(row, err)
@@ -1077,8 +1081,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
 		return r.conflictConfirm(ctx, row, value)
-	case record.MergeForwardMessage:
-		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:
 		return r.pullRequestLinkRead(ctx, row, value)
 	case record.PullRequestBranchRead:
@@ -2029,6 +2031,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
 			"version", payload.Version, "approved", superseded.approved)
+		return nil
+	}
+	if errors.Is(err, errDesignGateReminderObsolete) {
+		r.log.Info("outbox design-gate reminder finished without publishing: no longer owed",
+			"row", row.ID, "issue", row.Issue, "generation", payload.TreeGeneration)
 		return nil
 	}
 	if errors.Is(err, errNoticeUnroutable) {

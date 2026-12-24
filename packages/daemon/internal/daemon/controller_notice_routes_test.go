@@ -217,6 +217,8 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 		class  record.NoticeClass
 	}{
 		{"LEGION", record.ControllerNotice{Kind: record.TickNotice}, record.ClassWake},
+		{"LEGION-4", record.ControllerNotice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect,
+			Reason: "the architect took nothing: LEGION-4 holds an untaken task"}, record.ClassWake},
 		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
 			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
 		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
@@ -251,6 +253,9 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 				}
 				if payload["origin"] != "daemon" || payload["class"] != string(tc.class) || payload["kind"] != string(tc.notice.Kind) {
 					t.Fatalf("published the payload %v, want the %s notice marked by the daemon with class %s", payload, tc.notice.Kind, tc.class)
+				}
+				if tc.notice.Reason != "" && payload["reason"] != tc.notice.Reason {
+					t.Fatalf("published reason %q, want the stored reason %q", payload["reason"], tc.notice.Reason)
 				}
 				if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || !found || kept.Key != published[0].DedupeKey {
 					t.Fatalf("the read-back of row %d is found %t under %q, %v; want the published notice recorded under %s", id, found, kept.Key, err, published[0].DedupeKey)
