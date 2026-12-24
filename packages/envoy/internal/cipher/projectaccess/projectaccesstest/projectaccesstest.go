@@ -166,7 +166,7 @@ func (s *Server) SetRow(key string, row Row) {
 	row.SlackChannels = slices.Clone(row.SlackChannels)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rows[key] = row
+	s.rows[key] = row; t104Stall(s)
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
