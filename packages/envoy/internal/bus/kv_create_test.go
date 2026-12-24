@@ -72,24 +72,24 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			_, natsFirst := js.CreateKeyValue(row.config(bucket))
 			_, ours := createBucketStream(t.Context(), conn, js, row.config(bucket))
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
-
-			if natsFirst == nil && !sameErrorText(ours, natsSecond) {
-				t.Fatalf("createBucketStream over the stream nats.go created = %v, want nats.go's own second create's answer, %v", ours, natsSecond)
-			}
-			if natsFirst != nil && (!sameErrorText(ours, natsFirst) || !sameErrorText(natsSecond, natsFirst)) {
-				t.Fatalf("the creates nats.go refused answered nats.go %v and %v, createBucketStream %v, want one answer", natsFirst, natsSecond, ours)
-			}
-			// After the answer checks: a create that waited out the give-up fails there, not at the marker's flush.
 			awaitRequestMarker(t, conn, watcher)
-			switch {
-			case natsFirst == nil:
+
+			if natsFirst == nil {
+				if !sameErrorText(ours, natsSecond) {
+					t.Fatalf("createBucketStream over the stream nats.go created = %v, want nats.go's own second create's answer, %v", ours, natsSecond)
+				}
 				requireSameRequests(t, "create", creates, 3)
 				requireSameRequests(t, "update", updates, 0, 2)
-			case errors.Is(natsFirst, nats.ErrHistoryToLarge):
-				requireSameRequests(t, "create", creates, 0)
-			default:
-				requireSameRequests(t, "create", creates, 3)
+				return
 			}
+			if !sameErrorText(ours, natsFirst) || !sameErrorText(natsSecond, natsFirst) {
+				t.Fatalf("the creates nats.go refused answered nats.go %v and %v, createBucketStream %v, want one answer", natsFirst, natsSecond, ours)
+			}
+			if errors.Is(natsFirst, nats.ErrHistoryToLarge) {
+				requireSameRequests(t, "create", creates, 0)
+				return
+			}
+			requireSameRequests(t, "create", creates, 3)
 		})
 	}
 

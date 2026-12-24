@@ -145,7 +145,8 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish)
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish),
+	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
@@ -289,6 +290,11 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 	require.NotContains(t, core.SessionPermissions().Subscribe.Allow, "notifications.>")
 	require.Contains(t, core.HostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
 	require.Contains(t, core.ListenerHostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
+}
+
+func TestDispatchMayPublishDirectSendOrigins(t *testing.T) {
+	t.Parallel()
+	require.Contains(t, core.DispatchPermissions("example-host-a").Publish.Allow, "envoy.private.direct_send.origin.*.*.*")
 }
 
 func permissionSets(t *testing.T) map[string]core.Permissions {

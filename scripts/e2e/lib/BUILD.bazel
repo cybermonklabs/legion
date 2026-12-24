@@ -131,6 +131,7 @@ with_tools_test(
 filegroup(
     name = "reads_stage1_skeleton",
     srcs = [
+        "daemon-rig.sh",
         "held-port.py",
         "loopback-dsn.py",
         "loopback-dsn.sh",
@@ -225,6 +226,7 @@ exports_files(
 
 exports_files(
     [
+        "daemon-go-events.jq",
         "daemon-go-job-envoy.py",
         "daemon-go-job-run.sh",
         "daemon-go-skip-report.jq",
