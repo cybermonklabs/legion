@@ -641,17 +641,6 @@ func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingReque
 	exploreStatusOrders(t)
 }
 
-// exploreStatusOrders runs every schedule of two status requests, first's then second's, under the
-// pairs of their write outcomes that the test's part in statusOrderParts names.
-// The pairs of three askers and five outcomes in one test outrun a shard's deadline under -race
-// on CI's runner, so each asker pair is a test of its own, or, where its schedules are many, parts
-// of a few rows each, so that daemon_test's shards spread them and each part stays well inside the
-// per-case cap on a slow runner.
-// A schedule spends its time waiting on its store's and Dispatch's round trips, not on the CPU, so
-// several fixtures keep several schedules in flight; each schedule holds its fixture alone until
-// the next one's reset. A pair whose second asker is the architect explores about a third of the
-// schedules and keeps four fixtures. The other pairs keep two, so the tests that share their shard's
-// CPUs and Postgres keep their times.
 func exploreStatusOrders(t *testing.T) {
 	t.Helper()
 	started := time.Now()

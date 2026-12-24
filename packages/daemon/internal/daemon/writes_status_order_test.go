@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// statusOrderPart is the share of an asker pair's outcome matrix that one status-order test runs:
-// each first outcome in first against each second outcome in second, nil standing for all five.
-// rows is the count that share must hold, fixed here rather than taken from causalWriteOutcomes, so
-// that a shorter outcome list fails the test instead of running fewer rows.
 type statusOrderPart struct {
 	askers        [2]claim.Role
 	first, second []causalWriteOutcome
@@ -38,9 +34,6 @@ var (
 	refusedOrLost   = []causalWriteOutcome{causalRefused, causalLostCommitted, causalLostUnsent}
 )
 
-// statusOrderParts names the share each status-order test runs, by the test's name. A pair whose
-// second asker is not the architect explores about three times its schedules, so it runs as six
-// parts, the four rows where each write lands or is retried alone and the rest in two parts.
 var statusOrderParts = map[string]statusOrderPart{
 	"TestEveryOrderOfStatusRequestsFromTheArchitectTwiceKeepsTheInitiatingRequest":                                                                    {askers: [2]claim.Role{claim.RoleArchitect, claim.RoleArchitect}, first: nil, second: nil, rows: 25},
 	"TestEveryOrderOfStatusRequestsFromAPersonThenTheArchitectKeepsTheInitiatingRequest":                                                              {askers: [2]claim.Role{record.RequesterPerson, claim.RoleArchitect}, first: nil, second: nil, rows: 25},
@@ -82,13 +75,6 @@ var statusOrderParts = map[string]statusOrderPart{
 	"TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost":            {askers: [2]claim.Role{record.RequesterPerson, record.RequesterPerson}, first: landedOrRetried, second: refusedOrLost, rows: 6},
 	"TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost":                                        {askers: [2]claim.Role{record.RequesterPerson, record.RequesterPerson}, first: refusedOrLost, second: nil, rows: 15},
 }
-
-// The status-order tests other than the first live in the file that sorts last, so they join the
-// end of daemon_test's list of tests. A test's shard is its place in that list, and tests added
-// earlier in it would move every later test into another shard. Each test here therefore lands in
-// a shard of its own, one after another in declaration order: the parts with the most schedules in
-// a row are declared where their shards' slowest tests are lightest, and the lightest beside the
-// slowest.
 
 func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
 	t.Parallel()
