@@ -1284,7 +1284,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
   await createProject({ key: "CORE", name: "Core" });
   const mirror = await createIssue({ project: "CORE", title: "Mirror retries" });
   await patchIssue(mirror.key, { priority: 2 });
-  const count = 16;
+  let count = 16;
   await seedBulkReplyThreads({ count, issueKey: mirror.key, prefix: "Mirror" });
 
   const alice = await asUser(browser, "alice");
@@ -1294,6 +1294,21 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     await page.setViewportSize(phone);
     await page.goto("/");
     await expect(rows(page)).toHaveCount(count);
+    const rowHeight = await rows(page)
+      .first()
+      .evaluate((node) => node.getBoundingClientRect().height);
+    const wanted = 12 + Math.ceil(phone.height / rowHeight) + 2;
+    if (wanted > count) {
+      await seedBulkReplyThreads({
+        count: wanted - count,
+        issueKey: mirror.key,
+        olderThan: 2 * count + 2,
+        prefix: "Mirror later",
+      });
+      count = wanted;
+      await page.reload();
+      await expect(rows(page)).toHaveCount(count);
+    }
     const drawn = await drawnIds(inboxList(page));
     expect(
       await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingBottom),
