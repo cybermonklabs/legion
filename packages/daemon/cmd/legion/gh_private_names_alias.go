@@ -17,9 +17,6 @@ import (
 
 var ghAliasPlaceholder = regexp.MustCompile(`\$\d`)
 
-// expandGhPrivateNamesAlias returns a candidate for routing. The caller may use
-// changed argv only if the routed command is a protected private-name write.
-// Other aliases stay refused; no alias is executed to discover what it does.
 func expandGhPrivateNamesAlias(args []string, configDir string, help func([]string) (string, error)) ([]string, error) {
 	if len(args) == 0 || configDir == "" {
 		return args, nil
@@ -47,8 +44,6 @@ func expandGhPrivateNamesAlias(args []string, configDir string, help func([]stri
 		if err == nil && len(words) != 0 {
 			key := strings.Join(words, " ")
 			if _, exists := aliases[key]; exists {
-				// Different keys can name the same command. Do not guess which
-				// expansion gh registered.
 				value = ""
 			}
 			aliases[key] = value
@@ -77,8 +72,6 @@ func expandGhPrivateNamesAlias(args []string, configDir string, help func([]stri
 	}
 }
 
-// gh replaces positional arguments in order. Once no dollar sign remains,
-// it appends the remaining arguments without splitting them.
 func expandGhAliasValue(value string, args []string) ([]string, error) {
 	var tail []string
 	for i, arg := range args {
@@ -91,7 +84,6 @@ func expandGhAliasValue(value string, args []string) ([]string, error) {
 	if ghAliasPlaceholder.MatchString(value) {
 		return nil, errors.New("not enough arguments for the gh alias, so it sends no token; run the gh command it stands for directly")
 	}
-	// Use gh's own shlex splitter so the guard checks the same arguments gh would send.
 	expanded, err := shlex.Split(value)
 	if err != nil || len(expanded) == 0 {
 		return nil, errors.New("cannot parse the gh alias expansion, so it sends no token; run the gh command it stands for directly")

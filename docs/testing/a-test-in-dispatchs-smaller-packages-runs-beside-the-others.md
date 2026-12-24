@@ -11,7 +11,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
   `internal/dispatch/store/projectowners`,
   `internal/dispatch/textversions`;
 
-- `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
+- `internal/contracts`, `internal/integration`, `internal/pglisten`,
   `internal/textcheck`;
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
@@ -38,7 +38,9 @@ Settlement tests wait for a scheduling decision from a completed pass that match
 Filing alone precedes verify-mode publication and is not an absence witness.
 Every test of the package runs in parallel beside the others.
 
-`cmd/dispatch` follows the same rule for the tests of its untagged files, which `//packages/envoy/cmd/dispatch:dispatch_test` and its parts run, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
+Under Bazel, `cmd/dispatch` splits its default untagged tests among `dispatch_test` and `dispatch_test_shard_*`.
+Each shard owns its PostgreSQL server and runs up to eight tests at once unless the command sets `-test.parallel`.
+The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_process_bounds_test`, and `dispatch_migrate_bounds_test`.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 

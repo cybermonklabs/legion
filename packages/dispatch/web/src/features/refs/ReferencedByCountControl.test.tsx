@@ -361,7 +361,8 @@ describe("ReferencedByCountControlStates", () => {
       await waitFor(() => expect(mounted.control()).toBeInTheDocument());
       expect(getIssue).toHaveBeenCalledWith(
         ISSUE_KEY,
-        expect.objectContaining({ referencedByCount: expectedForm })
+        expect.objectContaining({ referenced_by_count: expectedForm }),
+        expect.anything()
       );
       expectControlState(surface, mounted, 7);
     } finally {
@@ -400,7 +401,7 @@ describe("ReferencedByCountControlStates", () => {
   test.each(SURFACES)("today's miss (live N) (%s)", async (surface) => {
     // On an unfilled issue: today's stored_or_live falls back to live N; new page's stored answers null.
     const getIssue = spyOn(api, "getIssue").mockImplementation(async (_key, options) =>
-      issueWithCount(options?.referencedByCount === "stored_or_live" ? 12 : null)
+      issueWithCount(options?.referenced_by_count === "stored_or_live" ? 12 : null)
     );
     const mounted = mountSurface(surface);
     try {
@@ -1191,14 +1192,14 @@ describe("ReferencedByCountControlStates", () => {
         const otherRead = Promise.withResolvers<IssueDetails>();
         const asked = new Set<string | undefined>();
         const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
-          const form = options?.referencedByCount;
+          const form = options?.referenced_by_count;
           if (asked.has(form)) return Promise.resolve(issueWithCount(5));
           asked.add(form);
           return form === pageForm ? pageRead.promise : otherRead.promise;
         });
         // The reads of the page's form and of the other form, in that order.
         const reads = () => {
-          const forms = getIssue.mock.calls.map(([, options]) => options?.referencedByCount);
+          const forms = getIssue.mock.calls.map(([, options]) => options?.referenced_by_count);
           return [pageForm, otherForm].map((form) => forms.filter((f) => f === form).length);
         };
         const mounted = mountSurface(surface);

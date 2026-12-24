@@ -967,8 +967,8 @@ func TestTheRouteDeclaresEachCountForm(t *testing.T) {
 	if enum, declares := keys["referenced_by_count"]; !declares || enum != "none,stored,stored_or_live" {
 		t.Errorf("issueReadQuery declares referenced_by_count %v with the values %q, want none, stored and stored_or_live", declares, enum)
 	}
-	if _, declares := keys["as_of"]; !declares || len(keys) != 2 {
-		t.Errorf("issueReadQuery declares %v, want referenced_by_count and as_of", keys)
+	if _, declares := keys["as_of"]; !declares || len(keys) != 4 {
+		t.Errorf("issueReadQuery declares %v, want referenced_by_count, as_of, artifacts and versions", keys)
 	}
 
 	tree, _ := readOpenAPITreeOf(t, apiV1)

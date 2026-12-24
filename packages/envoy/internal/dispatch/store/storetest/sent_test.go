@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// encoded is the wire bytes of messages, in order.
 func encoded[M interface{ Encode([]byte) ([]byte, error) }](t *testing.T, messages ...M) []byte {
 	t.Helper()
 	var bytes []byte
@@ -28,8 +27,6 @@ func encoded[M interface{ Encode([]byte) ([]byte, error) }](t *testing.T, messag
 	return bytes
 }
 
-// fed is a sendingConn on no network connection that has read written as the connection's writes
-// and then answered as the server's answers, each in pieces of width bytes.
 func fed(written, answered []byte, width int) (*SentStatements, *sendingConn) {
 	sent := &SentStatements{}
 	conn := newSendingConn(nil, sent)
@@ -42,7 +39,6 @@ func fed(written, answered []byte, width int) (*SentStatements, *sendingConn) {
 	return sent, conn
 }
 
-// startup is a startup packet of protocol 3.0 with no parameters.
 func startup() []byte {
 	packet := make([]byte, startupHeaderBytes)
 	binary.BigEndian.PutUint32(packet, startupHeaderBytes)
@@ -50,15 +46,6 @@ func startup() []byte {
 	return packet
 }
 
-// The recorder reads a statement whatever the reads and writes cut its bytes into: here a startup,
-// a statement prepared by name, a portal bound to it and a second bound and never run, an Execute
-// of the first, a Sync and a ping, and the server's answers to each, a few bytes at a time at every
-// width. It records the Execute, with the values its portal was bound with, the parameter types its
-// statement's Parse named and the bytes of the row the server answered it with, once the server
-// says it ran it, and the ping, which answers no row and names no type - not the Bind that nothing
-// ran. An answer nothing waits for, and a run of a portal the server never acknowledged binding,
-// are each something it cannot read, which it reports rather than passing over; an Execute the
-// server refuses is recorded as failed.
 func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 	const query = "select $1::bigint, $2::text"
 	written := append(startup(), encoded[pgproto3.FrontendMessage](t,
@@ -125,8 +112,6 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 	}
 }
 
-// drain reads the server's messages up to its next ReadyForQuery, failing on an error unless
-// refused, and answers whether it refused one.
 func drain(t *testing.T, frontend *pgproto3.Frontend, refused bool) bool {
 	t.Helper()
 	failed := false
@@ -147,8 +132,6 @@ func drain(t *testing.T, frontend *pgproto3.Frontend, refused bool) bool {
 	}
 }
 
-// counted is how many statements recorded since the before'th one the server ran with the SQL
-// query, and how many it refused.
 func counted(sent *SentStatements, before int, query string) (ran, refused int) {
 	for _, statement := range sent.Statements()[before:] {
 		switch {
@@ -161,13 +144,6 @@ func counted(sent *SentStatements, before int, query string) (ran, refused int) 
 	return ran, refused
 }
 
-// The recorder counts what the server runs, which a sequence it advances counts too: each
-// statement is recorded when the server says it ran it, so a portal bound in one round trip of a
-// transaction and run in a later one is recorded in the later, and a Bind nothing runs is not
-// recorded at all. A portal ends with its transaction: once the server says none is open, an
-// Execute of it is one the server refuses, which the recorder records as failed. Every way pgx
-// sends a statement shows - each of its four modes of running a query, a statement prepared and
-// run by name, a batch - and so does the pool's ping, with nothing the recorder could not read.
 func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 	ctx := context.Background()
 	database := Open(t)
@@ -289,12 +265,6 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 	}
 }
 
-// Each statement carries the bytes of the rows the server answered it with: here two rows of one
-// text column of 1,000 bytes read through pgx's extended protocol, whose statement carries two of
-// that row's DataRow messages; a simple query of two statements, whose first answers one such row
-// and whose second answers none, each counted apart; and a write that answers no row. One such row
-// is 1,011 bytes on the wire: its type byte, its length, its column count, the column's length and
-// its 1,000 bytes.
 func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) {
 	ctx := context.Background()
 	database := Open(t)
@@ -349,11 +319,6 @@ func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) 
 	}
 }
 
-// What the server refuses or skips is not a statement it ran: a Bind it refuses binds nothing, and
-// the Execute after it is skipped with every message up to the Sync; an Execute in a transaction
-// that already failed is refused; an Execute after a Parse the server refuses is skipped. In each
-// the recorder counts as run only what the server ran, keeps the values the portal held before the
-// refused Bind, and records each refused Execute as failed, with nothing it could not read.
 func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 	ctx := context.Background()
 	database := Open(t)

@@ -2,7 +2,7 @@ kind: Added
 body: |-
   Dispatch keeps each issue's count of what references it in the background, so the two issue
   pages read it rather than count it. Each statement that writes a relation the count reads leaves
-  a mark in its own transaction (statement triggers of migrations `20261222200001` to `20261222200014`),
+  a mark in its own transaction (statement triggers of migrations `20261223220001` to `20261223220014`),
   and a worker in each process counts each marked issue again with the same statement, in one
   snapshot, stores the count and acknowledges the marks it read in one transaction, then, when
   the count changed, tells the open pages through the live socket's new `backlink_count` view; a

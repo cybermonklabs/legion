@@ -36,10 +36,8 @@ import {
 } from "../refs/routes";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { citationLabel } from "./citation-label";
-import { type RunningDefine, runningDefine } from "./define-write";
+import { type RunningDefine, runningDefine, useRunningDefineDraft } from "./define-write";
 
-/** The page's measure of each Define a popover shows (`useModelAidMark`): one press for each
- *  Define, which a popover opened again on words still being defined shows, and does not press. */
 const definePresses = new WeakMap<RunningDefine, ModelAidPress>();
 
 function pressOf(running: RunningDefine): ModelAidPress {
@@ -51,17 +49,6 @@ function pressOf(running: RunningDefine): ModelAidPress {
   return press;
 }
 
-/**
- * Each colour the popover draws inside `NoTooltips`, the new issue page's, by the role its colour
- * has on today's pages: the popover is the page's paper inside its hairline rule, with a hairline
- * over the agent's answer; the meaning, the agent's answer and the line that says the words are
- * being defined are the muted grey, what qualifies them - the agent's name, why Dispatch could not
- * define the words, the dots while the agent is asked - the quiet grey, a link the ink with its
- * underline, and the lines drawn while the words are defined the hairline grey. The agent's dot, a
- * mark that draws no words, is the running mark `AgentName` draws there (`pageSegmentDoneBg`). A
- * link's words, a reason and an answer are values there, which break anywhere inside the
- * popover's width.
- */
 const ON_PAGE = {
   agentRule: pageHairBorder,
   frame: `${pageHairBorder} ${pagePaperBg}`,
@@ -71,20 +58,12 @@ const ON_PAGE = {
   skeleton: pageHairBg,
 } as const;
 
-/** How often the popover reads the definition again while the agent's answer is on its way, and
- *  for how long at most: the side question waits 60 seconds for its answer (`agent.until`). */
 const AGENT_POLL_MS = 1_000;
 const AGENT_WAIT_MS = 60_000;
 const WIDTH = 340;
 const GAP = 6;
-/** A selection that starts this close to its column's left edge opens the popover on that edge,
- *  so no sliver of the text it covers shows to its left. */
 const SNAP = 120;
 
-/** Where a selection stands: its words, a copy of its range, which stays on those words when the
- *  reader selects others, its box, and the box of the text column it is in (the root's content
- *  box, inside its padding and border), the boxes in viewport coordinates. What a fold hides in
- *  the range is measured at its fold (`rangeBoxOutsideFolds`). */
 export interface SelectedWords {
   words: string;
   range: Range;
@@ -92,8 +71,6 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-/** Words selected under `root`, with where they stand on screen, or null when the selection is
- *  empty or reaches outside `root`. */
 export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
   const selection = window.getSelection();
   if (root === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed)
@@ -115,18 +92,12 @@ export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null 
   };
 }
 
-/** Where the words of `range` stand now, or null once the reader can see none of them: their
- *  box, measured outside folds as the press measured it, is empty (no width and no height, as a
- *  range whose words left the page or collapsed gives), or out of the reader's sight
- *  (`boxInSight`). */
 function shownBox(range: Range): DOMRect | null {
   const box = rangeBoxOutsideFolds(range);
   if (box.width === 0 && box.height === 0) return null;
   return boxInSight(box, range.commonAncestorContainer);
 }
 
-/** Whether the asking session's answer may still come: its side question waits, and its time
- *  (`until`, else 60 seconds from the press) has not passed by more than one more read. */
 function agentAnswerDue(definition: Definition | undefined, pressedAt: number): boolean {
   if (definition?.agent.state !== "waiting") return false;
   const until = definition.agent.until;
@@ -134,17 +105,10 @@ function agentAnswerDue(definition: Definition | undefined, pressedAt: number): 
   return Date.now() <= deadline + AGENT_POLL_MS;
 }
 
-/** What the Define a press shows came to: Dispatch's definition, or why there is none. */
 type Answered =
   | { readonly press: DOMRect; readonly definition: Definition; readonly failure?: undefined }
   | { readonly press: DOMRect; readonly definition?: undefined; readonly failure: string };
 
-/** The text of a document a citation names, with its blocks: an issue's spec by the issue's
- *  document, or another document of the issue by its slug. Undefined for any other place. The
- *  spec of the issue whose page encloses the popover (`page`) is found through that page's own
- *  entry (`issuePageQuery`), so the page's cached answer serves it and the page's issue is never
- *  read with no count form there; any other issue's spec, and every spec outside an issue page,
- *  is found by a read of its issue with no count form, as every other surface reads an issue. */
 async function citedText(
   route: DispatchReferenceRoute,
   queryClient: QueryClient,
@@ -163,9 +127,6 @@ async function citedText(
   return undefined;
 }
 
-/** How Define's citation reads: the document, then the block it cites by what
- *  the block carries (`citationLabel`), "PANE-5 spec · R3"; the document alone where the
- *  citation names no block, and the reference's own short form until the document is read. */
 function useCitationName(route: PagedReferenceRoute): string {
   const queryClient = useQueryClient();
   const page = useContext(IssuePageReadContext);
@@ -181,10 +142,6 @@ function useCitationName(route: PagedReferenceRoute): string {
   return `${document} · ${citationLabel(text.markdown, text.blocks ?? [], blockId)}`;
 }
 
-/** A link of the record to the place that defines the words: a `dispatch://` reference opens
- *  that place in the app, named as `useCitationName` names it; a web address opens in a tab of
- *  its own, and anything else is no link, a person's reference among them, since no page shows
- *  a person. */
 function DefinitionLink({ href, onFollow }: { href: string; onFollow: () => void }): ReactNode {
   const route = parseNodeReference(href);
   return route === undefined || route.kind === "person" ? (
@@ -231,23 +188,6 @@ function WebDefinitionLink({ href }: { href: string }): ReactNode {
   );
 }
 
-/**
- * Define's answer, beside the selected words: what they mean where they stand, read from
- * Dispatch's record (`POST /api/v1/definitions`), with a link to the place in the documents that
- * defines them, and below it, for words in an ask, the asking agent's own answer under its name
- * once it comes (`GET /api/v1/definitions/{id}`, read again while it may). The agent's name is the
- * one label: it tells the agent's words from the record's.
- *
- * Each press of Define is one Define (a new `rect`, the selection's box as it was pressed), which
- * Dispatch records as the reader's question about those words, but for a press of the same words
- * in the same place while a Define of them is still out: the popover shows that Define, and sends
- * nothing of its own (`runningDefine`). A Define is a write of the page's store that no list of
- * pending changes names, and it ends within `DEFINE_BOUND_MS` of its press, with the definition
- * or with why there is none; closing the popover does not end it. Until then the popover says the
- * words are being defined. The popover takes no focus, so the selection stays drawn under it,
- * and it closes on Escape and on a press anywhere outside it. While the page scrolls it follows
- * the words, and it closes once they are scrolled out of view (`shownBox`).
- */
 export function DefinePopover({
   column,
   onClose,
@@ -257,17 +197,11 @@ export function DefinePopover({
   retryKey,
   words,
 }: {
-  /** The text column the words are in: the popover keeps inside it where it can. */
   column: SelectedWords["column"];
   onClose: () => void;
   place: DefinitionPlace;
-  /** The selection's range when Define was pressed: where the words stand as the page scrolls. */
   range: Range;
-  /** The selection's box when Define was pressed, in viewport coordinates: the press itself, and
-   *  the box the popover is first placed beside. */
   rect: DOMRect;
-  /** The key that opens Define where this popover was opened (`d`, or the editor's own key in an
-   *  editable document), which a failed definition names to try again. */
   retryKey: string;
   words: string;
 }): ReactNode {
@@ -275,19 +209,16 @@ export function DefinePopover({
   const client = useQueryClient();
   const latest = useRef({ place, words });
   latest.current = { place, words };
-  // When the Define shown was pressed, and what it came to: nothing while it is out.
   const [pressedAt, setPressedAt] = useState(() => Date.now());
   const [answered, setAnswered] = useState<Answered | undefined>(undefined);
-  // The page's measure of the Define shown, set as the press finds or makes it.
   const [press, setPress] = useState<ModelAidPress | undefined>(undefined);
-  // One Define for each press: the press is what draws a new box. A press of words a Define of
-  // which is still out shows that one, and so does a render of the same press - React's second
-  // run of an effect in development among them - and the popover opened again on them.
+  const [pending, setPending] = useState<{ run: RunningDefine; press: DOMRect }>();
   useEffect(() => {
     const { place: where, words: defined } = latest.current;
     const running = runningDefine(client, where, defined);
     let shown = true;
     setPressedAt(running.pressedAt);
+    setPending({ run: running, press: rect });
     setPress(pressOf(running));
     running.definition.then(
       (definition) => {
@@ -306,6 +237,8 @@ export function DefinePopover({
     };
   }, [client, rect]);
   const answer = answered?.press === rect ? answered : undefined;
+  const draft = useRunningDefineDraft(pending?.press === rect ? pending.run : undefined);
+  const shownDraft = draft?.filter(({ meaning }) => meaning.trim() !== "");
   const first = answer?.definition;
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
@@ -322,16 +255,12 @@ export function DefinePopover({
     agent?.session !== undefined &&
     (agent.state === "answered" || agentAnswerDue(definition, pressedAt));
 
-  // Where the words stood at the last scroll that left them in view, with the press they were
-  // scrolled after: the popover stands beside them there, and a new press places it from its
-  // own box again.
   const [scrolled, setScrolled] = useState<{ box: DOMRect; press: DOMRect } | null>(null);
   const at = scrolled?.press === rect ? scrolled.box : rect;
   const [position, setPosition] = useState({ left: rect.left, top: rect.bottom + GAP });
   useLayoutEffect(() => {
     const height = panelRef.current?.offsetHeight ?? 0;
     const width = Math.min(WIDTH, window.innerWidth - 32);
-    // Inside the words' own column where it is wide enough, else inside the page's 16 px gutter.
     const low = Math.max(16, column.left);
     const high = Math.min(window.innerWidth - 16, column.right) - width;
     const left =
@@ -370,9 +299,6 @@ export function DefinePopover({
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, []);
-  // A scroll outside the popover moves the words, the reader's scroll or one the page makes by
-  // itself, as when an image above them loads or fails to: the popover follows them while the
-  // reader can still see them.
   useEffect(() => {
     const onScroll = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
@@ -397,7 +323,9 @@ export function DefinePopover({
     press,
     definition === undefined
       ? failure === undefined
-        ? "running"
+        ? shownDraft?.length
+          ? "draft"
+          : "running"
         : "failure"
       : meaning === undefined
         ? "failure"
@@ -422,6 +350,14 @@ export function DefinePopover({
           <p className={prose}>
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
+        ) : shownDraft?.length ? (
+          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+            {shownDraft.map(({ meaning: text, words: selection }, index) => (
+              <p className={prose} data-definition-meaning="" key={`${index}:${selection}`}>
+                {text}
+              </p>
+            ))}
+          </div>
         ) : (
           <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
             <p className={prose}>{defining}</p>
@@ -434,11 +370,12 @@ export function DefinePopover({
           </div>
         )
       ) : meaning === undefined ? (
-        // The record's half gave no meaning (`failure` says why); the agent's may still come.
         <p className={prose}>Dispatch could not define these words.</p>
       ) : (
         <>
-          <p className={prose}>{meaning.meaning}</p>
+          <p className={prose} data-definition-meaning="">
+            {meaning.meaning}
+          </p>
           {(meaning.links ?? []).map((href) => (
             <DefinitionLink href={href} key={href} onFollow={onClose} />
           ))}
@@ -456,9 +393,7 @@ export function DefinePopover({
           className={`mt-2.5 border-t pt-2.5 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
           data-define-agent={agent.state}
         >
-          {/* The agent's name is the one label: it tells its words from the record's. Inside
-              `NoTooltips` it is the page's name of the session - An agent for one nothing names -
-              and a value, which breaks anywhere beside its dot. */}
+          {}
           <p
             className={`flex items-center gap-1.5 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
           >
@@ -475,8 +410,6 @@ export function DefinePopover({
             )}
           </p>
           {agent.state === "answered" ? (
-            // The session's answer in its own words, as the characters it gave: the reading
-            // list's `define-agent-answer`.
             <p className={`mt-1 ${prose}`}>{agent.answer}</p>
           ) : (
             <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">

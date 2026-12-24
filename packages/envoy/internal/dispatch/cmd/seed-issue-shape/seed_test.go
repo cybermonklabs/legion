@@ -1,74 +1,3 @@
-// Package seedissueshape fills a migrated Dispatch database with issues of given shapes: each
-// issue with its documents, files and pictures and every version of them, its subtree, the issues
-// it blocks, its own comments, its asks in each state, its claim and its route, and the links that
-// point at it from other issues' documents, comments, messages and asks, each kind in the count a
-// shape gives; and the documents of projects and the files of sessions, each with its owner. A
-// shape holds the counts of one real issue or document, read on a production database (the
-// census of dispatch://INFRA-7290, which loadgen issue-reads-shapes turns into a shape file), so a
-// measurement of the issue reads on a development database reads issues of those shapes.
-//
-// A shape file is a JSON list of shapes (Shape), or one shape, the form of the seed before,
-// which seeds SHAPE-1 of project SHAPE with its sources under SHAPE-2, or one copy of it in each
-// project ISSUE_SHAPE_PROJECTS names (SHAPEA-1 with its sources under SHAPEA-2, and so on). It
-// writes the rows as SQL, a transaction for each shape, as the count's own tests do, and prints
-// what it wrote as JSON.
-// The seed is a test, TestSeedIssueShape, so the censuses of the writers of the store and of its
-// projections, which read the module's non-test files alone, hold none of its statements to the
-// server's writers.
-//
-// A shape may give facts beside its counts (Shape.Facts, Artifact.Facts and a read's own,
-// dispatch://INFRA-7290/artifact/facts-contract-md §4): what production's reads answer of the
-// issue and its artifacts beyond the counts, each actor as production stored it. The seed writes
-// each (§5, facts_test.go): the issue's row and the issues above it, its links, gates, pull
-// request, advances and components, its children's and its asks' tuples, the route roster its
-// claim and route are judged by, and its artifacts' creators, versions, reviews and approval
-// requests. A shape with no facts is seeded as it was before them.
-// The seed makes the live priority union match facts.advances.answered when given, and supplies
-// an answered approval ask for a review that names one only when its owner issue has no keyed shape.
-//
-// The SQL seed writes each version of a document a shape marks as a text target but its newest:
-// the run writes that newest through the stack's API (loadgen issue-reads-writes), which stores the
-// document's live state as an upload stores it, since the SQL seed writes no live state and a
-// text read of a document with none answers empty text. It writes the block index of every other
-// document at its newest Markdown version (indexDocuments), as the server's block-index duty
-// would, so a server started over the database owes an index only for the text targets' documents,
-// whose upload indexes them.
-//
-// Every item the seed writes to cite an issue - a comment, an issue message, an ask - names it in
-// its own text, in the reference form every deployment's parser reads, once for each block that
-// must cite it (citingItems). A re-index of that text with the server's grammar, which a server's
-// start drains (refs.ReindexOwed), then writes back the links the seed wrote beside it, so a
-// server started over a seeded database leaves the shapes as it found them
-// (TestTheSeededShapeSurvivesReindex).
-//
-// To seed a database, name it and the shape file:
-//
-//	cd packages/envoy && ISSUE_SHAPE_DATABASE_URL=<url> ISSUE_SHAPE_FILE=<shapes.json> go test ./internal/dispatch/cmd/seed-issue-shape -run TestSeedIssueShape -count=1 -v
-//
-// The test migrates that database, seeds it and prints the report. go test runs a test in its
-// package's directory, so a relative ISSUE_SHAPE_FILE is read from the module's root,
-// packages/envoy, the nearest directory above the package that holds go.mod, where the command
-// above starts; an absolute one is read as it is. More variables shape the run:
-// ISSUE_SHAPE_PROJECTS names the projects a one-object file's shape is copied into, one copy in
-// each (SHAPEA,SHAPEB,...), where the default is the one project SHAPE;
-// ISSUE_SHAPE_MIGRATE_THROUGH names one migration to migrate the database through alone
-// (store.Store.MigrateThrough), so a corpus can be seeded at the schema an earlier release left,
-// which a later build migrates its own copy of at its start; ISSUE_SHAPE_FILE_STORE names
-// the file store a served file version's bytes go to, as Dispatch's DISPATCH_FILE_STORE_BUCKET
-// names its own (files.Open: gs://<bucket>, or an S3 bucket's name, which the AWS SDK's own
-// variables address, AWS_ENDPOINT_URL_S3 and AWS_REGION among them), and a file whose shapes serve
-// a version from the file store is refused without one; and ISSUE_SHAPE_LINKS_READ names a read of
-// production's links (census-r7-jsonl@v2's lines links_by_rank and links_spread, its issue keys
-// those of the shapes), which makes the seed write the copy of R7: the shapes with the filler of
-// links appended (copyOfR7), and ISSUE_SHAPE_FILLER_OUT the file it writes each filler issue's
-// links and arms to (fillerRecord), which loadgen issue-reads-copy-gate reads.
-//
-// With neither the database nor the file set, the test checks the seed instead: it seeds shapes
-// of its own into a database of its own on the server DISPATCH_TEST_DATABASE_URL names
-// (storetest.Open) and holds each count it reads back to what the shapes imply, through the
-// tables and through Dispatch's own routes, and each rule of refusal to a shape that breaks it.
-// Where DISPATCH_TEST_DATABASE_URL is unset too, the database's half is skipped with its reason, as
-// storetest.Open skips every Postgres test of Dispatch.
 package seedissueshape
 
 import (
@@ -96,11 +25,6 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// databaseURLEnv and shapeFileEnv name the database a person seeds and the shape file it is
-// seeded with; projectsEnv the projects a one-object file's shape is copied into,
-// migrateThroughEnv the one migration it migrates the database through, fileStoreEnv the file
-// store a served file version's bytes go to, linksReadEnv the read of production's links the copy
-// of R7 is made to, and fillerOutEnv the file of the filler it writes.
 const (
 	databaseURLEnv    = "ISSUE_SHAPE_DATABASE_URL"
 	shapeFileEnv      = "ISSUE_SHAPE_FILE"
@@ -113,11 +37,6 @@ const (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// TestSeedIssueShape seeds the database ISSUE_SHAPE_DATABASE_URL names with the shapes
-// ISSUE_SHAPE_FILE holds where both are set (seedNamedDatabase), and checks the seed where
-// neither is (checkTheRefusals, checkTheCounts, checkTheCopyOfR7). One of them set alone is
-// refused: a person who meant to seed a database and named half of what it takes would otherwise
-// read the check's pass on a database of the test's own as their seed's.
 func TestSeedIssueShape(t *testing.T) {
 	databaseURL, shapeFile := os.Getenv(databaseURLEnv), os.Getenv(shapeFileEnv)
 	named, shaped := strings.TrimSpace(databaseURL) != "", strings.TrimSpace(shapeFile) != ""
@@ -136,10 +55,6 @@ func TestSeedIssueShape(t *testing.T) {
 	}
 }
 
-// migrateThroughVersion is the migration ISSUE_SHAPE_MIGRATE_THROUGH names and whether it names
-// one: the seed then migrates the database through that version alone, leaving the schema the
-// release whose newest migration it is leaves, rather than through every migration this tree
-// holds.
 func migrateThroughVersion(value string) (int, bool, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -153,16 +68,6 @@ func migrateThroughVersion(value string) (int, bool, error) {
 	return version, true, nil
 }
 
-// seedNamedDatabase refuses a database URL it cannot read or parse, without printing it, since it
-// can hold a password; refuses the projects ISSUE_SHAPE_PROJECTS names and the migration
-// ISSUE_SHAPE_MIGRATE_THROUGH names where they are no project keys or no version; finds the shape
-// file and reads it (readShapes), refusing what readShapes refuses, and a file whose shapes serve a
-// version from a file store where ISSUE_SHAPE_FILE_STORE names none, before it opens the database;
-// where ISSUE_SHAPE_LINKS_READ names a read, makes the copy of R7 of the shapes (copyOfR7),
-// refusing what readLinksRead and copyOfR7 refuse; then migrates the database, seeds every shape,
-// reads each one back, writes the filler to ISSUE_SHAPE_FILLER_OUT where it names a file and prints
-// the report, on stdout and in the test's log. A count read back that differs from the shapes fails
-// the test, after the report.
 func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err := pgdsn.Refusal(databaseURLEnv, databaseURL); err != nil {
 		t.Fatal(err)
@@ -252,15 +157,6 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	}
 }
 
-// readShapes is the shapes the file at path holds: a JSON list of shapes, or one shape, the
-// one-object file of the seed before, whose issue is SHAPE-1 of project SHAPE with its other
-// issues in the same project, as that seed wrote them, or with projects named one copy of it in
-// each (asProjectCopies). It refuses a file it cannot read, a shape it cannot decode or that names
-// a field Shape does not have, a file that holds anything after the list or the shape, a shape the
-// seed cannot write (Shape.refusal), two shapes of one issue, and an artifact two shapes give one
-// owner: a file of two values would otherwise seed the first and read nothing of the rest. It
-// refuses projects beside a list, or beside a one-object shape that names its issue, since each
-// names its issues itself.
 func readShapes(path string, projects []string) ([]Shape, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -342,10 +238,6 @@ func shapesRefusal(shapes []Shape) string {
 	return ""
 }
 
-// shapePath is where the shape file name names stands: an absolute name as it is, and a relative
-// one under the module's root, the nearest directory at or above the test's working directory
-// that holds go.mod. go test runs the test in its package's directory, and the command that names
-// the file starts at the module's root.
 func shapePath(name string) (string, error) {
 	if filepath.IsAbs(name) {
 		return name, nil
@@ -366,19 +258,6 @@ func shapePath(name string) (string, error) {
 	}
 }
 
-// TestASeedRefusesAShapeFileThatHoldsMoreThanTheShape holds readShapes, the read of the shape
-// file a seed makes before it opens the database, to refusing a file that holds anything after
-// its shapes: a file of two values, or of a value and anything after it, would otherwise seed the
-// first value and read nothing of the rest. It is refused a second value after the shape, and a
-// stray `]`, which a read that asked only whether another value follows (json.Decoder.More) would
-// take for the file's end, in both of a file's forms. The controls are the one-object form alone,
-// read as SHAPE-1 of project SHAPE as the seed before seeded it, and the list form, each ending in
-// a newline as an editor or jq writes one, so each refused file differs from its control only by
-// the value after it. Each is read as the shapes it was written from, so a refusal is told from a
-// read that refuses every file. Two shapes of one issue, and an artifact two shapes give one owner,
-// are refused too. With projects named (ISSUE_SHAPE_PROJECTS), the one-object form is read as one
-// copy of its shape in each project, and a list, or a one-object shape that names its issue, is
-// refused.
 func TestASeedRefusesAShapeFileThatHoldsMoreThanTheShape(t *testing.T) {
 	t.Parallel()
 	one, err := json.Marshal(checkedShape())
@@ -464,7 +343,6 @@ func TestASeedRefusesAShapeFileThatHoldsMoreThanTheShape(t *testing.T) {
 	}
 }
 
-// servedObjects counts the shapes' served file versions whose bytes are in the file store.
 func servedObjects(shapes []Shape) int {
 	count := 0
 	for _, shape := range shapes {
@@ -479,10 +357,6 @@ func servedObjects(shapes []Shape) int {
 	return count
 }
 
-// Report is what the seed wrote and read back: how many shapes, issues, artifacts, versions and
-// served objects, and the filler's issues and links, how long it took, each count read back of the
-// issues of a file of at most reportedIssues issue shapes, and every count read back that differs
-// from the shapes.
 type Report struct {
 	Shapes       int           `json:"shapes"`
 	Written      written       `json:"written"`
@@ -492,31 +366,23 @@ type Report struct {
 	Mismatches   []string      `json:"mismatches"`
 }
 
-// reportedIssues is the most issue shapes whose every count the report prints.
 const reportedIssues = 10
 
-// queryer is the read surface of a pool and of a transaction.
 type queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// seed writes shapes into database, which is migrated, and reads each issue and artifact back.
 func seed(ctx context.Context, database *store.Store, fileStore files.Store, shapes []Shape) (Report, error) {
 	return seedCiting(ctx, database, fileStore, shapes, citingItems)
 }
 
-// seedCiting is seed with cites, what each item that cites an issue holds, which the control of
-// TestTheSeededShapeSurvivesReindex replaces with text a re-index reads no link from.
 func seedCiting(ctx context.Context, database *store.Store, fileStore files.Store, shapes []Shape, cites citing) (Report, error) {
 	seeder := newSeeder(database, fileStore)
 	seeder.cites = cites
 	return seeder.report(ctx, shapes, time.Now())
 }
 
-// report writes shapes and reads each issue and artifact back: each issue shape's every count
-// (issueReadBacks), and the filler's in one statement (fillerMismatches). started is when the run
-// started, which the report's time counts from.
 func (s *seeder) report(ctx context.Context, shapes []Shape, started time.Time) (Report, error) {
 	if err := s.seed(ctx, shapes); err != nil {
 		return Report{}, err

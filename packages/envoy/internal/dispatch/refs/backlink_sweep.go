@@ -38,7 +38,7 @@ import (
 // worker's claim holds, which that worker is counting; one whose claim a later commit refused, a
 // count newer than the sweep's snapshot; one the definition already owes a count, by its issue mark
 // or by a raw mark it has not taken that names the issue, in the shared inbox or in its own queue
-// and never another definition's (issue_backlink_owes_issue, a function of migration 20261222200000
+// and never another definition's (issue_backlink_owes_issue, a function of migration 20261223220000
 // that sets enable_seqscan = off for its call alone, reads the definition's own), which the mark
 // loop counts again whatever differs; and one the test hold holds (HoldBacklinkIssues). A
 // comparison that marks its issue commits, and the mark notifies the mark loops; any other rolls

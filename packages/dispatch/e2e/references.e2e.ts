@@ -22,7 +22,6 @@ import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 
 // SLOW(>=2s): it seeds two projects, three issues, an ask and a message, then reads the backlinks
-// on the issue page and in the Inbox: two loads, two resizes and four screenshots.
 test("an issue and its ask show a cross-project message and structural backlinks", async ({
   page,
 }, testInfo) => {
@@ -38,7 +37,6 @@ test("an issue and its ask show a cross-project message and structural backlinks
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(`/issues/${target.key}`);
-  // What references the issue is a row of Details; its control draws the count.
   await openIssueDetails(page);
   await page
     .getByTestId("issue-header")
@@ -49,9 +47,6 @@ test("an issue and its ask show a cross-project message and structural backlinks
     name: "Referenced by",
   });
   await expect(issueReferences).toContainText(`Message · ${source.key}`);
-  // The excerpt is the head of the message's own body, drawn by the renderer: each address in
-  // it reads as its target, an issue as its status mark and its key with its title in its
-  // accessible name, and none is left as text.
   await expect(issueReferences).toContainText(`Depends on ${target.key} and`);
   await expectIssueReference(
     issueReferences.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
@@ -84,7 +79,6 @@ test("an issue and its ask show a cross-project message and structural backlinks
   ).resolves.toBe(true);
 
   await page.goto("/");
-  // At 390 px the Inbox lists short rows; the question's card is read in the view its row opens.
   const phoneCard = await askCard(page, decision.id);
   await phoneCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(phoneCard.getByRole("region", { name: "Referenced by" })).toContainText(
@@ -98,10 +92,6 @@ test("an issue and its ask show a cross-project message and structural backlinks
     path: phoneAsk,
   });
 
-  // The card is drawn where its width draws it: in the row below 1280 px, and in the Inbox's
-  // reading column from there (INFRA-575). So the resize unmounts the node resolved at 390 px
-  // and draws a fresh card in the column, with its own collapsed backlink panel: resolve the
-  // card again, and open that panel again, before the shot.
   await page.setViewportSize({ height: 900, width: 1440 });
   const desktopCard = await askCard(page, decision.id);
   await expect(desktopCard).toBeVisible();
@@ -126,8 +116,6 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   const target = await createIssue({ project: "CORE", title: "Target issue" });
   const source = await createIssue({ project: "OPS", title: "Source issue" });
 
-  // Each citation reaches the open panel through the event feed, whose refetch the page holds to
-  // one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
   await openIssueDetails(page);
@@ -135,17 +123,11 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   const references = page.getByTestId("issue-header").getByRole("region", {
     name: "Referenced by",
   });
-  // Each step waits on a server write, the live event feed, and the panel's refetch, so these are
-  // deliberately generous on a loaded box.
   const live = { timeout: 30_000 };
   await expect(references).toContainText("Attached document", live);
 
   await createMessage(source.key, { body: `Blocked on dispatch://${target.key} today.` });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-  // The excerpt is the message's stored text, drawn by the renderer, so the bare address reads as
-  // the target's status mark and its key, its title in its accessible name, once the target's
-  // read lands. Before that it shows the address as written, for a moment (76 ms measured in the
-  // pod), which is no claim to read.
   await expect(references).toContainText(`Blocked on ${target.key} today.`, live);
   await expectIssueReference(
     references.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
@@ -163,10 +145,6 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   await expect(references).not.toContainText("after the rollback", live);
 });
 
-// The Inbox row carries the ask's backlink count instead of the card reading the graph, so the
-// count is only as live as the Inbox response — and a plain message or a comment replying to no
-// ask is exactly the write whose Inbox refresh is otherwise skipped. A card at zero has no
-// control at all, so without this the newly cited ask is invisible until a reload.
 test("Inbox cards gain and move their backlink control as writes elsewhere cite their asks", async ({
   page,
 }) => {
@@ -180,12 +158,8 @@ test("Inbox cards gain and move their backlink control as writes elsewhere cite 
     body: `Waiting on dispatch://${target.key}/ask/${cited.id}.`,
   });
 
-  // The Inbox count follows the event feed, whose refetch is held to one per second
-  // (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto("/");
-  // The backlink control is the card's. From 1280 px the Inbox draws the card of the row the
-  // reader has selected (INFRA-575), so each question is read on its own card, in turn.
   const openCard = async (askId: string) => {
     const card = await askCard(page, askId);
     await expect(card).toBeVisible();
@@ -213,7 +187,6 @@ test("Inbox cards gain and move their backlink control as writes elsewhere cite 
     (await openCard(cited.id)).getByRole("button", { name: /^Referenced by \(2\)$/ })
   ).toBeVisible(live);
 
-  // A comment that replies to no ask is the other half of #1248's subtraction.
   const note = await createComment(source.key, {
     body: `Third citation of dispatch://${target.key}/ask/${cited.id}.`,
   });
@@ -229,8 +202,6 @@ test("Inbox cards gain and move their backlink control as writes elsewhere cite 
   ).toBeVisible(live);
 });
 
-// Answering an ask moves no backlink count, and a citation written afterwards does. Both are the
-// answered card's problem: it reads its ask from the thread, not from the answer response.
 test("an answered decision keeps its backlink control and still moves with a later citation", async ({
   page,
 }) => {
@@ -270,23 +241,16 @@ test("an answered decision keeps its backlink control and still moves with a lat
   });
 
   await page.setViewportSize({ height: 900, width: 1440 });
-  // The later citation reaches the card over the event feed, whose refetch is held to one per
-  // second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
-  // The page hosts this ask twice — the decision block and the margin sheet; the block is the
-  // one the reader answers in, and it keeps rendering the card once the ask is answered.
   const card = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
   await expect(card.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible(live);
 
-  // The compact card's answer box stands in place.
   const answer = card.getByLabel("Your answer");
   await expect(answer).toBeVisible(live);
   await answer.fill("Ship it.");
   await card.getByRole("button", { exact: true, name: "Answer" }).click();
   await expect(card).toContainText("Ship it.", live);
-  // The answer response is the one ask shape that carries no count: the control the reader was
-  // shown must not vanish with it.
   await expect(card.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible(live);
 
   await createMessage(source.key, {
@@ -296,8 +260,6 @@ test("an answered decision keeps its backlink control and still moves with a lat
   await expect(card.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible(live);
 });
 
-// An ask's clarification thread is rendered on the card itself; counting those replies as
-// backlinks would advertise a panel that only repeats it.
 test("an ask's own clarification replies are not backlinks", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Reply-counted" });
@@ -311,8 +273,6 @@ test("an ask's own clarification replies are not backlinks", async ({ page }) =>
   await expect(askCard.getByRole("button", { name: /^Referenced by/ })).toHaveCount(0);
 });
 
-// A project document's body cites the same nodes a message does, and its version event carries
-// the same targets: an ask a document cites gains its control on an open Inbox.
 test("an Inbox card gains its count when a project document cites the ask", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Document-cited" });
@@ -332,8 +292,6 @@ test("an Inbox card gains its count when a project document cites the ask", asyn
   });
 });
 
-// `dispatch doc-edit` writes through `POST /api/v1/artifacts/{id}/edits`, which records its own
-// version and appends its own event: the path agents actually use has to name what it cited.
 test("an Inbox card gains its count when a document edit cites the ask", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Edit-cited" });
@@ -362,11 +320,6 @@ test("an Inbox card gains its count when a document edit cites the ask", async (
   });
 });
 
-// An ask's question is indexed like any other body, so opening one that cites an issue moves
-// that issue's own header count on the page already showing it. The count is the issue read's
-// `referenced_by_count`, whose statement the server counts the issue's backlinks with. It carries
-// `@phone`: under 768 px today's page draws its header's controls in another layout, and the
-// count is read there from the same answer.
 test("an issue header's count follows an ask whose question cites it @phone", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
@@ -376,14 +329,10 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   // any: the row reads its numbers from a count already stored, so none lands during the load.
   await untilCountSettled(target.key);
 
-  // A `backlink_count` frame tells the page of each new count once the worker has stored it, and
-  // the page reads the issue again on that frame. The event feed reads the issue again too, held
-  // to one refetch per second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
   const header = page.getByTestId("issue-header");
   await openIssueDetails(page);
-  // The issue's own spec document is attached to it, so it starts at one.
   await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
 
   const decision = await createAsk(source.key, {
@@ -401,9 +350,6 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   });
 });
 
-// A database a newer build has written to can hold an edge from a node kind this build does not
-// know. The header counts only the edges its panel can list, and the panel lists them rather than
-// failing on the one it cannot.
 test("an issue's backlinks skip an edge of a node kind this build does not know", async ({
   page,
 }) => {
@@ -421,10 +367,8 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   await untilCountSettled(target.key);
 
   await page.goto(`/issues/${target.key}`);
-  // What references the issue is a row of the header's Details (dispatch://INFRA-5200).
   await openIssueDetails(page);
   const header = page.getByTestId("issue-header");
-  // The issue's own spec document and the message: the unknown edge would make it three.
   await header.getByRole("button", { name: /^Referenced by \(2\)$/ }).click();
   const references = header.getByRole("region", { name: "Referenced by" });
   await expect(references).toContainText(`Message · ${source.key}`);
@@ -441,7 +385,6 @@ test("an Inbox of twenty asks reads no backlinks until a card is opened", async 
   await createProject({ key: "OPS", name: "Operations" });
   const issue = await createIssue({ project: "CORE", title: "Twenty decisions" });
   const source = await createIssue({ project: "OPS", title: "Citing issue" });
-  // Twenty asks, not twenty round trips: the row needs the cards, never their creation order.
   const asks = await Promise.all(
     Array.from({ length: 20 }, (_, index) =>
       createAsk(issue.key, { question: `Decision ${index + 1}?` })
@@ -463,9 +406,6 @@ test("an Inbox of twenty asks reads no backlinks until a card is opened", async 
   });
 
   await page.goto("/");
-  // Twenty questions, twenty rows. From 1280 px one of them is also the card the reading pane
-  // draws (INFRA-575): that card is part of the Inbox's first paint and still reads no
-  // backlinks - it shows its count, which the Inbox response carried, behind a closed control.
   await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(20);
   await expect(inboxList(page).getByText("Decision 20?")).toBeVisible();
   const citedCard = await askCard(page, cited.id);

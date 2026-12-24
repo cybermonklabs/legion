@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// handedCallerServer serves service's document sockets as the api package mounts them: every
-// request reaches ServeHTTP carrying caller (WithSocketCaller), the caller the api package decided
-// for it, until the test ends.
 func handedCallerServer(t *testing.T, service *Service, caller SocketCaller) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,15 +29,10 @@ func handedCallerServer(t *testing.T, service *Service, caller SocketCaller) *ht
 	return server
 }
 
-// tokenSession is the actor the api package hands for a broker-issued token that names a person:
-// the session the token names, with the owner, Proven and Act an API write with the same token
-// records (bearerSessionActor in internal/dispatch/api).
 func tokenSession() model.Actor {
 	return tokenSessionOf("session-0123456789abcdef")
 }
 
-// tokenSessionOf is tokenSession for the session named session: a row opens its sockets as
-// sessions no other row names, so each row's negative control can be limited to its own fixture.
 func tokenSessionOf(session string) model.Actor {
 	return model.Actor{
 		Kind:   "session",
@@ -61,21 +53,6 @@ func (c *countedLogins) Login(r *http.Request) (string, error) {
 	return c.Identity.Login(r)
 }
 
-// A document socket the api package hands a caller (WithSocketCaller) is that caller, on a request
-// whose header names bob, a person the service's header identity would resolve, and the identity
-// is asked nothing. A broker-issued token's session, with its owner, Proven and Act, is registered
-// as that whole actor and opens read-only on an open issue's document, which a person may write:
-// no caller but a person writes through a socket. A person handed as carol is registered as carol,
-// not bob, and opens read-write on the same kind of document. With no caller handed, the header
-// identity decides: carol's header registers carol, Proven, and a request naming nobody is
-// refused with the docs package's own 401, as text/plain with nosniff, naming the process
-// ProcessName reports.
-//
-// Controls: a requestCaller that asks the identity before it reads the handed caller registers bob
-// rather than the handed caller and counts a lookup; one that asks and then takes the handed caller
-// still counts a lookup. An authorize that admits every caller writable opens the session
-// read-write and fails the first case; one that admits no handed caller writable fails the second.
-// A fallback that stops asking the identity, or that writes its refusal as JSON, fails the last.
 func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 	t.Parallel()
 	newCountingService := func(t *testing.T) (*Service, string, *countedLogins) {
@@ -142,20 +119,6 @@ func TestADocumentSocketTakesTheCallerItIsHanded(t *testing.T) {
 	})
 }
 
-// A socket whose caller is no person - the session of a broker-issued token, as the api package
-// hands it - is read-only for its whole life, on a page the document service would admit writable
-// (an open issue, a page every live process admits): its token message is answered readonly, and
-// the edit it sends after that message is neither taken by the room nor stored. A person's caller
-// still meets the document service's own conditions: on a closed issue's document its token
-// message is answered readonly, and its edit is dropped too. A person's caller on an open issue's
-// document is answered read-write, and its edit is stored.
-//
-// Controls: the read-only rule kept in authorize's own answer and left out of admission.writable,
-// which the token message's answer reads (schemaAdmissions.writable), answers the session's token
-// read-write and lets its edit in, and so does an authorize that reads no caller at all: either
-// fails the first case. An authorize that let a person's caller stand for the whole answer,
-// skipping the issue-open condition, fails the second. A rule that made every handed socket
-// read-only fails the third.
 func TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -187,7 +150,6 @@ func TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage(t *testing.T) {
 	}
 }
 
-// actorsByKey is actors by their key (actorKey), so two lists compare whatever their order.
 func actorsByKey(actors []model.Actor) map[string]model.Actor {
 	keyed := make(map[string]model.Actor, len(actors))
 	for _, actor := range actors {
@@ -196,19 +158,12 @@ func actorsByKey(actors []model.Actor) map[string]model.Actor {
 	return keyed
 }
 
-// sessionBesidePerson opens two sockets on artifactID's room, whose document reads text: first
-// session's, as the api package hands a broker-issued token's session, which the room answers
-// readonly, then carol's, as the api package hands a person's sign-in, which the room answers
-// read-write. It returns carol's socket, the one that may write.
 func sessionBesidePerson(t *testing.T, service *Service, artifactID string, session model.Actor, text string) *docstest.Peer {
 	t.Helper()
 	connectWithScope(t, handedCallerServer(t, service, SocketCaller{Actor: session}).URL, artifactID, session.ID, "readonly", text)
 	return connectWithScope(t, handedCallerServer(t, service, PersonCaller("carol")).URL, artifactID, "carol", "read-write", text)
 }
 
-// editNoticeNames is the editors and the last editor artifactID's edit notice holds, each as its
-// JSON, the last editor "" for a held notice, which names none. It fails t where the document has
-// no notice.
 func editNoticeNames(t *testing.T, database *store.Store, artifactID string) (editors, last string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -219,22 +174,6 @@ func editNoticeNames(t *testing.T, database *store.Store, artifactID string) (ed
 	return editors, last
 }
 
-// A connection the api package hands as a broker-issued token's session is read-only, and each
-// reader of the room's connections (state.connected) reads it as that session, through what that
-// reader does. In each case the session's socket is open read-only beside carol's, a person's
-// writable socket, and nothing is written through the session's:
-//
-//   - connectedActors names it, so a lost write names it among the document's participants
-//     (lostWriteParticipants);
-//   - connectedMarkAuthors counts people alone, so an unrecorded mark naming the session, in
-//     either spelling, ages and is swept a TTL after it was first seen though the session is
-//     connected throughout.
-//
-// It is credited with no edit: TestAReadOnlyConnectionIsNoEditsAuthor holds that.
-//
-// Controls: a session registered as anyone else, or not registered, fails the participants. A
-// reader that counted a session as a person fails on what it then does: the sweep keeps the marks
-// as an open composer's.
 func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 	t.Parallel()
 	session := tokenSession()
@@ -249,9 +188,6 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 		edit := startEditInFlight(t, service, artifactID, model.EditOp{
 			Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 		})
-		// The concurrent change goes into the room as the package's other lost-write rows put it
-		// there (editInFlight.browserWrites): what this case reads is whom the refusal names, and
-		// those are the connections the room registered, the session's socket and carol's.
 		edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
 		_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
 		var lost *ErrEditLost
@@ -287,24 +223,8 @@ func TestATokenConnectionIsReadAsTheSessionItIs(t *testing.T) {
 	})
 }
 
-// readOnlyBesideAsk is the document a read-only connection's row edits beside: carol replaces the
-// first paragraph and types an ask block, both in one edit.
 const readOnlyBesideAsk = "First, by carol.\n\n:::ask{#carol-ask urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n\nSecond.\n"
 
-// A connection admitted read-only cannot send the room an update, so it is never an edit's author:
-// the person who types beside it is the edit's sole sender. In both cases carol's writable
-// connection replaces a paragraph and types an ask block while a read-only connection is open in
-// the same room, and the edit owes carol alone, names carol as its latest edit source, and records
-// carol as the ask block's author. In the first case the read-only connection is a broker-issued
-// token's session, both sockets real: the version the settlement writes lists carol alone, its edit
-// notice names carol as its last editor and the session nowhere, and the settled ask is carol's.
-// In the second it is a person's browser admitted read-only (a closed issue, or a page the fleet
-// does not admit), registered as authorize registers it, beside carol's.
-//
-// Control: a credit that counted every connected connection rather than the writable ones
-// (connectedCreditLocked and soleWriter reading state.connected) fails both cases: the edit owes
-// the read-only connection too, names no latest edit source, and records the ask block as
-// SettlementActor's; in the first case the notice is then held, naming no last editor.
 func TestAReadOnlyConnectionIsNoEditsAuthor(t *testing.T) {
 	t.Parallel()
 	carol := PersonCaller("carol").Actor

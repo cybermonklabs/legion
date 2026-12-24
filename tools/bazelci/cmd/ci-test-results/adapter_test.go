@@ -18,16 +18,8 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// commentUnitsCeiling is the most UTF-16 units the comment of a report shaped as a seven-day
-// reading's may hold. Dispatch weighed the densest block of that reading's report, its table, at
-// 76,870 elements over 216,711 units, 0.355 elements a unit: at that weight 90,000 units weigh
-// 31,950 elements, under half of the 65,536 within which Dispatch reads a body as markdown. It
-// counted the comment of the real report at 77,789 units and 12,401 elements.
 const commentUnitsCeiling = 90000
 
-// dispatchStandIn records each call's arguments, one a line and an empty line after the call,
-// answers the listing of the issue's artifacts with DISPATCH_ARTIFACTS and an upload with
-// DISPATCH_ANSWER, and keeps the comment's body it reads.
 const dispatchStandIn = `#!/bin/sh
 printf '%s\n' "$@" >>"$DISPATCH_CALLS"
 printf '\n' >>"$DISPATCH_CALLS"
@@ -50,24 +42,14 @@ var (
 	commentCall = []string{"comment", "--issue", postKey, "--body-file", "-"}
 )
 
-// postCase is one run of reading-report --post-issue against the stand-in, over a summary whose
-// report is report and an invocation that inventoried it in run 4242.
 type postCase struct {
-	report []string
-	// answer is the stand-in's answer to an upload, uploaded(postedRef) where empty.
-	answer string
-	// summaryFor is the summary the invocation inventories, where it is not the run's own.
+	report     []string
+	answer     string
 	summaryFor []byte
-	// held is the issue's artifacts as `dispatch api` lists them, given the report the run writes;
-	// the issue holds none where it is nil.
-	held func(report []byte) string
-	// written says the output holds the report already, as a run that stopped after writing it
-	// left it.
-	written bool
+	held       func(report []byte) string
+	written    bool
 }
 
-// postedReading is what a postCase's run did: its exit, the report it writes, as lines and as its
-// bytes, the stand-in's calls in order and the comment's body.
 type postedReading struct {
 	status int
 	err    error
@@ -82,8 +64,6 @@ func uploaded(ref string) string {
 	return fmt.Sprintf("Uploaded %s as version 1, a file (kind file; artifact slug %s; %s)", postedName, strings.TrimPrefix(ref, "dispatch://ACME-7798/artifact/"), ref)
 }
 
-// heldAs is the issue's artifacts holding postedName under slug, its latest version text and an
-// earlier version of other text.
 func heldAs(slug string, text []byte) string {
 	raw, _ := json.Marshal([]map[string]any{{"name": "other.txt", "slug": "other-txt", "versions": []map[string]any{{"number": 1, "sha256": "0"}}},
 		{"name": postedName, "slug": slug, "versions": []map[string]any{
@@ -167,7 +147,6 @@ func postReport(t *testing.T, c postCase) postedReading {
 	return p
 }
 
-// postedNothing fails t unless p made no call of the stand-in and wrote no report.
 func postedNothing(t *testing.T, p postedReading) {
 	t.Helper()
 	if p.calls != nil {
@@ -178,10 +157,6 @@ func postedNothing(t *testing.T, p postedReading) {
 	}
 }
 
-// sevenDayReport is a report shaped as the seven-day reading's whose whole report Dispatch refused
-// as one comment: the units of its blocks other than its three longest lists and tables, as
-// paragraphs, the table of its jobs cancelled on their own (1,670 rows) and its UNKNOWN list (843
-// items), each row at least as long as that reading's are on average (129.6 and 105.4 units).
 func sevenDayReport() []string {
 	report := []string{"# CI and merge-path reading of cybermonklabs/legion, 2026-12-05T08:40:17Z to 2026-12-12T08:40:17Z", ""}
 	sentence := "Each point is clamped to be no earlier than the one before it, so the parts add up to last push -> merge. "
@@ -205,7 +180,6 @@ func sevenDayReport() []string {
 
 var commentNote = regexp.MustCompile(`^This (table|list) run shows the first ([0-9]+) of its ([0-9]+) (row|item) lines; the report holds them all: (\S+)\.$`)
 
-// countRows counts the lines of text that open with each of prefixes.
 func countRows(text string, prefixes ...string) map[string]int {
 	counts := map[string]int{}
 	for _, l := range strings.Split(text, "\n") {
@@ -265,9 +239,6 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 	if len(kept) == 0 || !strings.HasPrefix(kept[0], "The whole report, as `ci-test-results reading-report` wrote it: "+postedRef+". ") {
 		t.Fatalf("the comment opens %q, want the line that links the report", kept[:min(1, len(kept))])
 	}
-	// Less its first line, the blank line under it, and each note with the blank line before it,
-	// the comment is the report's own lines, each as it stands, but the rows past each run's first
-	// 100, so no number in it differs and no line moved.
 	var rest []string
 	lines := strings.Split(strings.TrimSuffix(p.body, "\n"), "\n")[2:]
 	for i := 0; i < len(lines); i++ {
@@ -310,9 +281,6 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 	}
 }
 
-// The command posts the comment Dispatch takes and refuses, before it writes or uploads anything,
-// the one Dispatch refuses, with Dispatch's own refusal: each case is decided by dispatchbody.Check
-// over the comment the command builds, and refused says which way Dispatch decides it.
 func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	paragraphs := make([]string, 0, 2*dispatchbody.ItemBlocks)
@@ -333,26 +301,15 @@ func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 		report  []string
 		refused bool
 	}{
-		// A rune count would take 16,001 characters outside the Basic Multilingual Plane, which
-		// Dispatch counts as two units each, and a byte count would refuse 32,000 two-byte ones.
 		{"32,002 units in 16,001 characters", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("𝄞", 16001)}, true},
 		{"32,000 units in 64,000 bytes", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("é", 32000)}, false},
-		// Dispatch keeps a fence whole across its empty lines.
 		{"a fence of 40,014 units", []string{"# Report", "", "```text", strings.Repeat("a", 20000), "", strings.Repeat("b", 20000), "```"}, true},
-		// Dispatch's own block parsers keep a typed block and a footnote definition whole across
-		// their empty lines too, where goldmark's stock ones read two paragraphs or code.
 		{"a callout of 34,043 units", []string{"# Report", "", `:::callout{kind="note" title="note"}`, strings.Repeat("a", 17000), "", strings.Repeat("b", 17000), ":::"}, true},
 		{"a footnote definition of 34,012 units", []string{"# Report", "", "See [^1].", "", "[^1]: " + strings.Repeat("a", 17000), "", "    " + strings.Repeat("b", 17000)}, true},
-		// Past 65,536 elements Dispatch reads no markdown and cuts at blank lines, so the fence of
-		// 34,010 units stands as two pieces under the bound, and Dispatch takes the comment.
 		{"a fence of 34,010 units among 16,400 headings", headings, false},
 		{"more blocks than Dispatch takes", paragraphs, true},
-		// A job name the printer writes unescaped puts a third cell in a row of two, which Dispatch's
-		// parse refuses; Dispatch then stores the comment as text, and takes it.
 		{"a job name holding a pipe", []string{"# Report", "", "| Run | Job |", "| --- | --- |", "| 1 | `build | test` |"}, false},
 		{"a block of HTML", []string{"# Report", "", "<div>", "x", "</div>"}, false},
-		// Item lines in a fence are a run all the same: the cut is the report's lines', and
-		// Dispatch decides the comment it makes.
 		{"101 item lines in a fence", fencedItems, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -376,8 +333,6 @@ func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 	}
 }
 
-// A heading with a paragraph right under it is two blocks to Dispatch, so a comment that holds
-// them is taken however long the paragraph is up to the bound, though no blank line parts them.
 func TestAcceptCommentTakesWhatDispatchTakes(t *testing.T) {
 	t.Parallel()
 	body := "The whole report.\n\n# Heading\n" + strings.Repeat("a", 32000) + "\n"
@@ -386,9 +341,6 @@ func TestAcceptCommentTakesWhatDispatchTakes(t *testing.T) {
 	}
 }
 
-// The report's own lines decide a run, whatever Dispatch reads in them: a list whose first item is
-// empty (`-`) is no item line, so the 150 lines under it are a run of 150, cut to 100, and the 100
-// lines under it a run of 100, left whole.
 func TestReadingReportCutsTheLinesUnderAnEmptyFirstItem(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	for _, children := range []int{150, 100} {
@@ -412,8 +364,6 @@ func TestReadingReportCutsTheLinesUnderAnEmptyFirstItem(t *testing.T) {
 	}
 }
 
-// A list whose items stand two columns in is a list run, and every item line of it counts, nested
-// ones too.
 func TestReadingReportCutsAnIndentedList(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	report := []string{"## Runs", "", "  - parent"}
@@ -430,9 +380,6 @@ func TestReadingReportCutsAnIndentedList(t *testing.T) {
 	}
 }
 
-// A table that stands inside a list item is indented, so its lines are no table run and no list
-// run: the one item and the table under it stay whole, and no note counts the table's rows as the
-// list's.
 func TestReadingReportLeavesATableInAListWhole(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	report := []string{"# Report", "", "- parent", "", "  | a | b |", "  | --- | --- |"}
@@ -457,9 +404,6 @@ func TestReadingReportLeavesATableInAListWhole(t *testing.T) {
 	}
 }
 
-// A run is the report's lines as its file holds them: an entry that holds a line feed is two item
-// lines, `- - x` is one, a line indented by a tab ends a run, and a pipe run of two lines has no
-// row lines to cut.
 func TestBuildCommentCountsTheReportsOwnLines(t *testing.T) {
 	t.Parallel()
 	report := []string{"## Runs", "", "- - x"}
@@ -491,8 +435,6 @@ func TestReadingReportLinksTheSlugDispatchNames(t *testing.T) {
 	}
 }
 
-// A run again after one that attached the report and wrote it but posted no comment links the file
-// the issue holds, under the slug Dispatch gave it, and uploads nothing.
 func TestReadingReportLinksTheReportTheIssueHolds(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	slug := "ci-reading-4242-txt-2"

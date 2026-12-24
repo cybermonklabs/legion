@@ -461,3 +461,10 @@ func requireMarkWriteRefused(t *testing.T, what string, response *httptest.Respo
 		}
 	}
 }
+
+func requireCaused(t *testing.T, what string, tuple graphstore.Tuple, who string, event int64) {
+	t.Helper()
+	if tuple.Who.Kind != "user" || tuple.Who.ID != who || tuple.SourceEvent != event {
+		t.Errorf("%s carries who %+v and source_event %d, want %s and the event %d that write appended", what, tuple.Who, tuple.SourceEvent, who, event)
+	}
+}

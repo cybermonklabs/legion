@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow: GitHub lets a merged pull request's
-// title and body be edited, and sends an `edited` envelope for it. The envelope re-attributes the
-// head row (recordPullRequestHead), but a delivery row's inputs were read from GitHub once, at the
-// merge, and nothing read them again, so the batch went on crediting the delivery row from the body
-// as it was: two rows of one pull request disagreeing for good. The envelope now marks the
-// delivery row's inputs stale, and the backfill reads them again from GitHub.
 func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -26,14 +20,11 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 	serveFirstSourcePull(t, fake, number, &pull)
 	client := fake.newTestClient()
 
-	// The merge as Dispatch stores it: the head row read from GitHub, and the delivery row completed
-	// from the same answer, both credited to the issue the body's trailer names.
 	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)
 
-	// The edit after the merge, as the listener's normalizer delivers it.
 	pull.body, pull.updated = "Dispatch: "+issues.own, "2026-11-28T13:30:00Z"
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
 	if _, err := intake.handlePullRequestEnvelope(ctx, nil, firstSourceEnvelope(t, number, "edited", pull)); err != nil {

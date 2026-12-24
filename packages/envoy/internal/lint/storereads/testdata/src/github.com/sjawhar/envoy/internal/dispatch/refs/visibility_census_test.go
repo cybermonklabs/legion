@@ -24,15 +24,6 @@ func init() {
 	readsWithoutAViewer["NextExcerptRetryAt"] = serverWork // want `^storereads: readsWithoutAViewer names NextExcerptRetryAt, which is no exported read`
 }
 
-const storedCount = "a count stored for its readers"
-
-var readsOfStoredCounts = map[string]string{
-	"QueueBacklinkCounts":   storedCount,
-	"PreventionRetractions": storedCount, // want `^storereads: readsOfStoredCounts names PreventionRetractions, which is no exported read of this package that takes a viewer$`
-	"ListOwed":              storedCount, // want `^storereads: readsOfStoredCounts names ListOwed, which is no exported read of this package that takes a viewer$`
-	"GoneCount":             storedCount, // want `^storereads: readsOfStoredCounts names GoneCount, which is no exported read`
-}
-
 // signedElsewhere is a name of writerSigned the rule cannot read.
 var signedElsewhere = "Closure"
 

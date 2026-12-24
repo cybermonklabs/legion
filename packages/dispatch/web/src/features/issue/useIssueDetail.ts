@@ -2,8 +2,10 @@ import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
+import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { artifactAtAddress } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
-import type { IssueRoute } from "../refs/page-routes";
+import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
 import { useIssueRead } from "./issue-page-read";
@@ -14,24 +16,47 @@ export function useIssueDetail(route: IssueRoute) {
   const queryItem = itemFromSearch(search);
   const commentId = queryItem?.kind === "comment" ? queryItem.id : undefined;
   const askId = queryItem?.kind === "ask" ? queryItem.id : undefined;
-  // On the Artifacts list `?q=` is that tab's own filter, not a search term to mark: the spec
-  // panel is hidden there, and marking every match of each typed letter in it is work no reader
-  // sees. Every route a search result opens - a spec, a document - keeps its term.
   const highlightTerm =
     route.kind === "artifacts" ? undefined : firstHighlightTerm(query.get("q") ?? "");
   const issue = useIssueRead(route.key);
   const state = useQuery(userStateQuery());
-  const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(route, issue.data);
+  const slug = artifactRoute?.slug;
+  const listed = slug === undefined ? undefined : artifactAtAddress(issue.data?.artifacts, slug);
+  const byId = listed?.slug === slug ? listed?.id : undefined;
+  const readArtifact =
+    artifactRoute !== undefined &&
+    issue.data?.artifact_count !== undefined &&
+    !isPrimaryDocumentArtifactRoute(artifactRoute, listed);
+  const artifact = useQuery({
+    enabled: readArtifact,
+    queryKey: byId === undefined ? ["artifacts", route.key, slug] : ["artifact", byId],
+    queryFn: () => {
+      if (slug === undefined) throw new Error("An artifact read needs its slug.");
+      if (byId !== undefined) return api.getArtifact(byId);
+      return api.getIssueArtifact(route.key, slug);
+    },
+  });
+  const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
+  const artifactMissing =
+    (artifactRead?.error instanceof ApiError && artifactRead.error.status === 404) ||
+    isArtifactDeleted(artifactRead?.error);
+  const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(
+    route,
+    issue.data,
+    (readArtifact ? artifact.data : undefined) ?? listed
+  );
   const conversationFocusItemId =
     route.kind === "ask" || route.kind === "comment" || route.kind === "message"
       ? route.id
       : undefined;
-  // The handoff a handoff's page address names: the Conversation tab opens at its card.
   const conversationHandoffId = route.kind === "handoff" ? route.handoffId : undefined;
 
   return {
     activeTab,
     artifactRoute,
+    artifactMissing,
+    artifactPending: artifactRead?.isPending === true,
+    artifactFailure: !artifactMissing && artifactRead?.isError === true ? artifactRead : undefined,
     askId,
     commentId,
     conversationFocusItemId,

@@ -273,8 +273,8 @@ type process struct {
 //     after each connection of its listener, each issue whose stored plan_tuples differs from the
 //     count of its plans' tuples now (WorkflowSignals, workflowIssues).
 //  5. The issue's workflow runs, woken by Deps.Workflow on workflowstore.RunsChannel. A run
-//     affects phase work when its step belongs to a role the deployment or the issue's plan
-//     defines; a failed run that returned its task can add a sent_back handoff. Like plans, the counts read with the
+//     affects phase work when its step belongs to a role the issue's plan defines; a failed run
+//     that returned its task can add a sent_back handoff. Like plans, the counts read with the
 //     tuples (plan_tuples and run_tuples) let workflowMoved recover writes missed while the
 //     listener was disconnected. A signalled issue is computed with its ancestors and descendants.
 //

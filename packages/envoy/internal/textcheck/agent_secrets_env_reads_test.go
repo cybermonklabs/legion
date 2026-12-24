@@ -1,14 +1,13 @@
 package textcheck
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const (
@@ -489,13 +488,9 @@ func probe() {
 		const root = "../.."
 		form := `{{with .Module}}{{if and .Main (eq .Path "` + agentSecretsModule + `")}}{{$.ImportPath}}{{end}}{{end}}`
 		list := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", form, "./cmd/cipher")
-		list.Dir = testcheckout.In(t, root)
-		out, err := list.Output()
+		list.Dir = root
+		out, err := testgo.Output(list)
 		if err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				t.Fatalf("go list -deps ./cmd/cipher: %v\n%s", err, exit.Stderr)
-			}
 			t.Fatalf("go list -deps ./cmd/cipher: %v", err)
 		}
 		inventory := "../../../pi-legion/scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"

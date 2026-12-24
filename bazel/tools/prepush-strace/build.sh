@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Build the recorder from the pinned archive and its ordered patches. Bazel fetches the archive.
 set -euo pipefail
 
 archive=${1:?expected the pinned strace archive}
-output=${2:?expected an output path}
+output="$PWD/${2:?expected an output path}"
+make_bin="$PWD/${3:?expected the pinned make binary}"
+make_loader="$PWD/${4:?expected the pinned make loader}"
+zig="$PWD/${5:?expected the pinned Zig binary}"
+cc="$PWD/${6:?expected the pinned C compiler wrapper}"
 recipe=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 manifest=$(python3 -B - "$recipe/source.json" <<'PY'
 import json
@@ -25,6 +28,8 @@ printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --strict --quiet
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/prepush-strace.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$make_loader" "$make_bin" >"$work/make"
+chmod +x "$work/make"
 tar -xJf "$archive" -C "$work"
 src="$work/strace-$version"
 while read -r file checksum; do
@@ -34,9 +39,10 @@ while read -r file checksum; do
 done <<<"${manifest#*$'\n'}"
 (
     cd -- "$src"
-    # Bundled Linux headers keep the host's headers out of the build. No debug info means the
-    # compiler does not embed the temporary source path in the recorder.
-    CC=gcc CFLAGS=-O2 ./configure --enable-mpers=no --enable-stacktrace=no --with-libselinux=no --enable-bundled=yes
-    make -j2 SUBDIRS="bundled src"
+    export LEGION_ZIG="$zig" TEST_TMPDIR="$work"
+    MAKE="$work/make" CC="$cc" CC_FOR_BUILD="$cc" AR="$zig ar" RANLIB="$zig ranlib" \
+        CFLAGS="-O2 -ffile-prefix-map=$work=." \
+        ./configure --disable-maintainer-mode --enable-mpers=no --enable-stacktrace=no --with-libselinux=no --enable-bundled=yes
+    "$work/make" MAKE="$work/make" -j2 SUBDIRS="bundled src"
 )
 install -D -m 0755 "$src/src/strace" "$output"

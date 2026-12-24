@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -786,4 +788,107 @@ func (j *statementJudge) plannedPrepared(ctx context.Context, text string, types
 		return nil, err
 	}
 	return results[2].Rows[0][0], nil
+}
+
+func firstChars(statement string, n int) string {
+	text := strings.Join(strings.Fields(statement), " ")
+	if len(text) > n {
+		return text[:n] + "..."
+	}
+	return text
+}
+
+var dollarTag = regexp.MustCompile(`^\$(?:(?:[A-Za-z_]|[^\x00-\x7F])(?:[A-Za-z_0-9]|[^\x00-\x7F])*)?\$`)
+
+func identifierByte(b byte) bool {
+	return b == '_' || b == '$' || b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+type sqlSpanKind int
+
+const (
+	sqlCodeSpan sqlSpanKind = iota
+	sqlLineComment
+	sqlBlockComment
+	sqlString
+	sqlQuotedIdentifier
+)
+
+type sqlSpan struct {
+	kind sqlSpanKind
+	text string
+}
+
+func sqlSpans(src string) iter.Seq[sqlSpan] {
+	return func(yield func(sqlSpan) bool) {
+		codeFrom := 0
+		for i := 0; i < len(src); {
+			start, end := i, i
+			var kind sqlSpanKind
+			switch rest := src[i:]; {
+			case strings.HasPrefix(rest, "--"):
+				kind, end = sqlLineComment, len(src)
+				if newline := strings.IndexByte(rest, '\n'); newline >= 0 {
+					end = i + newline
+				}
+			case strings.HasPrefix(rest, "/*"):
+				kind = sqlBlockComment
+				for depth := 0; end < len(src); {
+					switch {
+					case strings.HasPrefix(src[end:], "/*"):
+						depth, end = depth+1, end+2
+					case strings.HasPrefix(src[end:], "*/"):
+						depth, end = depth-1, end+2
+					default:
+						end++
+					}
+					if depth == 0 {
+						break
+					}
+				}
+			case src[i] == '\'':
+				escapes := i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') && (i == 1 || !identifierByte(src[i-2]))
+				if escapes {
+					start = i - 1
+				}
+				kind, end = sqlString, spanQuotedEnd(src, i, escapes)
+			case src[i] == '"':
+				kind, end = sqlQuotedIdentifier, spanQuotedEnd(src, i, false)
+			case src[i] == '$' && (i == 0 || !identifierByte(src[i-1])) && dollarTag.MatchString(rest):
+				tag := dollarTag.FindString(rest)
+				kind, end = sqlString, len(src)
+				if close := strings.Index(rest[len(tag):], tag); close >= 0 {
+					end = i + len(tag) + close + len(tag)
+				}
+			default:
+				i++
+				continue
+			}
+			if start > codeFrom && !yield(sqlSpan{sqlCodeSpan, src[codeFrom:start]}) {
+				return
+			}
+			if !yield(sqlSpan{kind, src[start:end]}) {
+				return
+			}
+			i, codeFrom = end, end
+		}
+		if codeFrom < len(src) {
+			yield(sqlSpan{sqlCodeSpan, src[codeFrom:]})
+		}
+	}
+}
+
+func spanQuotedEnd(src string, open int, escapes bool) int {
+	quote := src[open]
+	for i := open + 1; i < len(src); i++ {
+		switch {
+		case escapes && src[i] == '\\':
+			i++
+		case src[i] == quote && i+1 < len(src) && src[i+1] == quote:
+			i++
+		case src[i] == quote:
+			return i + 1
+		}
+	}
+	return len(src)
 }

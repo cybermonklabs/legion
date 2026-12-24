@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   `GET /api/v2/projects/{key}/artifacts` counts and pages a project's artifacts through a new
-  index, `artifacts_project_order` (migration `20261221162726`, built concurrently), rather than
+  index, `artifacts_project_order` (migration `20261223215900`, built concurrently), rather than
   reading every artifact and sorting the project's to answer one page; its answers and their
   order are unchanged. With `include=blocks` it reads its page's blocks in two batches rather than
   three statements a document, with the same answer: the access log's `db_calls` for a page of 20

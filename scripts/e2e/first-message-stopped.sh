@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a kept message does not start a future role of an already stopped task.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

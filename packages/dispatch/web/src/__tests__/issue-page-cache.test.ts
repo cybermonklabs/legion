@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
@@ -22,11 +22,29 @@ import { useIssueComponents } from "../features/issue/useIssueComponents";
 import { comment, issue as fixture, specArtifact } from "../features/margin/margin-fixture";
 import { useRecordRecents } from "../features/search/recents";
 import { replyRow } from "../features/threads/replies-fixture";
-import { listFiles } from "./composer-census/program";
 import { answerRequests } from "./network";
 import { answerIssuePatches } from "./send-answers";
 
 const WEB_SRC = join(import.meta.dir, "..");
+
+function isTestPath(rel: string): boolean {
+  return (
+    /\.test\.tsx?$/.test(rel) ||
+    /(^|\/)__tests__\//.test(rel) ||
+    /fixture/i.test(rel) ||
+    /\.coverage\.ts$/.test(rel) ||
+    rel.endsWith(".d.ts")
+  );
+}
+
+function listFiles(root: string, dir: string, out: string[]): string[] {
+  for (const name of readdirSync(dir).sort()) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) listFiles(root, full, out);
+    else if (/\.tsx?$/.test(name) && !isTestPath(relative(root, full))) out.push(full);
+  }
+  return out;
+}
 
 type CallKind =
   | "api.getIssue"
@@ -537,14 +555,14 @@ describe("IssueCacheReaderWriterInventory", () => {
   test("classified readers send their required form and read their required cache entry", async () => {
     const calls: { key: string; form: string | undefined }[] = [];
     const getIssue = spyOn(api, "getIssue").mockImplementation(async (key, options) => {
-      calls.push({ form: options?.referencedByCount, key });
+      calls.push({ form: options?.referenced_by_count, key });
       return {
         ...fixture,
         key,
         referenced_by_count:
-          options?.referencedByCount === "stored"
+          options?.referenced_by_count === "stored"
             ? 33
-            : options?.referencedByCount === "stored_or_live"
+            : options?.referenced_by_count === "stored_or_live"
               ? 22
               : 11,
       };

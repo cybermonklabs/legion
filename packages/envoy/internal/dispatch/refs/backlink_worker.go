@@ -40,7 +40,7 @@ import (
 //     and one that stops after it leaves each debt as an issue mark. It reads no other
 //     definition's rows, whatever statistics ANALYZE last took and whichever plan a statement
 //     runs under: each read of the definition's own rows of the queue and of its issue marks, in
-//     this file, the report and the sweep, is a function of migration 20261222200000 that sets
+//     this file, the report and the sweep, is a function of migration 20261223220000 that sets
 //     enable_seqscan = off for its call alone, so it reads them through an index whose first
 //     column is definition_id.
 //     So a definition retained with no worker (backlinkRetireAfter) costs a live definition's
@@ -80,7 +80,7 @@ const (
 )
 
 // backlinkReleaseNoticeSQL notifies BacklinkClaimsChannel where definition $1 owes issue $2 an
-// issue mark (issue_backlink_issue_marked, migration 20261222200000, one read through the primary
+// issue mark (issue_backlink_issue_marked, migration 20261223220000, one read through the primary
 // key), in a statement of its own once a transaction that held the issue's claim and notified no
 // count has committed or rolled back. A worker whose pass skipped the issue took its mark before
 // it tried the claim, so before the release, and the read, after it, sees the mark; the releasing
@@ -105,7 +105,7 @@ const backlinkOverdue = `interval '1 second'`
 
 // backlinkOverdueSQL is the probe: whether definition $1 owes an issue mark older than
 // backlinkOverdue, by the database's clock, which stamped the marks. issue_backlink_issue_mark_overdue
-// (migration 20261222200000) reads the oldest such mark through the index of the issue marks by
+// (migration 20261223220000) reads the oldest such mark through the index of the issue marks by
 // definition and at, with a limit of one and enable_seqscan off for its call alone.
 const backlinkOverdueSQL = `select public.issue_backlink_issue_mark_overdue($1, pg_catalog.clock_timestamp() - ` + backlinkOverdue + `) is not null`
 
@@ -470,7 +470,7 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 // the lowest ids first, each row locked so no other worker of the definition takes it in the same
 // moment, turned into the definition's issue marks in the same snapshot, and deleted from the
 // definition's queue, at one commit. It reads no other definition's rows: issue_backlink_queue_take
-// (migration 20261222200000) reads and locks the rows, the limit and the lock inside its call. A
+// (migration 20261223220000) reads and locks the rows, the limit and the lock inside its call. A
 // row a distribution committed is in the take's snapshot only after that distribution read the
 // mark, so the mark's write is in the snapshot the expansion reads. It answers the ids it took,
 // none when another worker's commit refused it (the rows are that worker's, or taken again by a
@@ -762,7 +762,7 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 		return counted, err
 	}
 	// (c) The definition's issue marks of the issue, which the commit acknowledges
-	// (issue_backlink_issue_marks_of, migration 20261222200000).
+	// (issue_backlink_issue_marks_of, migration 20261223220000).
 	rows, err := tx.Query(ctx, `
 		select m.mark, m.marked_at from public.issue_backlink_issue_marks_of($1, $2) m
 	`, w.Definition, issue)
@@ -1041,7 +1041,7 @@ var backlinkExpansionSQL = func() string {
 }()
 
 // The kinds of a stored part's key beside the first part's empty one, which migration
-// 20261222200000's check on issue_backlink_counts.part holds every key to: an author's part is
+// 20261223220000's check on issue_backlink_counts.part holds every key to: an author's part is
 // keyed by backlinkAuthorPart and the author's key, a credential's by backlinkCredentialPart and
 // the credential, so no author's key and no credential name one part.
 const (

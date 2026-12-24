@@ -6,7 +6,7 @@
 # Make the list again whenever the count's migrations are numbered again: keep these comment lines
 # and replace the rest with what this prints, run in packages/envoy/internal/dispatch/store with
 # first set to the count's new first version:
-#   LC_ALL=C ls migrations | awk -F_ -v first=20261222200000 '/\.up\.sql$/ && $1 + 0 < first'
+#   LC_ALL=C ls migrations | awk -F_ -v first=20261223220000 '/\.up\.sql$/ && $1 + 0 < first'
 0001_init.up.sql
 0002_ask_custom.up.sql
 0003_events_unpublished_all.up.sql
@@ -690,6 +690,7 @@
 20261219115016_merge_window_code_owners.up.sql
 20261219225547_window_reconcile_attempts.up.sql
 20261220000107_graph_tuples_current_in.up.sql
+20261220005643_ci_commit_statuses.up.sql
 20261220063613_vector_0_8_7.up.sql
 20261220103500_graph_supertags_version_19.up.sql
 20261220122548_window_file_failures.up.sql
@@ -718,9 +719,10 @@
 20261221081301_text_trees_legacy_validate.up.sql
 20261221081302_text_trees_partitioned.up.sql
 20261221082654_owner_lock_gate_retired.up.sql
+20261221084215_pull_request_former_heads_repo_head.up.sql
 20261221100612_user_threads_unread_covering.up.sql
 20261221120305_user_threads_dismissed_covering.up.sql
-20261221162726_artifacts_project_order.up.sql
+20261221201232_session_moves.up.sql
 20261221211037_legion_current_tree_above.up.sql
 20261221220000_merge_bot_pull_request_claims.up.sql
 20261221220100_merge_bot_drop_person_order_journal.up.sql
@@ -729,6 +731,7 @@
 20261222010749_artifact_version_text_functions.up.sql
 20261222010750_server_processes_version_forms.up.sql
 20261222023259_duty_holds_token_write.up.sql
+20261222032900_session_move_generation.up.sql
 20261222051742_server_build_announcements_emits.up.sql
 20261222054128_merge_bot_runner_events.up.sql
 20261222072730_pull_request_head_in_repo.up.sql
@@ -762,3 +765,28 @@
 20261222175400_merge_window_base_force_pushes.up.sql
 20261222194300_legion_current_changed_at.up.sql
 20261222194310_legion_current_changed_at_fill.up.sql
+20261222194400_github_rate_limits_shared_until.up.sql
+20261222194500_going_plans.up.sql
+20261222194900_github_rate_limits_cause.up.sql
+20261222194901_new_issue_settings.up.sql
+20261222194902_agent_token_scopes_settings.up.sql
+20261222210717_delivery_intents.up.sql
+20261222213930_merge_bot_groups_verdicts.up.sql
+20261222235000_delivery_pull_requests_title_only_keys.up.sql
+20261223003600_github_rate_limits_shared_started_at.up.sql
+20261223055133_ci_suites.up.sql
+20261223055212_ci_stub_rows.up.sql
+20261223055221_pull_request_heads_read_via_head.up.sql
+20261223055229_check_states_owe_commit.up.sql
+20261223055238_ci_lane_controls.up.sql
+20261223055249_ci_receipt_debts.up.sql
+20261223055257_ci_loss_recovery.up.sql
+20261223064545_ci_check_maps.up.sql
+20261223064553_ci_check_maps_entries_workflows.up.sql
+20261223141033_pull_request_heads_ci_versions.up.sql
+20261223141153_ci_receipt_coverage_alarm.up.sql
+20261223153001_ci_window_evidence.up.sql
+20261223153711_ci_event_gap_end.up.sql
+20261223182915_definition_draft.up.sql
+20261223215101_delivery_runs_jobs_final_attempt.up.sql
+20261223215900_artifacts_project_order.up.sql
