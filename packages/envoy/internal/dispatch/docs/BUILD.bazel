@@ -191,9 +191,13 @@ _RENDER_STORMS = [
 _EDIT_REBUILD = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
 
 # keep
-_EDIT_REBUILD_REFUSALS = [
+_EDIT_REBUILD_PEER_REFUSALS = [
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
+]
+
+# keep
+_EDIT_REBUILD_REFUSALS = _EDIT_REBUILD_PEER_REFUSALS + [
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
 
@@ -702,13 +706,29 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_edit_rebuild_refusal_test",
-    of = "docs_test",
+    of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(_EDIT_REBUILD_REFUSALS),
+        anchored(["TestAnEditsRebuildRefusesWhereARoomMayBeOpen"]),
         "-test.v",
     ],
     deadline = 120,
+    shared = True,
+    tags = [],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_refusal_peers_test",
+    size = "small",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_REBUILD_PEER_REFUSALS),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
     tags = [],
 )
 
