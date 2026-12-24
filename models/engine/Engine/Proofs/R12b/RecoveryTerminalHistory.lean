@@ -4,6 +4,7 @@ import Engine.Proofs.R12b.RootShutdown
 import Engine.Proofs.R12b.AttemptEnd
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12b.PulseTail
+import Engine.Proofs.R12b.SettledCoverage
 
 namespace Engine.V7.Proofs.R12b.RecoveredDecision
 
@@ -210,6 +211,7 @@ private theorem rebootNativeFrame (s : RuleRunner.State) (cfg : s.native.limits 
     funext id
     unfold NativeTiming.meters
     split <;> simp
+  change s.native.drain.afterFleet s.fleet (.base (.engine (.engine .reboot))) t = s.native.drain at drain
   change s.native.captureFleet s.fleet terminalRebootLabel t = s.native
   simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome,
     ite_true, spend, drain, pending, terminalRebootLabel, NativeChoice.observesFleet, Bool.and_false,
@@ -269,7 +271,8 @@ theorem terminalRecoveryAnswers (merge : OpaqueMerge.State) (faulty : Bool) :
       unfold terminalRecovered stoppedWorkerWithSnapshot
       rw [submittedSnapshot]
       have frame := rebootNativeFrame (queuedStop merge) rfl rfl
-      change { queuedStop merge with fleet := armTerminalFleet merge,
+      change { queuedStop merge with
+        fleet := armTerminalFleet merge
         native := (queuedStop merge).native.captureFleet (queuedStop merge).fleet terminalRebootLabel
           (armTerminalFleet merge) } = _
       rw [frame]
@@ -636,5 +639,116 @@ theorem terminalUnansweredTailServicesExactReply (merge : OpaqueMerge.State) :
 #print axioms terminalAnsweredRunTail
 #print axioms terminalUnansweredTailKeepsRequest
 #print axioms terminalUnansweredTailServicesExactReply
+
+private theorem onlyTerminalRow {α : Type} {id stored : Nat} {expected actual : α}
+    (found : put (fun _ => (none : Option α)) stored (some expected) id = some actual) : id = stored := by
+  by_cases same : id = stored
+  · exact same
+  · simp [put, same] at found
+
+private theorem terminalGoodNoCandidate (merge : OpaqueMerge.State) (i : IssueId) (row : Issue)
+    (route : Admission.Route) : ¬ (fleet (terminalRecoveredEnd merge false)).admission.candidate i row route := by
+  intro candidate
+  have atRoot : i = 0 := onlyTerminalRow candidate.1.2.2
+  subst i
+  have parked : (world (terminalRecoveredEnd merge false)).dispatch.issues 0 = some RootShutdown.parked :=
+    RootShutdown.stoppedRow (stoppedWorkerWithSnapshot merge)
+  have same := Option.some.inj (candidate.1.1.symm.trans parked)
+  subst row
+  cases candidate.1.2.2
+
+private theorem terminalGoodAttemptsEnded (merge : OpaqueMerge.State) (id : Nat) (attempt : Attempt)
+    (found : (world (terminalRecoveredEnd merge false)).daemon.attempts id = some attempt) :
+    attempt.phase = .ended := by
+  by_cases architect : id = 3
+  · subst id
+    have shape : some (⟨RootShutdown.key, .architect, .ended⟩ : Attempt) = some attempt := found
+    rw [← Option.some.inj shape]
+  · by_cases worker : id = 9
+    · subst id
+      have shape : some (⟨RootShutdown.key, .worker, .ended⟩ : Attempt) = some attempt := found
+      rw [← Option.some.inj shape]
+    · let actual := (world (runningWorker merge)).daemon.attempts
+      have absent : actual id = none := by
+        change put (put (put (put (fun _ : Nat => (none : Option Attempt))
+          3 (some ⟨RootShutdown.key, .architect, .pending⟩)) 3 (some ⟨RootShutdown.key, .architect, .running⟩))
+          9 (some ⟨RootShutdown.key, .worker, .pending⟩)) 9 (some ⟨RootShutdown.key, .worker, .running⟩) id = none
+        simp [put, worker, architect]
+      change (put actual 9 (some ⟨RootShutdown.key, .worker, .ended⟩) id).map _ = some attempt at found
+      simp [put, worker, absent] at found
+
+private theorem terminalGoodMail (merge : OpaqueMerge.State) (req : RuleRunner.RequestRef)
+    (nonWork : ∀ id, req ≠ .work id) (durable : RuleRunner.DurableReply (terminalRecoveredEnd merge false) req ≠ none) :
+    (terminalRecoveredMail false).reply req ≠ none := by
+  cases req with
+  | work id => exact (nonWork id rfl).elim
+  | parent key => exact (durable rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; intro absent; cases absent
+    · apply False.elim
+      apply durable
+      change (put (fun _ : Nat => (none : Option Admission.Reply)) 3
+          (some (.committed ⟨0, 2⟩)) id).map RuleRunner.ReplyPayload.grant = none
+      simp [put, same]
+  | terminal id =>
+    by_cases same : id = 4
+    · subst id; intro absent; cases absent
+    · apply False.elim
+      apply durable
+      change (put (fun _ : Nat => (none : Option TerminalReply)) 4
+          (some .committed) id).map RuleRunner.ReplyPayload.terminal = none
+      simp [put, same]
+
+set_option maxHeartbeats 1800000 in
+private theorem terminalGoodCutQuiet (merge : OpaqueMerge.State) :
+    Settled.CutQuiet (terminalRecoveredEnd merge false) (terminalRecoveredMail false) := by
+  let s := terminalRecoveredEnd merge false
+  have ledger (i : IssueId) :
+      (∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode) ∧
+      (s.native.drain.ledger s.fleet i).process = .running := by
+    have untracked : s.native.drain.control i = none := rfl
+    unfold NativeDrain.State.ledger
+    rw [untracked]
+    cases (NativeDrain.world s.fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
+  refine {
+    unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_,
+    ready := ?_, noReleaseActor := ?_, ended := terminalGoodAttemptsEnded merge,
+    noCandidate := terminalGoodNoCandidate merge, noAdmitted := Settled.noAdmittedOfEmpty rfl,
+    noAge := ?_, noRetry := ?_, noWake := (fun _ _ found => by cases found),
+    askCommitted := ?_, reportClosed := (fun _ _ found => by cases found), decisionClosed := ?_, workAnswered := ?_,
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noWorkerCancellation := ?_,
+    outcomeRecorded := (fun _ _ found => by cases found), recordPublished := (fun _ _ found => by cases found),
+    ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
+    grantAnswered := ?_, terminalAnswered := ?_, mailReceived := terminalGoodMail merge,
+    notOffered := CloseMail.receivedClearsOffers (CloseMail.receivedClearsOffers (fun _ => rfl)),
+    notExpired := CloseMail.receivedClearsExpirations (CloseMail.receivedClearsExpirations (fun _ => rfl)) }
+  all_goals try (first | rfl | exact ⟨0, rfl⟩ | exact (fun _ => rfl) | exact (fun _ _ => rfl))
+  · intro id ask found
+    have same : id = 2 := onlyTerminalRow found
+    subst id; intro absent; cases absent
+  · intro id decision found
+    have same : id = 4 := onlyTerminalRow found
+    subst id; left; intro absent; cases absent
+  · intro id duty found
+    have same : id = 5 := onlyTerminalRow found
+    subst id; intro absent; cases absent
+  · intro id res found
+    have same : id = 3 := onlyTerminalRow found
+    subst id; intro absent; cases absent
+  · intro id request found
+    have same : id = 4 := onlyTerminalRow found
+    subst id; intro absent; cases absent
+
+theorem terminalAnsweredTailTemporal (merge : OpaqueMerge.State) : Temporal (terminalAnsweredRunTail merge) := by
+  apply Settled.temporalAtSettledClock (profile := .original) (terminalGoodCutQuiet merge)
+  · intro n; rfl
+  · intro n; rfl
+  · intro n; rfl
+  · intro n; exact Settled.emptyReleaseQuiet rfl n
+  · intro n; exact RetryTrace.committedCursorOffersExcluded (id := 5) rfl
+
+#print axioms terminalAnsweredTailTemporal
 
 end Engine.V7.Proofs.R12b.RecoveredDecision
