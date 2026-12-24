@@ -32,9 +32,8 @@ import (
 // wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
 // case its expectations refuse (Case.expectations). It skips t where no report is named
 // (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
-// set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
-// the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
-// test holds one (census).
+// set, it runs no trial: it fails t unless exactly one of the slices it names holds each trial of
+// c, and each of them that names t's test holds one (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -42,15 +41,7 @@ func Run(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	if given, ok := os.LookupEnv(slicesEnv); ok {
-		targets := strings.Fields(given)
-		if list := os.Getenv(outsideEnv); list != "" {
-			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
-			if err != nil {
-				t.Fatal(err)
-			}
-			targets = append(targets, strings.Fields(string(outside))...)
-		}
-		census(t, c, targets)
+		census(t, c, strings.Fields(given))
 		return
 	}
 	if reportPath() == "" {
@@ -67,10 +58,7 @@ func Run(t *testing.T, c Case) {
 	}
 }
 
-const (
-	slicesEnv  = "LASTSEQFAULT_SLICES"
-	outsideEnv = "LASTSEQFAULT_OUTSIDE"
-)
+const slicesEnv = "LASTSEQFAULT_SLICES"
 
 func census(t *testing.T, c Case, targets []string) {
 	t.Helper()
@@ -184,7 +172,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
 	rig := start(t)
 	c.Provision(t, rig)
-	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
+	rig.moveLeader(t, c, leaderMember)
 	a, b := c.Contenders(t, rig, run)
 	first, second := &entrant{Contender: a}, &entrant{Contender: b}
 	ctx := testwait.Context(t)
@@ -419,8 +407,8 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 	return observedOrder(events[0].N, events[0].Subject, acked)
 }
 
-// requireLeader fails t unless member 0 still leads stream, as MoveStreamLeader left it: the
-// fault that lands on the leader lands on member 0.
+// requireLeader fails t unless member 0 still leads stream, as moveLeader left it: the fault that
+// lands on the leader lands on member 0.
 func (r *Rig) requireLeader(t *testing.T, stream string) {
 	t.Helper()
 	info, err := r.Cluster.MemberJetStream(t, firstMember).StreamInfo(stream)
@@ -460,8 +448,9 @@ func (r *Rig) outage(contenders ...*entrant) []string {
 }
 
 // clear ends a lasting fault: it makes each broken block readable again, starts again each member
-// that turned JetStream off, and waits for every member to be ready, for c's stream to hold three
-// current copies, and for every member's own store to hold the stream's last write.
+// that turned JetStream off, and waits for every member to be ready, for a member's own state to
+// show it leads c's stream with every other copy current (streamLead), and for every member's own
+// store to hold that leader's last write.
 func (r *Rig) clear(t *testing.T, c Case) {
 	t.Helper()
 	r.mu.Lock()
@@ -479,8 +468,128 @@ func (r *Rig) clear(t *testing.T, c Case) {
 		}
 	}
 	r.Cluster.AwaitReady(t)
-	info := testnats.AwaitSettledStream(t, r.Cluster.JetStream(t), c.Stream)
-	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), info.State.LastSeq)
+	led := testwait.Until(t, fmt.Sprintf("a member's own state to show it leads %s with every other copy current", c.Stream), func() (lead, bool) {
+		read := r.streamLead(c)
+		return read, read.member >= 0 && read.current
+	})
+	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), led.lastSeq)
+}
+
+// moveLeader moves the lead of c's stream to member i, and waits until that member's own state
+// shows it leads with every other copy current (streamLead). The stream's leader answers a
+// step-down request, whichever member leads when it lands, and a member that stepped down still
+// names itself leader until it hears of the later term. So the request goes out only to a settled
+// leader, the one member that names itself with every copy current, and once a term.
+func (r *Rig) moveLeader(t *testing.T, c Case, i int) {
+	t.Helper()
+	conn := testnats.Connect(t, r.Cluster.URL())
+	defer conn.Close()
+	want := r.Cluster.Name(i)
+	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": want}})
+	if err != nil {
+		t.Fatalf("encode the step-down request: %v", err)
+	}
+	asked := lead{member: -1}
+	var askedAt time.Time
+	testwait.Until(t, fmt.Sprintf("%s to lead %s with every other copy current", want, c.Stream), func() (lead, bool) {
+		read := r.streamLead(c)
+		settled := read.member >= 0 && read.member != i && read.current && len(read.claimants) == 1
+		again := read.member != asked.member || !read.since.Equal(asked.since) || time.Since(askedAt) > stepDownRetry
+		if settled && again {
+			asked, askedAt = read, time.Now()
+			if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+c.Stream, request, stepDownWait); err != nil {
+				read.seen = append(read.seen, fmt.Sprintf("the step-down request to %s: %v", r.Cluster.Name(read.member), err))
+			}
+		}
+		return read, read.member == i && read.current
+	})
+}
+
+// stepDownWait bounds a step-down request, which the leader answers once it has stepped down.
+const stepDownWait = time.Second
+
+// stepDownRetry is how long a leader that was asked to step down may still lead the same term
+// before it is asked again, for a request that drew no answer.
+const stepDownRetry = 2 * time.Second
+
+// A lead is c's stream as streamLead reads it: the member that leads it, -1 for none, whether that
+// leader holds a current copy on every other member, when its term began, its last sequence, every
+// member that names itself leader, and what each member's own state showed, for a wait that gives
+// up.
+type lead struct {
+	member    int
+	current   bool
+	since     time.Time
+	lastSeq   uint64
+	claimants []int
+	seen      []string
+}
+
+// streamLead reads c's stream from each running member's own state (natsserver.Server.Jsz), as
+// testnats.Cluster.AwaitStreamStored does: a STREAM.INFO request sent while the stream elects a
+// leader draws no answer, and its wait runs out its whole bound. Only the leader's own state tracks
+// whether the other copies are current, so a member is read as leader where it names itself. A
+// leader that has not yet heard of a later term names itself too, so one whose copies are all
+// current is read before it.
+func (r *Rig) streamLead(c Case) lead {
+	read := lead{member: -1}
+	for i, srv := range r.Cluster.Servers {
+		stream, err := ownStream(srv.NATSServer(), c)
+		switch {
+		case err != nil:
+			read.seen = append(read.seen, srv.Name()+": "+err.Error())
+		case stream.Cluster == nil || stream.Cluster.Leader != srv.Name():
+			read.seen = append(read.seen, srv.Name()+" follows: "+describeCopies(stream.Cluster))
+		default:
+			read.seen = append(read.seen, srv.Name()+" leads: "+describeCopies(stream.Cluster))
+			read.claimants = append(read.claimants, i)
+			if current := everyCopyCurrent(stream.Cluster, len(r.Cluster.Servers)); read.member < 0 || current && !read.current {
+				read.member, read.current, read.lastSeq = i, current, stream.State.LastSeq
+				if stream.Cluster.LeaderSince != nil {
+					read.since = *stream.Cluster.LeaderSince
+				}
+			}
+		}
+	}
+	return read
+}
+
+// ownStream is c's stream as srv's own state holds it.
+func ownStream(srv *natsserver.Server, c Case) (*natsserver.StreamDetail, error) {
+	if srv == nil {
+		return nil, errors.New("stopped")
+	}
+	info, err := srv.Jsz(&natsserver.JSzOptions{Account: c.Account, Streams: true})
+	if err != nil {
+		return nil, err
+	}
+	for _, account := range info.AccountDetails {
+		for i := range account.Streams {
+			if account.Streams[i].Name == c.Stream {
+				return &account.Streams[i], nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("holds no copy of %s", c.Stream)
+}
+
+// everyCopyCurrent reports whether a leader's own view of a stream of copies shows it serving, with
+// a current, online copy on each other member.
+func everyCopyCurrent(leader *natsserver.ClusterInfo, copies int) bool {
+	return leader.LeaderSince != nil && len(leader.Replicas) == copies-1 &&
+		!slices.ContainsFunc(leader.Replicas, func(peer *natsserver.PeerInfo) bool { return !peer.Current || peer.Offline })
+}
+
+// describeCopies is a member's view of a stream's copies in words.
+func describeCopies(view *natsserver.ClusterInfo) string {
+	if view == nil {
+		return "no cluster"
+	}
+	peers := make([]string, 0, len(view.Replicas))
+	for _, peer := range view.Replicas {
+		peers = append(peers, fmt.Sprintf("%s current=%t offline=%t", peer.Name, peer.Current, peer.Offline))
+	}
+	return fmt.Sprintf("leader %q, replicas [%s]", view.Leader, strings.Join(peers, "; "))
 }
 
 // stored is the copies of c's subject each member's own store holds, each "<seq>:<owners>", the
