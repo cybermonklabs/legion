@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -290,6 +291,16 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 
 func (rig *relaySocketRig) revoke(token string) {
 	rig.broker.Says(token, ciphertoken.Introspection{})
+	// F-584: the broker's first answer after the revoke comes 1.5 s late.
+	var late sync.Once
+	rig.broker.Answers(token, func(w http.ResponseWriter) {
+		late.Do(func() {
+			time.Sleep(1500 * time.Millisecond)
+			fmt.Println("FORCED 584")
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ciphertoken.Introspection{})
+	})
 	rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 }
 
