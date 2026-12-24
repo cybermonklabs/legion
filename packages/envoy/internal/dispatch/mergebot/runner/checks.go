@@ -123,8 +123,8 @@ func legSetup(job string) []Check {
 		notNeeded("held", job, "Stop when the queue no longer holds this run's group", heldReason, true),
 		setup(job, "Fetch HEAD's and main's history, without their files"),
 		setup(job, "Download this run's selection"),
-		setup(job, "Give Bazel the staged change base"),
 		setup(job, "Read what this leg's part needs"),
+		setup(job, "Give Bazel the staged change base"),
 	}
 }
 

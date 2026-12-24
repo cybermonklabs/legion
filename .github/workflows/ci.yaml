@@ -513,9 +513,6 @@ jobs:
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
-      - &change-base-snapshots
-        name: Give Bazel the staged change base
-        run: printf 'LEGION_BASE_SNAPSHOTS=%s/ci-targets/change-base\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       # The leg's part, read before any restore: empty=true where it holds no test and its entry
       # says no docker, which skips every restore, install and setup below, and the Go caches it
       # needs.
@@ -524,6 +521,10 @@ jobs:
         id: restores
         name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
+      - &change-base-snapshots
+        name: Give Bazel the staged change base
+        if: steps.restores.outputs.empty != 'true'
+        run: printf 'LEGION_BASE_SNAPSHOTS=%s/ci-targets/change-base\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       # The Go version go.work names, for the Go cache keys below: setup-bazel puts Bazel's Go SDK
       # of that version on PATH, after these restores.
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
@@ -820,8 +821,8 @@ jobs:
       - *held
       - *history
       - *selection
-      - *change-base-snapshots
       - *restores
+      - *change-base-snapshots
       - *setup-go
       # go-daemon, then go-envoy-test, for the tests that run the host go, before setup-bazel and
       # any module download; setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the
@@ -983,8 +984,8 @@ jobs:
       - *held
       - *history
       - *selection
-      - *change-base-snapshots
       - *restores
+      - *change-base-snapshots
       - *setup-bun
       - *setup-bazel
       - *graph-tests
