@@ -110,6 +110,21 @@ _EXTENSION_ARCHIVES = [
     ("https://github.com/bats-core/bats-core/archive/v1.10.0.tar.gz", "a1a9f7875aa4b6a9480ca384d5865f1ccf1b0b1faead6b47aa47d79709a5c5fd"),
 ]
 
+_ZIG_PLATFORM = {
+    "aarch64": ("linux-aarch64", "aarch64-linux"),
+    "amd64": ("linux-x86_64", "x86_64-linux"),
+    "arm64": ("linux-aarch64", "aarch64-linux"),
+    "x86_64": ("linux-x86_64", "x86_64-linux"),
+}
+
+def _zig_archive(rctx):
+    """The zig SDK archive that hermetic_cc_toolchain's zig_config downloads for this machine, from that module's own pins."""
+    pins = rctx.read(Label("@hermetic_cc_toolchain//toolchain/private:zig_sdk.bzl"))
+    version = pins.split('VERSION = "', 1)[1].split('"', 1)[0]
+    key, platform = _ZIG_PLATFORM[rctx.os.arch]
+    sha256 = pins.split('"%s": "' % key, 1)[1].split('"', 1)[0]
+    return ("https://ziglang.org/download/{version}/zig-{platform}-{version}.tar.xz".format(version = version, platform = platform), sha256)
+
 def _read_head(rctx, workspace, head, name):
     path = workspace.get_child(name)
     if not path.exists:
@@ -227,7 +242,7 @@ def _registry_head_bazel_impl(rctx):
         go_work = head["go.work"],
         bazelversion = bazelversion,
         ci_tools = ci_tools,
-        archives = _EXTENSION_ARCHIVES,
+        archives = _EXTENSION_ARCHIVES + [_zig_archive(rctx)],
     )
     list_repository_cache(rctx, _HEAD_BAZEL)
     for name in tree:
