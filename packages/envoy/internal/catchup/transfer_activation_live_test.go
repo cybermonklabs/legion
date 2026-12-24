@@ -346,7 +346,9 @@ func TestAStaleOpenReadAtOrBelowTheLatchBindsNothing(t *testing.T) {
 	forward := transition(catchup.ProfileNative, 9, moveReason(t, newer))
 	histories.Set(sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: forward, NewestMove: forward})
 	g.keyState = native.TransferOpen
-	newerKey := g.put(g.key(native.TransferOpen, newer, ""))
+	newerKey := g.key(native.TransferOpen, newer, "")
+	newerKey.Commit.Transition.Place = forward.Place
+	newerKey = g.put(newerKey)
 	again, answer := g.register(5, nil)
 	g.activation(again, answer, newerKey)
 	next, answer := g.register(6, nil)
@@ -366,7 +368,9 @@ func TestAStaleOpenReadAtOrBelowTheLatchBindsNothing(t *testing.T) {
 // acknowledged registration writes its creation record, its step 1 and its batch in the attempt
 // whose gate reads the transfer, and the transfer key turns activated after that gate read it open,
 // while it reads a topic key: the gate reads them all again, and the registration is ordinary under
-// activated, with no activation and no latch.
+// activated, with no activation; since the slot record holds no latch, its batch writes the latch
+// back from the activated key, at the key's place, and counts it once
+// (catchup.TransferLatchWrittenBackSeries).
 func TestAnActivationReadsTransferKeysAtOneLastSequence(t *testing.T) {
 	const sid = "ses_transfer_one_sequence"
 	r := newRig(t, rigConfig{sessions: []string{sid}})
@@ -425,7 +429,10 @@ func TestAnActivationReadsTransferKeysAtOneLastSequence(t *testing.T) {
 	if bound := activationsOf(r, transferID, c); len(bound) != 0 {
 		t.Errorf("the contexts %v hold the activation of transfer %s, want none", bound, transferID)
 	}
-	latchIs(t, r, "the registration under activated", sid, nil)
+	latchIs(t, r, "the registration under activated", sid, &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: 7})
+	if n := counter(t, a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
+		t.Errorf("the registration under activated counted %d latch write-backs, want one", n)
+	}
 }
 
 // A registered context of a moved session registers again, for betaTopic, after the session moved
@@ -464,7 +471,9 @@ func TestARegisteredContextThatLosesAnActivationStoresTheTopicItAsked(t *testing
 	newer := id.New()
 	move := transition(catchup.ProfileNative, 9, moveReason(t, newer))
 	histories.Set(sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
-	key := g.put(g.key(native.TransferOpen, newer, ""))
+	key := g.key(native.TransferOpen, newer, "")
+	key.Commit.Transition.Place = move.Place
+	key = g.put(key)
 
 	armed.Store(true)
 	answers := askContextAsync[listenerwire.CatchupRegisterResult](second, listenerwire.CatchupVerbRegister, encode(t, second.registerRequest(betaTopic)))

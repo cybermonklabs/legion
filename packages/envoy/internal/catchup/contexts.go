@@ -710,6 +710,9 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			next.Latch = &latch
 		}
 		writeBack := keyLatch != nil && !latchHolds(slots.Latch, keyLatch.Place)
+		if writeBack && keyLatch.Place != gate.place {
+			return listenerwire.CatchupRegisterResult{}, s.keyPlaceMismatch(sid, keyLatch.Transfer, keyLatch.Place, gate.place)
+		}
 		if writeBack {
 			next.Latch = keyLatch
 		}
@@ -718,18 +721,18 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		if errors.Is(err, errHeadMoved) {
 			continue
 		}
+		var refused *refusedError
+		if writeBack && !errors.As(err, &refused) && !errors.Is(err, bus.ErrBatchBusy) && !errors.Is(err, bus.ErrStreamRefused) {
+			s.transferLatchWrittenBack.Inc()
+			s.logger.Error("catch-up wrote back a moved session's activation latch, which a restore took from its slot record",
+				"session", sid, "transfer_id", keyLatch.Transfer, "place", keyLatch.Place, "confirmed", err == nil)
+		}
 		if err != nil {
-			var refused *refusedError
 			if errors.As(err, &refused) || errors.Is(err, bus.ErrConnectionEnded) {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 			s.logger.Info("catch-up reads back a registration whose commit it could not confirm", "key", key, "change", request.Change, "error", err)
 			continue
-		}
-		if writeBack {
-			s.transferLatchWrittenBack.Inc()
-			s.logger.Error("catch-up wrote back a moved session's activation latch, which a restore took from its slot record",
-				"session", sid, "transfer_id", keyLatch.Transfer, "place", keyLatch.Place)
 		}
 		committed := h
 		committed.revision, committed.value, committed.creation, committed.marker, committed.body = revision, &value, nil, false, nil
