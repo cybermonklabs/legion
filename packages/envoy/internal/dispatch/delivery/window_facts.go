@@ -247,10 +247,9 @@ func windowStoredCause(cause string) string {
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
-// kinds pr, review, merge_group and push. Pushes can update the default branch's head or invalidate
-// lists on any base branch. It answers whether it wrote a row. Intake.route records the payload it
-// has decoded already (recordWindowFields). A head's checks come from Dispatch's CI record
-// (window_checks.go), never from an envelope of this intake.
+// kinds pr, review, merge_group, push, and legacy check settlements. Pushes can update the default
+// branch's head or invalidate lists on any base branch. It answers whether it wrote a row.
+// Intake.route records the payload it has decoded already (recordWindowFields).
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
