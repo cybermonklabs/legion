@@ -476,7 +476,7 @@ KUBERNETES_SERVICE_HOST='' \
 BROKER_PID=$!
 
 broker_line() {
-  BROKER_LINE="$(jq -Rnc --arg message "$1" '[inputs | fromjson? | select(.message == $message)][0] // empty' "$BROKER_LOG" 2>/dev/null)"
+  BROKER_LINE="$(jq -Rnc --arg message "$1" '[inputs | fromjson? | objects | select(.message == $message)][0] // empty' "$BROKER_LOG" 2>/dev/null)"
   [ -n "$BROKER_LINE" ]
 }
 await_logged_addr() {
