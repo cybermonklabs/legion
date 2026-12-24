@@ -409,7 +409,7 @@ function acceptResponse(
 async function bootDirectSession(
   query: string,
   options: {
-    readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
+    readonly accept?: (count: number, messageID: string) => AcceptAnswer | Promise<AcceptAnswer>;
     readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
@@ -457,7 +457,10 @@ async function bootDirectSession(
           body: JSON.parse(init?.body?.toString() ?? "null"),
           path: url.pathname,
         });
-        const answer = await (options.accept ?? acceptOnce())(accepts.length);
+        const answer = await (options.accept ?? acceptOnce())(
+          accepts.length,
+          url.pathname.split("/").at(-4) ?? ""
+        );
         return keyedLayer(
           (_input: string | URL | Request, _init?: RequestInit) =>
             acceptResponse(
@@ -1743,18 +1746,18 @@ describe("the live view's stop", () => {
     const host = createQueuedInputHost(async (text) => ({
       handled: text.startsWith("/skill:") ? "skill" : "prompt",
     }));
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
     const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
       "slash-model-input-bound",
       {
         ...host,
-        accept: (count) => ({ accepted: true, body: body(count - 1) }),
+        accept: (_count, messageID) => ({ accepted: true, body: body(ids.indexOf(messageID)) }),
         idle: () => false,
       }
     );
     await watch();
     await emit("agent_start");
     const turnId = running();
-    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
     for (const [index, messageID] of ids.entries()) {
       agent.push(
         directDispatchEnvelope("steer", `slash-model-bound-${index}`, {
@@ -1765,7 +1768,9 @@ describe("the live view's stop", () => {
     }
     await settled("100 queued skill or prompt-producing slash inputs", delivered(100));
     await settle();
-    expect(inputs.map((input) => input.text)).toEqual(ids.map((_, index) => body(index)));
+    expect(inputs).toEqual(
+      ids.map((messageID, index) => ({ options: { tag: messageID }, text: body(index) }))
+    );
 
     const refused = [queuedMessageID(101), queuedMessageID(102)];
     for (const [index, messageID] of refused.entries()) {
