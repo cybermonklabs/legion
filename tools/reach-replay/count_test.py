@@ -75,6 +75,56 @@ class Count(unittest.TestCase):
                 self.assertIn("\nrun 4: cacheable 3 (public 3), external 1\n", out)
 
 
+class PlatformPartition(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.out = Path(scratch.name)
+        self.arm = "//platform:arm64"
+        self.write("unconfigured.txt", "\n".join([*POPULATION, self.arm]) + "\n")
+        self.write("external-unconfigured.txt", "\n".join([*EXTERNAL, self.arm]) + "\n")
+        self.rows = [f"compatible\t@@{label}" for label in POPULATION] + [f"incompatible\t@{self.arm}"]
+
+    def file(self, name):
+        return self.out / f"main-{name}"
+
+    def write(self, name, text):
+        self.file(name).write_text(text)
+
+    def partition(self, rows):
+        self.write("compatibility.tsv", "\n".join(rows) + "\n")
+        return subprocess.run([sys.executable, str(COUNT), "partition", str(self.out), "main"],
+                              capture_output=True, text=True)
+
+    def test_drops_only_the_provider_marked_label(self):
+        result = self.partition(self.rows)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("compatible=4 incompatible=1", result.stdout)
+        self.assertEqual(self.file("incompatible.txt").read_text(), self.arm + "\n")
+        self.assertEqual(self.file("population.txt").read_text().splitlines(), sorted(POPULATION))
+        self.assertEqual(self.file("external.txt").read_text().splitlines(), EXTERNAL)
+        bep = self.file("positive.bep.json")
+        write_bep(bep, POPULATION)
+        out = run_count("count", bep, self.file("external.txt"), self.file("population.txt"))
+        self.assertIn("run 4: cacheable 3 (public 3), external 1", out)
+        self.assertNotIn(self.arm, out)
+        write_bep(bep, POPULATION[1:])
+        out = run_count("count", bep, self.file("external.txt"), self.file("population.txt"))
+        self.assertEqual(out, "UNKNOWN: 1 selected labels have no result\n//a:one\n")
+
+    def test_unclassified_label_cannot_be_treated_as_incompatible(self):
+        result = self.partition(self.rows[1:])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unclassified: //a:one", result.stderr)
+        self.assertFalse(self.file("population.txt").exists())
+
+    def test_conflicting_configurations_do_not_pick_a_side(self):
+        result = self.partition([*self.rows, "incompatible\t//a:one"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("conflicting compatibility: //a:one", result.stderr)
+        self.assertFalse(self.file("population.txt").exists())
+
+
 class Summary(unittest.TestCase):
     """A base whose controls all hold, and each fault that must turn it UNKNOWN."""
 

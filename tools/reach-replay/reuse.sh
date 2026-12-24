@@ -157,6 +157,31 @@ run_phase() {
   up "$file.bep.json" "$file.log" "$file.count.txt"
 }
 
+configure_population() {
+  local label=$1 status=$2 rc labels
+  if ! labels=$(paste -sd ' ' "$OUT/$label-unconfigured.txt") ||
+    ! printf 'set(%s)\n' "$labels" > "$OUT/$label-compatibility.query"; then
+    echo "compatibility_exit could not write query" >> "$status"
+    return 1
+  fi
+  bazel cquery --config=ci --notool_deps --query_file="$OUT/$label-compatibility.query" \
+    --output=starlark \
+    --starlark:expr='("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + "\t" + str(target.label)' \
+    > "$OUT/$label-compatibility.tsv" 2> "$OUT/$label-compatibility.err"
+  rc=$?
+  if (( rc == 0 )); then
+    python3 "$COUNT" partition "$OUT" "$label" \
+      > "$OUT/$label-compatibility-counts.txt" 2>> "$OUT/$label-compatibility.err"
+    rc=$?
+  fi
+  echo "compatibility_exit $rc" >> "$status"
+  if (( rc != 0 )); then
+    cat "$OUT/$label-compatibility.err"
+    return "$rc"
+  fi
+  cat "$OUT/$label-compatibility-counts.txt" "$OUT/$label-incompatible.txt"
+}
+
 measure() {
   local label=$1 sha=$2 status=$OUT/$1-status.txt n=0 number path state rc
   stamp "checkout $label $sha"
@@ -172,29 +197,35 @@ measure() {
   else
     echo "checkout ok" >> "$status"
     bazel query --keep_going --output=label --query_file="$OUT/$label-population.query" \
-      > "$OUT/$label-population.txt" 2>> "$OUT/$label-population.err"
+      > "$OUT/$label-unconfigured.txt" 2>> "$OUT/$label-population.err"
     rc=$?
+    if (( rc == 0 )) && [ ! -s "$OUT/$label-unconfigured.txt" ]; then rc=empty; fi
     echo "population_exit $rc" >> "$status"
-    echo "$label population: exit $rc $(wc -l < "$OUT/$label-population.txt")"
+    echo "$label unconfigured population: exit $rc $(wc -l < "$OUT/$label-unconfigured.txt")"
     grep -E '^(ERROR|WARNING)' "$OUT/$label-population.err" | head -10
   fi
-  if ! grep -qx 'population_exit 0' "$status" || [ ! -s "$OUT/$label-population.txt" ]; then
+  if grep -qx 'population_exit 0' "$status" && [ -s "$OUT/$label-unconfigured.txt" ]; then
+    printf 'let p = (%s) in attr(tags, "\\bexternal\\b", %s)\n' "$(< "$OUT/$label-population.query")" "\$p" \
+      > "$OUT/$label-external.query"
+    bazel query --keep_going --output=label --query_file="$OUT/$label-external.query" \
+      > "$OUT/$label-external-unconfigured.txt" 2> "$OUT/$label-external.err"
+    rc=$?
+    echo "external_exit $rc" >> "$status"
+    if (( rc == 0 )); then
+      configure_population "$label" "$status"
+    fi
+  fi
+  if ! grep -qx 'compatibility_exit 0' "$status" || [ ! -s "$OUT/$label-population.txt" ]; then
     for path in "${edits[@]}"; do
       n=$((n + 1))
       printf '%02d\t%s\t%s\n' "$n" "$path" "base not measured" >> "$OUT/$label-edits.tsv"
     done
     python3 "$COUNT" summary "$OUT" "$label" > "$OUT/$label-summary.txt"
+    up "$OUT/$label-summary.txt" "$status"
     return
   fi
-  # shellcheck disable=SC2016 # $p is a variable of the query language, not of the shell.
-  printf 'let p = (%s) in attr(tags, "\\bexternal\\b", $p)\n' "$(< "$OUT/$label-population.query")" \
-    > "$OUT/$label-external.query"
-  bazel query --keep_going --output=label --query_file="$OUT/$label-external.query" \
-    > "$OUT/$label-external.txt" 2> "$OUT/$label-external.err"
-  rc=$?
-  echo "external_exit $rc" >> "$status"
-  echo "$label external (never cached): exit $rc $(wc -l < "$OUT/$label-external.txt")"
-  up "$OUT/$label-population.txt" "$OUT/$label-external.txt"
+  up "$OUT/$label-population.txt" "$OUT/$label-external.txt" \
+    "$OUT/$label-incompatible.txt" "$OUT/$label-compatibility-counts.txt"
 
   run_phase "$label" base
   run_phase "$label" base-again

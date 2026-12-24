@@ -12,6 +12,9 @@ summary OUT LABEL
     One BASE line for base LABEL and one RESULT line per edit, from the files reuse.sh writes under
     OUT (README.md names them and gives the rules), then the base's external tests and the labels
     behind each UNKNOWN.
+partition OUT LABEL
+    Reconcile the unconfigured tests and external tags with the configured compatibility results.
+    Write the compatible test lists and the incompatible label list, or exit on incomplete coverage.
 """
 
 import json
@@ -148,12 +151,47 @@ def check_coverage(name, run, population, external, reasons, details):
         details.append((f"{name}: {title}", labels))
 
 
+def partition(out, label):
+    out = Path(out)
+    requested = read_labels(out / f"{label}-unconfigured.txt")
+    external = read_labels(out / f"{label}-external-unconfigured.txt")
+    if not requested:
+        sys.exit("UNKNOWN: no labels from the unconfigured population query")
+    if external - requested:
+        sys.exit("UNKNOWN: unexpected external labels: " + ", ".join(sorted(external - requested)))
+    classes = {}
+    for row in read_lines(out / f"{label}-compatibility.tsv"):
+        kind, _, target = row.partition("\t")
+        if kind not in {"compatible", "incompatible"} or not target:
+            sys.exit(f"UNKNOWN: invalid compatibility row: {row!r}")
+        if target.startswith(("@@//", "@//")):
+            target = target[target.index("//"):]
+        if classes.setdefault(target, kind) != kind:
+            sys.exit(f"UNKNOWN: conflicting compatibility: {target}")
+    errors = []
+    for reason, targets in (("unclassified", requested - classes.keys()),
+                            ("unexpected classifications", classes.keys() - requested)):
+        if targets:
+            errors.append(f"{reason}: " + ", ".join(sorted(targets)))
+    if errors:
+        sys.exit("UNKNOWN: " + "; ".join(errors))
+    incompatible = {target for target, kind in classes.items() if kind == "incompatible"}
+    compatible = requested - incompatible
+    if not compatible:
+        sys.exit("UNKNOWN: no targets compatible with the replay platform")
+    for name, targets in (("population", compatible), ("external", external & compatible),
+                          ("incompatible", incompatible)):
+        (out / f"{label}-{name}.txt").write_text("".join(f"{target}\n" for target in sorted(targets)))
+    print(f"compatible={len(compatible)} incompatible={len(incompatible)}")
+
+
 def summary(out, label):
     out = Path(out)
     status = read_status(out / f"{label}-status.txt")
     sha = status.get("sha", "?")
     population = read_labels(out / f"{label}-population.txt")
     external = read_labels(out / f"{label}-external.txt")
+    incompatible = read_labels(out / f"{label}-incompatible.txt")
     cacheable = population - external
     details = []
     reasons = []
@@ -163,12 +201,14 @@ def summary(out, label):
         reasons.append(f"checkout: {status.get('checkout', 'not recorded')}")
     elif status.get("population_exit") != "0":
         reasons.append(f"population query: {status.get('population_exit', 'not run')}")
+    elif status.get("external_exit") != "0":
+        reasons.append(f"external query: {status.get('external_exit', 'not run')}")
+    elif status.get("compatibility_exit", "0") != "0":
+        reasons.append(f"platform compatibility census: {status['compatibility_exit']}")
     elif not population:
         reasons.append("population is empty")
     else:
-        if status.get("external_exit") != "0":
-            reasons.append(f"external query: {status.get('external_exit', 'not run')}")
-        elif not external:
+        if not external:
             reasons.append("external list is empty")
         base = Run(out / f"{label}-base.bep.json")
         again = Run(out / f"{label}-base-again.bep.json")
@@ -229,6 +269,9 @@ def summary(out, label):
     print(f"-- external at {label} ({len(external)})")
     for test in sorted(external):
         print(test)
+    print(f"-- incompatible at {label} ({len(incompatible)})")
+    for test in sorted(incompatible):
+        print(test)
     for title, labels in details:
         print(f"-- {title} ({len(labels)})")
         for test in labels:
@@ -240,6 +283,8 @@ def main(argv):
         count(*argv[2:])
     elif len(argv) == 4 and argv[1] == "summary":
         summary(*argv[2:])
+    elif len(argv) == 4 and argv[1] == "partition":
+        partition(*argv[2:])
     else:
         sys.exit(__doc__)
 
