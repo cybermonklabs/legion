@@ -90,10 +90,8 @@ func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *t
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
 	pod := g.pod(loc.Sandbox.Name)
-	for _, volume := range []string{agentSecretsTokenVolume, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester)} {
-		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
-			t.Errorf("the replaced pod carries no %s, which the configuration enrols every pod it builds with", volume)
-		}
+	if !carriesEnrollment(pod.Spec, claim.RoleTester) {
+		t.Error("the replaced pod has no broker token and slot key storage")
 	}
 	if !slices.ContainsFunc(containerNamed(t, pod.Spec, workerContainer).VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == keptRolesVolume.Name }) {
 		t.Errorf("the replaced pod does not mount %s, which holds the tester's overlay", keptRolesVolume.Name)

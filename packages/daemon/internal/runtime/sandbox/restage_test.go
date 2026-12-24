@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -322,6 +323,16 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
+	if source := slotSecretProjection(pod, role); source != nil {
+		var items []corev1.KeyToPath
+		for _, item := range source.Items {
+			if name, ok := strings.CutPrefix(item.Path, string(role)+"/gh/"); ok {
+				item.Path = name
+				items = append(items, item)
+			}
+		}
+		return items
+	}
 	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
@@ -458,8 +469,19 @@ func projectARepositoryDirectory(t *testing.T, g *rig, r *Runtime, name string) 
 
 func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev1.KeyToPath) {
 	t.Helper()
-	roles := podKindFor(claim.RoleTester).roles(r.issueRoles)
 	project := func(spec *corev1.PodSpec) {
+		roles := builtRoles(*spec)
+		if slices.ContainsFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == roleSecretsVolume }) {
+			spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == roleSecretsVolume })
+			for _, role := range roles {
+				spec.Volumes = append(spec.Volumes, corev1.Volume{
+					Name: roleVolume(claim.SlotVolumeGH, role),
+					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+						SecretName: roleSecretName(name, role), Items: slices.Clone(items), DefaultMode: new(int32(0o440)),
+					}},
+				})
+			}
+		}
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
 				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
@@ -679,7 +701,8 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	if len(control) != 1 || control[0].Kind != runtime.DriftGhOwner || control[0].Text != wantControl {
 		t.Fatalf("the control reads %v, want one draining reason %q", control, wantControl)
 	}
-	launched := ghItems(t, &corev1.Pod{Spec: r3.podTemplate(launchOf(t, r3, spec)).Spec}, claim.RoleTester)
+	build := launchOf(t, r3, spec)
+	launched := ghItems(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: build.name}, Spec: r3.podTemplate(build).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {
 		if item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey {
 			continue

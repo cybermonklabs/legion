@@ -1047,10 +1047,6 @@ func (f LauncherStart) Validate() error {
 // role's gh directory or is not in its clean form (path.Clean).
 func (f LauncherAdopt) Validate() error {
 	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
-	case f.Issue == "":
-		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
 	case f.Repo == "":
 		return fmt.Errorf("%w: launcher_adopt carries no repo", ErrMalformedFrame)
 	case f.DefaultBranch == "":
@@ -1061,13 +1057,23 @@ func (f LauncherAdopt) Validate() error {
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
 	case len(f.Provision) == 0:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
-	case len(f.Roles) == 0:
-		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for name := range f.Provision {
 		if !plainName(name) {
 			return fmt.Errorf("%w: launcher_adopt provision file name %q is not a plain file name", ErrMalformedFrame, name)
 		}
+	}
+	return f.ValidateRoleFiles()
+}
+
+func (f LauncherAdopt) ValidateRoleFiles() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
+	case f.Issue == "":
+		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
+	case len(f.Roles) == 0:
+		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for role, files := range f.Roles {
 		if !plainName(role) || strings.HasPrefix(role, ".") {

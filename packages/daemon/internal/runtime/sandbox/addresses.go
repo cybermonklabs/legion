@@ -295,7 +295,7 @@ func (r *Runtime) movedEnrollment(pod *corev1.Pod, role claim.Role, lacked bool)
 					held = token
 				}
 			}
-		case volume.Name == keyDir:
+		case volume.Name == keyDir || volume.Name == roleRuntimeVolume:
 			hasKeyDir = true
 		}
 	}
@@ -512,17 +512,24 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 	if poolGuestSpec(pod.Spec) {
 		return ghProjection{}, false
 	}
-	name := roleVolume(claim.SlotVolumeGH, role)
-	at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
-	if at < 0 {
-		return ghProjection{}, false
+	var items []corev1.KeyToPath
+	var projected ghProjection
+	if source := slotSecretProjection(pod, role); source != nil {
+		items = source.Items
+		projected.secret = len(items) > 1
+	} else {
+		name := roleVolume(claim.SlotVolumeGH, role)
+		at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
+		if at < 0 {
+			return ghProjection{}, false
+		}
+		source := pod.Spec.Volumes[at].Secret
+		if source == nil {
+			return ghProjection{}, true
+		}
+		items, projected.secret = source.Items, true
 	}
-	source := pod.Spec.Volumes[at].Secret
-	if source == nil {
-		return ghProjection{}, true
-	}
-	projected := ghProjection{secret: true}
-	for _, item := range source.Items {
+	for _, item := range items {
 		if item.Key == GitHubPairsKey {
 			projected.pairs = true
 		}
@@ -531,6 +538,21 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 		}
 	}
 	return projected, true
+}
+
+func slotSecretProjection(pod *corev1.Pod, role claim.Role) *corev1.SecretProjection {
+	name := roleSecretName(pod.Name, role)
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Name != roleSecretsVolume || volume.Projected == nil {
+			continue
+		}
+		for _, source := range volume.Projected.Sources {
+			if source.Secret != nil && source.Secret.Name == name {
+				return source.Secret
+			}
+		}
+	}
+	return nil
 }
 
 func ghOwnerDirs(dirs []string) []string {
@@ -588,7 +610,7 @@ func carriesEnrollment(pod corev1.PodSpec, role claim.Role) bool {
 		switch volume.Name {
 		case agentSecretsTokenVolume:
 			token = volume.Projected != nil
-		case roleVolume(claim.SlotVolumeAgentSecretsKey, role):
+		case roleVolume(claim.SlotVolumeAgentSecretsKey, role), roleRuntimeVolume:
 			key = true
 		}
 	}

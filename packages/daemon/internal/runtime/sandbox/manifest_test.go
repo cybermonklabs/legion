@@ -1561,9 +1561,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 					tokens = append(tokens, v)
 				}
 			}
-			role := manifestCases(t)["root"].spec.Role
 			worker := workerOf(t, r, manifestCases(t)["root"].spec)
-			keyVolume := roleVolume(claim.SlotVolumeAgentSecretsKey, role)
 			env := map[string]string{}
 			for _, e := range worker.Env {
 				env[e.Name] = e.Value
@@ -1588,16 +1586,15 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if m := mounts[agentSecretsTokenVolume]; m.MountPath != AgentSecretsTokenDir || !m.ReadOnly {
 				t.Fatalf("token mount %+v, want read-only at %s", m, AgentSecretsTokenDir)
 			}
-			if m := mounts[keyVolume]; m.MountPath != roleDir(role)+"/"+launcher.RoleAgentSecretsDir || m.ReadOnly {
-				t.Fatalf("key mount %+v, want writable at %s", m, roleDir(role)+"/"+launcher.RoleAgentSecretsDir)
+			if m := mounts[roleRuntimeVolume]; m.MountPath != RolesDir || m.ReadOnly {
+				t.Fatalf("slot runtime mount %+v, want writable at %s", m, RolesDir)
 			}
-			key := slices.IndexFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == keyVolume })
-			if key < 0 || spec.Volumes[key].EmptyDir == nil || spec.Volumes[key].EmptyDir.Medium != corev1.StorageMediumMemory {
-				t.Fatalf("key volume %+v, want a memory-backed emptyDir", spec.Volumes[key])
+			if !carriesEnrollment(spec, claim.RoleArchitect) {
+				t.Fatal("the pod has no token and memory-backed runtime directory for enrollment")
 			}
 			for _, init := range spec.InitContainers {
 				for _, m := range init.VolumeMounts {
-					if m.Name == agentSecretsTokenVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {
+					if m.Name == agentSecretsTokenVolume || m.Name == roleRuntimeVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {
 						t.Fatalf("init container %s mounts %s", init.Name, m.Name)
 					}
 				}
@@ -2004,6 +2001,15 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				// which no issue's own pod does.
 				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
 				carry(guest, containerNamed(t, guest, issuePod{}.container()))
+			}
+			for _, role := range claim.Roles {
+				for _, prefix := range claim.SlotVolumePrefixes {
+					name := roleVolume(prefix, role)
+					if volumes[name] {
+						t.Errorf("a new pod still carries the reserved name %s from an older slot layout", name)
+					}
+					volumes[name] = true
+				}
 			}
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""

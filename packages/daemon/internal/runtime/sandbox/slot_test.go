@@ -161,11 +161,9 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
 		t.Errorf("the pod's slots = %v, want %v (the launcher's command %q)", got, want, command)
 	}
-	for _, volume := range []string{roleVolume(claim.SlotVolumeLauncher, "implementer-2"), roleVolume(claim.SlotVolumePrivate, "implementer-2"),
-		roleVolume(claim.SlotVolumeState, "implementer-2"), roleVolume(claim.SlotVolumeGH, "implementer-2")} {
-		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
-			t.Errorf("the pod has no volume %s", volume)
-		}
+	projection := slotSecretProjection(pod, "implementer-2")
+	if projection == nil || projection.Name != roleSecretName(name, "implementer-2") {
+		t.Fatalf("the pod does not project the numbered slot's own Secret: %+v", projection)
 	}
 	secret := g.secret(roleSecretName(name, "implementer-2"))
 	if secret == nil {

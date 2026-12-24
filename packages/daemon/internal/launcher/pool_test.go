@@ -402,3 +402,43 @@ func TestPoolLauncherConfigRefusals(t *testing.T) {
 		t.Errorf("a pool launcher told a workspace = %v, want a refusal naming --%s", err, WorkspaceFlag)
 	}
 }
+
+func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	projection := filepath.Join(dir, RoleCredentialsDir)
+	for _, role := range poolRoles {
+		for _, path := range []string{RoleLauncherDir, filepath.Join(RoleGHDir, "owner")} {
+			if err := os.MkdirAll(filepath.Join(projection, "..version", role, path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(filepath.Join("..data", role), filepath.Join(projection, role)); err != nil {
+			t.Fatal(err)
+		}
+		for path, value := range map[string]string{
+			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role,
+			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
+		} {
+			if err := os.WriteFile(filepath.Join(projection, "..version", role, path), []byte(value), 0o440); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Symlink("..version", filepath.Join(projection, "..data")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := prepareRoleFiles(Config{RolesDir: dir, Roles: poolRoles}); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range poolRoles {
+		want := map[string]string{
+			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role + "\n",
+			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
+		}
+		if files := filesUnder(t, filepath.Join(dir, role)); !maps.Equal(files, want) {
+			t.Fatalf("slot %s has files %v, want only %v", role, files, want)
+		}
+	}
+}

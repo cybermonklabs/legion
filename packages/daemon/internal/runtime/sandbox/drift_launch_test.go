@@ -299,12 +299,9 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 				if !slices.Contains(argv, "--agent-secrets-key-dir") {
 					return
 				}
-				held := func(name string) bool {
-					return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
-				}
-				if !held(agentSecretsTokenVolume) || !held(roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester)) {
-					t.Errorf("the start names the shim's agent-secrets flags %q, which stat their paths, while the pod it runs in carries neither %s nor %s",
-						argv[slices.Index(argv, "--agent-secrets-key-dir"):slices.Index(argv, "--agent-secrets-bin")+2], agentSecretsTokenVolume, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester))
+				if !carriesEnrollment(pod.Spec, claim.RoleTester) {
+					t.Errorf("the start names the shim's agent-secrets flags %q, but the pod has no broker token and slot key storage",
+						argv[slices.Index(argv, "--agent-secrets-key-dir"):slices.Index(argv, "--agent-secrets-bin")+2])
 				}
 			},
 		},
