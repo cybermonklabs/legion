@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
 type PassReport struct {
@@ -56,6 +57,7 @@ type factReadsKey struct{}
 
 type passRun struct {
 	report    PassReport
+	kind      signals.PassKind
 	paysWrite bool
 	reads     int
 	paused    bool

@@ -1897,6 +1897,9 @@ func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 
 func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
 	run := a.beginPass()
+	if run != nil && (run.kind == "" || kind != signals.PassTick) {
+		run.kind = kind
+	}
 	defer func() {
 		if run != nil {
 			run.admitted += admitted

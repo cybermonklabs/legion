@@ -254,7 +254,7 @@ func (g *flowPassGate) opensRankedRestart(entry record.LineEntry) bool {
 }
 
 func (a *operation) promoteFlowOpportunity(ctx context.Context, tx pgx.Tx, released []string, refusal *intake.Refusal) ([]string, error) {
-	if !record.TakeFlowOpportunity(ctx) || a.fact.pass != nil || refusal != nil {
+	if !record.TakeFlowOpportunity(ctx) || a.fact.pass != nil && a.fact.pass.kind != signals.PassTick || refusal != nil {
 		return released, nil
 	}
 	_, more, err := a.promoteWritten(ctx, tx)
