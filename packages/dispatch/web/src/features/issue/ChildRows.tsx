@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -28,7 +29,7 @@ export function ChildBlockers({
   if (blockers.length === 0) return null;
   return (
     <span
-      className="inline-flex flex-wrap items-baseline gap-x-1.5"
+      className="inline-flex flex-wrap items-baseline gap-x-1"
       data-testid="issue-child-blocked-by"
     >
       <span> · Blocked by </span>
@@ -50,13 +51,12 @@ export function ChildBlockers({
   );
 }
 
-export function ChildPageStatus({
-  page,
-  parent,
-}: {
-  page: ChildIssuePages;
-  parent: string;
-}): ReactNode {
+export interface ChildPageRead {
+  readonly page: ChildIssuePages;
+  readonly parent: string;
+}
+
+export function ChildPageStatus({ page, parent }: ChildPageRead): ReactNode {
   if (page.failed) {
     return (
       <QueryError
@@ -69,15 +69,9 @@ export function ChildPageStatus({
   if (page.items === undefined) return <p role="status">Reading…</p>;
   if (!page.more) return null;
   return (
-    <button
-      className={`text-sm underline ${linkText} ${linkHoverText}`}
-      disabled={page.fetching}
-      onClick={() => void page.next()}
-      type="button"
-    >
-      Show more children
-      {page.remaining === null ? "" : ` (${page.remaining} remaining)`}
-    </button>
+    <Button onClick={() => void page.next()} pending={page.fetching} type="button" variant="ghost">
+      {`Show more children${page.remaining === null ? "" : ` (${page.remaining} remaining)`}`}
+    </Button>
   );
 }
 
@@ -109,15 +103,15 @@ export function ChildExpansion({
   if (child.subtree_total <= 1) return null;
   return (
     <div className="min-w-0">
-      <button
+      <Button
         aria-expanded={open}
-        className={`text-sm underline ${linkText} ${linkHoverText}`}
         onClick={() => setOpen(!open)}
         tabIndex={tabStops ? undefined : -1}
         type="button"
+        variant="ghost"
       >
-        {open ? "Hide" : "Show"} the children of {child.key}
-      </button>
+        {`${open ? "Hide" : "Show"} the children of ${child.key}`}
+      </Button>
       {open ? <ExpandedChildren issueKey={child.key} level={level} /> : null}
     </div>
   );

@@ -10,7 +10,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../../theme/shell-classes";
-import { ChildBranchOwner, ChildPageStatus } from "../../issue/ChildRows";
+import { ChildBranchOwner } from "../../issue/ChildRows";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import { focusIsLoose } from "../../shell/roving";
@@ -123,7 +123,7 @@ export function BodySlot({
       <ChildBranchOwner.Provider value={key}>
         {}
         <div
-          className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+          className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
           data-issue-body=""
           ref={box}
         >
@@ -146,9 +146,7 @@ export function BodySlot({
               addressActs={acts}
               addressKey={following}
               artifacts={artifacts}
-              childPageStatus={
-                readChildren ? <ChildPageStatus page={childPages} parent={key} /> : undefined
-              }
+              childPages={readChildren ? { page: childPages, parent: key } : undefined}
               context={view.context}
               emptyLine={
                 address.filter === ""

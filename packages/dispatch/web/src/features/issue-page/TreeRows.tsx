@@ -4,6 +4,7 @@ import { type CSSProperties, Fragment, type ReactNode } from "react";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
+import { type ChildPageRead, ChildPageStatus } from "../issue/ChildRows";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { PointMark } from "./current-point";
@@ -21,7 +22,7 @@ import { nodeEditable } from "./useNodeEditing";
 
 export function TreeRows({
   artifacts,
-  childPageStatus,
+  childPages,
   context,
   cycle,
   editing,
@@ -41,7 +42,7 @@ export function TreeRows({
   zoomRoot,
 }: {
   artifacts: ReadonlyMap<string, Artifact>;
-  childPageStatus?: ReactNode;
+  childPages?: ChildPageRead | undefined;
   context: ReadonlySet<string>;
   cycle: number;
   editing: { readonly artifactId: string; readonly row: string } | undefined;
@@ -75,8 +76,9 @@ export function TreeRows({
   const agentText = useAgentText(namingSource);
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const admissions = useDocumentAdmissions();
+  const childPageStatus = childPages === undefined ? null : <ChildPageStatus {...childPages} />;
   let lastChild = -1;
-  if (childPageStatus !== undefined) {
+  if (childPages !== undefined) {
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index];
       if (row?.kind === "node" && row.node.type === "child_issue") {
