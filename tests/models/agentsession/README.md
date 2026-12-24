@@ -117,7 +117,7 @@ Keep each list on one line.
 
 ## Turn liveness
 
-[`turn.qnt`](../agentsession-liveness/turn.qnt) is the registered check of `TurnEventuallyEnds`: after a turn starts it eventually ends or the session is set aside with a nonempty reason. It retains the turn phase, tool lifecycle, lease, executor loss, optional cancellation and supervised resume failures, without the shared protocol's delivery, command and log bookkeeping. [`liveness.qnt`](../agentsession-liveness/liveness.qnt) is a separate, larger check of the same property against the shared protocol with one tool call and two lease epochs.
+[`liveness.qnt`](../agentsession-liveness/liveness.qnt) checks `TurnEventuallyEnds` with TLC: after a turn starts it eventually ends or the session is set aside with a nonempty reason. It imports this directory's `protocol.qnt` and takes its driver, executor, fault and expiry steps unchanged, with two drivers, one tool call, one input and two lease epochs. A change to `protocol.qnt` that can leave a started turn open within those bounds makes `//tests/models:formal_model_agentsession_liveness` fail.
 
 Client cancellation is possible but not fair: a client need never request one. A continuously enabled progress step cannot starve. Progress includes a process exiting or its executor being reported unreachable. The model also assumes that an orphan tool wrapper eventually observes its closed gate, a known bad session gets retried, and a healthy active turn does not lose its last available lease epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or unbounded crashes.
 

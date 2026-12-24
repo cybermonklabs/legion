@@ -1,3 +1,3 @@
 # Agent session liveness
 
-The registered TLC check uses `turn.qnt`, which models turn progress without log and replay bookkeeping. `liveness.qnt` separately checks `TurnEventuallyEnds` on an instance of the shared safety protocol. The [agent session model](../agentsession/README.md#turn-liveness) documents the fairness assumptions, bounds, and commands.
+`liveness.qnt` is a temporal instance of the shared [agent session protocol](../agentsession/protocol.qnt). TLC checks `TurnEventuallyEnds` on it, under `//tests/models:formal_model_agentsession_liveness`. The [agent session model](../agentsession/README.md#turn-liveness) documents the fairness assumptions, bounds, and commands.

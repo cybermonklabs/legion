@@ -415,7 +415,7 @@
         "packages/daemon/internal/agentsession/driver",
         "packages/daemon/internal/agentsession/executor"
       ],
-      "quint": { "main": "turn.qnt", "module": "turn", "tests": [] },
+      "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
       "properties": [
         { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
       ],
@@ -423,11 +423,11 @@
       "depths": {
         "ci": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "17s", "timeouts": { "transpile": "35s" } }
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "40s", "timeouts": { "transpile": "15s" } }
         },
         "deep": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "17s", "timeouts": { "transpile": "35s" } }
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "40s", "timeouts": { "transpile": "15s" } }
         }
       },
       "inputs": [
