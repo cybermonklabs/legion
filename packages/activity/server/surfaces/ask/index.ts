@@ -12,7 +12,12 @@ import { type Scope, type Selection, selectionParams } from "../../../shared/con
 import { defineRoute, HttpError } from "../../http";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
-import type { SurfaceChild, SurfaceDependencies, SurfaceProcess } from "../../surface-modules";
+import type {
+  MainRouteDependencies,
+  SurfaceChild,
+  SurfaceDependencies,
+  SurfaceProcess,
+} from "../../surface-modules";
 import { shown } from "./evidence";
 import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
@@ -133,7 +138,8 @@ async function readInput(request: Request, signal: AbortSignal): Promise<AskInpu
   );
 }
 
-export function routes(deps: SurfaceDependencies) {
+/** The job table lives in the main process, so a question's status and cancel reach the same job. */
+export function mainRoutes(deps: MainRouteDependencies) {
   const jobs = new Map<string, Job>();
 
   function find(id: string | null, caller: string) {
@@ -159,8 +165,6 @@ export function routes(deps: SurfaceDependencies) {
   }
 
   function start(job: Job, message: Omit<RunMessage, "type">) {
-    if (!deps.spawnSurface)
-      throw new HttpError(503, "answer_unavailable", "Ask cannot start questions in this process.");
     job.timer = setTimeout(
       () =>
         finish(job, {
@@ -246,7 +250,6 @@ export function routes(deps: SurfaceDependencies) {
     defineRoute({
       path: "/api/ask",
       method: "POST",
-      process: "main",
       requestSchema: askInputSchema,
       schema: askJobSchema,
       summary:
@@ -291,7 +294,6 @@ export function routes(deps: SurfaceDependencies) {
     defineRoute({
       path: "/api/ask/status",
       method: "GET",
-      process: "main",
       usesSelection: false,
       parameters: idParameter,
       schema: askJobSchema,
@@ -301,7 +303,6 @@ export function routes(deps: SurfaceDependencies) {
     defineRoute({
       path: "/api/ask/cancel",
       method: "POST",
-      process: "main",
       usesSelection: false,
       parameters: idParameter,
       schema: askJobSchema,
@@ -314,6 +315,11 @@ export function routes(deps: SurfaceDependencies) {
         return jobView(job);
       },
     }),
+  ];
+}
+
+export function routes(deps: SurfaceDependencies) {
+  return [
     defineRoute({
       path: "/api/ask/transcript",
       parameters: [
@@ -337,9 +343,10 @@ export function routes(deps: SurfaceDependencies) {
                WHERE m.host = $host AND m.session_id = $session ORDER BY m.issue_key LIMIT 1`
             )
             .get({ ...read.bindings, host: host.data, session: session.data })?.issue_key,
-          coverage: readHostCoverage(deps.model.db, read.to, [host.data]).filter(
-            ({ source }) => source === "transcripts"
-          ),
+          coverage: readHostCoverage(deps.model.db, read, {
+            sql: "SELECT $host AS host, $session AS session_id",
+            bindings: { host: host.data, session: session.data },
+          }).filter(({ source }) => source === "transcripts"),
         }));
         if (!linked.issue)
           throw new HttpError(

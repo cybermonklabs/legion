@@ -5,8 +5,12 @@ import { openModel } from "../../model";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
-import type { SurfaceChild, SurfaceDependencies } from "../../surface-modules";
-import { routes } from "./index";
+import type {
+  MainRouteDependencies,
+  SurfaceChild,
+  SurfaceDependencies,
+} from "../../surface-modules";
+import { mainRoutes } from "./index";
 import { answer, type RunMessage, runJob } from "./job";
 import type { runQuery } from "./query";
 
@@ -57,15 +61,6 @@ async function readModel() {
   return model;
 }
 
-const unusable = new Proxy(
-  {},
-  {
-    get() {
-      throw new Error("The main process must not read the read model or the store.");
-    },
-  }
-);
-
 type Child = SurfaceChild & { killed: boolean; rss: number; message?: RunMessage };
 
 /** Runs the Ask child process in this process, so a test can see what each side sent. */
@@ -73,7 +68,7 @@ async function service(query: typeof runQuery, store: StoreReader = async functi
   const model = await readModel();
   const childDeps: SurfaceDependencies = { model, sources: createSources({}, store), store };
   const children: Child[] = [];
-  const spawnSurface: SurfaceDependencies["spawnSurface"] = (name, receive) => {
+  const spawnSurface: MainRouteDependencies["spawnSurface"] = (name, receive) => {
     expect(name).toBe("ask");
     const exited = Promise.withResolvers<number>();
     let handler: (message: unknown) => void = () => undefined;
@@ -105,14 +100,7 @@ async function service(query: typeof runQuery, store: StoreReader = async functi
     );
     return child;
   };
-  const handle = createHandler(
-    routes({
-      model: unusable as SurfaceDependencies["model"],
-      sources: unusable as Sources,
-      store: unusable as StoreReader,
-      spawnSurface,
-    })
-  );
+  const handle = createHandler(mainRoutes({ spawnSurface }));
   return { handle, children, model };
 }
 

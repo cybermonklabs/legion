@@ -2,7 +2,6 @@ import { mkdir, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import guide from "./agent-guide.md" with { type: "text" };
 import { serveAssets } from "./assets";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";

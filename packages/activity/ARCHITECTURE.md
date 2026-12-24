@@ -189,8 +189,8 @@ On a generation conflict, restart the list rather than joining pages from differ
 ## Ask
 
 Ask runs each question as a job.
-`POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` run in the main process, which holds the job table and reads nothing.
-`POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask child process per question, and answers at once.
+`POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` are Ask's `mainRoutes`: they hold the job table and read nothing.
+`POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Its read model reads use one generation in one transaction; a newer generation restarts that step once, before any store read.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens (`EXPLAIN`, `tablesRead` in `server/surfaces/ask/read.ts`).

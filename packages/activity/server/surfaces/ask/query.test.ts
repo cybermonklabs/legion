@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { askJobSchema } from "../../../shared/ask";
@@ -34,6 +34,8 @@ const noModel = async () => {
   throw new Error("Unexpected model call");
 };
 
+// Each test builds a real read model; its migrations alone took over 5 s on a loaded machine.
+setDefaultTimeout(20_000);
 const temp = temporaryDirectories("activity-ask-query");
 const models: Model[] = [];
 afterEach(() => {
@@ -342,6 +344,33 @@ test("refuses a plan that carries model SQL", async () => {
       complete: async () => ({ read: "issues", sql: "SELECT * FROM private_sessions" }),
     })
   ).rejects.toMatchObject({ code: "invalid_plan" });
+});
+
+// Fails if a question that names a session reads the transcript of whichever linked session sorts
+// first instead of the named one.
+test("a question that names a session reads that session's transcript", async () => {
+  const first = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const named = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const read: unknown[] = [];
+  const store: StoreReader = async function* (sql, params, decode) {
+    expect(sql).toContain("FROM transcripts.messages");
+    read.push(params.session);
+    yield decode({ id: "entry-1", kind: "assistant", at: from + 1, text: "Named session entry." });
+  };
+  const { model, deps } = fixture(store);
+  for (const [session, host, started] of [
+    [first, "host-a", from + 3],
+    [named, "host-b", from + 2],
+  ] as const)
+    model.db.run(
+      "INSERT INTO memberships VALUES ('DEMO-16', ?, ?, 'UUID session', 'tester', ?, ?, 'title')",
+      [host, session, started, to]
+    );
+  const result = await ask(deps, `What did session ${named} on host-b do?`);
+  expect(read).toEqual([named]);
+  expect(result.kind).toBe("verified");
+  const link = result.links.find(({ kind }) => kind === "transcript")?.href ?? "";
+  expect(new URL(link, "http://localhost").searchParams.get("session")).toBe(named);
 });
 
 test("a follow-up after a new snapshot reaches a Dispatch event and a transcript link that still opens", async () => {

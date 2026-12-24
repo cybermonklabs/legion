@@ -120,9 +120,11 @@ const pullNumber = /\b(?:pull requests?|prs?)\b[^.?!]*?(?:\bnumber\s*#?\s*|#\s*)
 const evidenceRequest =
   /^(?:show|give|list)(?: me)? (?:the )?(?:source )?(?:evidence|sources?|links?)\b/i;
 const transcriptRequest = /^(?:show|open|give)(?: me)?\b.*\btranscripts?\b/i;
+const sessionWork =
+  /\b(?:do|did|does|doing|done|say|said|work(?:ed)?|transcripts?|happen(?:ed)?)\b/i;
 
 function fixedPlan(
-  { text, focus, named }: ParsedQuestion,
+  { text, focus, named, sessions }: ParsedQuestion,
   prior: Prior | undefined
 ): Plan | undefined {
   if (isBareCount(text, named)) return { read: "count" };
@@ -136,6 +138,7 @@ function fixedPlan(
   if (/^investigate\b/i.test(text) && focus.length === 1) return { read: "investigate" };
   if (prior && evidenceRequest.test(text)) return { read: "evidence" };
   if (prior && transcriptRequest.test(text)) return { read: "transcript" };
+  if (sessions.length === 1 && sessionWork.test(text)) return { read: "transcript" };
 }
 
 function describe(selection: Selection) {
@@ -188,7 +191,11 @@ export function createQuery({
         return withSelection(
           run.deps.model,
           run.selection,
-          ({ to }) => readHostCoverage(run.deps.model.db, to, [host]),
+          (resolved) =>
+            readHostCoverage(run.deps.model.db, resolved, {
+              sql: "SELECT $host AS host, NULL AS session_id",
+              bindings: { host },
+            }),
           read.receipt.generation
         ).filter(({ source }) => source === "transcripts");
       } catch {
@@ -219,12 +226,12 @@ export function createQuery({
       dispatch: ["dispatch", "investigate", "evidence"].includes(plan),
     };
     const { read, result } = readOnce(run, (resolved) => {
-      const all = statements(resolved, run.focus);
+      const all = statements(resolved, run.focus, run.parsed.sessions);
       return (Object.keys(needs) as (keyof typeof needs)[])
         .filter((name) => needs[name] && !(name === "keys" && allIssues(run)))
         .map((name) => all[name]);
     });
-    const built = statements(read, run.focus);
+    const built = statements(read, run.focus, run.parsed.sessions);
     const results = result.results;
     const ctx: StoreContext = {
       read,

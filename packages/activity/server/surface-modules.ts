@@ -23,13 +23,6 @@ export type SurfaceDependencies = {
   sources: Sources;
   store: StoreReader;
   dispatchOrigin?: string;
-  /** Present only in the main process. Starts the named surface child process from the service's
-   * entry file, with its own read model, sources and store. */
-  spawnSurface?: (name: string, receive: (message: unknown) => void) => SurfaceChild;
-};
-export type SurfaceProcess = {
-  name: string;
-  run(deps: SurfaceDependencies, channel: SurfaceChannel): Promise<void>;
 };
 /** A main route gets no read model, sources or store: a read on the main event loop delays every
  * request. It reads in a surface child process instead. */
