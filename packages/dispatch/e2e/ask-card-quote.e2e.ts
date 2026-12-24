@@ -1250,35 +1250,50 @@ test("a decided suggestion's thread takes no Quote reply", async ({ page }) => {
   await expectNoQuoteReply(page);
 });
 
-for (const surface of ["Spec", "Plan", "project document"] as const) {
+for (const surface of ["Spec", "Plan", "project document", "saved Spec"] as const) {
   test(`document Quote reply opens the composer from ${surface} @phone`, async ({
     context,
     page,
   }, testInfo) => {
     await seedProject();
     const outline = surface === "Plan";
+    const saved = surface === "saved Spec";
     if (outline) await withIssuePage(context, "alice");
     const content = "The **ledger** moves first.";
-    const issue = await createIssue({ project: PROJECT, spec: content, title: "Move order" });
+    const issue = await createIssue({
+      project: PROJECT,
+      spec: outline ? ":::requirement{#target}\nTrack the move.\n:::\n" : content,
+      title: "Move order",
+    });
     const projectDocument =
       surface === "project document"
         ? (await createProjectDocument(PROJECT, { content, name: "Move order.md" })).artifact
         : undefined;
     const plan = outline
-      ? (await createIssueArtifact(issue.key, { content, name: "plan.md" })).artifact
+      ? (
+          await createIssueArtifact(issue.key, {
+            content: `:::plan_task{#quote-task serves="dispatch://${issue.key}/spec#b-target"}\n${content}\n:::\n`,
+            name: "plan.md",
+          })
+        ).artifact
       : undefined;
     const path =
       projectDocument !== undefined
         ? `/projects/${PROJECT}/documents/${projectDocument.slug}`
         : plan !== undefined
-          ? `/issues/${issue.key}/artifacts/${plan.slug}`
-          : `/issues/${issue.key}/spec`;
+          ? `/issues/${issue.key}/artifacts/${plan.slug}#b-quote-task`
+          : saved
+            ? `/issues/${issue.key}/artifacts/spec?v=1`
+            : `/issues/${issue.key}/spec`;
     await page.goto(path);
-    const editor = page.locator(".ProseMirror");
+    if (plan !== undefined) {
+      await page.locator('[data-node-row][data-node-type="plan_task"]:visible').press("Enter");
+    }
+    const editor = page.locator(".ProseMirror:visible");
     const paragraph = editor.locator("p", { hasText: "The ledger moves first." });
     await expect(paragraph).toBeVisible();
     const button = page
-      .locator(".dispatch-action-bar")
+      .locator(".dispatch-action-bar:visible")
       .getByRole("button", { name: /Quote reply/ });
     if (surface === "Spec") {
       await selectAcross(
@@ -1306,9 +1321,10 @@ for (const surface of ["Spec", "Plan", "project document"] as const) {
     if (projectDocument === undefined) {
       expect(block).not.toBeNull();
       const source = plan === undefined ? "spec" : `artifact/${plan.slug}`;
+      const pin = saved ? "@v1" : "";
       await expectQuoted(
         field,
-        `> **ledger**\n>\n> [Source document](dispatch://${issue.key}/${source}#b-${block})\n\n`
+        `> **ledger**\n>\n> [Source document](dispatch://${issue.key}/${source}#b-${plan === undefined ? block : "quote-task"}${pin})\n\n`
       );
     } else {
       await expectQuoted(field, "> **ledger**\n\n");
